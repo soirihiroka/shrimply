@@ -55,11 +55,17 @@ impl Tile {
             {
                 tile.clone()
             } else {
-                let tile = Canvas::new(size);
-                tile.transform(Affine2::from_scale(pixels / self.extent));
+                let tile = Canvas::for_scene(
+                    size,
+                    Affine2::from_scale(pixels / self.extent),
+                    Default::default(),
+                    canvas.remaining_work().unwrap_or(usize::MAX),
+                );
                 draw(&tile);
                 let tile = tile.into_tile();
-                *recorded = Some((size, tile.clone()));
+                if tile.is_valid() {
+                    *recorded = Some((size, tile.clone()));
+                }
                 tile
             }
         };

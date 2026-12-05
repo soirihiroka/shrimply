@@ -3,10 +3,6 @@ name = "shrimply-inspector-core"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["cuda-backend"]
-cuda-backend = ["dep:shrimply-visual-cuda"]
-
 [dependencies]
 ika = { workspace = true, features = ["media"] }
 shrimply-components-core.workspace = true
@@ -47,7 +43,6 @@ shrimply-text-3d = { workspace = true, default-features = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-video-generation.workspace = true
-shrimply-visual-cuda = { workspace = true, optional = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 strum.workspace = true

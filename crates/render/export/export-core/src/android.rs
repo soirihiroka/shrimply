@@ -10,7 +10,7 @@ use ffmpeg_next::{
 };
 use shrimply_preview_render_vulkan::{Compositor, Rendered};
 use shrimply_project_document::project::{Project, Time};
-use shrimply_render_vulkan::surface::Renderer;
+use ika_video_render::surface::Renderer;
 use shrimply_visual_frame::android::{encoder_submission, encoder_surface};
 use std::{
     fs::File,
@@ -63,7 +63,7 @@ fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
 
 fn media_inputs(encoder: VideoEncoder) -> impl Iterator<Item = Pixel> {
     let surface = encoder.format().hardware
-        && shrimply_render_vulkan::device::Device::get()
+        && ika_video_render::device::Device::get()
             .is_ok_and(|device| device.presentation_timing);
     MEDIA_CODEC_INPUTS
         .into_iter()
@@ -306,7 +306,7 @@ impl VideoBackend for Backend {
         if surface.size() != size {
             return Err("MediaCodec input surface dimensions changed".into());
         }
-        let layer = shrimply_render_vulkan::surface::Layer::full(&texture, size);
+        let layer = ika_video_render::surface::Layer::full(&texture, size);
         let valid = surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp))?;
         if !valid {
             return Err("MediaCodec input surface changed during export".into());

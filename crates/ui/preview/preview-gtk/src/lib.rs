@@ -11,8 +11,8 @@ mod paint_toolbar;
 mod preview_surface;
 mod transport;
 use shrimply_preview_render_core::playback::toolbar::{self as preview_toolbar, ContextAction};
-use shrimply_preview_runtime_cuda::PreviewMedia;
-pub use shrimply_preview_runtime_cuda::{
+use shrimply_preview_runtime::PreviewMedia;
+pub use shrimply_preview_runtime::{
     playback_speed_label, playback_time_label, rendered_frame_rate_label,
 };
 
@@ -27,7 +27,6 @@ pub use shrimply_project_evaluation as transform_eval;
 pub use shrimply_property_model::timeline_value;
 pub use shrimply_render_core::math;
 pub use shrimply_timeline_edit::selection_state;
-pub use shrimply_visual_cuda as video;
 pub use shrimply_visual_modifiers as modifiers;
 
 pub mod preferences {
@@ -47,7 +46,7 @@ use crate::preview_surface::PreviewController;
 use crate::project::{Project, Time};
 use crate::selection_state::SharedSelectionState;
 use crate::timeline::renderer::vec2;
-use crate::video::compositor::VideoEvent;
+use shrimply_preview_runtime::VideoEvent;
 use adw::prelude::AdwDialogExt;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -98,7 +97,7 @@ fn player(
         player_state.clone(),
         playback_performance.clone(),
         preferences.clone(),
-        shrimply_visual_cuda::compositor::spawn_worker_with_resources_and_observer,
+        shrimply_preview_runtime::spawn_worker,
     );
     let video_surface = PreviewController::new(
         project.clone(),

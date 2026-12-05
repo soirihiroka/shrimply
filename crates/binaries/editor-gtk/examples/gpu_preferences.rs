@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::ffi::CStr::from_ptr(renderer).to_string_lossy()
         });
         let renderer = Rc::new(RefCell::new(
-            shrimply_preview_runtime_cuda::renderer::VideoRenderer::new()?,
+            shrimply_preview_runtime::renderer::VideoRenderer::new()?,
         ));
         let current_frame = Rc::new(RefCell::new(None));
         let result = Rc::new(RefCell::new(None));
@@ -238,12 +238,12 @@ fn preview_worker() -> (
 #[cfg(target_os = "linux")]
 fn present_frame(
     area: &gtk::GLArea,
-    renderer: &mut shrimply_preview_runtime_cuda::renderer::VideoRenderer,
+    renderer: &mut shrimply_preview_runtime::renderer::VideoRenderer,
     frame: &gpu::CompositedVideoFrame,
     expected: [u8; 4],
 ) -> Result<(), String> {
     use glow::HasContext;
-    use shrimply_preview_runtime_cuda::{
+    use shrimply_preview_runtime::{
         Color,
         renderer::Appearance,
         timeline::renderer::{Rect, vec2},

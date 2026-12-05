@@ -1,7 +1,7 @@
 use super::{Compositor, ExternalMasks};
 use shrimply_preview_render_core::{Layer, RasterMorph};
 use shrimply_render_core::Nv12LayerParams;
-use shrimply_render_vulkan::{Buffer, OpticalFlow, Submission};
+use ika_video_render::{Buffer, OpticalFlow, Submission};
 
 pub(super) struct Cached {
     source: (Nv12LayerParams, Buffer),

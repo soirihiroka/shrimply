@@ -1,0 +1,18 @@
+[package]
+name = "shrimply-preview-runtime"
+version = "0.1.0"
+edition = "2024"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glow.workspace = true
+ika-video-render = { workspace = true, features = ["opengl"] }
+panko.workspace = true
+shrimply-audio-engine.workspace = true
+shrimply-components-nori.workspace = true
+shrimply-editor-state.workspace = true
+shrimply-preview-interaction-nori.workspace = true
+shrimply-preview-provider-nori.workspace = true
+shrimply-preview-render-core.workspace = true
+shrimply-preview-render-vulkan.workspace = true
+shrimply-project-document.workspace = true
+shrimply-surface-gl.workspace = true

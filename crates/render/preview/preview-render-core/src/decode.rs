@@ -177,10 +177,14 @@ impl Decoder {
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
+        #[cfg(target_os = "linux")]
+        if source.native().format() == Pixel::CUDA {
+            return Ok(DecodedImage::Video(source.clone()));
+        }
         #[cfg(not(windows))]
         if matches!(
             source.native().format(),
-            Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
+            Pixel::CUDA | Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
         ) {
             return Ok(DecodedImage::Video(source.clone()));
         }
@@ -203,7 +207,7 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
         let native = unsafe { &*_parameters.as_ptr() };
         let width = u32::try_from(native.width).map_err(|_| "Invalid decoder width")?;
         let height = u32::try_from(native.height).map_err(|_| "Invalid decoder height")?;
-        shrimply_render_vulkan::decoder_backend(
+        ika_video_render::decoder_backend(
             width,
             height,
             (SCRUB_CACHE_FRAME_LIMIT + DECODER_WORKING_FRAMES) as u32,
@@ -211,7 +215,7 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
     }
     #[cfg(target_os = "linux")]
     {
-        shrimply_render_vulkan::decoder_backend()
+        ika_video_render::decoder_backend()
     }
     #[cfg(target_os = "macos")]
     {

@@ -13,4 +13,3 @@ shrimply-settings-ffi.workspace = true
 shrimply-components-gtk = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-shrimply-visual-cuda.workspace = true

@@ -25,12 +25,12 @@ mod portable {
         cache::Cache,
         media::{Kind, Source},
     };
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::Arc;
     pub use usvg as svg;
 
     pub enum Prepared {
         Bitmap(Arc<ebi_core::math::texture::Texture>),
-        Svg(Arc<svg::Tree>),
+        Svg(Arc<ika::svg::Svg>),
         Shader(Arc<ebi_core::math::texture::shader::Image>),
     }
 
@@ -39,7 +39,7 @@ mod portable {
             match self {
                 Self::Bitmap(image) => [image.width(), image.height()],
                 Self::Shader(image) => image.size,
-                Self::Svg(tree) => ebi_core::math::media::svg_dimensions(tree),
+                Self::Svg(tree) => tree.size().map(|side| side.round().max(1.) as u32),
             }
         }
     }
@@ -64,7 +64,9 @@ mod portable {
     pub fn prepare(asset: &Asset, limits: Limits) -> Result<Arc<Prepared>, String> {
         match asset.source() {
             Source::Encoded(bytes) => encoded(bytes, Some(asset.fingerprint()), limits),
-            Source::Icon(icon) => Ok(Arc::new(Prepared::Svg(icon.tree().clone()))),
+            Source::Icon(icon) => cached(asset.fingerprint().to_owned(), limits, || {
+                prepare_svg(icon.tree().clone(), 0, limits)
+            }),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
             Source::Kernel(_) => Err("an unsized shader requires Image layout".into()),
@@ -80,23 +82,12 @@ mod portable {
         if bytes.len() > limits.max_bytes || limits.max_values == 0 {
             return Err("media exceeds its source budget".into());
         }
-        type Key = (String, usize, usize, usize);
-        static CACHE: OnceLock<Mutex<Cache<Key, Prepared>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
-        let key = (
-            fingerprint.map_or_else(|| ebi_core::digest(bytes), str::to_owned),
-            limits.max_bytes,
-            limits.max_values,
-            limits.max_depth,
-        );
-        if let Some(prepared) = cache.lock().expect("media cache poisoned").get(&key) {
-            return Ok(prepared);
-        }
-        let (value, retained) = if let Some(texture) = crate::texture::decode_bitmap(bytes, limits)?
-        {
-            let retained = texture.pixels().len();
-            (Prepared::Bitmap(texture), retained)
-        } else {
+        let fingerprint = fingerprint.map_or_else(|| ebi_core::digest(bytes), str::to_owned);
+        cached(fingerprint, limits, || {
+            if let Some(texture) = crate::texture::decode_bitmap(bytes, limits)? {
+                let retained = texture.pixels().len();
+                return Ok((Prepared::Bitmap(texture), retained));
+            }
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| "expected a supported bitmap or UTF-8 SVG")?;
             let mut options = svg::Options::default();
@@ -111,21 +102,74 @@ mod portable {
             }
             let tree =
                 svg::Tree::from_xmltree(&xml, &options).map_err(|error| format!("SVG: {error}"))?;
-            let retained = bytes
-                .len()
-                .saturating_add(svg_bytes(tree.root(), 0, limits)?);
-            (Prepared::Svg(Arc::new(tree)), retained)
-        };
+            prepare_svg(Arc::new(tree), bytes.len(), limits)
+        })
+    }
+
+    fn cached(
+        fingerprint: String,
+        limits: Limits,
+        prepare: impl FnOnce() -> Result<(Prepared, usize), String>,
+    ) -> Result<Arc<Prepared>, String> {
+        let key = (
+            fingerprint,
+            limits.max_bytes,
+            limits.max_values,
+            limits.max_depth,
+        );
+        if let Some(prepared) = with_cache(|cache| cache.get(&key)) {
+            return Ok(prepared);
+        }
+        let (value, retained) = prepare()?;
         let prepared = Arc::new(value);
         if retained > limits.max_bytes {
             return Err("prepared media exceeds its byte budget".into());
         }
-        let mut cache = cache.lock().expect("media cache poisoned");
-        if let Some(previous) = cache.get(&key) {
-            return Ok(previous);
+        Ok(with_cache(|cache| {
+            if let Some(previous) = cache.get(&key) {
+                return previous;
+            }
+            cache.insert(key, prepared.clone(), retained);
+            prepared
+        }))
+    }
+
+    type MediaCache = Cache<(String, usize, usize, usize), Prepared>;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<MediaCache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
+        use_cache(&mut cache.lock().expect("media cache poisoned"))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
+        use std::cell::RefCell;
+        thread_local! {
+            static CACHE: RefCell<MediaCache> = RefCell::new(Cache::new(Limits::default().max_bytes, 256));
         }
-        cache.insert(key, prepared.clone(), retained);
-        Ok(prepared)
+        CACHE.with(|cache| use_cache(&mut cache.borrow_mut()))
+    }
+
+    fn prepare_svg(
+        tree: Arc<svg::Tree>,
+        source_bytes: usize,
+        limits: Limits,
+    ) -> Result<(Prepared, usize), String> {
+        let retained = source_bytes.saturating_add(svg_bytes(tree.root(), 0, limits)?);
+        let available_bytes = limits
+            .max_bytes
+            .checked_sub(retained)
+            .ok_or("prepared SVG exceeds its byte budget")?;
+        let max_pixels = limits.max_values.min(available_bytes / size_of::<u32>());
+        let svg = ika::svg::Svg::from_tree(tree, max_pixels)?;
+        let decoded = svg.decoded_image_bytes();
+        Ok((
+            Prepared::Svg(Arc::new(svg)),
+            retained.saturating_add(decoded),
+        ))
     }
 
     fn svg_bytes(group: &svg::Group, depth: usize, limits: Limits) -> Result<usize, String> {

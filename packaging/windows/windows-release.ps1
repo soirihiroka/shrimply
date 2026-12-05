@@ -8,19 +8,6 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$CargoTargetDir,
     [Parameter(Mandatory = $true)]
-    [string]$CudaHome,
-    [Parameter(Mandatory = $true)]
-    [string]$CudaImageFormat,
-    [Parameter(Mandatory = $true)]
-    [string]$CudaTarget,
-    [Parameter(Mandatory = $true)]
-    [string]$CudaPtxTarget,
-    [Parameter(Mandatory = $true)]
-    [string]$CudaHostCxx,
-    [string]$CudaAllowUnsupportedCompiler,
-    [Parameter(Mandatory = $true)]
-    [string]$OptixRoot,
-    [Parameter(Mandatory = $true)]
     [string]$QtLauncherPackage
 )
 
@@ -42,8 +29,6 @@ function Resolve-ProjectPath([string]$Path) {
 $VcpkgRoot = [IO.Path]::GetFullPath($VcpkgRoot)
 $InstalledDir = [IO.Path]::GetFullPath($InstalledDir)
 $CargoTargetDir = Resolve-ProjectPath $CargoTargetDir
-$CudaHome = [IO.Path]::GetFullPath($CudaHome)
-$OptixRoot = [IO.Path]::GetFullPath($OptixRoot)
 $ffmpegRoot = Join-Path $InstalledDir "x64-windows"
 $pkgConfig = Join-Path $ffmpegRoot "tools/pkgconf/pkgconf.exe"
 
@@ -63,27 +48,10 @@ $linkerInfo = (Get-Item -LiteralPath $linker).VersionInfo
 if ($linkerInfo.CompanyName -notlike "Microsoft*") {
     throw "MSVC link.exe not found: $linker"
 }
-$nvcc = (Get-Command nvcc.exe -ErrorAction Stop).Source
 $qmakePath = (Get-Command $Qmake -ErrorAction Stop).Source
 $qtVersion = (& $qmakePath -query QT_VERSION).Trim()
 if ($LASTEXITCODE -ne 0 -or $qtVersion -notmatch '^6\.') {
     throw "$qmakePath selected unsupported Qt $qtVersion; Qt 6 is required"
-}
-
-switch ($CudaImageFormat) {
-    "cubin" {
-        if ($CudaTarget -notmatch '^sm_[0-9]+$') {
-            throw "CUDA_TARGET=$CudaTarget must be a physical SM architecture"
-        }
-    }
-    "ptx" {
-        if ($CudaPtxTarget -notmatch '^compute_[0-9]+$') {
-            throw "CUDA_PTX_TARGET=$CudaPtxTarget must be a virtual compute architecture"
-        }
-    }
-    default {
-        throw "CUDA_IMAGE_FORMAT=$CudaImageFormat is unsupported; expected cubin or ptx"
-    }
 }
 
 $env:VCPKG_ROOT = $VcpkgRoot
@@ -93,14 +61,6 @@ $env:FFMPEG_DIR = $ffmpegRoot
 $env:PKG_CONFIG = $pkgConfig
 $env:PKG_CONFIG_PATH = "$(Join-Path $ffmpegRoot 'lib/pkgconfig');$(Join-Path $ffmpegRoot 'share/pkgconfig')"
 $env:PATH = "$(Join-Path $ffmpegRoot 'bin');$env:PATH"
-$env:CUDA_HOME = $CudaHome
-$env:CUDA_TOOLKIT_PATH = $CudaHome
-$env:CUDA_IMAGE_FORMAT = $CudaImageFormat
-$env:CUDA_TARGET = $CudaTarget
-$env:CUDA_PTX_TARGET = $CudaPtxTarget
-$env:CUDA_HOST_CXX = $CudaHostCxx
-$env:CUDA_ALLOW_UNSUPPORTED_COMPILER = $CudaAllowUnsupportedCompiler
-$env:OPTIX_ROOT = $OptixRoot
 $env:CARGO_TARGET_DIR = $CargoTargetDir
 $env:CARGO_TERM_COLOR = "always"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
@@ -122,7 +82,6 @@ function Invoke-Cargo([string[]]$Arguments) {
 
 Write-Host "MSVC compiler: $compiler"
 Write-Host "MSVC linker: $linker"
-Write-Host "CUDA compiler: $nvcc"
 Write-Host "Qt: $qtVersion via $qmakePath"
 Write-Host "Windows dependencies: $ffmpegRoot"
 

@@ -4,7 +4,7 @@ use crate::{
     draw::{self, Corners, FillRule, Path, Rect},
     gpu::{
         canvas::{Bitmap, Canvas},
-        scene::LayerEffect,
+        scene::{Brush, LayerEffect},
     },
     image::codecs,
     svg_brush::brush,
@@ -59,7 +59,7 @@ impl Viewport {
 }
 
 pub struct Svg {
-    tree: Box<usvg::Tree>,
+    tree: Arc<usvg::Tree>,
     viewport: Option<Viewport>,
     natural_size: Vec2,
     images: HashMap<usize, Bitmap>,
@@ -79,10 +79,24 @@ struct Prepared {
 impl Svg {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let (tree, viewport, natural_size) = tree(bytes, 0)?;
-        let tree = Box::new(tree);
+        Self::prepare(Arc::new(tree), viewport, natural_size, MAX_IMAGE_PIXELS)
+    }
+
+    /// Prepare a validated SVG tree for Ika drawing, stretching it to the supplied bounds.
+    pub fn from_tree(tree: Arc<usvg::Tree>, max_image_pixels: usize) -> Result<Self, String> {
+        let size = Vec2::new(tree.size().width(), tree.size().height());
+        Self::prepare(tree, None, size, max_image_pixels.min(MAX_IMAGE_PIXELS))
+    }
+
+    fn prepare(
+        tree: Arc<usvg::Tree>,
+        viewport: Option<Viewport>,
+        natural_size: Vec2,
+        max_image_pixels: usize,
+    ) -> Result<Self, String> {
         let mut prepared = Prepared {
             nodes: MAX_NODES,
-            pixels: MAX_IMAGE_PIXELS,
+            pixels: max_image_pixels,
             ..Default::default()
         };
         prepared.inspect(tree.root(), 0)?;
@@ -103,6 +117,10 @@ impl Svg {
     /// Natural file size inferred from authored lengths and the view box.
     pub fn natural_size(&self) -> [f32; 2] {
         self.natural_size.to_array()
+    }
+
+    pub fn decoded_image_bytes(&self) -> usize {
+        self.images.values().map(|image| image.pixels().len()).sum()
     }
 
     fn destination(&self, bounds: Rect) -> Result<Affine2, String> {
@@ -128,6 +146,17 @@ impl Svg {
     }
 
     pub fn draw(&self, canvas: &Canvas, bounds: Rect, opacity: f32) -> Result<(), String> {
+        self.draw_with_brush(canvas, bounds, opacity, None)
+    }
+
+    /// Replace path paints with a shared brush defined in SVG coordinates.
+    pub fn draw_with_brush(
+        &self,
+        canvas: &Canvas,
+        bounds: Rect,
+        opacity: f32,
+        brush: Option<&Brush>,
+    ) -> Result<(), String> {
         let transform = self.destination(bounds)?;
         if !opacity.is_finite() {
             return Err("SVG opacity must be finite".into());
@@ -138,7 +167,8 @@ impl Svg {
         if opacity < 1. {
             canvas.save_layer(opacity);
         }
-        self.group(canvas, self.tree.root());
+        let paint = brush.map(|brush| (brush, canvas.local_to_device().inverse()));
+        self.group_with_brush(canvas, self.tree.root(), paint);
         if opacity < 1. {
             canvas.restore();
         }
@@ -164,6 +194,15 @@ impl Svg {
     }
 
     fn group(&self, canvas: &Canvas, node: &usvg::Group) {
+        self.group_with_brush(canvas, node, None);
+    }
+
+    fn group_with_brush(
+        &self,
+        canvas: &Canvas,
+        node: &usvg::Group,
+        paint: Option<(&Brush, Affine2)>,
+    ) {
         canvas.save();
         canvas.transform(crate::draw::svg::transform(node.transform()));
         let filters = self.filters.get(&(node as *const usvg::Group as usize));
@@ -182,11 +221,11 @@ impl Svg {
                     if let Some(root) = image {
                         self.group(canvas, root);
                     } else {
-                        self.children(canvas, node);
+                        self.children(canvas, node, paint);
                     }
                 });
             } else {
-                self.children(canvas, node);
+                self.children(canvas, node, paint);
             }
         };
         let clipped = || {
@@ -209,25 +248,33 @@ impl Svg {
         canvas.restore();
     }
 
-    fn children(&self, canvas: &Canvas, node: &usvg::Group) {
+    fn children(
+        &self,
+        canvas: &Canvas,
+        node: &usvg::Group,
+        override_brush: Option<(&Brush, Affine2)>,
+    ) {
         for child in node.children() {
             match child {
-                usvg::Node::Group(group) => self.group(canvas, group),
+                usvg::Node::Group(group) => self.group_with_brush(canvas, group, override_brush),
                 usvg::Node::Path(path) if path.is_visible() => {
                     for paint in crate::draw::svg::paints(path) {
                         let geometry = draw::svg::path(&paint.path);
-                        if let usvg::Paint::Pattern(pattern) = paint.paint {
+                        let mut brush = if let Some((brush, to_root)) = override_brush {
+                            brush.transformed(to_root * canvas.local_to_device())
+                        } else if let usvg::Paint::Pattern(pattern) = paint.paint {
                             let tile = &self.patterns[&pattern_key(pattern)];
                             tile.draw(canvas, &geometry, paint.fill_rule, paint.opacity, |tile| {
                                 self.group(tile, pattern.root())
                             });
+                            continue;
                         } else {
-                            let mut brush = brush(paint.paint).expect("validated SVG paint");
-                            for stop in &mut brush.stops {
-                                stop[3] *= paint.opacity;
-                            }
-                            canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
+                            brush(paint.paint).expect("validated SVG paint")
+                        };
+                        for stop in &mut brush.stops {
+                            stop[3] *= paint.opacity;
                         }
+                        canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
                     }
                 }
                 usvg::Node::Image(image) if image.is_visible() => {

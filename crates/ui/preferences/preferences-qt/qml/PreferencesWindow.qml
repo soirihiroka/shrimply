@@ -264,14 +264,26 @@ DesktopWindow {
                         width: pageContent.innerWidth
                         spacing: 6
 
-                        Label {
+                        RowLayout {
+                            id: heading
+                            readonly property var action: section.modelData.header_action
                             Layout.fillWidth: true
                             Layout.bottomMargin: 2
-                            visible: text.length > 0
-                            text: section.modelData.label || ""
-                            font.weight: Font.DemiBold
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
+                            visible: title.text.length > 0 || !!action
+                            Label {
+                                id: title
+                                Layout.fillWidth: true
+                                text: section.modelData.label || ""
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                            }
+                            Button {
+                                visible: !!heading.action
+                                enabled: heading.action?.enabled !== false
+                                text: heading.action?.label || ""
+                                onClicked: root.activateSetting(heading.action)
+                            }
                         }
                         Repeater {
                             model: section.inlineActions.length
@@ -330,12 +342,27 @@ DesktopWindow {
                     RowLayout {
                         id: entry
                         required property var modelData
+                        readonly property string selection: modelData.select ? row.modelData.selection || "" : ""
+                        readonly property bool selected: modelData.selected === true
                         Layout.fillWidth: true
                         RadioButton {
-                            visible: !!entry.modelData.select
-                            checked: entry.modelData.selected === true
+                            visible: entry.selection === "radio"
+                            enabled: entry.modelData.enabled !== false
+                            checked: entry.selected
                             Accessible.name: entry.modelData.label
-                            onClicked: root.send(entry.modelData.select)
+                            onClicked: {
+                                checked = Qt.binding(() => entry.selected)
+                                if (!entry.selected)
+                                    root.send(entry.modelData.select)
+                            }
+                        }
+                        CheckBox {
+                            visible: entry.selection === "checkbox"
+                            enabled: entry.modelData.enabled !== false
+                            checked: entry.selected
+                            nextCheckState: () => checkState
+                            Accessible.name: entry.modelData.label
+                            onClicked: root.send(Object.assign({}, entry.modelData.select, {value: !entry.selected}))
                         }
                         ColumnLayout {
                             Layout.fillWidth: true

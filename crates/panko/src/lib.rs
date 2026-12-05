@@ -38,8 +38,6 @@ pub struct Color<T = f32> {
     pub a: T,
 }
 
-#[cfg(feature = "cuda")]
-unsafe impl<T: shrimply_gpu_cuda::DeviceCopy> shrimply_gpu_cuda::DeviceCopy for Color<T> {}
 
 const VIDEO_BLACK_CODE: f32 = 16.0;
 const VIDEO_LUMA_SPAN: f32 = 219.0;

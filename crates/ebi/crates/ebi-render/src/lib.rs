@@ -10,7 +10,6 @@ mod history;
 pub mod inspector;
 pub use gpu::{GpuRenderer, wgpu};
 mod pick;
-mod svg;
 mod texture;
 use ebi_core::cache::Cache;
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,7 +165,7 @@ impl Recording {
                     draw::Command::Replay(recording) if recording.has_video => {
                         visit(&recording.commands, frames)
                     }
-                    draw::Command::Replay(_) => {}
+                    draw::Command::Replay(_) | draw::Command::Canvas { .. } => {}
                 }
             }
         }

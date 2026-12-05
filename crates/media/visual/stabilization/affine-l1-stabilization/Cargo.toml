@@ -3,12 +3,7 @@ name = "shrimply-affine-l1-stabilization"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-nvidia = ["dep:shrimply-render-kernels-cuda", "dep:shrimply-gpu-cuda", "dep:shrimply-gpu-cuda-memory", "dep:shrimply-nvidia-optical-flow"]
-
 [dependencies]
-shrimply-gpu-cuda = { workspace = true, optional = true }
-shrimply-render-kernels-cuda = { workspace = true, optional = true }
 good_lp.workspace = true
 panko.workspace = true
 shrimply-vision.workspace = true
@@ -17,12 +12,10 @@ shrimply-asset.workspace = true
 ffmpeg-next.workspace = true
 panko-core = { workspace = true }
 panko-geometry.workspace = true
-shrimply-gpu-cuda-memory = { workspace = true, optional = true }
-shrimply-nvidia-optical-flow = { workspace = true, optional = true }
 tracing.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-shrimply-render-vulkan = { workspace = true, features = ["renderer"] }
+ika-video-render = { workspace = true, features = ["renderer"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 highs-sys = { version = "1.15.0", default-features = false, features = ["discover"] }

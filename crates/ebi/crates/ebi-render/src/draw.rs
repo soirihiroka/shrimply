@@ -9,7 +9,10 @@ use panko::{Affine2, Vec2 as Point};
 use std::sync::Arc;
 
 pub(crate) use ika::gpu::scene::Brush;
-use ika::gpu::scene::{self as render, Clip, Region};
+use ika::gpu::{
+    canvas::{Canvas, DisplayList},
+    scene::{self as render, Clip, Region},
+};
 
 pub(crate) fn brush_for_paint(
     paint: &Paint,
@@ -57,7 +60,7 @@ pub(crate) enum Image {
 
 enum MediaImage {
     Raster(Image),
-    Svg(Arc<ebi_data::media::svg::Tree>),
+    Svg(Arc<ika::svg::Svg>),
 }
 
 pub(crate) enum Surface {
@@ -246,6 +249,10 @@ pub(crate) struct Primitive {
 }
 
 pub(crate) enum Command {
+    Canvas {
+        list: Box<DisplayList>,
+        hit: Arc<crate::Hit>,
+    },
     Draw(Box<Primitive>),
     Layer {
         depth: bool,
@@ -328,6 +335,7 @@ impl render::DrawCommand for Command {
                 effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
+            Self::Canvas { list, .. } => render::Command::Canvas(list),
         }
     }
 
@@ -339,6 +347,7 @@ impl render::DrawCommand for Command {
                 .is_some_and(|surface| surface.material().backdrop.is_some()),
             Self::Layer { backdrop, .. } => *backdrop,
             Self::Replay(recording) => recording.backdrop,
+            Self::Canvas { list, .. } => list.reads_backdrop(),
         }
     }
 }
@@ -370,12 +379,9 @@ impl Command {
                     (min.min(vertex), max.max(vertex))
                 })
             }
-            Self::Layer { region, .. } => {
-                let min = Point::new(region.origin[0] as f32, region.origin[1] as f32);
-                (
-                    min,
-                    min + Point::new(region.size[0] as f32, region.size[1] as f32),
-                )
+            Self::Layer { region, .. } => region_rect_corners(*region),
+            Self::Canvas { list, .. } => {
+                region_rect_corners(list.bounds().expect("visible canvas"))
             }
             Self::Replay(recording) => (
                 Point::ZERO,
@@ -390,8 +396,7 @@ impl Command {
             + match self {
                 Self::Draw(draw) => {
                     std::mem::size_of::<Primitive>()
-                        + draw.geometry.mesh.vertices.capacity() * std::mem::size_of::<[f32; 2]>()
-                        + draw.geometry.mesh.indices.capacity() * std::mem::size_of::<u32>()
+                        + draw.geometry.retained_bytes()
                         + draw.face.as_ref().map_or(0, |face| {
                             std::mem::size_of_val(face.positions.as_slice())
                                 + std::mem::size_of_val(face.normals.as_slice())
@@ -400,8 +405,6 @@ impl Command {
                             std::mem::size_of_val(stroke.as_ref())
                                 + std::mem::size_of_val(stroke.points.as_slice())
                         })
-                        + draw.geometry.brush.stops.capacity() * std::mem::size_of::<[f32; 5]>()
-                        + draw.geometry.clips.capacity() * std::mem::size_of::<Clip>()
                         + draw.image.as_ref().map_or(0, |image| match image {
                             Image::Bitmap(image) => image.pixels().len(),
                             Image::Shader(image) => image.kernel.bytes(),
@@ -414,14 +417,21 @@ impl Command {
                             Some(Surface::Shader { source, .. }) => source.len(),
                             _ => 0,
                         }
-                        + draw.hit.as_ref().map_or(0, |hit| {
-                            hit.id.len() + hit.ancestors.iter().map(String::len).sum::<usize>()
-                        })
+                        + draw.hit.as_ref().map_or(0, |hit| hit.bytes())
                 }
+                Self::Canvas { list, hit } => list.bytes() + hit.bytes(),
                 Self::Layer { commands, .. } => commands.iter().map(Self::bytes).sum(),
                 Self::Replay(recording) => recording.bytes(),
             }
     }
+}
+
+fn region_rect_corners(region: Region) -> (Point, Point) {
+    let min = Point::from_array(region.origin.map(|side| side as f32));
+    (
+        min,
+        min + Point::from_array(region.size.map(|side| side as f32)),
+    )
 }
 
 #[derive(Clone)]
@@ -603,7 +613,7 @@ impl Drawing<'_> {
         )
     }
 
-    pub(crate) fn path_primitive(
+    fn path_primitive(
         &self,
         context: &Context,
         bounds: Rect,
@@ -631,7 +641,7 @@ impl Drawing<'_> {
         }
     }
 
-    pub(crate) fn paint_path(
+    fn paint_path(
         &mut self,
         context: &Context,
         path: &lyon_path::Path,
@@ -1168,7 +1178,7 @@ impl Drawing<'_> {
         };
         let fitted = if *fit != media::Fit::Fill && kernel.is_none() {
             let source = match &image {
-                MediaImage::Svg(tree) => [tree.size().width(), tree.size().height()],
+                MediaImage::Svg(tree) => tree.size(),
                 _ => [asset.width as f32, asset.height as f32],
             };
             let [width, height] =
@@ -1186,8 +1196,7 @@ impl Drawing<'_> {
             MediaImage::Raster(image) => {
                 drawing.image(&content, image.clone(), fitted, opacity, hit)
             }
-            MediaImage::Svg(svg) => crate::svg::draw(
-                drawing,
+            MediaImage::Svg(svg) => drawing.svg(
                 &content,
                 svg,
                 fitted,
@@ -1213,6 +1222,52 @@ impl Drawing<'_> {
                 Some(hit),
             )
         })
+    }
+
+    fn svg(
+        &mut self,
+        context: &Context,
+        svg: &ika::svg::Svg,
+        bounds: Rect,
+        mut opacity: f32,
+        hit: Arc<crate::Hit>,
+        fill: Option<&Paint>,
+    ) -> Result<(), String> {
+        let brush = match fill {
+            Some(Paint::Solid(color)) => {
+                let [r, g, b, a] = color.srgba()?;
+                opacity *= a;
+                Some(Brush::solid(panko::Color::from_rgb(r, g, b)))
+            }
+            Some(fill) => {
+                let [width, height] = svg.size();
+                Some(brush_for_paint(
+                    fill,
+                    rect([0., 0., width, height]),
+                    Affine2::IDENTITY,
+                )?)
+            }
+            None => None,
+        };
+        if opacity <= 0. {
+            return Ok(());
+        }
+        let size = [
+            context.viewport.max.x.ceil() as u32,
+            context.viewport.max.y.ceil() as u32,
+        ];
+        let canvas = Canvas::for_scene(size, context.transform, context.clips.clone(), self.work);
+        canvas.set_depth_plane(context.depth, context.normal);
+        svg.draw_with_brush(&canvas, bounds, opacity, brush.as_ref())?;
+        let (list, remaining) = canvas.into_display_list()?;
+        self.work = remaining;
+        if list.bounds().is_some() {
+            self.commands.push(Command::Canvas {
+                list: Box::new(list),
+                hit,
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn image(

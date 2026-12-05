@@ -31,7 +31,7 @@ use shrimply_editor_state::{
 };
 #[cfg(target_os = "macos")]
 use shrimply_preview_render_metal::transparent_fill_analysis;
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "macos"))]
 use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis_fn;
 use shrimply_project_document::project::{
     AudioSource, ItemAddress, ManimParameter, ManimParameterControl, ManimParameterValue, Project,
@@ -47,8 +47,6 @@ use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_visual_core::transparent_fill::analysis::{
     self as transparent_fill_jobs, Status as TransparentFillStatus,
 };
-#[cfg(any(target_os = "linux", windows))]
-use shrimply_visual_cuda::transparent_fill_analysis;
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -975,10 +973,6 @@ fn reload_checkpoint(
 
 /// Run a project owner without a display server or audio playback device.
 pub fn serve(path: &std::path::Path) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    if let Err(error) = shrimply_visual_cuda::gpu::configure_gtk_backend() {
-        tracing::warn!(%error, "The editing service could not configure its render backend");
-    }
     serve_until(path, &AtomicBool::new(false), || {})
 }
 

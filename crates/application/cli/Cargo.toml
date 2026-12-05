@@ -26,8 +26,7 @@ shrimply-project-document = { workspace = true, default-features = true }
 shrimply-trust-core.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-shrimply-export-cuda.workspace = true
-shrimply-visual-cuda.workspace = true
+shrimply-preview-render-vulkan.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-export-metal.workspace = true

@@ -26,6 +26,7 @@ pub enum Spread {
     Repeat,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Gradient {
     Linear([f32; 3]),
     Radial { inverse: Affine2, focus: Vec2 },
@@ -38,6 +39,28 @@ pub struct Brush {
 }
 
 impl Brush {
+    pub fn transformed(&self, transform: Affine2) -> Self {
+        let gradient = match self.gradient {
+            Gradient::Linear([x, y, offset]) => {
+                let axis = Vec2::new(x, y);
+                Gradient::Linear([
+                    transform.matrix2.x_axis.dot(axis),
+                    transform.matrix2.y_axis.dot(axis),
+                    offset + transform.translation.dot(axis),
+                ])
+            }
+            Gradient::Radial { inverse, focus } => Gradient::Radial {
+                inverse: inverse * transform,
+                focus,
+            },
+        };
+        Self {
+            stops: self.stops.clone(),
+            gradient,
+            spread: self.spread,
+        }
+    }
+
     pub fn solid(color: Color) -> Self {
         let [r, g, b, a] = color.to_array();
         Self::linear(vec![[r, g, b, a, 0.]], [0.; 3], Spread::Pad)
@@ -73,6 +96,17 @@ impl Brush {
     }
 
     pub fn alpha(&self, point: Vec2) -> f32 {
+        let (a, b, t) = self.stops_at(point);
+        a[3] + (b[3] - a[3]) * t
+    }
+
+    pub(crate) fn luminance(&self, point: Vec2) -> f32 {
+        let (a, b, t) = self.stops_at(point);
+        let rgb = |index: usize| a[index] + (b[index] - a[index]) * t;
+        rgb(0) * 0.2126 + rgb(1) * 0.7152 + rgb(2) * 0.0722
+    }
+
+    fn stops_at(&self, point: Vec2) -> (&[f32; 5], &[f32; 5], f32) {
         let t = match self.gradient {
             Gradient::Linear([x, y, offset]) => point.x * x + point.y * y + offset,
             Gradient::Radial { inverse, focus } => {
@@ -85,13 +119,14 @@ impl Brush {
             Spread::Repeat => t - t.floor(),
         };
         let upper = self.stops.partition_point(|stop| stop[4] <= t);
-        let a = self.stops[upper.saturating_sub(1)];
-        let b = self.stops[upper.min(self.stops.len() - 1)];
-        if a[4] < b[4] {
-            a[3] + (b[3] - a[3]) * ((t - a[4]) / (b[4] - a[4])).clamp(0., 1.)
+        let a = &self.stops[upper.saturating_sub(1)];
+        let b = &self.stops[upper.min(self.stops.len() - 1)];
+        let fraction = if a[4] < b[4] {
+            ((t - a[4]) / (b[4] - a[4])).clamp(0., 1.)
         } else {
-            a[3]
-        }
+            0.
+        };
+        (a, b, fraction)
     }
 }
 
@@ -108,6 +143,69 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    pub fn visible_local(&self, point: Vec2) -> Option<Vec2> {
+        if self.clips.iter().any(|clip| !clip.contains(point)) {
+            return None;
+        }
+        let local = self.transform.inverse().transform_point2(point);
+        (self.brush.alpha(local) * self.opacity > 0.).then_some(local)
+    }
+
+    pub fn bitmap_pixel(
+        &self,
+        local: Vec2,
+        [width, height]: [u32; 2],
+        pixels: &[u8],
+    ) -> Option<[u8; 4]> {
+        let x = (local.x - self.bounds.min.x) / self.bounds.width() * width as f32;
+        let y = (local.y - self.bounds.min.y) / self.bounds.height() * height as f32;
+        if x >= 0. && y >= 0. && x < width as f32 && y < height as f32 {
+            let [pixel, ..] = pixels[(y as usize * width as usize + x as usize) * 4..]
+                .as_chunks::<4>()
+                .0
+            else {
+                return None;
+            };
+            Some(*pixel)
+        } else {
+            None
+        }
+    }
+
+    pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {
+        for triangle in self.mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] =
+                triangle.map(|index| Vec2::from_array(self.mesh.vertices[index as usize]));
+            if (b - a).perp_dot(c - a) == 0. {
+                continue;
+            }
+            let sides = [(a, b), (b, c), (c, a)];
+            let cross = sides.map(|(a, b)| (b - a).perp_dot(local - a));
+            if cross.iter().all(|v| *v >= 0.) || cross.iter().all(|v| *v <= 0.) {
+                return true;
+            }
+            if tolerance > 0.
+                && sides.into_iter().any(|(a, b)| {
+                    let a = self.transform.transform_point2(a);
+                    let b = self.transform.transform_point2(b);
+                    let edge = b - a;
+                    let t = ((point - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+                    point.distance_squared(a + t * edge) <= tolerance * tolerance
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.mesh.vertices.capacity() * size_of::<[f32; 2]>()
+            + self.mesh.indices.capacity() * size_of::<u32>()
+            + self.brush.stops.capacity() * size_of::<[f32; 5]>()
+            + self.clips.capacity() * size_of::<Clip>()
+    }
+
     pub fn supports_retained_stroke(&self) -> bool {
         self.depth.is_some()
             && self.normal.is_none()
@@ -386,12 +484,14 @@ pub trait DrawCommand: Sized {
                     && commands.iter().any(Self::reads_backdrop)
             }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
+            Command::Canvas(list) => list.items().iter().any(DrawCommand::reads_backdrop),
             Command::Draw { .. } | Command::Stroke { .. } | Command::Tile { .. } => false,
         }
     }
 }
 
 pub enum Command<'a, C> {
+    Canvas(&'a crate::canvas::DisplayList),
     Draw {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,

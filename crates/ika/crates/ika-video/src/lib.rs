@@ -36,25 +36,10 @@ pub use session::{
     VideoDecoderSession,
 };
 
-#[cfg(feature = "cuda")]
-mod cuda;
-#[cfg(feature = "cuda")]
-#[doc(hidden)]
-pub mod lifecycle;
-#[cfg(feature = "cuda")]
-mod scrub;
-#[cfg(feature = "cuda")]
-pub use scrub::{
-    ExactScrubBackend, MAX_SCRUB_CACHE_BYTES, ScrubTelemetry, exact_scrub_backend,
-    exact_scrub_budget_bytes, exact_scrub_enabled, reset_scrub_telemetry, scrub_telemetry,
-};
-
 #[cfg(not(target_arch = "wasm32"))]
 const LOCAL_FORWARD_DECODE_SECONDS: i64 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_NONADVANCING_FRAMES: usize = 32;
-#[cfg(feature = "cuda")]
-const DECODER_FREE_MEMORY_RESERVE_DIVISOR: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {

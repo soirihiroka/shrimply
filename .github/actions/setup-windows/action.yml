@@ -117,51 +117,6 @@ runs:
         "QML2_IMPORT_PATH=$qt/qml" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         "$qt/bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-    - name: Restore installed CUDA 12.9.2
-      id: cuda-cache
-      uses: ./.github/actions/release-cache
-      with:
-        mode: restore
-        scope: windows-cuda
-        root: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA
-        paths: v12.9
-        key: windows-2022-x64-cuda-12.9.2-v2
-
-    - name: Install CUDA 12.9.2
-      if: steps.cuda-cache.outputs.cache-hit != 'true'
-      uses: Jimver/cuda-toolkit@v0.2.36
-      with:
-        cuda: 12.9.2
-        method: local
-        sub-packages: '["nvcc", "cudart"]'
-        use-github-cache: false
-
-    - name: Export CUDA environment
-      shell: powershell
-      run: |
-        $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9"
-        foreach ($file in @("bin/nvcc.exe", "include/cuda.h", "include/cuda_runtime.h", "lib/x64/cuda.lib", "lib/x64/cudart.lib")) {
-          if (!(Test-Path (Join-Path $cuda $file))) { throw "CUDA 12.9 installation is missing $file" }
-        }
-        $version = & "$cuda\bin\nvcc.exe" --version
-        if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch 'release 12\.9,') {
-          throw "Expected CUDA 12.9 nvcc: $version"
-        }
-        $version | Write-Host
-        "CUDA_PATH=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-        "CUDA_PATH_V12_9=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-        "$cuda\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-
-    - name: Save installed CUDA 12.9.2
-      if: steps.cuda-cache.outputs.cache-hit != 'true'
-      uses: ./.github/actions/release-cache
-      with:
-        mode: save
-        scope: windows-cuda
-        root: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA
-        paths: v12.9
-        key: ${{ steps.cuda-cache.outputs.cache-primary-key }}
-
     - name: Bootstrap vcpkg
       shell: powershell
       run: .ci/vcpkg/bootstrap-vcpkg.bat -disableMetrics
@@ -174,7 +129,7 @@ runs:
         mode: restore
         scope: windows-vcpkg
         paths: .ci/vcpkg/binary-cache/runtime
-        key: windows-vcpkg-runtime-v4-cuda-12.9.2-${{ steps.native-cache-abi.outputs.key }}-${{ hashFiles('packaging/windows/vcpkg/**', 'packaging/windows/build-ffmpeg.ps1', 'packaging/windows-ffmpeg.py', 'packaging/native_sources.py') }}
+        key: windows-vcpkg-runtime-v5-${{ steps.native-cache-abi.outputs.key }}-${{ hashFiles('packaging/windows/vcpkg/**', 'packaging/windows/build-ffmpeg.ps1', 'packaging/windows-ffmpeg.py', 'packaging/native_sources.py') }}
         restore-prefix: '*'
 
     - name: Install native libraries

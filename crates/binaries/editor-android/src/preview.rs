@@ -4,7 +4,7 @@ use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
 use shrimply_preview_interaction_nori::{captions, guides, surface};
 use shrimply_preview_provider_nori::{Color, Rect, math};
 use shrimply_project_document::{CaptionItem, Time};
-use shrimply_render_vulkan::{
+use ika_video_render::{
     Texture,
     surface::{Layer, Renderer, Sampling},
 };

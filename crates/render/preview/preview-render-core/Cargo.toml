@@ -40,7 +40,7 @@ shrimply-scene-3d = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-shrimply-render-vulkan = { workspace = true, default-features = true }
+ika-video-render = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-shrimply-render-vulkan = { workspace = true, features = ["android-media"] }
+ika-video-render = { workspace = true, features = ["android-media"] }

@@ -25,7 +25,6 @@ members = [
     "crates/gpu/metal/gpu-metal",
     "crates/media/visual/3d/3dgs/3dgs-vulkan",
     "crates/binaries/editor-appkit",
-    "crates/gpu/cuda/gpu-cuda",
     "crates/binaries/editor-qt",
     "crates/binaries/editor-gtk",
     "crates/binaries/launcher-gtk",
@@ -45,7 +44,6 @@ members = [
     "crates/project/project-evaluation",
     "crates/render/export/export-core",
     "crates/render/export/caption-export-core",
-    "crates/render/export/export-cuda",
     "crates/render/export/export-metal",
     "crates/ui/export/export-appkit",
     "crates/ui/export/export-gtk",
@@ -58,7 +56,6 @@ members = [
     "crates/media/visual/manim/manim-ir",
     "crates/media/visual/manim/manim-state",
     "crates/media/visual/manim/manim-wgpu",
-    "crates/media/visual/manim/manim-cuda",
     "crates/media/visual/manim/manim-metal",
     "crates/media/media-info",
     "crates/application/editing-api",
@@ -89,23 +86,21 @@ members = [
     "crates/render/preview/preview-render-core",
     "crates/render/preview/preview-render-metal",
     "crates/render/preview/preview-render-vulkan",
+    "crates/render/preview/preview-runtime",
     "crates/application/playback-performance",
     "crates/ui/preview/preview-gtk",
     "crates/ui/preview/preview-qt",
-    "crates/render/preview/preview-runtime-cuda",
     "crates/media/visual/layered-image/layered-image-loader",
     "crates/media/visual/layered-image/parser/kra-parser",
     "crates/media/visual/layered-image/parser/psd-parser",
     "crates/render/render-core",
-    "crates/render/render-kernels-cuda",
     "crates/render/render-metal",
-    "crates/render/render-vulkan",
+    "crates/ika/crates/ika-video-render",
     "crates/resource-pipeline",
     "crates/integrations/compute-client",
     "crates/gpu/slang/slang-build",
     "crates/media/visual/stabilization/affine-l1-stabilization",
     "crates/media/visual/stabilization/mesh-flow-stabilization",
-    "crates/media/visual/stabilization/nvidia-optical-flow",
     "crates/application/editor-state",
     "crates/diagnostics/process-reporting",
     "crates/project/recent-projects",
@@ -145,15 +140,12 @@ members = [
     "crates/ui/components/components-gtk",
     "crates/ui/components/components-demo-gtk",
     "crates/ui/pointer-lock/pointer-lock-wayland",
-    "crates/media/visual/visual-cuda",
     "crates/media/visual/visual-core",
     "crates/media/visual/visual-modifiers",
     "crates/media/visual/video/video-recording",
     "crates/media/visual/video/video-generation",
-    "crates/media/visual/anime4k-cuda",
     "crates/media/visual/video/video-decoder",
     "crates/media/visual/video/decoder-pool",
-    "crates/gpu/cuda/gpu-cuda-memory",
     "crates/media/visual/visual-frame",
     "vendor/aac",
     "vendor/vision",
@@ -163,7 +155,6 @@ members = [
     "crates/ui/3d/3d-control-core",
     "crates/media/visual/3d/3dgs/3dgs-core",
     "crates/media/visual/3d/3dgs/3dgs-metal",
-    "crates/gpu/denoise/denoise-optix",
     "crates/gpu/denoise/denoise-oidn",
     "crates/media/visual/3d/render-3d-core",
     "crates/media/visual/3d/render-3d-metal",
@@ -229,7 +220,6 @@ shrimply-3d-control-core = { path = "crates/ui/3d/3d-control-core" }
 shrimply-3dgs-core = { path = "crates/media/visual/3d/3dgs/3dgs-core" }
 shrimply-3dgs-metal = { path = "crates/media/visual/3d/3dgs/3dgs-metal" }
 shrimply-affine-l1-stabilization = { path = "crates/media/visual/stabilization/affine-l1-stabilization" }
-shrimply-anime4k-cuda = { path = "crates/media/visual/anime4k-cuda" }
 shrimply-application-qt = { path = "crates/ui/application/application-qt" }
 shrimply-asset = { path = "crates/media/asset" }
 shrimply-audio-engine = { path = "crates/media/audio/audio-engine" }
@@ -247,22 +237,18 @@ shrimply-compute-client = { path = "crates/integrations/compute-client" }
 shrimply-cross-ui-core = { path = "crates/ui/application/cross-ui-core" }
 shrimply-cross-ui-theme = { path = "crates/ui/theme/cross-ui-theme" }
 shrimply-decoder-pool = { path = "crates/media/visual/video/decoder-pool" }
-shrimply-denoise-optix = { path = "crates/gpu/denoise/denoise-optix" }
 shrimply-denoise-oidn = { path = "crates/gpu/denoise/denoise-oidn" }
 shrimply-discrete-keyframe-graph-nori = { path = "crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
 shrimply-editor-state = { path = "crates/application/editor-state" }
 shrimply-player-core = { path = "crates/application/player-core" }
 shrimply-export-appkit = { path = "crates/ui/export/export-appkit" }
 shrimply-export-core = { path = "crates/render/export/export-core", default-features = false }
-shrimply-export-cuda = { path = "crates/render/export/export-cuda" }
 shrimply-export-gtk = { path = "crates/ui/export/export-gtk" }
 shrimply-export-metal = { path = "crates/render/export/export-metal" }
 shrimply-export-qt = { path = "crates/ui/export/export-qt" }
 shrimply-framegraph-appkit = { path = "crates/ui/framegraph/framegraph-appkit" }
 shrimply-framegraph-nori = { path = "crates/ui/framegraph/framegraph-nori" }
 shrimply-font-picker-ffi = { path = "crates/ui/components/font-picker-ffi" }
-shrimply-gpu-cuda = { path = "crates/gpu/cuda/gpu-cuda" }
-shrimply-gpu-cuda-memory = { path = "crates/gpu/cuda/gpu-cuda-memory" }
 shrimply-i18n = { path = "crates/i18n" }
 shrimply-i18n-qt = { path = "crates/ui/i18n/i18n-qt" }
 shrimply-inspector-appkit = { path = "crates/ui/inspector/inspector-appkit" }
@@ -277,7 +263,6 @@ shrimply-layered-image-loader = { path = "crates/media/visual/layered-image/laye
 shrimply-local-ipc = { path = "crates/application/local-ipc" }
 shrimply-lip-sync = { path = "crates/media/audio/lip-sync" }
 shrimply-manim-bridge = { path = "crates/media/visual/manim/manim-bridge" }
-shrimply-manim-cuda = { path = "crates/media/visual/manim/manim-cuda" }
 shrimply-manim-ir = { path = "crates/media/visual/manim/manim-ir" }
 shrimply-manim-metal = { path = "crates/media/visual/manim/manim-metal" }
 shrimply-manim-state = { path = "crates/media/visual/manim/manim-state" }
@@ -290,7 +275,6 @@ panko-media = { path = "crates/panko/crates/panko-media" }
 shrimply-editing-api = { path = "crates/application/editing-api", default-features = false }
 shrimply-media-info = { path = "crates/media/media-info" }
 shrimply-mesh-flow-stabilization = { path = "crates/media/visual/stabilization/mesh-flow-stabilization" }
-shrimply-nvidia-optical-flow = { path = "crates/media/visual/stabilization/nvidia-optical-flow" }
 shrimply-otio-parser = { path = "crates/project/parser/otio-parser" }
 shrimply-paint-edit-nori = { path = "crates/ui/paint/paint-edit-nori" }
 shrimply-paint-geometry = { path = "crates/media/visual/paint/paint-geometry" }
@@ -314,7 +298,7 @@ shrimply-preview-qt = { path = "crates/ui/preview/preview-qt" }
 shrimply-preview-render-core = { path = "crates/render/preview/preview-render-core" }
 shrimply-preview-render-metal = { path = "crates/render/preview/preview-render-metal" }
 shrimply-preview-render-vulkan = { path = "crates/render/preview/preview-render-vulkan" }
-shrimply-preview-runtime-cuda = { path = "crates/render/preview/preview-runtime-cuda" }
+shrimply-preview-runtime = { path = "crates/render/preview/preview-runtime" }
 shrimply-process-reporting = { path = "crates/diagnostics/process-reporting" }
 shrimply-recent-projects = { path = "crates/project/recent-projects" }
 shrimply-profiling = { path = "crates/diagnostics/profiling" }
@@ -329,9 +313,8 @@ shrimply-property-transfer = { path = "crates/project/property-transfer" }
 shrimply-render-3d-core = { path = "crates/media/visual/3d/render-3d-core" }
 shrimply-render-3d-metal = { path = "crates/media/visual/3d/render-3d-metal" }
 shrimply-render-core = { path = "crates/render/render-core" }
-shrimply-render-kernels-cuda = { path = "crates/render/render-kernels-cuda" }
 shrimply-render-metal = { path = "crates/render/render-metal" }
-shrimply-render-vulkan = { path = "crates/render/render-vulkan", default-features = false }
+ika-video-render = { path = "crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "crates/resource-pipeline" }
 shrimply-scene-3d = { path = "crates/media/visual/3d/scene-3d" }
 shrimply-scene-3d-modifiers = { path = "crates/media/visual/3d/scene-3d-modifiers", default-features = false }
@@ -354,7 +337,6 @@ shrimply-video-decoder = { path = "crates/media/visual/video/video-decoder" }
 shrimply-video-generation = { path = "crates/media/visual/video/video-generation" }
 shrimply-video-recording = { path = "crates/media/visual/video/video-recording", default-features = false }
 shrimply-visual-core = { path = "crates/media/visual/visual-core" }
-shrimply-visual-cuda = { path = "crates/media/visual/visual-cuda" }
 shrimply-visual-frame = { path = "crates/media/visual/visual-frame" }
 shrimply-visual-modifiers = { path = "crates/media/visual/visual-modifiers", default-features = false }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }

@@ -42,15 +42,12 @@ tonic.workspace = true
 uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
-shrimply-visual-cuda.workspace = true
 shrimply-video-recording = { workspace = true, features = ["capture", "stream"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-preview-render-metal.workspace = true
 shrimply-video-recording = { workspace = true, features = ["capture"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
-shrimply-preview-render-vulkan.workspace = true
-
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+shrimply-preview-render-vulkan.workspace = true
 ika = { workspace = true, features = ["image"] }

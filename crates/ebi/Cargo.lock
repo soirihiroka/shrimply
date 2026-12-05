@@ -2177,6 +2177,7 @@ dependencies = [
  "ika-video",
  "ika-wgpu",
  "panko",
+ "svgtypes",
  "usvg",
  "wgpu",
 ]
@@ -2212,8 +2213,6 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
- "serde_json",
- "shrimply-gpu-cuda",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -2274,7 +2273,6 @@ dependencies = [
 name = "ika-video"
 version = "0.1.0"
 dependencies = [
- "cc",
  "ffmpeg-next",
  "futures-channel",
  "js-sys",
@@ -4856,15 +4854,6 @@ name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
  "panko",
-]
-
-[[package]]
-name = "shrimply-gpu-cuda"
-version = "0.1.0"
-dependencies = [
- "cc",
- "half",
- "libc",
 ]
 
 [[package]]

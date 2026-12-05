@@ -26,7 +26,7 @@ impl TimelineRuntime {
             property_clipboard,
             playback_performance,
         );
-        scene.set_stabilization_handler(shrimply_visual_cuda::video_stabilization::request);
+        scene.set_stabilization_handler(shrimply_visual_core::stabilization::request);
         Self {
             scene,
             renderer: TimelineRenderer::new(),

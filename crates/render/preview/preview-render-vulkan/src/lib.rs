@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
-use shrimply_render_vulkan as gpu;
+use ika_video_render as gpu;
 #[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
 mod alpha_mask;
 pub mod analysis;

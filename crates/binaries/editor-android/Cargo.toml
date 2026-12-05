@@ -23,7 +23,7 @@ shrimply-inspector-ffi.workspace = true
 shrimply-playback-performance.workspace = true
 shrimply-timeline-edit.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
-shrimply-render-vulkan.workspace = true
+ika-video-render.workspace = true
 panko-core.workspace = true
 shrimply-media-import.workspace = true
 shrimply-i18n.workspace = true

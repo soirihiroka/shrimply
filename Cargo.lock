@@ -3349,7 +3349,6 @@ dependencies = [
  "panko",
  "serde",
  "serde_json",
- "shrimply-gpu-cuda",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -3410,7 +3409,6 @@ dependencies = [
 name = "ika-video"
 version = "0.1.0"
 dependencies = [
- "cc",
  "ffmpeg-next",
  "futures-channel",
  "js-sys",
@@ -3418,13 +3416,42 @@ dependencies = [
  "ndk",
  "panko-core",
  "shrimply-asset",
- "shrimply-gpu-cuda",
  "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-visual-frame",
  "tracing",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "ika-video-render"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "ffmpeg-next",
+ "glow",
+ "ika-video",
+ "libc",
+ "naga",
+ "ndk",
+ "panko",
+ "panko-geometry",
+ "pkg-config",
+ "serde_json",
+ "shrimply-3dgs-core",
+ "shrimply-3dgs-vulkan",
+ "shrimply-asset",
+ "shrimply-denoise-oidn",
+ "shrimply-gpu-vulkan",
+ "shrimply-profiling",
+ "shrimply-render-3d-core",
+ "shrimply-render-core",
+ "shrimply-scene-3d",
+ "shrimply-slang-build",
+ "shrimply-video-decoder",
+ "shrimply-visual-frame",
+ "tracing",
 ]
 
 [[package]]
@@ -5341,7 +5368,6 @@ dependencies = [
  "oklab",
  "rayon",
  "serde",
- "shrimply-gpu-cuda",
 ]
 
 [[package]]
@@ -7287,6 +7313,7 @@ dependencies = [
  "ffmpeg-next",
  "good_lp",
  "highs-sys",
+ "ika-video-render",
  "objc2",
  "objc2-core-ml",
  "objc2-core-video",
@@ -7296,27 +7323,10 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "shrimply-asset",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
- "shrimply-nvidia-optical-flow",
- "shrimply-render-kernels-cuda",
  "shrimply-render-metal",
- "shrimply-render-vulkan",
  "shrimply-video-decoder",
  "shrimply-vision",
  "tracing",
-]
-
-[[package]]
-name = "shrimply-anime4k-cuda"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.17.2",
- "panko",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
- "shrimply-render-core",
- "shrimply-render-kernels-cuda",
 ]
 
 [[package]]
@@ -7447,16 +7457,15 @@ dependencies = [
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-export-core",
- "shrimply-export-cuda",
  "shrimply-export-metal",
  "shrimply-preferences-core",
  "shrimply-preview-render-core",
  "shrimply-preview-render-metal",
+ "shrimply-preview-render-vulkan",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-service",
  "shrimply-trust-core",
- "shrimply-visual-cuda",
  "uuid",
 ]
 
@@ -7740,16 +7749,6 @@ name = "shrimply-denoise-oidn"
 version = "0.1.0"
 dependencies = [
  "libloading 0.9.1",
- "shrimply-gpu-cuda",
-]
-
-[[package]]
-name = "shrimply-denoise-optix"
-version = "0.1.0"
-dependencies = [
- "cc",
- "panko",
- "shrimply-gpu-cuda",
 ]
 
 [[package]]
@@ -7836,7 +7835,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-core",
- "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
  "tempfile",
  "tokio",
@@ -7854,6 +7852,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "ika",
  "ika-fonts",
+ "ika-video-render",
  "jni",
  "ndk",
  "notify",
@@ -7892,7 +7891,6 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-property-transfer",
  "shrimply-recent-projects",
- "shrimply-render-vulkan",
  "shrimply-resource-pipeline",
  "shrimply-settings-ffi",
  "shrimply-timeline-edit",
@@ -7966,6 +7964,7 @@ dependencies = [
  "glib",
  "glow",
  "gtk4",
+ "ika-video-render",
  "libadwaita",
  "libc",
  "num-traits",
@@ -7991,7 +7990,7 @@ dependencies = [
  "shrimply-preferences-core",
  "shrimply-preferences-gtk",
  "shrimply-preview-gtk",
- "shrimply-preview-runtime-cuda",
+ "shrimply-preview-runtime",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-property-transfer",
@@ -8000,7 +7999,6 @@ dependencies = [
  "shrimply-transcription",
  "shrimply-trust-core",
  "shrimply-tts",
- "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
  "tracing",
  "uuid",
@@ -8015,6 +8013,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "ffmpeg-next",
+ "ika-video-render",
  "panko-core",
  "serde_json",
  "shrimply-application-qt",
@@ -8027,13 +8026,12 @@ dependencies = [
  "shrimply-preferences-qt",
  "shrimply-preview-qt",
  "shrimply-preview-render-core",
- "shrimply-preview-runtime-cuda",
+ "shrimply-preview-runtime",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-settings-ffi",
  "shrimply-timeline-nori",
  "shrimply-trust-core",
- "shrimply-visual-cuda",
  "tracing",
 ]
 
@@ -8076,6 +8074,7 @@ dependencies = [
  "fastrand",
  "ffmpeg-next",
  "hound",
+ "ika-video-render",
  "libc",
  "ndk",
  "panko",
@@ -8090,41 +8089,11 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
- "shrimply-render-vulkan",
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "strum 0.28.0",
  "tempfile",
  "tracing",
-]
-
-[[package]]
-name = "shrimply-export-cuda"
-version = "0.1.0"
-dependencies = [
- "ffmpeg-next",
- "ika",
- "panko-core",
- "serde_json",
- "shrimply-blender-core",
- "shrimply-export-core",
- "shrimply-gpu-cuda",
- "shrimply-media-info",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
- "shrimply-profiling",
- "shrimply-project-document",
- "shrimply-property-model",
- "shrimply-render-core",
- "shrimply-render-vulkan",
- "shrimply-scene-3d",
- "shrimply-trust-core",
- "shrimply-video-decoder",
- "shrimply-visual-core",
- "shrimply-visual-cuda",
- "shrimply-visual-frame",
- "shrimply-visual-modifiers",
- "uuid",
 ]
 
 [[package]]
@@ -8139,7 +8108,6 @@ dependencies = [
  "shrimply-components-gtk",
  "shrimply-editor-state",
  "shrimply-export-core",
- "shrimply-export-cuda",
  "shrimply-project-document",
  "tracing",
 ]
@@ -8171,7 +8139,6 @@ dependencies = [
  "shrimply-cross-ui-core",
  "shrimply-editor-state",
  "shrimply-export-core",
- "shrimply-export-cuda",
  "shrimply-i18n-qt",
 ]
 
@@ -8212,27 +8179,6 @@ dependencies = [
  "shrimply-components-nori",
  "shrimply-keyframe-graph-nori",
  "uuid",
-]
-
-[[package]]
-name = "shrimply-gpu-cuda"
-version = "0.1.0"
-dependencies = [
- "cc",
- "half",
- "libc",
-]
-
-[[package]]
-name = "shrimply-gpu-cuda-memory"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.17.2",
- "libc",
- "shrimply-gpu-cuda",
- "shrimply-profiling",
- "tracing",
- "windows 0.101.0",
 ]
 
 [[package]]
@@ -8339,7 +8285,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-generation",
  "shrimply-visual-core",
- "shrimply-visual-cuda",
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tempfile",
@@ -8614,21 +8559,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-manim-cuda"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.17.2",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
- "shrimply-gpu-vulkan",
- "shrimply-manim-wgpu",
- "shrimply-profiling",
- "shrimply-visual-frame",
- "tracing",
- "wgpu",
-]
-
-[[package]]
 name = "shrimply-manim-ir"
 version = "0.1.0"
 dependencies = [
@@ -8734,14 +8664,6 @@ dependencies = [
  "shrimply-affine-l1-stabilization",
  "shrimply-vision",
  "tracing",
-]
-
-[[package]]
-name = "shrimply-nvidia-optical-flow"
-version = "0.1.0"
-dependencies = [
- "cc",
- "shrimply-gpu-cuda",
 ]
 
 [[package]]
@@ -8932,7 +8854,6 @@ dependencies = [
  "shrimply-inspector-gtk",
  "shrimply-preferences-core",
  "shrimply-settings-ffi",
- "shrimply-visual-cuda",
 ]
 
 [[package]]
@@ -8958,21 +8879,19 @@ dependencies = [
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
  "shrimply-editor-state",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
  "shrimply-paint-edit-nori",
  "shrimply-playback-performance",
  "shrimply-preview-interaction-nori",
  "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
- "shrimply-preview-runtime-cuda",
+ "shrimply-preview-runtime",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
  "shrimply-render-core",
  "shrimply-timeline-edit",
- "shrimply-visual-cuda",
+ "shrimply-visual-core",
  "shrimply-visual-modifiers",
  "tracing",
  "uuid",
@@ -9028,13 +8947,12 @@ dependencies = [
  "shrimply-paint-edit-nori",
  "shrimply-playback-performance",
  "shrimply-preview-provider-nori",
- "shrimply-preview-runtime-cuda",
+ "shrimply-preview-runtime",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-surface-gl",
  "shrimply-timeline-edit",
  "shrimply-timeline-qt",
- "shrimply-visual-cuda",
  "tracing",
  "uuid",
  "windows 0.101.0",
@@ -9046,6 +8964,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "ika",
+ "ika-video-render",
  "panko",
  "panko-core",
  "panko-geometry",
@@ -9070,7 +8989,6 @@ dependencies = [
  "shrimply-project-evaluation",
  "shrimply-property-model",
  "shrimply-render-core",
- "shrimply-render-vulkan",
  "shrimply-scene-3d",
  "shrimply-video-decoder",
  "shrimply-video-recording",
@@ -9115,6 +9033,7 @@ dependencies = [
 name = "shrimply-preview-render-vulkan"
 version = "0.1.0"
 dependencies = [
+ "ika-video-render",
  "panko-core",
  "panko-geometry",
  "panko-media",
@@ -9125,43 +9044,27 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-render-core",
- "shrimply-render-vulkan",
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "uuid",
 ]
 
 [[package]]
-name = "shrimply-preview-runtime-cuda"
+name = "shrimply-preview-runtime"
 version = "0.1.0"
 dependencies = [
  "glow",
- "ika",
- "libc",
- "libloading 0.9.1",
+ "ika-video-render",
  "panko",
- "panko-core",
- "shrimply-3dgs-core",
  "shrimply-audio-engine",
  "shrimply-components-nori",
- "shrimply-cross-ui-theme",
  "shrimply-editor-state",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
- "shrimply-playback-performance",
  "shrimply-preview-interaction-nori",
  "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
+ "shrimply-preview-render-vulkan",
  "shrimply-project-document",
- "shrimply-project-evaluation",
- "shrimply-property-model",
- "shrimply-render-core",
- "shrimply-render-vulkan",
  "shrimply-surface-gl",
- "shrimply-visual-core",
- "shrimply-visual-cuda",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -9411,14 +9314,8 @@ dependencies = [
  "num-traits",
  "panko",
  "panko-geometry",
+ "serde",
  "serde_json",
- "shrimply-slang-build",
-]
-
-[[package]]
-name = "shrimply-render-kernels-cuda"
-version = "0.1.0"
-dependencies = [
  "shrimply-slang-build",
 ]
 
@@ -9439,34 +9336,6 @@ dependencies = [
  "shrimply-visual-frame",
  "tracing",
  "wgpu",
-]
-
-[[package]]
-name = "shrimply-render-vulkan"
-version = "0.1.0"
-dependencies = [
- "ash",
- "ffmpeg-next",
- "libc",
- "naga",
- "ndk",
- "panko",
- "panko-geometry",
- "pkg-config",
- "serde_json",
- "shrimply-3dgs-core",
- "shrimply-3dgs-vulkan",
- "shrimply-asset",
- "shrimply-denoise-oidn",
- "shrimply-gpu-vulkan",
- "shrimply-profiling",
- "shrimply-render-3d-core",
- "shrimply-render-core",
- "shrimply-scene-3d",
- "shrimply-slang-build",
- "shrimply-video-decoder",
- "shrimply-visual-frame",
- "tracing",
 ]
 
 [[package]]
@@ -9658,6 +9527,8 @@ dependencies = [
  "shrimply-inspector-core",
  "shrimply-playback-performance",
  "shrimply-pointer-lock-wayland",
+ "shrimply-preview-render-core",
+ "shrimply-preview-render-vulkan",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-property-model",
@@ -9671,7 +9542,7 @@ dependencies = [
  "shrimply-tts",
  "shrimply-tts-gtk",
  "shrimply-video-recording",
- "shrimply-visual-cuda",
+ "shrimply-visual-core",
  "shrimply-visual-modifiers",
  "tracing",
  "uuid",
@@ -9732,13 +9603,15 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-playback-performance",
  "shrimply-pointer-lock-wayland",
+ "shrimply-preview-render-core",
+ "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-property-transfer",
  "shrimply-surface-gl",
  "shrimply-timeline-edit",
  "shrimply-timeline-nori",
  "shrimply-video-recording",
- "shrimply-visual-cuda",
+ "shrimply-visual-core",
 ]
 
 [[package]]
@@ -9829,19 +9702,12 @@ dependencies = [
 name = "shrimply-video-decoder"
 version = "0.1.0"
 dependencies = [
- "ffmpeg-next",
  "ika-video",
  "panko-core",
- "panko-media",
  "shrimply-asset",
- "shrimply-decoder-pool",
- "shrimply-gpu-cuda",
  "shrimply-profiling",
- "shrimply-project-document",
  "shrimply-visual-frame",
- "tempfile",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -9870,6 +9736,7 @@ dependencies = [
  "gio",
  "glib",
  "hashbrown 0.17.2",
+ "ika-video-render",
  "libc",
  "objc2",
  "objc2-av-foundation",
@@ -9886,7 +9753,6 @@ dependencies = [
  "shrimply-media-info",
  "shrimply-path-core",
  "shrimply-project-types",
- "shrimply-render-vulkan",
  "shrimply-visual-frame",
  "tracing",
  "uuid",
@@ -9954,88 +9820,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-visual-cuda"
-version = "0.1.0"
-dependencies = [
- "ash",
- "cached",
- "cairo-rs",
- "ebi-runtime",
- "ffmpeg-next",
- "glib",
- "hashbrown 0.17.2",
- "ika",
- "libc",
- "num-traits",
- "pango",
- "pangocairo",
- "panko",
- "panko-core",
- "panko-geometry",
- "panko-media",
- "png",
- "rayon",
- "rusqlite",
- "serde",
- "serde_json",
- "shrimply-3dgs-core",
- "shrimply-3dgs-vulkan",
- "shrimply-anime4k-cuda",
- "shrimply-asset",
- "shrimply-audio-engine",
- "shrimply-background",
- "shrimply-blender-core",
- "shrimply-compute-client",
- "shrimply-denoise-oidn",
- "shrimply-denoise-optix",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
- "shrimply-i18n",
- "shrimply-layered-image-loader",
- "shrimply-manim-bridge",
- "shrimply-manim-cuda",
- "shrimply-manim-state",
- "shrimply-manim-wgpu",
- "shrimply-nvidia-optical-flow",
- "shrimply-paint-render",
- "shrimply-path-core",
- "shrimply-pdf",
- "shrimply-preferences-core",
- "shrimply-preview-provider-nori",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
- "shrimply-profiling",
- "shrimply-project-document",
- "shrimply-project-evaluation",
- "shrimply-property-model",
- "shrimply-render-3d-core",
- "shrimply-render-core",
- "shrimply-render-kernels-cuda",
- "shrimply-render-vulkan",
- "shrimply-resource-pipeline",
- "shrimply-scene-3d",
- "shrimply-shape-3d",
- "shrimply-slang-build",
- "shrimply-text-3d",
- "shrimply-transform-3d",
- "shrimply-video-decoder",
- "shrimply-video-recording",
- "shrimply-visual-core",
- "shrimply-visual-frame",
- "shrimply-visual-modifiers",
- "tempfile",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "shrimply-visual-frame"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "ndk",
- "shrimply-gpu-cuda",
- "shrimply-gpu-cuda-memory",
 ]
 
 [[package]]

@@ -1,6 +1,5 @@
 //! Shared source-faithful sparse tracking, with native dispatch of the same Slang kernel.
 #[cfg(any(
-    feature = "nvidia",
     target_os = "linux",
     target_os = "android",
     target_os = "macos"
@@ -8,23 +7,14 @@
 use shrimply_vision::gpu::TrackingJob;
 use shrimply_vision::{FlowOptions, GrayImage, Track};
 
-#[cfg(feature = "nvidia")]
-#[path = "sparse_cuda.rs"]
-mod cuda;
-#[cfg(feature = "nvidia")]
-use cuda::Device;
-#[cfg(all(not(feature = "nvidia"), target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use shrimply_render_metal::Renderer as Device;
-#[cfg(all(
-    not(feature = "nvidia"),
-    any(target_os = "linux", target_os = "android")
-))]
-use shrimply_render_vulkan::Renderer as Device;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use ika_video_render::Renderer as Device;
 
 /// Reuses the compute context across all pairs in an analysis chunk.
 #[cfg_attr(
     not(any(
-        feature = "nvidia",
         target_os = "linux",
         target_os = "android",
         target_os = "macos"
@@ -33,14 +23,12 @@ use shrimply_render_vulkan::Renderer as Device;
 )]
 pub struct Tracker {
     #[cfg(any(
-        feature = "nvidia",
         target_os = "linux",
         target_os = "android",
         target_os = "macos"
     ))]
     device: Option<Device>,
     #[cfg(any(
-        feature = "nvidia",
         target_os = "linux",
         target_os = "android",
         target_os = "macos"
@@ -49,7 +37,6 @@ pub struct Tracker {
 }
 
 #[cfg(any(
-    feature = "nvidia",
     target_os = "linux",
     target_os = "android",
     target_os = "macos"
@@ -81,7 +68,6 @@ impl Tracker {
             return shrimply_vision::track(previous, current, points, options);
         }
         #[cfg(any(
-            feature = "nvidia",
             target_os = "linux",
             target_os = "android",
             target_os = "macos"
@@ -138,15 +124,7 @@ impl Tracker {
     }
 }
 
-#[cfg(feature = "nvidia")]
-fn dispatch(device: &mut Device, job: &TrackingJob) -> Result<Vec<u8>, String> {
-    device.track(job)
-}
-
-#[cfg(all(
-    not(feature = "nvidia"),
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn dispatch(device: &mut Device, job: &TrackingJob) -> Result<Vec<u8>, String> {
     let previous = device.upload(&job.previous)?;
     let current = device.upload(&job.current)?;

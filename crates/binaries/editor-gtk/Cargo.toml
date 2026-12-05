@@ -4,6 +4,8 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+ika-video-render.workspace = true
+shrimply-preview-runtime.workspace = true
 shrimply-trust-core.workspace = true
 glib = { workspace = true, features = ["log"] }
 adw.workspace = true
@@ -41,7 +43,6 @@ shrimply-timeline-gtk = { workspace = true }
 shrimply-transcription = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-components-gtk = { workspace = true }
-shrimply-visual-cuda = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 tracing.workspace = true
 uuid.workspace = true
@@ -49,4 +50,3 @@ uuid.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 panko.workspace = true
 glow.workspace = true
-shrimply-preview-runtime-cuda.workspace = true

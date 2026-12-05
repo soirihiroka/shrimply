@@ -30,6 +30,15 @@ impl Drop for DeviceReference {
 }
 
 impl HardwareDevice {
+    /// Return an owned FFmpeg reference to this device.
+    pub fn ffmpeg_reference(&self) -> Result<*mut sys::AVBufferRef, String> {
+        let reference = unsafe { sys::av_buffer_ref(self.0.0) };
+        if reference.is_null() {
+            return Err("Could not reference the decoder device".into());
+        }
+        Ok(reference)
+    }
+
     /// # Safety
     /// `reference` must be a live AVHWDeviceContext reference for this call.
     /// The returned value retains its own reference, independent of the caller.
@@ -57,9 +66,35 @@ impl HardwareDevice {
 }
 
 impl DecoderBackend {
-    #[cfg(feature = "cuda")]
-    pub fn cuda() -> Result<Self, String> {
+    #[cfg(target_os = "linux")]
+    pub fn nvdec() -> Result<Self, String> {
         Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA)
+    }
+
+    /// Create an owned Vulkan device reference on the exact decoder adapter.
+    /// The caller releases the reference with `av_buffer_unref`.
+    #[cfg(target_os = "linux")]
+    pub fn derive_vulkan_device(&self) -> Result<*mut sys::AVBufferRef, String> {
+        let Self::Hardware(device) = self else {
+            return Err("Deriving a Vulkan device requires hardware video decoding".into());
+        };
+        let mut vulkan = ptr::null_mut();
+        let status = unsafe {
+            sys::av_hwdevice_ctx_create_derived(
+                &mut vulkan,
+                sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+                device.0.0,
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(format!(
+                "Derive Vulkan device from {:?}: {}",
+                device.kind(),
+                ffmpeg::Error::from(status)
+            ));
+        }
+        Ok(vulkan)
     }
 
     fn device(kind: sys::AVHWDeviceType) -> Result<Self, String> {
@@ -68,19 +103,12 @@ impl DecoderBackend {
         if cuda {
             options.set("primary_ctx", "1");
         }
-        #[cfg(feature = "cuda")]
-        let name = cuda.then(|| {
-            std::ffi::CString::new(shrimply_gpu_cuda::selected_device().to_string())
-                .expect("numeric CUDA device")
-        });
-        #[cfg(not(feature = "cuda"))]
-        let name: Option<std::ffi::CString> = None;
         let mut reference = ptr::null_mut();
         let result = unsafe {
             sys::av_hwdevice_ctx_create(
                 &mut reference,
                 kind,
-                name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+                ptr::null(),
                 options.as_mut_ptr(),
                 0,
             )

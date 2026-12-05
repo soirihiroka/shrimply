@@ -1064,7 +1064,7 @@ impl qobject::EditorBackend {
         let duration_frame = frame_count(snapshot.duration, snapshot.frame_rate)
             .and_then(|frame| i64::try_from(frame).ok())
             .unwrap_or(i64::MAX);
-        let time_label = QString::from(shrimply_preview_runtime_cuda::playback_time_label(
+        let time_label = QString::from(shrimply_preview_runtime::playback_time_label(
             snapshot.position,
             snapshot.duration,
         ));

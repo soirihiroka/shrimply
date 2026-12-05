@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-visual-core.workspace = true
+shrimply-preview-render-core.workspace = true
+shrimply-preview-render-vulkan.workspace = true
 shrimply-surface-gl = { workspace = true }
 async-channel.workspace = true
 hashbrown.workspace = true
@@ -33,7 +36,6 @@ shrimply-tts-gtk = { workspace = true }
 shrimply-components-gtk = { workspace = true }
 shrimply-inspector-core = { workspace = true, default-features = true }
 shrimply-pointer-lock-wayland = { workspace = true }
-shrimply-visual-cuda = { workspace = true }
 shrimply-video-recording = { workspace = true, features = ["capture"] }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 panko = { workspace = true, features = ["gdk"] }

@@ -1,9 +1,6 @@
-#[cfg(not(feature = "nvidia"))]
 pub mod flow;
 #[cfg(target_os = "macos")]
 pub mod flow_metal;
-#[cfg(feature = "nvidia")]
-mod flow_nvidia;
 pub mod sparse;
 pub mod video;
 
@@ -77,23 +74,6 @@ pub fn analyze_chunk(
     let previous = video
         .read()?
         .ok_or("video stabilization could not read the first frame")?;
-    #[cfg(feature = "nvidia")]
-    let mut previous = previous;
-    #[cfg(feature = "nvidia")]
-    let mut tracker = None;
-    #[cfg(feature = "nvidia")]
-    let mut nvidia =
-        match flow_nvidia::NvidiaAffineEstimator::new(&previous, width as u32, height as u32) {
-            Ok(estimator) => {
-                tracing::debug!("Using NVIDIA Optical Flow for affine stabilization motion");
-                Some(estimator)
-            }
-            Err(error) => {
-                tracing::warn!("NVIDIA Optical Flow unavailable; using KLT fallback: {error}");
-                None
-            }
-        };
-    #[cfg(not(feature = "nvidia"))]
     let mut estimator = flow::Estimator::new(&previous)?;
     let mut motions = vec![Mat3::IDENTITY];
     loop {
@@ -103,35 +83,8 @@ pub fn analyze_chunk(
         let Some(current) = video.read()? else {
             break;
         };
-        #[cfg(feature = "nvidia")]
-        let nvidia_motion = nvidia
-            .as_mut()
-            .map(|estimator| estimator.estimate(&current));
-        #[cfg(feature = "nvidia")]
-        let motion = match nvidia_motion {
-            Some(Ok(motion)) => motion,
-            Some(Err(error)) => {
-                tracing::warn!("NVIDIA Optical Flow failed; using KLT fallback: {error}");
-                nvidia = None;
-                estimate_affine(
-                    tracker.get_or_insert_with(sparse::Tracker::default),
-                    &previous,
-                    &current,
-                )?
-            }
-            None => estimate_affine(
-                tracker.get_or_insert_with(sparse::Tracker::default),
-                &previous,
-                &current,
-            )?,
-        };
-        #[cfg(not(feature = "nvidia"))]
         let motion = estimator.estimate(&current)?;
         motions.push(motion);
-        #[cfg(feature = "nvidia")]
-        {
-            previous = current;
-        }
     }
     if cancelled() {
         return Ok(None);

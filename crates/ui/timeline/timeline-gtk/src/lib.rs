@@ -1,4 +1,4 @@
-pub use shrimply_visual_cuda::compositor::RgbaVideoFrame as RenderedVideoFrame;
+pub use shrimply_preview_render_core::capture::RgbaFrame as RenderedVideoFrame;
 use std::cell::RefCell;
 use std::rc::Rc;
 

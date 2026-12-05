@@ -20,8 +20,9 @@ fn still_media_shares_portable_decoded_pixels_and_svg_paths() {
                 assert_eq!(image.pixels()[3], 0);
                 assert_eq!(image.pixels()[(48 * 160 + 80) * 4 + 3], 255);
             }
-            ebi_data::media::Prepared::Svg(tree) => {
-                assert!(!tree.root().children().is_empty());
+            ebi_data::media::Prepared::Svg(svg) => {
+                let bounds = ika::draw::rect([0., 0., 160., 96.]);
+                assert!(!svg.vector_paths(bounds).unwrap().is_empty());
             }
             ebi_data::media::Prepared::Shader(_) => {
                 panic!("encoded media cannot decode as a shader")

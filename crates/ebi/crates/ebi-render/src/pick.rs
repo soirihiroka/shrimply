@@ -16,10 +16,17 @@ pub struct Hit {
     pub quad: [[f32; 2]; 4],
 }
 
+impl Hit {
+    pub(crate) fn bytes(&self) -> usize {
+        self.id.len() + self.ancestors.iter().map(String::len).sum::<usize>()
+    }
+}
+
 fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>, String> {
     for command in commands.iter().rev() {
         let candidate = match command {
             Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
+            Command::Canvas { list, hit } => list.depth_at(point).map(|_| hit.as_ref()),
             Command::Layer {
                 commands, depth, ..
             } => {
@@ -47,21 +54,10 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
                     None => return Ok(Some(candidate)),
                 };
                 let local = draw.geometry.transform.inverse().transform_point2(point);
-                let x = (local.x - draw.geometry.bounds.min.x) / draw.geometry.bounds.width()
-                    * image.width() as f32;
-                let y = (local.y - draw.geometry.bounds.min.y) / draw.geometry.bounds.height()
-                    * image.height() as f32;
-                if x >= 0.
-                    && y >= 0.
-                    && x < image.width() as f32
-                    && y < image.height() as f32
-                    && image.pixels()[(y as usize * image.width() as usize + x as usize) * 4 + 3]
-                        != 0
-                {
-                    Some(candidate)
-                } else {
-                    None
-                }
+                draw.geometry
+                    .bitmap_pixel(local, [image.width(), image.height()], image.pixels())
+                    .is_some_and(|pixel| pixel[3] != 0)
+                    .then_some(candidate)
             }
         };
         if candidate.is_some() {
@@ -75,10 +71,12 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
     let mut nearest = None;
     let mut depth = f32::INFINITY;
     for command in commands.iter().rev() {
-        let Command::Draw(draw) = command else {
-            continue;
+        let candidate = match command {
+            Command::Draw(draw) => pick_primitive(draw, point, tolerance),
+            Command::Canvas { list, hit } => list.depth_at(point).map(|z| (hit.as_ref(), z)),
+            _ => None,
         };
-        let Some((candidate, z)) = pick_primitive(draw, point, tolerance) else {
+        let Some((candidate, z)) = candidate else {
             continue;
         };
         let z = z.clamp(0., 1.);
@@ -92,17 +90,9 @@ fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> 
 
 fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32)> {
     let hit = draw.hit.as_deref()?;
-    for clip in draw.geometry.clips.iter() {
-        if !clip.contains(point) {
-            return None;
-        }
-    }
-    let inverse = draw.geometry.transform.inverse();
-    let local = inverse.transform_point2(point);
-    if draw.geometry.brush.alpha(local) * draw.geometry.opacity <= 0. {
-        return None;
-    }
+    let local = draw.geometry.visible_local(point)?;
     if let Some((stroke, width)) = &draw.stroke {
+        let inverse = draw.geometry.transform.inverse();
         let margin = tolerance
             * inverse
                 .matrix2
@@ -124,30 +114,9 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit
     let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
     let hit = (hit, x * local.x + y * local.y + offset);
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
-    for triangle in draw.geometry.mesh.indices.as_chunks::<3>().0 {
-        let vertex = |i| Vec2::from_array(draw.geometry.mesh.vertices[triangle[i] as usize]);
-        let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
-        if (b - a).perp_dot(c - a) == 0. {
-            continue;
-        }
-        let sides = [(a, b), (b, c), (c, a)];
-        let cross = sides.map(|(a, b)| (b - a).perp_dot(local - a));
-        if cross.iter().all(|value| *value >= 0.) || cross.iter().all(|value| *value <= 0.) {
-            return Some(hit);
-        }
-        if tolerance > 0.
-            && sides.into_iter().any(|(a, b)| {
-                let a = draw.geometry.transform.transform_point2(a);
-                let b = draw.geometry.transform.transform_point2(b);
-                let edge = b - a;
-                let t = ((point - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
-                point.distance_squared(a + t * edge) <= tolerance * tolerance
-            })
-        {
-            return Some(hit);
-        }
-    }
-    None
+    draw.geometry
+        .mesh_contains(point, local, tolerance)
+        .then_some(hit)
 }
 
 impl Renderer {
