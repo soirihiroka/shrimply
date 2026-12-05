@@ -16,15 +16,20 @@ type Hit = { row: number; offset: number; visual?: number };
 type Severity = "error" | "warning" | "unused";
 type Diagnostic = [start: number, end: number, kind: Severity];
 type TextRange = { start: number; end: number };
-type FindOption = "case_sensitive" | "whole_word" | "regex";
-type FindState = Record<FindOption, boolean> & {
-  visible: boolean;
-  query: string;
-  count: number;
-  invalid_pattern: boolean;
-  status: string;
+type FindFocus = "unchanged" | "query" | "editor";
+type FindControl = {
+  kind: string;
+  label: string;
+  symbol: string;
+  bounds: [number, number, number, number];
+  pressed: boolean | null;
+  enabled: boolean;
 };
-type FindUpdate = FindState & { focus: "unchanged" | "query" | "editor" };
+type FindPanel = {
+  height: number;
+  controls: FindControl[];
+  state: { query: string; invalid_pattern: boolean; status: string };
+};
 type CaretHighlights = {
   guides: { indent: TextRange; body: TextRange }[];
   active_guide: number | null;
@@ -55,7 +60,7 @@ export type EditorModel = {
   scrollbars(json: string): string;
   caret_highlights(): string;
   find_action(json: string): string;
-  find_state(): string;
+  find_panel(width: number): string;
   find_marks(start: number, end: number): Uint32Array;
   visual_line_ends(width: number, measure: (text: string) => number): Uint32Array;
   focus(focused: boolean): void;
@@ -104,34 +109,57 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   const popup = editor.querySelector<HTMLElement>(".ebi-hover")!;
   const options = { signal };
   const findBar = editor.querySelector<HTMLElement>(".ebi-find")!;
-  const query = findBar.querySelector("input")!;
-  const findOutput = findBar.querySelector("output")!;
-  const findOptions = [...findBar.querySelectorAll<HTMLButtonElement>("[data-option]")];
-  const findControls = [...findBar.querySelectorAll<HTMLButtonElement>("[data-find]")];
-  function showFind(state: FindState) {
-    findBar.hidden = !state.visible;
+  const query = document.createElement("input");
+  query.type = "search";
+  query.spellcheck = false;
+  const findOutput = document.createElement("output");
+  findOutput.setAttribute("aria-live", "polite");
+  const controls = new Map<string, HTMLElement>([["query", query], ["status", findOutput]]);
+  function showFind() {
+    const width = Math.max(1, editor.clientWidth - (editor.querySelector(".copy-code") ? 42 : 0));
+    const panel = JSON.parse(model.find_panel(width)) as FindPanel | null;
+    findBar.hidden = !panel;
+    if (!panel) return;
+    const { state } = panel;
+    findBar.style.height = panel.height + "px";
+    for (const {kind, label, symbol, bounds: [left, top, width, height], pressed, enabled} of panel.controls) {
+      let element = controls.get(kind);
+      if (!element) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = symbol;
+        button.title = label;
+        button.addEventListener("click", () => find({action: "activate", control: kind}), options);
+        controls.set(kind, button);
+        element = button;
+      }
+      if (!element.parentElement) {
+        if (label) element.setAttribute("aria-label", label);
+        findBar.append(element);
+      }
+      Object.assign(element.style, {
+        left: left + "px", top: top + "px", width: width + "px", height: height + "px",
+      });
+      if (element instanceof HTMLButtonElement) {
+        element.disabled = !enabled;
+        if (pressed !== null) element.setAttribute("aria-pressed", String(pressed));
+      }
+      if (kind === "query") query.placeholder = label;
+    }
     if (query.value !== state.query) query.value = state.query;
     query.setAttribute("aria-invalid", String(state.invalid_pattern));
     if (findOutput.textContent !== state.status) findOutput.textContent = state.status;
-    for (const button of findOptions) button.setAttribute("aria-pressed", String(state[button.dataset.option as FindOption]));
-    for (const button of findControls) button.disabled = button.dataset.find !== "close" && !state.count;
   }
   function find(action: object): boolean {
-    const update = JSON.parse(model.find_action(JSON.stringify(action))) as FindUpdate | null;
-    if (!update) return false;
+    const focus = JSON.parse(model.find_action(JSON.stringify(action))) as FindFocus | null;
+    if (!focus) return false;
     hideHover();
     caretHit = undefined;
-    showFind(update);
-    if (update.focus === "query") { query.focus({preventScroll: true}); query.select(); }
-    if (update.focus === "editor") canvas.focus({preventScroll: true});
-    draw(true);
+    showFind();
+    if (focus === "query") { query.focus({preventScroll: true}); query.select(); }
+    if (focus === "editor") canvas.focus({preventScroll: true});
+    draw(true, false);
     return true;
-  }
-  for (const button of findOptions) {
-    button.addEventListener("click", () => find({action: "toggle", option: button.dataset.option}), options);
-  }
-  for (const button of findControls) {
-    button.addEventListener("click", () => find({action: button.dataset.find}), options);
   }
   query.addEventListener("input", () => find({action: "query", query: query.value}), options);
   findBar.addEventListener("keydown", event => {
@@ -382,12 +410,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     return { row: index, offset: model.source_offset(visual), visual };
   }
 
-  function draw(reveal = false) {
+  function draw(reveal = false, refreshFind = true) {
     const width = scroller.clientWidth;
     if (signal.aborted || !width) return;
     context.font = editorFont;
     syncText(width);
-    if (!findBar.hidden) showFind(JSON.parse(model.find_state()) as FindState);
+    if (refreshFind && !findBar.hidden) showFind();
     const height = scroller.clientHeight;
     if (!height) return;
     const ratio = devicePixelRatio;
@@ -447,8 +475,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       : [];
     const matches = [];
     for (let i = 0; i < marks.length; i += 3) {
-      matches.push({ ...visibleRange({start: marks[i], end: marks[i + 1]}), active: marks[i + 2] !== 0 });
+      const range = visibleRange({start: marks[i], end: marks[i + 1]});
+      if (range.start !== range.end || marks[i] === marks[i + 1]) {
+        matches.push({ ...range, active: marks[i + 2] !== 0 });
+      }
     }
+    const selectedMatch = selection && matches.some(match => match.active && match.start === selection.start && match.end === selection.end);
     const highlights = [
       [caretHighlights.occurrences.map(visibleRange), false],
       [(caretHighlights.brackets ?? []).map(visibleRange), true],
@@ -484,7 +516,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
           else context.fillRect(x, y, right - left, rowHeight);
         }
       }
-      if (selection && !matches.some(match => match.active && match.start === selection.start && match.end === selection.end) &&
+      if (selection && !selectedMatch &&
           selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
         const from = textWidth(displayed.slice(start, Math.max(selection.start, start)));
         const to = textWidth(displayed.slice(start, Math.min(selection.end, end)));
@@ -492,7 +524,9 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
         context.fillRect(inset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
       }
       for (const match of matches) {
-        if (match.start > end || match.end < start) continue;
+        if (match.start === match.end
+          ? match.start < start || match.start > end || (match.start === end && !hardBreak && i + 1 < rows.length)
+          : match.start >= end || match.end <= start) continue;
         const from = textWidth(displayed.slice(start, Math.max(match.start, start)));
         const to = textWidth(displayed.slice(start, Math.min(match.end, end)));
         context.fillStyle = syntaxColor(match.active ? "active-find" : "find");

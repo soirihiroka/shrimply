@@ -145,7 +145,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         textActions?.invalidateContentRect()
         if (result.getBoolean("changed")) {
             tooltipText = null
-            edited(text)
+            edited(result.getString("source"))
         }
         invalidate()
         return result.getBoolean("handled")
@@ -255,12 +255,12 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     override fun onKeyDown(keyCode: Int, key: KeyEvent): Boolean {
         if (!isEnabled) return false
         val character = key.getUnicodeChar(key.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv())
-        if (character > 0 && Character.isValidCodePoint(character)) {
-            val input = JSONObject().put("key", String(Character.toChars(character)))
-                .put("control", key.isCtrlPressed).put("shift", key.isShiftPressed)
-                .put("alt", key.isAltPressed).put("meta", key.isMetaPressed)
-            if (event("shortcut", key = input)) return true
-        }
+        val name = if (character > 0 && Character.isValidCodePoint(character)) String(Character.toChars(character))
+            else KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+        val shortcut = JSONObject().put("key", name)
+            .put("control", key.isCtrlPressed).put("shift", key.isShiftPressed)
+            .put("alt", key.isAltPressed).put("meta", key.isMetaPressed)
+        if (event("shortcut", key = shortcut)) return true
         if (key.isCtrlPressed) {
             when (keyCode) {
                 KeyEvent.KEYCODE_C -> return copy(false)

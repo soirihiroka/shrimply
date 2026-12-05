@@ -1,5 +1,5 @@
 //! The expression editor’s buffer, history, and completion state shared by native and web hosts.
-use std::{collections::HashMap, ops::Range, time::Duration};
+use std::{borrow::Cow, collections::HashMap, ops::Range, time::Duration};
 
 pub use ebi_lang::LintSeverity;
 use ebi_lang::{
@@ -17,8 +17,10 @@ mod context;
 mod display;
 pub use display::DisplayText;
 mod find;
-pub use find::{FindAction, FindFocus, FindOption, FindState, FindUpdate};
+pub use find::{FindAction, FindControl, FindFocus, FindOption, FindState};
 mod pointer;
+#[cfg(feature = "surface")]
+pub mod surface;
 pub use context::{CaretHighlights, ScopeGuide};
 pub use pointer::{Modifiers, Pointer, PointerMove};
 
@@ -55,6 +57,9 @@ pub enum Command {
     ToggleWordWrap,
     Fold,
     Unfold,
+    Find,
+    FindNext,
+    FindPrevious,
 }
 
 impl Command {
@@ -83,6 +88,9 @@ impl Command {
     }
 
     pub fn from_key(input: &KeyInput) -> Option<Self> {
+        if let Some(action) = find::shortcut(input) {
+            return Some(action);
+        }
         if !input.modifiers.control || input.modifiers.alt {
             return None;
         }
@@ -162,6 +170,7 @@ impl Press {
 }
 
 pub struct EditorBuffer {
+    plain: bool,
     word_wrap: bool,
     text: Text,
     names: Vec<String>,
@@ -190,6 +199,7 @@ pub struct EditorBuffer {
 impl EditorBuffer {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self {
+            plain: false,
             word_wrap: true,
             text: Text {
                 source,
@@ -499,6 +509,7 @@ impl EditorBuffer {
     }
 
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
+        let value = self.input_line(value);
         let range = range
             .map(|range| self.byte_range(range))
             .unwrap_or_else(|| {
@@ -511,7 +522,7 @@ impl EditorBuffer {
             .composition
             .take()
             .map_or_else(|| self.text.clone(), |state| state.before);
-        self.replace(range, value);
+        self.replace(range, &value);
         self.record(before);
         self.request_completion(true);
     }
@@ -534,6 +545,7 @@ impl EditorBuffer {
         value: &str,
         selection: Range<usize>,
     ) {
+        let value = self.input_line(value);
         let range = range
             .map(|range| self.byte_range(range))
             .unwrap_or_else(|| {
@@ -547,13 +559,13 @@ impl EditorBuffer {
             .take()
             .map_or_else(|| self.text.clone(), |state| state.before);
         let start = range.start;
-        self.replace(range, value);
+        self.replace(range, &value);
         self.composition = Some(Composition {
             before,
             range: start..start + value.len(),
         });
-        self.text.anchor = start + byte_at_utf16(value, selection.start);
-        self.text.caret = start + byte_at_utf16(value, selection.end);
+        self.text.anchor = start + byte_at_utf16(&value, selection.start);
+        self.text.caret = start + byte_at_utf16(&value, selection.end);
         self.completion = None;
     }
 
@@ -619,6 +631,9 @@ impl EditorBuffer {
         }
         self.commit_composition();
         match command {
+            Find | FindNext | FindPrevious => {
+                self.find_action(FindAction::from_command(command).expect("find command"));
+            }
             Complete => self.request_completion(false),
             ToggleWordWrap => self.word_wrap = !self.word_wrap,
             Fold | Unfold => return self.fold(matches!(command, Fold)),
@@ -691,7 +706,8 @@ impl EditorBuffer {
                     let neighbor = self.neighbor(matches!(command, Delete), by_word);
                     let caret = range.start;
                     range = caret.min(neighbor)..caret.max(neighbor);
-                    if matches!(command, Backspace)
+                    if !self.plain
+                        && matches!(command, Backspace)
                         && !by_word
                         && let (Some(open), Some(close)) = (
                             self.source()[..caret].chars().next_back(),
@@ -979,6 +995,14 @@ impl EditorBuffer {
         a.min(b)..a.max(b)
     }
 
+    fn input_line<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if self.plain && text.contains(['\r', '\n']) {
+            Cow::Owned(text.replace(['\r', '\n'], " "))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
     fn record(&mut self, previous: Text) {
         if self.source() == previous.source {
             return;
@@ -1074,6 +1098,9 @@ impl EditorBuffer {
     }
 
     fn request_completion(&mut self, automatic: bool) {
+        if self.plain {
+            return;
+        }
         self.selected = 0;
         self.parse_if_needed();
         self.completion = if self.composition.is_none() && self.text.selection().is_empty() {

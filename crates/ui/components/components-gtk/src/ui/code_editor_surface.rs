@@ -281,11 +281,11 @@ pub fn code_editor_surface(
                 }
                 gdk::Key::slash if control => Command::ToggleComment,
                 _ => {
-                    let Some(character) = key.to_unicode() else {
-                        return glib::Propagation::Proceed;
-                    };
                     let input = KeyInput {
-                        key: character.to_string(),
+                        key: key.to_unicode().map_or_else(
+                            || key.name().map_or_else(String::new, |name| name.to_string()),
+                            |character| character.to_string(),
+                        ),
                         modifiers: modifiers(flags),
                     };
                     let mut handled = false;

@@ -284,7 +284,7 @@ define_class!(
             &self, range: NSRange, actual: NSRangePointer,
         ) -> Option<Retained<NSAttributedString>> {
             let editor = self.ivars().editor.borrow();
-            let source = NSString::from_str(editor.source());
+            let source = NSString::from_str(editor.input_text());
             let start = range.location.min(source.length());
             let end = range.location.saturating_add(range.length).min(source.length());
             if start < end {

@@ -23,6 +23,7 @@ mod ffi {
         fn set_copilot_kind(self: &mut QtCodeEditor, kind: &str);
         fn tick_copilot(self: &mut QtCodeEditor) -> bool;
         fn source(self: &QtCodeEditor) -> &str;
+        fn input_text(self: &QtCodeEditor) -> &str;
         fn selected_text(self: &QtCodeEditor) -> &str;
         fn copy_to_clipboard(self: &mut QtCodeEditor, cut: bool);
         fn paste_from_clipboard(self: &mut QtCodeEditor);
@@ -120,6 +121,9 @@ impl QtCodeEditor {
     }
     fn source(&self) -> &str {
         self.0.source()
+    }
+    fn input_text(&self) -> &str {
+        self.0.input_text()
     }
     fn selected_text(&self) -> &str {
         self.0.selected_text()

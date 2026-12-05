@@ -215,7 +215,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
             let selection = editor.selection_utf16();
             let marked = editor.composition_utf16();
             let caret = editor.caret_rect();
-            json!({"text":editor.source(), "start":selection.start,"end":selection.end,
+            json!({"source":editor.source(), "text":editor.input_text(), "start":selection.start,"end":selection.end,
                 "anchor":editor.anchor_utf16(),"caret":editor.caret_utf16(),
                 "x":caret.left(), "y":caret.top(), "height":caret.height(),
                 "marked_start":marked.as_ref().map_or(-1, |range| range.start as i32),

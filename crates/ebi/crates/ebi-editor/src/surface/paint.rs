@@ -1,6 +1,8 @@
 use super::{BitmapStyle, Editor, PixelOrder};
+use crate::{
+    CaretHighlights, DisplayText, FindControl, LintSeverity, byte_at_utf16, utf16_at_byte,
+};
 use ebi_core::code::Highlight;
-use ebi_editor::{CaretHighlights, DisplayText, LintSeverity, byte_at_utf16, utf16_at_byte};
 use ika::{
     draw::{self, Corners, FillRule, StrokeOptions},
     gpu::canvas::Canvas,
@@ -254,6 +256,8 @@ impl Editor {
     }
 
     pub fn viewport(&mut self, width: f32, height: f32, dark: bool) {
+        self.surface_height = height;
+        let height = (height - self.find_panel_height()).max(0.);
         let resized = self.width != width || self.height != height;
         if self.width != width || self.dark != dark {
             self.width = width;
@@ -334,7 +338,7 @@ impl Editor {
             return false;
         }
         let [width, height] = self.scroll_extents().0;
-        let caret = self.caret_rect();
+        let caret = self.code_caret_rect();
         let first = text.lines().next().unwrap_or_default();
         let indent = first
             .chars()
@@ -349,24 +353,30 @@ impl Editor {
     }
 
     pub fn draw_with_inline(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
+        canvas.save();
+        canvas.translate(Vec2::new(0., self.find_panel_height()));
+        let result = self.draw_code(canvas, ghost);
+        canvas.restore();
+        result?;
+        if self.buffer.find_visible() {
+            self.draw_find(canvas)?;
+        }
+        Ok(())
+    }
+
+    fn draw_code(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
         let theme = self.palette();
         fill(
             canvas,
             Rect::from_xywh(0., 0., self.width, self.height),
             theme.view_bg,
         );
-        let selection = self.selection_utf16();
-        let composition = self.composition_utf16();
+        let selection = self.buffer.selection_utf16();
+        let composition = self.buffer.composition_utf16();
         let [scroll_x, scroll_y] = self.scroll;
         let origin = Vec2::new(INSET - scroll_x, INSET - scroll_y);
         let (viewport, _) = self.scroll_extents();
-        let find_visible = self.find_state().visible;
-        let find_viewport = if find_visible {
-            self.offset_at_utf16(origin.x, 0.)..self.offset_at_utf16(f32::MAX, viewport[1])
-        } else {
-            0..0
-        };
-        let caret = self.focused().then(|| self.caret_rect());
+        let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
         let definition = self
             .hover_pointer
             .filter(|pointer| pointer.modifiers.control)
@@ -400,18 +410,44 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let layout = self.layout.as_ref().expect("editor layout");
-        let matches = self.buffer.find_marks(find_viewport).collect::<Vec<_>>();
+        let matches = if self.buffer.find_visible() {
+            let display = self.buffer.display();
+            let mut lines = layout.lines().filter(|line| {
+                line.metrics().block_max_coord + origin.y >= 0.
+                    && line.metrics().block_min_coord + origin.y <= viewport[1]
+            });
+            let visible = lines.next().map(|first| {
+                let range =
+                    first.text_range().start..lines.next_back().unwrap_or(first).text_range().end;
+                let source =
+                    |byte: usize| display.source_offset(utf16_at_byte(&display.text, byte));
+                source(range.start)..source(range.end)
+            });
+            visible.map_or_else(Vec::new, |range| self.buffer.find_marks(range).collect())
+        } else {
+            Vec::new()
+        };
         let (display, highlights) = self.buffer.display_context();
         draw_context(canvas, layout, display, highlights, theme);
-        if !matches.iter().any(|(range, active)| *active && range == &selection) {
+        if !matches
+            .iter()
+            .any(|(range, active)| *active && range == &selection)
+        {
             for rect in range_boxes(layout, display, selection) {
                 fill(canvas, rect, theme.accent_bg.alpha_multiply(0.32));
             }
         }
         for (range, active) in matches {
             let alpha = if active { 0.55 } else { 0.26 };
-            for rect in range_boxes(layout, display, range) {
-                fill(canvas, rect, theme.accent_orange_standalone.alpha_multiply(alpha));
+            let color = theme.accent_orange_standalone.alpha_multiply(alpha);
+            if range.is_empty() {
+                let byte = byte_at_utf16(&display.text, display.offset(range.start, false));
+                let caret = Cursor::from_byte_index(layout, byte, Affinity::Downstream);
+                fill(canvas, layout_rect(caret.geometry(layout, 2.)), color);
+            } else {
+                for rect in range_boxes(layout, display, range) {
+                    fill(canvas, rect, color);
+                }
             }
         }
         let drawn = draw_layout(
@@ -521,7 +557,177 @@ impl Editor {
         Ok(())
     }
 
+    fn find_query_bounds(&self) -> Rect {
+        let (_, [x, y, w, h]) = self
+            .buffer
+            .find_panel(self.width.into())
+            .first()
+            .copied()
+            .unwrap_or((FindControl::Query, [0., 0., 0., 0.]));
+        Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
+    }
+
+    fn query_layout(&self, bounds: Rect) -> (Layout<Color>, Vec2) {
+        let field = self.buffer.find_input();
+        let query = field.map_or("", |field| field.source());
+        let caret = field.map_or(0, |field| field.caret_byte());
+        let layout = code_layout(query, &[], None, self.palette(), self.dark);
+        let caret = Cursor::from_byte_index(&layout, caret, Affinity::Downstream);
+        let scroll = (layout_rect(caret.geometry(&layout, CARET_WIDTH)).right()
+            - (bounds.width() - 10.))
+            .max(0.);
+        let origin = Vec2::new(
+            bounds.left() + 5. - scroll,
+            bounds.top() + (bounds.height() - layout.height()) / 2.,
+        );
+        (layout, origin)
+    }
+
+    pub(super) fn find_offset(&self, x: f32) -> usize {
+        let (layout, origin) = self.query_layout(self.find_query_bounds());
+        let byte =
+            Cursor::from_point(&layout, (x - origin.x).max(0.), layout.height() / 2.).index();
+        utf16_at_byte(
+            self.buffer.find_input().map_or("", |field| field.source()),
+            byte,
+        )
+    }
+
+    fn draw_find(&mut self, canvas: &Canvas) -> Result<(), String> {
+        let theme = self.palette();
+        let state = self.buffer.find_state();
+        fill(
+            canvas,
+            Rect::from_xywh(0., 0., self.width, self.find_panel_height()),
+            theme.popover_bg,
+        );
+        for (control, [x, y, w, h]) in self.buffer.find_panel(self.width.into()) {
+            let bounds = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
+            let rounded = Corners::Round(ROUNDING);
+            if matches!(control, FindControl::Query) {
+                canvas.rect(box_rect(bounds), rounded, theme.view_bg);
+                let (layout, origin) = self.query_layout(bounds);
+                canvas.save();
+                canvas.clip_rect(box_rect(bounds), rounded);
+                canvas.translate(origin);
+                if self.find_focus && self.focused() {
+                    if let Some(field) = self.buffer.find_input() {
+                        let anchor = Cursor::from_byte_index(
+                            &layout,
+                            byte_at_utf16(field.source(), field.anchor_utf16()),
+                            Affinity::Downstream,
+                        );
+                        let caret = Cursor::from_byte_index(
+                            &layout,
+                            field.caret_byte(),
+                            Affinity::Downstream,
+                        );
+                        for (rect, _) in Selection::new(anchor, caret).geometry(&layout) {
+                            fill(
+                                canvas,
+                                layout_rect(rect),
+                                theme.accent_bg.alpha_multiply(0.38),
+                            );
+                        }
+                        fill(
+                            canvas,
+                            layout_rect(caret.geometry(&layout, CARET_WIDTH)),
+                            theme.view_fg,
+                        );
+                    }
+                }
+                let result = if state.query.is_empty() {
+                    let label = code_layout(
+                        control.label(),
+                        &[],
+                        None,
+                        Theme {
+                            view_fg: theme.view_fg.alpha_multiply(0.55),
+                            ..theme
+                        },
+                        self.dark,
+                    );
+                    draw_layout(canvas, &label, None, &mut self.glyphs)
+                } else {
+                    draw_layout(canvas, &layout, None, &mut self.glyphs)
+                };
+                canvas.restore();
+                result?;
+                if state.invalid_pattern || self.find_focus && self.focused() {
+                    fill_outline(
+                        canvas,
+                        bounds,
+                        ROUNDING,
+                        if state.invalid_pattern {
+                            theme.error
+                        } else {
+                            theme.accent_bg
+                        },
+                    );
+                }
+                continue;
+            }
+            if control.pressed(&state) == Some(true) {
+                canvas.rect(
+                    box_rect(bounds),
+                    rounded,
+                    theme.accent_bg.alpha_multiply(0.24),
+                );
+            }
+            let enabled = control.enabled(&state);
+            let (text, color) = if matches!(control, FindControl::Status) {
+                (
+                    state.status.as_str(),
+                    if state.invalid_pattern {
+                        theme.error
+                    } else {
+                        theme.view_fg.alpha_multiply(0.68)
+                    },
+                )
+            } else {
+                (
+                    control.symbol(),
+                    theme
+                        .view_fg
+                        .alpha_multiply(if enabled { 1. } else { 0.35 }),
+                )
+            };
+            let label = code_layout(
+                text,
+                &[],
+                None,
+                Theme {
+                    view_fg: color,
+                    ..theme
+                },
+                self.dark,
+            );
+            canvas.save();
+            canvas.clip_rect(box_rect(bounds), rounded);
+            canvas.translate(Vec2::new(
+                bounds.left() + ((bounds.width() - label.width()) / 2.).max(0.),
+                bounds.top() + (bounds.height() - label.height()) / 2.,
+            ));
+            let result = draw_layout(canvas, &label, None, &mut self.glyphs);
+            canvas.restore();
+            result?;
+        }
+        Ok(())
+    }
+
     pub fn caret_rect(&mut self) -> Rect {
+        if self.find_focus {
+            let (layout, origin) = self.query_layout(self.find_query_bounds());
+            let caret =
+                Cursor::from_byte_index(&layout, self.input().caret_byte(), Affinity::Downstream);
+            layout_rect(caret.geometry(&layout, CARET_WIDTH)).translated(origin)
+        } else {
+            self.code_caret_rect()
+                .translated(Vec2::new(0., self.find_panel_height()))
+        }
+    }
+
+    pub(super) fn code_caret_rect(&mut self) -> Rect {
         self.layout();
         let index = self.buffer.caret_utf16();
         let display = self.buffer.display();
@@ -533,6 +739,13 @@ impl Editor {
     }
 
     pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
+        if self.find_focus {
+            return self.find_offset(x);
+        }
+        self.code_offset_at_utf16(x, y - self.find_panel_height())
+    }
+
+    pub(super) fn code_offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
         let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
         let byte = Cursor::from_point(self.layout(), point.x.max(0.), point.y.max(0.)).index();
         let display = self.buffer.display();
@@ -552,7 +765,16 @@ impl Editor {
     }
 
     pub fn hover_text(&mut self, x: f32, y: f32) -> Option<String> {
-        let offset = self.display_glyph_offset_at_utf16(x, y)?;
+        if y >= 0. && y < self.find_panel_height() {
+            return self
+                .find_hit(x, y)
+                .map(|control| match control {
+                    FindControl::Status => self.buffer.find_state().status,
+                    _ => control.label().into(),
+                })
+                .filter(|text| !text.is_empty());
+        }
+        let offset = self.display_glyph_offset_at_utf16(x, y - self.find_panel_height())?;
         self.buffer
             .hover_display_utf16(offset)
             .map(|hover| hover.text())
@@ -622,7 +844,7 @@ impl Editor {
         if self.height <= 0.0 || self.width <= 0.0 {
             return;
         }
-        let caret = self.caret_rect();
+        let caret = self.code_caret_rect();
         let (viewport, _) = self.scroll_extents();
         self.scroll(
             (caret.right() - viewport[0] + INSET).max(0.0) + (caret.left() - INSET).min(0.0),
@@ -640,7 +862,7 @@ impl Editor {
     fn completion_layout(&mut self) -> Option<(Rect, usize, usize)> {
         let (items, selected) = self.buffer.completion()?;
         let len = items.len();
-        let caret = self.caret_rect();
+        let caret = self.code_caret_rect();
         let above = caret.top().max(0.0);
         let below = (self.height - caret.bottom()).max(0.0);
         let rows = ((above.max(below) / SUGGESTION_HEIGHT) as usize)

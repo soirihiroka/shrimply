@@ -4,9 +4,24 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+surface = [
+    "dep:ebi-core", "dep:ika-fonts", "dep:nori", "dep:panko", "dep:panko-geometry", "dep:parley",
+    "dep:shrimply-cross-ui-theme", "dep:shrimply-resource-pipeline", "ika/draw", "ika/scene",
+]
+
 [dependencies]
+ebi-core = { workspace = true, optional = true }
 ebi-lang.workspace = true
+ika = { workspace = true, features = ["layout"] }
+ika-fonts = { workspace = true, features = ["catalog"], optional = true }
+nori = { workspace = true, features = ["widgets"], optional = true }
+panko = { workspace = true, optional = true }
+panko-geometry = { workspace = true, optional = true }
+parley = { workspace = true, optional = true }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shrimply-cross-ui-theme = { workspace = true, optional = true }
+shrimply-resource-pipeline = { workspace = true, optional = true }
 unicode-segmentation = "1"

@@ -308,7 +308,7 @@ QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
     case Qt::ImEnabled: return isEnabled();
     case Qt::ImCursorPosition: return static_cast<int>(selection.caret);
     case Qt::ImAnchorPosition: return static_cast<int>(selection.anchor);
-    case Qt::ImSurroundingText: return source();
+    case Qt::ImSurroundingText: return qstring(state_->editor->input_text());
     case Qt::ImCurrentSelection: return qstring(state_->editor->selected_text());
     case Qt::ImCursorRectangle: {
         const auto rect = state_->editor->caret();

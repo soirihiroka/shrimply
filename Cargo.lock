@@ -1727,10 +1727,19 @@ dependencies = [
 name = "ebi-editor"
 version = "0.1.0"
 dependencies = [
+ "ebi-core",
  "ebi-lang",
+ "ika",
+ "ika-fonts",
+ "nori",
+ "panko",
+ "panko-geometry",
+ "parley",
  "regex",
  "serde",
  "serde_json",
+ "shrimply-cross-ui-theme",
+ "shrimply-resource-pipeline",
  "unicode-segmentation",
 ]
 
@@ -7407,19 +7416,10 @@ dependencies = [
 name = "shrimply-code-editor-ffi"
 version = "0.2.1"
 dependencies = [
- "ebi-core",
  "ebi-editor",
- "ika",
- "ika-fonts",
- "nori",
- "panko",
- "panko-geometry",
- "parley",
  "serde_json",
  "shrimply-components-core",
- "shrimply-cross-ui-theme",
  "shrimply-project-evaluation",
- "shrimply-resource-pipeline",
 ]
 
 [[package]]

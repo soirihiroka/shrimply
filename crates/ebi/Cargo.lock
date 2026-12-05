@@ -376,6 +376,7 @@ checksum = "62bf7f026ae17fe688938438ec1da2b69f69832f1428a17258f6ee9a7f6e1815"
 dependencies = [
  "bitflags",
  "cairo-sys-rs",
+ "freetype-rs",
  "glib",
  "libc",
 ]
@@ -597,6 +598,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-epoch"
 version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -790,10 +801,19 @@ dependencies = [
 name = "ebi-editor"
 version = "0.1.0"
 dependencies = [
+ "ebi-core",
  "ebi-lang",
+ "ika",
+ "ika-fonts",
+ "nori",
+ "panko",
+ "panko-geometry",
+ "parley",
  "regex",
  "serde",
  "serde_json",
+ "shrimply-cross-ui-theme",
+ "shrimply-resource-pipeline",
  "unicode-segmentation",
 ]
 
@@ -1130,6 +1150,28 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_derive",
+]
+
+[[package]]
+name = "freetype-rs"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d228d6de56c90dd7585341f341849441b3490180c62d27133e525eb726809b4"
+dependencies = [
+ "bitflags",
+ "freetype-sys",
+ "libc",
+]
+
+[[package]]
+name = "freetype-sys"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eab537ce43cab850c64b4cdc390ce7e4f47f877485ddc323208e268280c308ae"
+dependencies = [
+ "cc",
+ "libz-sys",
+ "pkg-config",
 ]
 
 [[package]]
@@ -2008,10 +2050,15 @@ dependencies = [
 name = "ika-fonts"
 version = "0.1.0"
 dependencies = [
+ "cairo-rs",
+ "pango",
+ "pangocairo",
  "parley",
  "serde",
  "shrimply-resource-pipeline",
  "skrifa",
+ "tempfile",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -2290,6 +2337,18 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "linebender_resource_handle"
@@ -2589,6 +2648,13 @@ dependencies = [
 [[package]]
 name = "nori"
 version = "0.1.0"
+dependencies = [
+ "ika",
+ "panko",
+ "panko-geometry",
+ "panko-interpolation",
+ "web-time",
+]
 
 [[package]]
 name = "notify"
@@ -2971,6 +3037,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pangocairo"
+version = "0.22.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd199a0fef965b3ebda91a929a1ab5e7729538882c68e8de38e1904d2e094757"
+dependencies = [
+ "cairo-rs",
+ "glib",
+ "pango",
+ "pangocairo-sys",
+]
+
+[[package]]
+name = "pangocairo-sys"
+version = "0.22.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a649a616d67ae68539bc85f00fb45d36fba742ed20fc20e6712a15d8ee52bd3f"
+dependencies = [
+ "cairo-sys-rs",
+ "glib-sys",
+ "libc",
+ "pango-sys",
+ "system-deps",
+]
+
+[[package]]
 name = "panko"
 version = "0.1.0"
 dependencies = [
@@ -2986,6 +3077,17 @@ dependencies = [
  "fraction",
  "num-traits",
  "serde",
+]
+
+[[package]]
+name = "panko-geometry"
+version = "0.1.0"
+dependencies = [
+ "lyon_path",
+ "panko",
+ "rayon",
+ "serde",
+ "uuid",
 ]
 
 [[package]]
@@ -3616,6 +3718,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4129,6 +4251,13 @@ dependencies = [
  "shrimply-resource-pipeline",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-cross-ui-theme"
+version = "0.1.0"
+dependencies = [
+ "panko",
 ]
 
 [[package]]
@@ -5132,6 +5261,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "sha1_smol",
  "wasm-bindgen",
 ]
@@ -5141,6 +5271,12 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version-compare"

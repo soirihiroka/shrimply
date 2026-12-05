@@ -14,6 +14,7 @@ ika-fonts = { path = "../ika/crates/ika-fonts" }
 shrimply-resource-pipeline = { path = "../resource-pipeline" }
 shrimply-asset = { path = "../media/asset" }
 panko = { path = "../panko" }
+panko-geometry = { path = "../panko/crates/panko-geometry" }
 panko-core = { path = "../panko/crates/panko-core" }
 panko-interpolation = { path = "../panko/crates/panko-interpolation" }
 ebi-core = { path = "crates/ebi-core" }
@@ -22,6 +23,7 @@ ebi-editor = { path = "crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi-lang", default-features = false }
 ebi-render = { path = "crates/ebi-render" }
 ebi-runtime = { path = "crates/ebi-runtime" }
+shrimply-cross-ui-theme = { path = "../ui/theme/cross-ui-theme" }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 pollster = "1"
 lyon_path = "1"

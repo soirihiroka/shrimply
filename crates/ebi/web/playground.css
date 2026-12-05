@@ -61,28 +61,22 @@
 .ebi-editor .syntax-definition { color: var(--ebi-accent); }
 .ebi-editor:has(> .ebi-find:not([hidden])) { height: auto; }
 .ebi-find {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: .2rem;
-  padding: .35rem 2.5rem .35rem .5rem;
+  position: relative;
   border-start-start-radius: inherit;
   border-start-end-radius: inherit;
   background: var(--ebi-card);
   font: .8rem system-ui, sans-serif;
 }
+.ebi-find > * { position: absolute; }
 .ebi-find input {
-  flex: 1 1 6rem;
-  min-inline-size: 4rem;
-  padding: .3rem .5rem;
+  padding: 0 .45rem;
   border: 0;
   border-radius: var(--ebi-row-radius);
   background: var(--ebi-view);
   color: var(--ebi-text);
 }
 .ebi-find button {
-  min-inline-size: 1.65rem;
-  padding: .2rem .3rem;
+  padding: 0;
   border: 0;
   border-radius: var(--ebi-row-radius);
   background: transparent;
@@ -92,7 +86,14 @@
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
 .ebi-find button:disabled { opacity: .45; }
-.ebi-find output { color: var(--ebi-muted); }
+.ebi-find output {
+  display: grid;
+  align-items: center;
+  text-align: center;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--ebi-muted);
+}
 .ebi-find input[aria-invalid="true"] { outline: 1px solid currentColor; }
 .ebi-editor-scroll {
   height: var(--ebi-editor-height);

@@ -1,4 +1,4 @@
-use ebi_editor::{Command, EditorBuffer, FindUpdate, KeyInput, Pointer, PointerMove};
+use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -247,19 +247,34 @@ impl CodeEditor {
 
     pub fn find_action(&mut self, json: &str) -> Result<String, JsError> {
         let action = serde_json::from_str(json).map_err(json_error)?;
-        let update = self.0.find_action(action).map(|focus| FindUpdate {
-            state: self.0.find_state(),
-            focus,
-        });
-        serde_json::to_string(&update).map_err(json_error)
+        serde_json::to_string(&self.0.find_action(action)).map_err(json_error)
     }
 
-    pub fn find_state(&self) -> Result<String, JsError> {
-        serde_json::to_string(&self.0.find_state()).map_err(json_error)
+    pub fn find_panel(&self, width: f64) -> Result<String, JsError> {
+        if !self.0.find_visible() {
+            return Ok("null".into());
+        }
+        let state = self.0.find_state();
+        let controls = self
+            .0
+            .find_panel(width)
+            .into_iter()
+            .map(|(kind, bounds)| {
+                serde_json::json!({
+                    "kind": kind, "bounds": bounds, "label": kind.label(), "symbol": kind.symbol(),
+                    "pressed": kind.pressed(&state), "enabled": kind.enabled(&state),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&serde_json::json!({
+            "height": EditorBuffer::FIND_PANEL_HEIGHT, "controls": controls, "state": state,
+        }))
+        .map_err(json_error)
     }
 
     pub fn find_marks(&self, start: usize, end: usize) -> Vec<u32> {
-        self.0.find_marks(start..end)
+        self.0
+            .find_marks(start..end)
             .flat_map(|(range, active)| [range.start as u32, range.end as u32, u32::from(active)])
             .collect()
     }

@@ -9,7 +9,7 @@ and benchmark commands for Ebi contributors.
 | --- | --- |
 | `ebi-core` | Shared type/value model, checked rational arithmetic, scene tracks, relative layout, geometric verification |
 | `ebi-data` | Bounded data decoding, Turso SQL, Tree-sitter grammars, and Rust text shaping |
-| `ebi-editor` | Shared expression editor buffer, undo, completion, and editing commands |
+| `ebi-editor` | Shared editor buffer, editing commands, find controls and layout, and native Ika surface |
 | `ebi-lang` | Direct-source handwritten AST parser (no lexer/token stream), type checking, preparation, reflection, caching and hot-reload sessions |
 | `ebi-render` | Ebi scene recordings, bounded caches, picking, and adaptation to Ika’s WebGPU pipeline |
 | `ebi-web` | WebAssembly interpreter and direct WebGPU canvas presentation |

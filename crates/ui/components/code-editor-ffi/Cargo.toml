@@ -10,13 +10,4 @@ copilot = ["dep:serde_json", "dep:shrimply-components-core", "dep:shrimply-proje
 serde_json = { workspace = true, optional = true }
 shrimply-components-core = { workspace = true, features = ["copilot"], optional = true }
 shrimply-project-evaluation = { workspace = true, optional = true }
-nori = { workspace = true, features = ["widgets"] }
-ebi-core.workspace = true
-ebi-editor.workspace = true
-panko-geometry.workspace = true
-shrimply-cross-ui-theme.workspace = true
-shrimply-resource-pipeline.workspace = true
-panko.workspace = true
-ika = { workspace = true, features = ["draw", "scene"] }
-ika-fonts = { workspace = true, features = ["catalog"] }
-parley.workspace = true
+ebi-editor = { workspace = true, features = ["surface"] }
