@@ -293,7 +293,7 @@
   aspect-ratio: 16 / 9;
   border-radius: inherit;
 }
-[data-loading] .ebi-preview canvas { visibility: hidden; }
+[data-loading]:not([data-preview-ready]) .ebi-preview canvas { visibility: hidden; }
 .ebi-loading {
   position: absolute;
   display: none;
