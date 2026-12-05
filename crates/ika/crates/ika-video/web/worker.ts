@@ -12,6 +12,7 @@ type Source = {
   length: number;
   validator?: string;
   metadata?: Metadata;
+  smallFile?: Uint8Array;
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
@@ -61,8 +62,9 @@ async function range(input: string, start: number, end: number, source?: Source)
   const response = await fetch(input, { headers, signal, redirect: "follow" });
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
   const total = Number(range?.[3]);
-  if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) !== end ||
-      !Number.isSafeInteger(total) || total <= end || (source && source.length !== total)) {
+  const last = Math.min(end, total - 1);
+  if (response.status !== 206 || !range || !Number.isSafeInteger(total) || last < start ||
+      Number(range[1]) !== start || Number(range[2]) !== last || (source && source.length !== total)) {
     await response.body?.cancel();
     throw new Error("Video URL must expose a valid Content-Range on a seekable HTTP response");
   }
@@ -72,7 +74,7 @@ async function range(input: string, start: number, end: number, source?: Source)
     await response.body?.cancel();
     throw new Error("Video source changed during byte-range read");
   }
-  const buffer = new Uint8Array(end - start + 1);
+  const buffer = new Uint8Array(last - start + 1);
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Video byte-range response has no body");
   let offset = 0;
@@ -95,6 +97,7 @@ async function range(input: string, start: number, end: number, source?: Source)
 async function read(id: number, offset: number, length: number) {
   const source = sources.get(id);
   if (!source) throw new Error("Video source was released");
+  if (source.smallFile) return source.smallFile.subarray(offset, offset + length);
   const start = Math.floor(offset / readAhead) * readAhead;
   const end = Math.min(start + readAhead, source.length);
   if (offset + length > end) length = end - offset;
@@ -216,10 +219,13 @@ async function openVideo(ffmpeg: Module, source: number, length: number) {
 }
 
 async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
-  const remote = typeof input === "string" ? await range(input, 0, 0) : undefined;
+  const remote = typeof input === "string" ? await range(input, 0, readAhead - 1) : undefined;
   const length = typeof input === "string" ? remote!.total : input.size;
   if (!length) throw new Error("Video source is empty");
   const source: Source = { input, length, validator: remote?.validator };
+  // Keep a complete small clip available across decoder sessions and timeline loops.
+  if (remote && length <= readAhead) source.smallFile = remote.buffer;
+  else if (remote && active) active.lastBlock = { offset: 0, bytes: remote.buffer };
   sources.set(id, source);
   try {
     const ref = await openVideo(ffmpeg, id, length);
