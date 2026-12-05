@@ -12,15 +12,17 @@ import dev.shrimply.export
 import dev.shrimply.inspector
 import dev.shrimply.preferences
 
-ApplicationWindow {
+DesktopWindow {
     id: window
 
     width: 1800
     height: 1100
-    minimumWidth: backend.previewMinimumWidth()
+    minimumWidth: Math.max(backend.previewMinimumWidth(), integratedChrome ? 420 : 0)
     minimumHeight: 640
     visible: true
     title: backend.projectTitle
+    showHeader: backend.ready
+    immersive: fullscreenPreview
     palette.inactive.windowText: palette.active.windowText
     palette.inactive.buttonText: palette.active.buttonText
     palette.inactive.text: palette.active.text
@@ -144,83 +146,84 @@ ApplicationWindow {
         }
     }
 
-    menuBar: ToolBar {
-        visible: backend.ready && !window.fullscreenPreview
-        implicitHeight: visible ? menuLayout.implicitHeight : 0
+    headerControls: [
+        MenuBar {
+            background: null
+            topPadding: 0
+            bottomPadding: 0
+            leftPadding: 0
+            rightPadding: 0
+            delegate: MenuBarItem {
+                id: menuItem
+                MenuInput { id: menuInput }
+                onPressed: if (menu) menu.bottomSheet = menu.usesBottomSheet(menuInput.takeTouch())
+            }
+
+            AdaptiveMenu {
+                title: backend.translate("File")
+                pointerPopupType: Popup.Native
+
+                Action {
+                    text: backend.translate("Export")
+                    shortcut: "Ctrl+E"
+                    enabled: !exportWindow.busy
+                    onTriggered: exportWindow.openExport()
+                }
+                MenuSeparator {}
+                Action { text: backend.translate("Quit"); shortcut: StandardKey.Quit; onTriggered: Qt.quit() }
+            }
+
+            AdaptiveMenu {
+                id: viewMenu
+                title: backend.translate("View")
+                pointerPopupType: Popup.Native
+                onAboutToShow: {
+                    inspectorMenuItem.checked = window.inspectorVisible
+                    timelineMenuItem.checked = window.timelineVisible
+                }
+
+                MenuItem {
+                    id: inspectorMenuItem
+                    text: backend.translate("Inspector")
+                    checkable: true
+                    checked: window.inspectorVisible
+                    onClicked: backend.toggleInspector()
+                }
+                MenuItem {
+                    id: timelineMenuItem
+                    text: backend.translate("Timeline")
+                    checkable: true
+                    checked: window.timelineVisible
+                    onClicked: backend.toggleTimeline()
+                }
+                Action {
+                    text: backend.translate("Fullscreen Preview")
+                    shortcut: "F11"
+                    checkable: true
+                    Binding on checked { value: window.fullscreenPreview }
+                    onTriggered: window.setPreviewFullscreen(!window.fullscreenPreview)
+                }
+            }
+        },
+        ToolButton {
+            id: projectMenuButton
+            display: AbstractButton.IconOnly
+            property var document: JSON.parse(backend.projectMenu())
+            text: document.label
+            icon.source: "qrc:/shrimply/icons/" + document.icon + ".svg"
+            MenuInput { id: projectMenuInput }
+            onClicked: {
+                projectMenuButton.document = JSON.parse(backend.projectMenu())
+                projectOptions.presentForInput(projectMenuButton, projectMenuInput.takeTouch())
+            }
+            ToolTip.visible: hovered
+            ToolTip.text: text
+        },
         RowLayout {
-            id: menuLayout
-            anchors.fill: parent
-            spacing: 0
-            MenuBar {
-                Layout.fillWidth: true
-                delegate: MenuBarItem {
-                    id: menuItem
-                    MenuInput { id: menuInput }
-                    onPressed: if (menu) menu.bottomSheet = menu.usesBottomSheet(menuInput.takeTouch())
-                }
-
-                AdaptiveMenu {
-                    title: backend.translate("File")
-                    pointerPopupType: Popup.Native
-
-                    Action {
-                        text: backend.translate("Export")
-                        shortcut: "Ctrl+E"
-                        enabled: !exportWindow.busy
-                        onTriggered: exportWindow.openExport()
-                    }
-                    MenuSeparator {}
-                    Action { text: backend.translate("Quit"); shortcut: StandardKey.Quit; onTriggered: Qt.quit() }
-                }
-
-                AdaptiveMenu {
-                    id: viewMenu
-                    title: backend.translate("View")
-                    pointerPopupType: Popup.Native
-                    onAboutToShow: {
-                        inspectorMenuItem.checked = window.inspectorVisible
-                        timelineMenuItem.checked = window.timelineVisible
-                    }
-
-                    MenuItem {
-                        id: inspectorMenuItem
-                        text: backend.translate("Inspector")
-                        checkable: true
-                        checked: window.inspectorVisible
-                        onClicked: backend.toggleInspector()
-                    }
-                    MenuItem {
-                        id: timelineMenuItem
-                        text: backend.translate("Timeline")
-                        checkable: true
-                        checked: window.timelineVisible
-                        onClicked: backend.toggleTimeline()
-                    }
-                    Action {
-                        text: backend.translate("Fullscreen Preview")
-                        shortcut: "F11"
-                        checkable: true
-                        Binding on checked { value: window.fullscreenPreview }
-                        onTriggered: window.setPreviewFullscreen(!window.fullscreenPreview)
-                    }
-                }
-            }
-            ToolButton {
-                id: projectMenuButton
-                display: AbstractButton.IconOnly
-                property var document: JSON.parse(backend.projectMenu())
-                text: document.label
-                icon.source: "qrc:/shrimply/icons/" + document.icon + ".svg"
-                MenuInput { id: projectMenuInput }
-                onClicked: {
-                    projectMenuButton.document = JSON.parse(backend.projectMenu())
-                    projectOptions.presentForInput(projectMenuButton, projectMenuInput.takeTouch())
-                }
-                ToolTip.visible: hovered
-                ToolTip.text: text
-            }
+            id: inspectorCategories
+            visible: window.inspectorVisible
         }
-    }
+    ]
 
     Shortcut { sequence: StandardKey.Save; enabled: backend.ready; onActivated: backend.save() }
     Shortcut { sequence: StandardKey.SaveAs; enabled: backend.ready; onActivated: Qt.callLater(backend.showSaveAsDialog) }
@@ -298,24 +301,13 @@ ApplicationWindow {
         id: preferencesWindow
         backend: backend
         owner: window
-        copilot: copilotPoll.state
     }
 
     Timer {
-        id: copilotPoll
-        property var state: ({})
         interval: 150
-        running: backend.ready || preferencesWindow.visible
+        running: backend.ready
         repeat: true
-        onTriggered: refresh()
-        function refresh() {
-            let next = JSON.parse(backend.copilotState())
-            if (next.browser) {
-                backend.copilotBrowserOpened(Qt.openUrlExternally(next.browser))
-                next = JSON.parse(backend.copilotState())
-            }
-            state = next
-        }
+        onTriggered: backend.pollCopilot()
     }
 
     Pane {
@@ -447,17 +439,38 @@ ApplicationWindow {
                                 anchors.top: parent.top
                                 anchors.left: parent.left
                                 anchors.right: parent.right
-                                ToolButton {
-                                    id: previewStatusButton
+                                Item {
+                                    id: previewStatus
                                     Layout.alignment: Qt.AlignHCenter
-                                    icon.source: "qrc:/shrimply/icons/checkbox-checked-symbolic.svg"
-                                    text: backend.translate("Ready")
-                                    display: AbstractButton.IconOnly
-                                    enabled: false
+                                    implicitWidth: 32
+                                    implicitHeight: 32
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: backend.previewStatus
+                                    ToolTip.visible: statusHover.hovered
+                                    ToolTip.text: backend.previewStatus
+                                    HoverHandler { id: statusHover }
+                                    ToolButton {
+                                        anchors.fill: parent
+                                        visible: !backend.previewLoading
+                                        enabled: false
+                                        background: null
+                                        icon.source: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
+                                        icon.width: 16
+                                        icon.height: 16
+                                        icon.color: palette.windowText
+                                        display: AbstractButton.IconOnly
+                                    }
+                                    BusyIndicator {
+                                        anchors.centerIn: parent
+                                        width: 24
+                                        height: 24
+                                        visible: running
+                                        running: backend.previewLoading
+                                    }
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: previewStatusButton.implicitHeight
+                                    Layout.preferredHeight: previewStatus.implicitHeight
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     text: backend.frameRateLabel
@@ -469,7 +482,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: previewStatusButton.implicitHeight
+                                    Layout.preferredHeight: previewStatus.implicitHeight
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     text: backend.playbackSpeedLabel
@@ -643,6 +656,8 @@ ApplicationWindow {
 
                     InspectorView {
                         id: inspectorView
+                        categoryBarParent: inspectorCategories
+                        compactCategories: window.headerWidth < 560
                         anchors.fill: parent
                         clip: true
                         onError: function(body) {
@@ -672,95 +687,60 @@ ApplicationWindow {
                 SplitView.minimumHeight: 180
                 spacing: 0
 
-                ToolBar {
+                Flickable {
+                    id: toolRail
+                    readonly property int targetSize: 34
+                    readonly property int inset: 4
+                    readonly property var tools: JSON.parse(backend.timelineTools())
+                    readonly property real railWidth: targetSize + 2 * inset
+
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 44 * (timelineLoader.item ? timelineLoader.item.toolsProgress : 1)
-                    clip: true
+                    Layout.preferredWidth: railWidth * (timelineLoader.item ? timelineLoader.item.toolsProgress : 1)
                     visible: Layout.preferredWidth > 0
+                    clip: true
+                    contentWidth: railWidth
+                    contentHeight: toolColumn.height
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    ScrollBar.vertical: ScrollBar {}
 
-                    ColumnLayout {
-                        id: timelineToolColumn
+                    Column {
+                        id: toolColumn
+                        width: toolRail.railWidth
+                        padding: toolRail.inset
+                        spacing: toolRail.inset
 
-                        anchors.top: parent.top
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/magnet-tilted-symbolic.svg"
-                            text: backend.translate("Magnet")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked { value: timelineLoader.item ? timelineLoader.item.magnetEnabled : false }
-                            onClicked: if (timelineLoader.item) timelineLoader.item.magnetEnabled = checked
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/metronome-symbolic.svg"
-                            text: backend.translate("Beat Grid")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked { value: timelineLoader.item ? timelineLoader.item.beatGridEnabled : false }
-                            onClicked: if (timelineLoader.item) timelineLoader.item.beatGridEnabled = checked
-                        }
-                        ToolSeparator {
-                            orientation: Qt.platform.os === "windows" ? Qt.Horizontal : Qt.Vertical
-                            Layout.fillWidth: Qt.platform.os === "windows"
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/pointer-left-symbolic.svg"
-                            text: backend.translate("Pointer")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked {
-                                value: timelineLoader.item ? !timelineLoader.item.cutEnabled : false
+                        Repeater {
+                            model: toolRail.tools
+                            Column {
+                                id: entry
+                                required property var modelData
+                                required property int index
+                                spacing: toolRail.inset
+
+                                Rectangle {
+                                    visible: entry.index > 0 && entry.modelData.section !== toolRail.tools[entry.index - 1].section
+                                    width: toolRail.targetSize
+                                    height: 1
+                                    color: window.palette.mid
+                                }
+
+                                ToolButton {
+                                    width: toolRail.targetSize
+                                    height: toolRail.targetSize
+                                    padding: 0
+                                    icon.source: "qrc:/shrimply/icons/" + entry.modelData.icon + ".svg"
+                                    icon.width: 16
+                                    icon.height: 16
+                                    text: entry.modelData.label
+                                    display: AbstractButton.IconOnly
+                                    checked: (backend.timelineToolMask & (1 << entry.index)) !== 0
+                                    Accessible.checkable: true
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: text
+                                    onClicked: backend.activateTimelineTool(entry.index)
+                                }
                             }
-                            onClicked: if (checked && timelineLoader.item)
-                                timelineLoader.item.cutEnabled = false
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/edit-cut-symbolic.svg"
-                            text: backend.translate("Cut")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked {
-                                value: timelineLoader.item ? timelineLoader.item.cutEnabled : false
-                            }
-                            onClicked: if (checked && timelineLoader.item)
-                                timelineLoader.item.cutEnabled = true
-                        }
-                        ToolSeparator {
-                            orientation: Qt.platform.os === "windows" ? Qt.Horizontal : Qt.Vertical
-                            Layout.fillWidth: Qt.platform.os === "windows"
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/track-insert-symbolic.svg"
-                            text: backend.translate("Overwrite/Insert")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked {
-                                value: timelineLoader.item ? timelineLoader.item.overwriteMode : false
-                            }
-                            onClicked: if (checked && timelineLoader.item)
-                                timelineLoader.item.selectOverwriteMode()
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/track-block-symbolic.svg"
-                            text: backend.translate("Block")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked {
-                                value: timelineLoader.item ? timelineLoader.item.blockMode : false
-                            }
-                            onClicked: if (checked && timelineLoader.item)
-                                timelineLoader.item.selectBlockMode()
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/shrimply/icons/track-move-above-symbolic.svg"
-                            text: backend.translate("New Track")
-                            display: AbstractButton.IconOnly
-                            checkable: true
-                            Binding on checked {
-                                value: timelineLoader.item ? timelineLoader.item.newTrackMode : false
-                            }
-                            onClicked: if (checked && timelineLoader.item)
-                                timelineLoader.item.selectNewTrackMode()
                         }
                     }
                 }

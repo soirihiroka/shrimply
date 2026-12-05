@@ -219,7 +219,11 @@ pub fn build(editor: &Editor) -> Layout {
         .heightAnchor()
         .constraintEqualToConstant(BUTTON_SIZE)
         .setActive(true);
-    let loading_done = button("checkmark", "Preview ready", mtm);
+    let loading_done = button(
+        shrimply_preview_render_core::playback::toolbar::READY_ICON,
+        "Preview ready",
+        mtm,
+    );
     loading_done.setBordered(false);
     loading_done.setTranslatesAutoresizingMaskIntoConstraints(false);
     loading_status.addSubview(&loading_done);

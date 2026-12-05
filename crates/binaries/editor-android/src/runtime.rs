@@ -70,7 +70,6 @@ pub(crate) struct Runtime {
     pub framegraphs: shrimply_inspector_ffi::remote::graph::Graphs,
     pub graph_dirty: bool,
     preferences_ui: shrimply_settings_ffi::Preferences,
-    preview_toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
     pub preview_interaction: shrimply_preview_interaction_nori::surface::Surface,
     preview_size: panko::Vec2,
     preview_density: f32,
@@ -139,7 +138,6 @@ impl Runtime {
             framegraphs: Default::default(),
             graph_dirty: true,
             preferences_ui: Default::default(),
-            preview_toolbar: Default::default(),
             preview_interaction: Default::default(),
             preview_size: panko::Vec2::ZERO,
             preview_density: 1.0,
@@ -701,7 +699,6 @@ impl Runtime {
             self.framegraphs.clear();
             self.graph_dirty = true;
             self.preview_interaction = Default::default();
-            self.preview_toolbar = Default::default();
             self.preview_context = None;
         }
         let (duration, frame_rate, position) = {

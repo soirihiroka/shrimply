@@ -7,24 +7,25 @@ use shrimply_preview_interaction_nori::surface::{
 };
 
 impl Runtime {
-    pub fn preview_render_update(
-        &mut self,
-        loading: Option<bool>,
-        elapsed: Option<std::time::Duration>,
-    ) -> bool {
-        self.preview_toolbar.update(loading, elapsed)
-    }
-
     pub(super) fn preview_controls(&self) -> Value {
         let transport = player::snapshot(&self.player);
         let preferences = shrimply_preferences_core::snapshot(&self.backend.preferences);
-        let model = self.preview_toolbar.presentation(transport.playback_speed);
+        use shrimply_preview_render_core::playback::toolbar;
+        let speed = transport.playback_speed;
+        let idle = || toolbar::Presentation::idle(speed);
+        #[cfg(target_os = "android")]
+        let model = self
+            .media
+            .as_ref()
+            .map_or_else(idle, |media| media.toolbar());
+        #[cfg(not(target_os = "android"))]
+        let model = idle();
         json!({
             "visible": preferences.preview_controls_visible,
             "loading": model.loading,
             "loading_status": model.loading_status,
             "status": model.status,
-            "status_icon": "check-plain-symbolic",
+            "status_icon": toolbar::READY_ICON,
             "frame_rate": model.frame_rate,
             "frame_rate_label": model.frame_rate_tooltip,
             "speed": model.speed,

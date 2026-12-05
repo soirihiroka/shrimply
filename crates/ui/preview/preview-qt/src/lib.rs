@@ -8,10 +8,11 @@ use shrimply_audio_engine::{AudioPlayer, SharedAudioLevels};
 use shrimply_components_nori::canvas::{UVec2, vec2};
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
+use shrimply_preview_runtime_cuda::PreviewMedia;
 use shrimply_preview_runtime_cuda::captions::CaptionAppearance;
 use shrimply_preview_runtime_cuda::preferences::store as preferences_store;
 use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
-use shrimply_preview_runtime_cuda::{PreviewMedia, rendered_frame_rate_label};
+use shrimply_preview_runtime_cuda::toolbar;
 use shrimply_project_document::project::Project;
 use shrimply_surface_gl::GlAudioMeter;
 use shrimply_visual_cuda::compositor::VideoEvent;
@@ -21,9 +22,7 @@ use std::rc::Rc;
 
 use panko::Color;
 use shrimply_cross_ui_core::editor::EditorSession;
-use shrimply_timeline_qt::{
-    ContextMenuControl, ContextMenuRequest, TIMELINE_CLIPBOARD_MARKER,
-};
+use shrimply_timeline_qt::{ContextMenuControl, ContextMenuRequest, TIMELINE_CLIPBOARD_MARKER};
 use shrimply_timeline_qt::{RenderedVideoFrame, ToolkitPointerButton, ToolkitTimeline};
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
@@ -543,12 +542,13 @@ pub extern "C" fn shrimply_qt_render_audio_meter(
     })
 }
 
-pub fn preview_frame_rate_label() -> String {
+pub fn preview_toolbar() -> toolbar::Presentation {
     SURFACES.with_borrow(|surfaces| {
-        surfaces.as_ref().map_or_else(
-            || String::from("--"),
-            |surfaces| surfaces.preview.frame_rate_label().into(),
-        )
+        surfaces
+            .as_ref()
+            .map_or_else(toolbar::Presentation::default, |surfaces| {
+                surfaces.preview.toolbar()
+            })
     })
 }
 

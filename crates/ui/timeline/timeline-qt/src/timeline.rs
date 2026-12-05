@@ -16,8 +16,7 @@ use shrimply_timeline_edit::selection_state::SharedSelectionState;
 pub use shrimply_timeline_nori::scene::PointerButton as ToolkitPointerButton;
 use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuRequest, TrackAddAction,
-    TrackAddOutcome,
-    VideoFrameSelection,
+    TrackAddOutcome, VideoFrameSelection,
     metrics::*,
     scene::{
         Event, Frame, KeyAction, PointerButton, Scene, TimelineModifiers, TrackAddMenuRequest,
@@ -80,7 +79,7 @@ impl ToolkitTimeline {
             project.clone(),
             player.clone(),
             selection.clone(),
-            preferences.clone(),
+            preferences,
             clipboard,
             performance,
         );

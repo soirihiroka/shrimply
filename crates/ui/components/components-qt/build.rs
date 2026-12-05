@@ -12,6 +12,7 @@ fn main() {
             "qml/CollapsibleSection.qml",
             "qml/ColorSliderThumb.qml",
             "qml/ControlRow.qml",
+            "qml/DesktopWindow.qml",
             "qml/Dropdown.qml",
             "qml/ExpressionEditor.qml",
             "qml/FrameGraph.qml",

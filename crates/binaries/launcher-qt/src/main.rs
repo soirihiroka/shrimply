@@ -68,7 +68,6 @@ fn main() -> ExitCode {
     } else {
         "qrc:/qt/qml/dev/shrimply/launcher/qml/Main.qml"
     }));
-    shrimply_application_qt::apply_windows_system_backdrop();
     let status = app.exec();
     drop(failed);
     if edit && let Err(error) = shrimply_editor_qt::save_on_exit() {

@@ -490,14 +490,7 @@ fn project_row(
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build(),
     );
-    let subtitle = [
-        launcher::project_access_label(project),
-        project.remote.as_ref().map(|remote| remote.server.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let subtitle = launcher::project_subtitle(project);
     if !subtitle.is_empty() {
         labels.append(
             &gtk::Label::builder()

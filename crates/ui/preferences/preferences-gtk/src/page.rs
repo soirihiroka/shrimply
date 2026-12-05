@@ -6,7 +6,7 @@ use shrimply_components_gtk::{desktop_open, file_picker, tr};
 use shrimply_settings_ffi::Preferences;
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    path::Path,
     rc::Rc,
     time::Duration,
 };
@@ -38,20 +38,28 @@ impl Bridge {
     }
 
     pub(crate) fn apply(self: &Rc<Self>, command: &Value) -> Result<Value, String> {
-        let document = self.settings.borrow_mut().apply(&self.store, command)?;
-        if command["action"] == "desktop_copilot_login" {
-            self.copilot.start();
-        }
+        self.apply_with_path(command, None)
+    }
+
+    fn apply_with_path(
+        self: &Rc<Self>,
+        command: &Value,
+        path: Option<&Path>,
+    ) -> Result<Value, String> {
+        let (document, reveal) = {
+            let mut settings = self.settings.borrow_mut();
+            let document = settings.apply_with_path(&self.store, command, path)?;
+            (document, settings.take_reveal())
+        };
         if let Some(dialog) = self.dialog() {
-            self.copilot.refresh(&dialog);
             if document["source_picker"].is_object() {
                 self.pick_file(&dialog, &document["source_picker"]);
             }
             if document["dialog"].is_object() {
                 self.notice(&document["dialog"]);
             }
-            if let Some(path) = document["show_in_files"].as_str() {
-                desktop_open::show_path_in_folder(dialog.upcast_ref(), PathBuf::from(path))?;
+            if let Some(path) = reveal {
+                desktop_open::show_path_in_folder(dialog.upcast_ref(), path)?;
             }
         }
         Ok(document)
@@ -88,7 +96,7 @@ impl Bridge {
         }
     }
 
-    fn notice(self: &Rc<Self>, notice: &Value) {
+    pub(crate) fn notice(self: &Rc<Self>, notice: &Value) {
         let Some(parent) = self.dialog() else { return };
         let dialog = adw::AlertDialog::builder()
             .heading(text(&notice["title"]))
@@ -124,7 +132,11 @@ impl Bridge {
 
     fn pick_file(self: &Rc<Self>, parent: &adw::Dialog, request: &Value) {
         let title = text(&request["title"]);
-        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+        let mut dialog = gtk::FileDialog::builder().title(title).modal(true);
+        if let Some(label) = request["accept_label"].as_str() {
+            dialog = dialog.accept_label(label);
+        }
+        let dialog = dialog.build();
         let window = parent.root().and_downcast::<gtk::Window>();
         let complete = request["complete"].clone();
         let cancel = request["cancel"].clone();
@@ -136,9 +148,9 @@ impl Bridge {
             match result {
                 Ok(file) => {
                     if let Some(path) = file.path() {
-                        let mut command = complete;
-                        command["path"] = json!(path.to_string_lossy());
-                        bridge.send(&command);
+                        if let Err(error) = bridge.apply_with_path(&complete, Some(&path)) {
+                            bridge.error(&error);
+                        }
                     } else {
                         bridge.send(&cancel);
                         bridge.error(tr!("Choose a local file").as_ref());
@@ -296,7 +308,6 @@ pub fn show_settings(
         move |_| {
             closed.set(true);
             if let Some(bridge) = bridge.upgrade() {
-                bridge.copilot.cancel();
                 let _ = bridge
                     .settings
                     .borrow_mut()
@@ -306,8 +317,10 @@ pub fn show_settings(
     });
     glib::timeout_add_local(REFRESH_INTERVAL, move || {
         if let Some(dialog) = bridge.dialog().filter(|_| !closed.get()) {
-            bridge.copilot.refresh(&dialog);
             let next = bridge.snapshot();
+            bridge
+                .copilot
+                .refresh(&dialog, &bridge, &next["copilot_login"]);
             for (groups, page) in sections.iter_mut().zip(items(&next["controls"])) {
                 for (group, model) in groups.iter_mut().zip(items(&page["controls"])) {
                     group.update(model, &bridge);

@@ -68,6 +68,12 @@ impl Toolbar {
     }
 }
 
+impl Default for Presentation {
+    fn default() -> Self {
+        Self::idle(Fraction::from(1_u64))
+    }
+}
+
 impl Presentation {
     pub fn idle(speed: Fraction) -> Self {
         Toolbar::default().presentation(speed)

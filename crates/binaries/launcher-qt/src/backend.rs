@@ -345,20 +345,10 @@ impl qobject::LauncherBackend {
                         QVariant::from(&QString::from(project.name.as_str())),
                     ),
                     (
-                        "access",
-                        QVariant::from(&QString::from(
-                            launcher::project_access_label(project).unwrap_or_default(),
-                        )),
+                        "subtitle",
+                        QVariant::from(&QString::from(launcher::project_subtitle(project))),
                     ),
-                    (
-                        "remote",
-                        QVariant::from(&QString::from(
-                            project
-                                .remote
-                                .as_ref()
-                                .map_or("", |remote| remote.server.as_str()),
-                        )),
-                    ),
+                    ("remote", QVariant::from(&project.remote.is_some())),
                     (
                         "details",
                         QVariant::from(&QString::from(launcher::project_details(project))),

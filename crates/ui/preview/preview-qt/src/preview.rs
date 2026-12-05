@@ -20,7 +20,6 @@ pub struct ToolkitPreview {
     renderer: Option<renderer::ToolkitPreviewRenderer>,
     surface: Surface,
     frame: Option<CompositedVideoFrame>,
-    frame_rate_label: String,
     fullscreen: bool,
     provider_invalidated: Rc<Cell<bool>>,
 }
@@ -64,7 +63,6 @@ impl ToolkitPreview {
             renderer: None,
             surface: Surface::default(),
             frame: None,
-            frame_rate_label: String::from("--"),
             fullscreen: false,
             provider_invalidated,
         })
@@ -126,9 +124,6 @@ impl ToolkitPreview {
         let media = self.media.clone();
         let update = media.poll_with_surface(|apply| apply(&mut self.surface));
         assert!(update.running, "video compositor stopped unexpectedly");
-        if let Some(label) = update.render_elapsed.and_then(rendered_frame_rate_label) {
-            self.frame_rate_label = label;
-        }
         match update.visual {
             Some(VideoEvent::Frame { frame, .. }) => self.frame = Some(frame),
             Some(VideoEvent::Clear { .. }) => self.frame = None,
@@ -241,8 +236,8 @@ impl ToolkitPreview {
         self.renderer = None;
     }
 
-    pub fn frame_rate_label(&self) -> &str {
-        &self.frame_rate_label
+    pub fn toolbar(&self) -> toolbar::Presentation {
+        self.media.toolbar()
     }
 
     pub fn guides_visible(&self) -> bool {

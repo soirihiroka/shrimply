@@ -7,7 +7,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQml.Models
 
-ApplicationWindow {
+DesktopWindow {
     id: root
 
     required property var backend
@@ -17,7 +17,8 @@ ApplicationWindow {
     property var document: ({})
     property int selected: 0
     property bool finishWhenIdle: false
-    property var copilot: ({})
+    readonly property var copilot: document.copilot_login || ({})
+    property string copilotNoticeId: ""
     readonly property var pages: document.controls || []
     readonly property var page: pages[selected]
     readonly property bool wide: width >= (document.wide_width || 780)
@@ -25,16 +26,22 @@ ApplicationWindow {
     title: document.title || backend.translate("Settings")
     transientParent: owner
     modality: Qt.WindowModal
-    flags: Qt.Dialog
+    dialogWindow: true
     width: 900
     height: 610
     minimumWidth: 460
     minimumHeight: 390
 
+    onSelectedChanged: if (scroll.contentItem) scroll.contentItem.contentY = scroll.contentItem.originY
+
     function refresh() {
         const next = backend.settingsDocument()
         if (serialized !== next)
             update(next)
+        if (visible && copilot.browser) {
+            const command = Object.assign({}, copilot.browser_reply, {success: Qt.openUrlExternally(copilot.browser)})
+            send(command)
+        }
         if (finishWhenIdle && !document.pending) {
             finishWhenIdle = false
             settingsClosed()
@@ -96,26 +103,36 @@ ApplicationWindow {
     }
 
     onClosing: {
-        if (copilot.loggingIn)
-            backend.cancelCopilotLogin()
+        if (document.close_command)
+            send(document.close_command)
         if (document.pending)
             finishWhenIdle = true
         else
             settingsClosed()
     }
     onCopilotChanged: {
-        if (copilot.code && visible && !copilotLogin.opened)
+        const id = copilot.notice ? JSON.stringify(copilot.notice.id) : ""
+        if (visible && id && id !== copilotNoticeId) {
+            copilotNoticeId = id
+            notice.showMessage(copilot.notice)
+        }
+        if (!id)
+            copilotNoticeId = ""
+        if (copilot.code && !id && visible && !copilotLogin.opened)
             copilotLogin.open()
         else if (!copilot.code && copilotLogin.opened)
             copilotLogin.close()
     }
     Dialog {
         id: copilotLogin
-        title: backend.translate("Sign in to GitHub Copilot")
+        title: root.copilot.title || ""
         modal: true
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Cancel
-        onRejected: backend.cancelCopilotLogin()
+        onRejected: {
+            if (root.copilot.cancel)
+                root.send(root.copilot.cancel)
+        }
         onClosed: codeCopied.stop()
         contentItem: Item {
             implicitWidth: loginContent.implicitWidth
@@ -126,7 +143,7 @@ ApplicationWindow {
                 anchors.fill: parent
 
                 Label {
-                    text: backend.translate("Enter this one-time code in the browser.")
+                    text: root.copilot.instruction || ""
                 }
                 TextField {
                     id: copilotCode
@@ -137,7 +154,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Button {
-                    text: backend.translate("Copy Code")
+                    text: root.copilot.copy_label || ""
                     Layout.alignment: Qt.AlignHCenter
                     onClicked: {
                         copilotCode.selectAll()
@@ -147,7 +164,7 @@ ApplicationWindow {
                 }
                 Button {
                     visible: !!root.copilot.browserLink
-                    text: backend.translate("Open GitHub")
+                    text: root.copilot.browser_label || ""
                     onClicked: Qt.openUrlExternally(root.copilot.browserLink)
                 }
             }
@@ -156,7 +173,7 @@ ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 padding: 8
-                text: backend.translate("Code copied")
+                text: root.copilot.copied_label || ""
                 color: palette.highlightedText
                 background: Rectangle {
                     color: palette.highlight
@@ -183,7 +200,9 @@ ApplicationWindow {
         Pane {
             visible: root.wide
             Layout.fillHeight: true
-            Layout.preferredWidth: root.document.sidebar_width || 200
+            Layout.preferredWidth: 192
+            padding: 12
+            background: null
 
             ColumnLayout {
                 width: parent.width
@@ -196,6 +215,8 @@ ApplicationWindow {
                         text: modelData.label
                         icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                         icon.color: modelData.color
+                        spacing: 10
+                        leftPadding: 12
                         highlighted: root.selected === index
                         onClicked: root.selected = index
                     }
@@ -203,52 +224,62 @@ ApplicationWindow {
             }
         }
 
-        Rectangle { visible: root.wide; Layout.fillHeight: true; Layout.preferredWidth: 1; color: palette.mid }
-
-        ColumnLayout {
+        ScrollView {
+            id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            clip: true
+            padding: 0
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            AdaptiveComboBox {
-                visible: !root.wide
-                Layout.fillWidth: true
-                Layout.margins: 16
-                model: root.pages.map(page => page.label)
-                currentIndex: root.selected
-                onActivated: index => root.selected = index
-            }
-
-            ScrollView {
-                id: scroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
+            Column {
+                id: pageContent
+                width: scroll.availableWidth
+                readonly property real innerWidth: width - leftPadding - rightPadding
                 padding: 20
-                contentWidth: availableWidth
+                spacing: 20
 
-                ColumnLayout {
-                    width: scroll.availableWidth
-                    spacing: 16
-                    Label {
-                        visible: root.wide
-                        text: root.page?.label || ""
-                        font.pixelSize: 22
-                        font.bold: true
-                    }
-                    Repeater {
-                        model: root.page?.controls || []
-                        GroupBox {
-                            id: section
-                            required property var modelData
+                AdaptiveComboBox {
+                    visible: !root.wide
+                    width: pageContent.innerWidth
+                    model: root.pages.map(page => page.label)
+                    currentIndex: root.selected
+                    onActivated: index => root.selected = index
+                }
+                Label {
+                    visible: root.wide && text.length > 0
+                    text: root.page?.label || ""
+                    font.pixelSize: 28
+                    font.weight: Font.DemiBold
+                }
+                Repeater {
+                    model: root.page?.controls || []
+                    ColumnLayout {
+                        id: section
+                        required property var modelData
+                        readonly property var controls: modelData.controls || []
+                        readonly property var inlineActions: modelData.inline_actions
+                            ? controls.filter(control => control.widget === "button") : []
+                        width: pageContent.innerWidth
+                        spacing: 6
+
+                        Label {
                             Layout.fillWidth: true
-                            title: modelData.label
-                            ColumnLayout {
-                                anchors.fill: parent
-                                Repeater {
-                                    model: section.modelData.controls
-                                    SettingRow {}
-                                }
+                            Layout.bottomMargin: 2
+                            visible: text.length > 0
+                            text: section.modelData.label || ""
+                            font.weight: Font.DemiBold
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                        }
+                        Repeater {
+                            model: section.inlineActions.length
+                                ? section.controls.filter(control => control.widget !== "button")
+                                : section.controls
+                            SettingRow {
+                                required property int index
+                                actions: index === 0 ? section.inlineActions : []
                             }
                         }
                     }
@@ -257,129 +288,150 @@ ApplicationWindow {
         }
     }
 
-    component SettingRow: RowLayout {
+    component SettingRow: Frame {
         id: row
         required property var modelData
+        property var actions: []
         readonly property string kind: modelData.widget
         Layout.fillWidth: true
+        Layout.minimumHeight: 56
+        leftPadding: 16
+        rightPadding: 16
+        topPadding: 10
+        bottomPadding: 10
         enabled: modelData.enabled !== false
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: row.kind !== "settings_list" && (row.kind !== "button" || !!row.modelData.subtitle)
-            Label {
-                text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
-                textFormat: Text.PlainText
-                wrapMode: Text.WrapAnywhere
+
+        contentItem: RowLayout {
+            spacing: 12
+            ColumnLayout {
                 Layout.fillWidth: true
-            }
-            Label {
-                visible: row.kind !== "button" && text.length > 0
-                text: row.modelData.subtitle || ""
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-                opacity: 0.7
-            }
-        }
-        ColumnLayout {
-            visible: row.kind === "settings_list"
-            Layout.fillWidth: true
-            Repeater {
-                model: row.modelData.rows || []
-                RowLayout {
-                    id: entry
-                    required property var modelData
+                spacing: 2
+                visible: row.kind !== "settings_list" && (row.kind !== "button" || !!row.modelData.subtitle)
+                Label {
+                    text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
                     Layout.fillWidth: true
-                    RadioButton {
-                        visible: !!entry.modelData.select
-                        checked: entry.modelData.selected === true
-                        Accessible.name: entry.modelData.label
-                        onClicked: root.send(entry.modelData.select)
-                    }
-                    ColumnLayout {
+                }
+                Label {
+                    visible: row.kind !== "button" && text.length > 0
+                    text: (row.actions.length ? row.modelData.display : row.modelData.subtitle) || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                    opacity: 0.7
+                }
+            }
+            ColumnLayout {
+                visible: row.kind === "settings_list"
+                Layout.fillWidth: true
+                Repeater {
+                    model: row.modelData.rows || []
+                    RowLayout {
+                        id: entry
+                        required property var modelData
                         Layout.fillWidth: true
-                        Label {
-                            Layout.fillWidth: true
-                            text: entry.modelData.label
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
+                        RadioButton {
+                            visible: !!entry.modelData.select
+                            checked: entry.modelData.selected === true
+                            Accessible.name: entry.modelData.label
+                            onClicked: root.send(entry.modelData.select)
                         }
-                        Label {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            visible: !!text
-                            text: entry.modelData.subtitle || entry.modelData.suffix?.label || ""
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            opacity: 0.7
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: entry.modelData.label
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !!text
+                                text: entry.modelData.subtitle || entry.modelData.suffix?.label || ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                opacity: 0.7
+                            }
                         }
-                    }
-                    ToolButton {
-                        id: overflow
-                        text: row.modelData.actions_label
-                        icon.source: "qrc:/shrimply/icons/view-more-symbolic.svg"
-                        display: AbstractButton.IconOnly
-                        onClicked: actions.open()
-                        Menu {
-                            id: actions
-                            y: overflow.height
-                            Instantiator {
-                                model: (entry.modelData.details.choices || [entry.modelData.details]).concat(entry.modelData.remove)
-                                delegate: MenuItem {
-                                    required property var modelData
-                                    text: modelData.label
-                                    enabled: modelData.enabled !== false
-                                    onTriggered: root.activateSetting(modelData)
+                        ToolButton {
+                            id: overflow
+                            text: row.modelData.actions_label
+                            icon.source: "qrc:/shrimply/icons/view-more-symbolic.svg"
+                            display: AbstractButton.IconOnly
+                            onClicked: actions.open()
+                            Menu {
+                                id: actions
+                                y: overflow.height
+                                Instantiator {
+                                    model: (entry.modelData.details.choices || [entry.modelData.details]).concat(entry.modelData.remove)
+                                    delegate: MenuItem {
+                                        required property var modelData
+                                        text: modelData.label
+                                        enabled: modelData.enabled !== false
+                                        onTriggered: root.activateSetting(modelData)
+                                    }
+                                    onObjectAdded: (index, item) => actions.insertItem(index, item)
+                                    onObjectRemoved: (index, item) => actions.removeItem(item)
                                 }
-                                onObjectAdded: (index, item) => actions.insertItem(index, item)
-                                onObjectRemoved: (index, item) => actions.removeItem(item)
                             }
                         }
                     }
                 }
-            }
-            Button {
-                Layout.fillWidth: true
-                text: row.modelData.add?.label || ""
-                icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
-                onClicked: root.activateSetting(row.modelData.add)
-            }
-        }
-        Switch {
-            visible: row.kind === "toggle"
-            checked: row.modelData.selected === true
-            Accessible.name: row.modelData.label
-            onToggled: root.send(row.modelData.command)
-        }
-        AdaptiveComboBox {
-            visible: row.kind === "choice"
-            Layout.maximumWidth: 270
-            model: (row.modelData.choices || []).map(choice => choice.label)
-            currentIndex: (row.modelData.choices || []).findIndex(choice => choice.label === row.modelData.display)
-            displayText: row.modelData.display || ""
-            Accessible.name: row.modelData.label
-            onActivated: index => root.send(row.modelData.choices[index].command)
-        }
-        Button {
-            visible: row.kind === "editor" || row.kind === "font" || row.kind === "button"
-            Layout.maximumWidth: 270
-            text: row.kind === "button" ? row.modelData.label : row.modelData.display || root.backend.translate("Choose…")
-            onClicked: {
-                if (row.kind === "font") {
-                    fontDialog.open()
-                } else {
-                    root.activateSetting(row.modelData)
+                Button {
+                    Layout.fillWidth: true
+                    text: row.modelData.add?.label || ""
+                    icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
+                    onClicked: root.activateSetting(row.modelData.add)
                 }
             }
+            Switch {
+                visible: row.kind === "toggle"
+                checked: row.modelData.selected === true
+                Accessible.name: row.modelData.label
+                onToggled: root.send(row.modelData.command)
+            }
+            AdaptiveComboBox {
+                visible: row.kind === "choice"
+                Layout.maximumWidth: row.availableWidth * 0.48
+                model: (row.modelData.choices || []).map(choice => choice.label)
+                currentIndex: row.modelData.selected_index ?? -1
+                displayText: row.modelData.display || ""
+                Accessible.name: row.modelData.label
+                onActivated: index => root.send(row.modelData.choices[index].command)
+            }
+            Button {
+                visible: row.kind === "editor" || row.kind === "font" || row.kind === "button"
+                Layout.maximumWidth: row.availableWidth * 0.48
+                text: row.kind === "button" ? row.modelData.label : row.modelData.display || root.backend.translate("Choose…")
+                onClicked: {
+                    if (row.kind === "font") {
+                        fontDialog.open()
+                    } else {
+                        root.activateSetting(row.modelData)
+                    }
+                }
+            }
+            Label {
+                visible: row.kind === "text" && !row.actions.length
+                text: row.modelData.display || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                Layout.maximumWidth: row.availableWidth * 0.48
+                opacity: 0.7
+            }
+            Repeater {
+                model: row.actions
+                Button {
+                    required property var modelData
+                    text: modelData.label
+                    enabled: modelData.enabled !== false
+                    onClicked: root.activateSetting(modelData)
+                }
+            }
+            BusyIndicator { visible: row.kind === "loading"; running: visible }
         }
-        Label {
-            visible: row.kind === "text"
-            text: row.modelData.display || ""
-            textFormat: Text.PlainText
-            wrapMode: Text.WrapAnywhere
-            Layout.maximumWidth: 330
-            opacity: 0.7
-        }
-        BusyIndicator { visible: row.kind === "loading"; running: visible }
     }
 
     Dialog {
@@ -511,8 +563,10 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: modelData.label
                     onClicked: {
+                        const action = modelData
+                        notice.message = ({})
                         notice.close()
-                        root.activateSetting(modelData)
+                        root.activateSetting(action)
                     }
                 }
             }
@@ -533,6 +587,6 @@ ApplicationWindow {
     }
     FontDialog {
         id: fontDialog
-        onAccepted: root.send({action: "desktop_font", name: selectedFont.family})
+        onAccepted: root.send({action: "font_select_native", family: {local: {name: selectedFont.family}}})
     }
 }

@@ -127,6 +127,7 @@ pub struct Client {
     login_code: Option<String>,
     browser: Option<Browser>,
     prompt: Option<DeviceCode>,
+    message: Option<(Value, Value)>,
     error: Option<String>,
     completion: Option<(u64, Expression, Value)>,
     generation: u64,
@@ -154,17 +155,38 @@ impl Client {
         self.prompt.as_ref()
     }
 
+    pub fn message(&self) -> Option<(&Value, &Value)> {
+        self.message.as_ref().map(|(id, params)| (id, params))
+    }
+
+    pub fn answer_message(&mut self, id: &Value, choice: Option<usize>) -> Result<(), String> {
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == id)
+        {
+            let (id, params) = self.message.take().expect("pending Copilot message");
+            let answer = choice
+                .and_then(|choice| params["actions"].get(choice))
+                .cloned()
+                .unwrap_or(Value::Null);
+            self.connection_mut().respond(id, answer)?;
+        }
+        Ok(())
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    pub fn log_in(&mut self, config: &Path) -> Result<(), String> {
+    pub fn log_in(&mut self, config: &Path) -> Result<Option<u64>, String> {
         if !matches!(self.account, Account::LoggedOut | Account::Restoring) {
-            return Ok(());
+            return Ok(None);
         }
         self.restore_attempted = true;
         self.reset();
         self.start(config, Account::LoggingIn)
+            .map(|()| Some(self.generation))
     }
 
     pub fn log_out(&mut self) -> Result<(), String> {
@@ -332,7 +354,7 @@ impl Client {
                 connection.respond(id.clone(), connection.workspace_folders.clone())?;
             }
             Some("window/showDocument") => {
-                if self.account != Account::Restoring
+                if self.account == Account::LoggingIn
                     && let Some(url) = params["uri"]
                         .as_str()
                         .filter(|url| params["external"] == true && url.starts_with("https://"))
@@ -348,7 +370,14 @@ impl Client {
                 }
             }
             Some("window/showMessageRequest") => {
-                self.connection_mut().respond(id.clone(), Value::Null)?;
+                if self.account == Account::LoggingIn
+                    && self.message.is_none()
+                    && params["message"].is_string()
+                {
+                    self.message = Some((id.clone(), params.clone()));
+                } else {
+                    self.connection_mut().respond(id.clone(), Value::Null)?;
+                }
             }
             Some(_) if !id.is_null() => {
                 self.connection_mut().process.send(json!({
@@ -395,7 +424,7 @@ impl Client {
             }
             Reply::Restore => {
                 if result.as_ref().is_ok_and(saved_login) {
-                    self.signed_in();
+                    self.signed_in()?;
                 } else {
                     self.reset();
                 }
@@ -403,7 +432,7 @@ impl Client {
             Reply::Login => {
                 let result = result?;
                 if result["status"] == "AlreadySignedIn" {
-                    self.signed_in();
+                    self.signed_in()?;
                 } else {
                     let (code, command) =
                         device_login(&result).ok_or("GitHub did not return a device code.")?;
@@ -419,7 +448,7 @@ impl Client {
                 if !complete_login(&result?) {
                     return Err("GitHub Copilot sign-in did not complete.".into());
                 }
-                self.signed_in();
+                self.signed_in()?;
             }
             Reply::Logout => match result {
                 Ok(_) => self.reset(),
@@ -440,10 +469,18 @@ impl Client {
         Ok(())
     }
 
-    fn signed_in(&mut self) {
+    fn signed_in(&mut self) -> Result<(), String> {
         self.account = Account::LoggedIn;
         self.login_code = None;
         self.prompt = None;
+        if let Some(browser) = self.browser.take() {
+            self.connection_mut()
+                .respond(browser.id, json!({"success":false}))?;
+        }
+        if let Some((id, _)) = self.message.take() {
+            self.connection_mut().respond(id, Value::Null)?;
+        }
+        Ok(())
     }
 
     pub fn suggest(&mut self, view: u64, expression: Expression, manual: bool) {
