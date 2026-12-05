@@ -3,12 +3,12 @@
 #[cfg(any(target_os = "linux", windows))]
 use ash_wgpu::khr;
 use ash_wgpu::vk;
+#[cfg(any(target_os = "linux", windows))]
+use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-#[cfg(any(target_os = "linux", windows))]
-use std::{borrow::Cow, cell::Cell};
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[cfg(target_os = "android")]
@@ -37,8 +37,6 @@ pub struct ExternalImage {
     width: u32,
     height: u32,
     pub output: wgpu::Texture,
-    external_layout_pipeline: wgpu::ComputePipeline,
-    external_layout_bind_group: wgpu::BindGroup,
     export_memory: vk::DeviceMemory,
     export_allocation_size: u64,
     memory_type_index: u32,
@@ -120,49 +118,6 @@ impl ExternalImage {
         let [width, height] = size;
         let (output, export_memory, export_allocation_size, memory_type_index) =
             make_export_texture(device, width, height)?;
-        let output_view = output.create_view(&Default::default());
-        let external_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Vulkan external image layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: COLOR_FORMAT,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
-                count: None,
-            }],
-        });
-        let external_layout_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Vulkan external image layout"),
-            layout: &external_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&output_view),
-            }],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Vulkan external image layout"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(
-                "@group(0) @binding(0) var output: texture_storage_2d<rgba8unorm, write>;\n\
-                 @compute @workgroup_size(1) fn main() {}",
-            )),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Vulkan external image layout"),
-            bind_group_layouts: &[Some(&external_layout)],
-            immediate_size: 0,
-        });
-        let external_layout_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Vulkan external image layout"),
-                layout: Some(&layout),
-                module: &shader,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
         let (semaphore, raw_device) = make_export_semaphore(device)?;
         let queue_family = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
             .ok_or("External output device is not Vulkan")?
@@ -172,8 +127,6 @@ impl ExternalImage {
             height,
             output,
 
-            external_layout_pipeline,
-            external_layout_bind_group,
             export_memory,
             export_allocation_size,
             memory_type_index,
@@ -186,13 +139,14 @@ impl ExternalImage {
     }
 
     pub fn prepare_external_layout(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Vulkan external image layout"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.external_layout_pipeline);
-        pass.set_bind_group(0, &self.external_layout_bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(wgpu::TextureTransition {
+                texture: &self.output,
+                selector: None,
+                state: wgpu::TextureUses::STORAGE_WRITE_ONLY,
+            }),
+        );
     }
 
     pub fn submit(

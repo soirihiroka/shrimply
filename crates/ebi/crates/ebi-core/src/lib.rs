@@ -11,6 +11,7 @@ pub mod layout;
 pub mod list_views;
 pub mod math;
 pub use panko_core::events::Index as EventIndex;
+pub mod effect;
 pub mod material;
 pub mod media;
 pub mod paint;

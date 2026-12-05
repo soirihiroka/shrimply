@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [features]
 animation = ["dep:ika-animation"]
+compositing = ["dep:ika-compositing"]
 draw = ["dep:ika-2d"]
 draw-svg = ["draw", "ika-2d/svg"]
 fonts = ["dep:ika-fonts"]
@@ -29,6 +30,7 @@ panko = { workspace = true, optional = true }
 panko-geometry = { workspace = true, optional = true }
 shrimply-resource-pipeline = { workspace = true, optional = true }
 ika-animation = { path = "crates/ika-animation", optional = true }
+ika-compositing = { path = "crates/ika-compositing", optional = true }
 ika-2d = { path = "crates/ika-2d", optional = true }
 ika-fonts = { workspace = true, optional = true }
 ika-wgpu = { path = "crates/ika-wgpu", optional = true }

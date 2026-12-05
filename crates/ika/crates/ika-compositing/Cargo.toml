@@ -1,0 +1,16 @@
+[package]
+name = "ika-compositing"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+gpu = ["dep:wgpu", "dep:shrimply-slang-build"]
+
+[dependencies]
+panko.workspace = true
+serde.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[build-dependencies]
+shrimply-slang-build = { workspace = true, optional = true }

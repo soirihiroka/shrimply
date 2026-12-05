@@ -2,6 +2,8 @@
 
 #[cfg(feature = "draw")]
 pub use ika_2d as draw;
+#[cfg(feature = "compositing")]
+pub use ika_compositing as compositing;
 #[cfg(feature = "fonts")]
 pub use ika_fonts as fonts;
 #[cfg(feature = "image")]

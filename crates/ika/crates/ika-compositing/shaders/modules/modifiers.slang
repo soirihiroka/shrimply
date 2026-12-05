@@ -2,6 +2,7 @@ import abi;
 import color;
 import common;
 import math;
+import pixel_effects;
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void invert(uniform uint *input, uniform uint *out,
                          uniform BufferIndex out_len, uniform float amount,
@@ -9,10 +10,7 @@ import math;
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  out[i] = color_to_rgba(color(c.r + (1.0f - 2.0f * c.r) * amount,
-                               c.g + (1.0f - 2.0f * c.g) * amount,
-                               c.b + (1.0f - 2.0f * c.b) * amount, c.a));
+  out[i] = color_to_rgba(invert_color(color_from_rgba(input[i]), amount));
 }
 
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void posterize(uniform uint *input, uniform uint *out,
@@ -21,10 +19,7 @@ import math;
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  float n = max(rust_round(levels) - 1.0f, 1.0f);
-  out[i] = color_to_rgba(color(rust_round(c.r * n) / n, rust_round(c.g * n) / n,
-                               rust_round(c.b * n) / n, c.a));
+  out[i] = color_to_rgba(posterize_color(color_from_rgba(input[i]), levels));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void channel_mixer(uniform uint *input, uniform uint *out,
@@ -34,9 +29,7 @@ import math;
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  float3 mixed = mat3_mul(params.matrix, float3(c.r, c.g, c.b));
-  out[i] = color_to_rgba(color(mixed.x, mixed.y, mixed.z, c.a));
+  out[i] = color_to_rgba(mix_channels(color_from_rgba(input[i]), params.matrix));
 }
 
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void color_correction(uniform uint *input, uniform uint *out,
@@ -56,9 +49,7 @@ import math;
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  out[i] = color_to_rgba(color_with_alpha(
-      color_lerp(params.shadow, params.highlight, rec709_luma(c)), c.a));
+  out[i] = color_to_rgba(duotone_color(color_from_rgba(input[i]), params.shadow, params.highlight));
 }
 
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void chromatic_aberration(
@@ -213,10 +204,7 @@ threshold(uniform uint *input, uniform uint *out, uniform BufferIndex out_len,
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  Color selected =
-      rec709_luma(c) >= params.threshold ? params.high : params.low;
-  out[i] = color_to_rgba(color_with_alpha(selected, c.a));
+  out[i] = color_to_rgba(threshold_color(color_from_rgba(input[i]), params.threshold, params.low, params.high));
 }
 
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void vignette(uniform uint *input, uniform uint width,
