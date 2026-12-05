@@ -9,7 +9,8 @@ use std::{
     sync::Arc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{MessageEvent, VideoFrame, Worker, WorkerOptions, WorkerType};
+use web_sys::{ImageBitmap, MessageEvent, VideoFrame, Worker, WorkerOptions, WorkerType};
+use wgpu::ExternalImageSource;
 
 type Reply = Result<JsValue, String>;
 type Requests = Rc<RefCell<HashMap<u32, oneshot::Sender<Reply>>>>;
@@ -134,11 +135,72 @@ fn set(object: &Object, key: &str, value: &JsValue) -> Result<(), String> {
 }
 
 fn close_reply_frame(reply: &JsValue) {
-    if let Ok(frame) = get(reply, "video")
-        && let Ok(frame) = frame.dyn_into::<VideoFrame>()
-    {
-        frame.close();
+    if let Some(image) = external_image(reply) {
+        close_external(&image);
     }
+}
+
+fn external_image(reply: &JsValue) -> Option<ExternalImageSource> {
+    get(reply, "video")
+        .ok()?
+        .dyn_into::<VideoFrame>()
+        .map(ExternalImageSource::VideoFrame)
+        .or_else(|image| {
+            image
+                .dyn_into::<ImageBitmap>()
+                .map(ExternalImageSource::ImageBitmap)
+        })
+        .ok()
+}
+
+fn close_external(image: &ExternalImageSource) {
+    match image {
+        ExternalImageSource::VideoFrame(frame) => frame.close(),
+        ExternalImageSource::ImageBitmap(bitmap) => bitmap.close(),
+        _ => {}
+    }
+}
+
+fn can_copy_video_frame(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<bool> {
+    use web_sys::{VideoFrameBufferInit, VideoPixelFormat};
+
+    let queue = queue.as_webgpu()?;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Ika VideoFrame copy probe"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let destination = Object::new();
+    set(&destination, "texture", texture.as_webgpu()?.as_ref()).ok()?;
+    let extent = Object::new();
+    set(&extent, "width", &1.into()).ok()?;
+    let frame = VideoFrame::new_with_u8_array_and_video_frame_buffer_init(
+        &Uint8Array::from(&[0_u8, 0, 0, 255][..]),
+        &VideoFrameBufferInit::new(1, 1, VideoPixelFormat::Rgba, 0),
+    )
+    .ok()?;
+    let source = Object::new();
+    set(&source, "source", frame.as_ref()).ok()?;
+    // The WebGPU IDL can reject a VideoFrame before any GPU command is queued.
+    let accepted = queue
+        .copy_external_image_to_texture_with_gpu_extent_3d_dict(
+            source.unchecked_ref(),
+            destination.unchecked_ref(),
+            extent.unchecked_ref(),
+        )
+        .is_ok();
+    frame.close();
+    Some(accepted)
 }
 
 impl Connection {
@@ -243,7 +305,7 @@ pub struct BrowserFrame {
 }
 
 pub enum BrowserVideo {
-    External(VideoFrame),
+    External(ExternalImageSource),
     Texture {
         view: wgpu::TextureView,
         premultiplied: bool,
@@ -252,8 +314,8 @@ pub enum BrowserVideo {
 
 impl Drop for BrowserFrame {
     fn drop(&mut self) {
-        if let BrowserVideo::External(frame) = &self.data {
-            frame.close();
+        if let BrowserVideo::External(image) = &self.data {
+            close_external(image);
         }
     }
 }
@@ -284,6 +346,8 @@ pub struct BrowserDecoder {
     slots: HashMap<String, Cursor>,
     pixels: u64,
     prores: Option<shrimply_prores::Decoder>,
+    upload_probe: Option<(wgpu::Device, wgpu::Queue)>,
+    direct_video_frame: bool,
 }
 
 #[derive(Default)]
@@ -300,6 +364,7 @@ struct Cursor {
 impl BrowserDecoder {
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
         self.clear();
+        self.upload_probe = Some((device.clone(), queue.clone()));
         self.prores = Some(shrimply_prores::Decoder::new(device, queue));
     }
 
@@ -375,6 +440,9 @@ impl BrowserDecoder {
             }
         }
         if slot.target != Some((time, mode)) && (mode != Mode::Playback || slot.queued.is_none()) {
+            if !use_prores && let Some((device, queue)) = self.upload_probe.take() {
+                self.direct_video_frame = can_copy_video_frame(&device, &queue).unwrap_or(false);
+            }
             if slot.queued.is_some() {
                 cancel(&worker, &cursor, false);
             }
@@ -389,6 +457,11 @@ impl BrowserDecoder {
             set(&sample, "cursor", &cursor.into())?;
             set(&sample, "time", &JsValue::from_f64(micros as f64))?;
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
+            set(
+                &sample,
+                "directVideoFrame",
+                &JsValue::from_bool(self.direct_video_frame),
+            )?;
             set(
                 &sample,
                 "mode",
@@ -455,7 +528,7 @@ impl Cursor {
         let time = get(&reply, "time")?
             .as_f64()
             .ok_or("missing video frame timestamp")?;
-        let video = if let Ok(frame) = get(&reply, "video")?.dyn_into::<VideoFrame>() {
+        let video = if let Some(frame) = external_image(&reply) {
             Some(BrowserVideo::External(frame))
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
             let decoder = decoder.ok_or("ProRes WebGPU device is missing")?;

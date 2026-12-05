@@ -266,7 +266,7 @@ pub enum Image<'a> {
     Input(u64),
     #[cfg(target_arch = "wasm32")]
     WebVideo {
-        frame: &'a web_sys::VideoFrame,
+        frame: &'a wgpu::ExternalImageSource,
         id: u32,
     },
     /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.

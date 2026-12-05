@@ -7,6 +7,7 @@ export type ReflectedInput = {
   editor: EditorKind;
   default: string | null;
   color: string | null;
+  range?: { min: number; max: number; step: number; default: number; value: number; suffix: string } | null;
 };
 
 type Field = {
@@ -15,12 +16,27 @@ type Field = {
   label: HTMLLabelElement;
   input: HTMLInputElement;
   picker?: HTMLInputElement;
+  suffix?: HTMLElement;
   edited?: string;
 };
 
 let nextId = 0;
 
-function defaultText({ default: value, editor, color }: ReflectedInput) {
+function decimalText(text: string) {
+  text = text.replace(/^(-?)\./, (_, sign) => sign + "0.");
+  const [mantissa, exponent] = text.toLowerCase().split("e");
+  if (exponent === undefined || Math.abs(Number(exponent)) > 20) return text;
+  const negative = mantissa.startsWith("-");
+  const [whole, fraction = ""] = (negative ? mantissa.slice(1) : mantissa).split(".");
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  const magnitude = point <= 0 ? "0." + "0".repeat(-point) + digits :
+    point >= digits.length ? digits.padEnd(point, "0") : digits.slice(0, point) + "." + digits.slice(point);
+  return (negative ? "-" : "") + magnitude;
+}
+
+function defaultText({ default: value, editor, color, range }: ReflectedInput) {
+  if (range) return String(range.default);
   if (editor === "color") return color ?? "";
   if (!value) return "";
   return editor !== "json" && value.startsWith('"') ? JSON.parse(value) as string : value;
@@ -33,7 +49,8 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
 
   function write(field: Field) {
     const { input, picker, schema } = field;
-    const value = field.edited ?? defaultText(schema);
+    const value = field.edited === undefined ? defaultText(schema) :
+      schema.range ? String(schema.range.value) : field.edited;
     if (schema.editor === "boolean") {
       input.checked = value === "true";
     } else if (input.value !== value) {
@@ -52,14 +69,17 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
     const input = document.createElement("input");
     input.id = `ebi-input-${nextId++}`;
     label.htmlFor = input.id;
-    input.type = schema.editor === "boolean" ? "checkbox" : "text";
+    input.type = schema.range ? "number" : schema.editor === "boolean" ? "checkbox" : "text";
     if (schema.editor === "boolean") input.setAttribute("role", "switch");
     input.spellcheck = false;
     input.autocomplete = "off";
     const field: Field = { schema, row, label, input };
     input.addEventListener("input", () => {
-      field.edited = field.schema.editor === "boolean" ? String(input.checked) :
-        input.value || (field.schema.editor === "text" ? "" : undefined);
+      if (input.validity.badInput) return;
+      const { editor, range } = field.schema;
+      field.edited = editor === "boolean" ? String(input.checked) :
+        range && input.value ? decimalText(input.value) + range.suffix :
+        input.value || (editor === "text" ? "" : undefined);
       if (field.picker && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(input.value)) {
         field.picker.value = input.value.slice(0, 7);
       }
@@ -79,6 +99,10 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       control.append(picker);
     }
     control.append(input);
+    if (schema.range) {
+      field.suffix = document.createElement("span");
+      control.append(field.suffix);
+    }
     row.append(label, control);
     return field;
   }
@@ -93,7 +117,7 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
     }
     for (const [index, schema] of inputs.entries()) {
       let field = fields.get(schema.key);
-      if (!field || field.schema.editor !== schema.editor) {
+      if (!field || field.schema.editor !== schema.editor || !!field.schema.range !== !!schema.range) {
         field?.row.remove();
         field = makeField(schema);
         fields.set(schema.key, field);
@@ -101,6 +125,13 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       field.schema = schema;
       field.label.textContent = schema.label;
       field.input.title = schema.type;
+      if (schema.range) {
+        field.input.min = String(schema.range.min);
+        field.input.max = String(schema.range.max);
+        field.input.step = String(schema.range.step);
+        field.suffix!.textContent = schema.range.suffix;
+        field.suffix!.hidden = !schema.range.suffix;
+      }
       if (field.picker) field.picker.setAttribute("aria-label", `Choose ${schema.label.toLowerCase()}`);
       field.edited = edits.get(schema.key);
       write(field);
@@ -134,7 +165,8 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       } else if (editor === "number") {
         // Pass decimal literals through intact so Ebi can parse them exactly.
         const decimal = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-        value = decimal.test(text.trim()) ? text.trim() : JSON.stringify(text.trim());
+        const literal = text.trim();
+        value = decimal.test(literal) ? literal : JSON.stringify(literal);
       } else if (editor === "json") {
         try {
           JSON.parse(text);

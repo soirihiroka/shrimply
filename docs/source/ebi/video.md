@@ -5,8 +5,7 @@ The first clip fades in, then shrinks into a rounded panel as the second clip sl
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
 let insect = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@ae5b843ec692b2d445405c17aed0af5dfcca985e/videos/learn/bug_video_640.mp4"
-let playback_speed = reflect(1.0, label="Playback speed")
-let speed = clamp(playback_speed, 0.25, 3.0)
+let speed: Number<0.25, 3, 0.05> = reflect(1, label="Playback speed")
 mut split = 0.0
 mut expand = 0.0
 

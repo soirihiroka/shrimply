@@ -1468,17 +1468,34 @@ impl Parser<'_> {
                     span: type_span,
                 });
             }
-            let mut args = vec![];
-            if self.is("<") && !self.numeric_refinement_ahead() && self.eat("<") {
-                loop {
-                    args.push(self.ty()?);
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
+            if self.numeric_range_ahead() {
+                self.expect("<")?;
+                let min = self.numeric_type_literal()?;
+                self.skip_lines();
+                self.expect(",")?;
+                let max = self.numeric_type_literal()?;
+                self.skip_lines();
+                self.expect(",")?;
+                let step = self.numeric_type_literal()?;
+                self.skip_lines();
                 self.expect(">")?;
+                TypeExpr::NumericRange(
+                    Box::new(TypeExpr::Named(name, vec![])),
+                    Box::new([min, max, step]),
+                )
+            } else {
+                let mut args = vec![];
+                if self.is("<") && !self.numeric_refinement_ahead() && self.eat("<") {
+                    loop {
+                        args.push(self.ty()?);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.expect(">")?;
+                }
+                TypeExpr::Named(name, args)
             }
-            TypeExpr::Named(name, args)
         };
         while self.numeric_refinement_ahead() {
             let operator = ["<=", ">=", "==", "<", ">"]
@@ -1489,25 +1506,7 @@ impl Parser<'_> {
                 sink.role(crate::formatter::Role::Binary);
             }
             self.expect(operator)?;
-            if (self.is("-") || self.is("+"))
-                && let Some(sink) = &mut self.formatting
-            {
-                sink.role(crate::formatter::Role::Unary);
-            }
-            let negative = self.eat("-");
-            if !negative {
-                self.eat("+");
-            }
-            let expression = self.atom()?;
-            let ExprKind::Number(text) = expression.kind else {
-                return Err(self.error("numeric refinement requires a fixed numeric literal"));
-            };
-            let mut number =
-                ebi_core::Number::parse(&text).map_err(|reason| self.error(&reason))?;
-            if negative {
-                number.value = -number.value;
-            }
-            out = TypeExpr::Refined(Box::new(out), operator.into(), number);
+            out = TypeExpr::Refined(Box::new(out), operator.into(), self.numeric_type_literal()?);
         }
         loop {
             let operator = if self.is("|") {
@@ -1546,14 +1545,65 @@ impl Parser<'_> {
         self.depth -= 1;
         Ok(out)
     }
+    fn numeric_type_literal(&mut self) -> Result<ebi_core::Number, Diagnostic> {
+        self.skip_lines();
+        if (self.is("-") || self.is("+"))
+            && let Some(sink) = &mut self.formatting
+        {
+            sink.role(crate::formatter::Role::Unary);
+        }
+        let negative = self.eat("-");
+        if !negative {
+            self.eat("+");
+        }
+        if !self
+            .rest()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+        {
+            return Err(self.error("numeric types require a fixed numeric literal"));
+        }
+        let ExprKind::Number(text) = self.atom()?.kind else {
+            unreachable!("numeric literal")
+        };
+        let mut number = ebi_core::Number::parse(&text).map_err(|reason| self.error(&reason))?;
+        if negative {
+            number.value = -number.value;
+        }
+        Ok(number)
+    }
+
     fn numeric_refinement_ahead(&self) -> bool {
         ["<=", ">=", "==", "<", ">"].into_iter().any(|operator| {
-            self.rest().strip_prefix(operator).is_some_and(|rest| {
-                let rest = rest.trim_start();
-                let rest = rest.strip_prefix(['-', '+']).unwrap_or(rest).trim_start();
-                rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            })
+            self.rest()
+                .strip_prefix(operator)
+                .and_then(Self::after_numeric_literal)
+                .is_some()
         })
+    }
+    fn numeric_range_ahead(&self) -> bool {
+        self.rest()
+            .strip_prefix('<')
+            .and_then(Self::after_numeric_literal)
+            .and_then(|rest| rest.strip_prefix(','))
+            .and_then(Self::after_numeric_literal)
+            .is_some_and(|rest| rest.starts_with(','))
+    }
+    fn after_numeric_literal(rest: &str) -> Option<&str> {
+        let rest = Self::skip_numeric_type_trivia(rest);
+        let rest = rest.strip_prefix(['-', '+']).unwrap_or(rest).trim_start();
+        let length = ebi_core::math::number_literal_len(rest);
+        (length != 0).then(|| Self::skip_numeric_type_trivia(&rest[length..]))
+    }
+    fn skip_numeric_type_trivia(mut rest: &str) -> &str {
+        loop {
+            rest = rest.trim_start();
+            if !rest.starts_with('#') {
+                return rest;
+            }
+            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
+        }
     }
     fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
         if self.failure.is_some() {
