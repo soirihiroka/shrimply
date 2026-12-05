@@ -196,21 +196,17 @@ impl Session {
             // the entry and local resources first, stopping as soon as a change
             // is known; never fetch an obsolete remote asset before preparing
             // the new program that no longer references it.
-            let paths = std::iter::once(self.entry.as_str())
-                .chain(
-                    self.observed
-                        .keys()
-                        .map(String::as_str)
-                        .filter(|path| *path != self.entry && !crate::source::is_remote(path)),
-                )
-                .chain(
-                    self.observed
-                        .keys()
-                        .map(String::as_str)
-                        .filter(|path| crate::source::is_remote(path)),
-                );
+            let paths =
+                std::iter::once(self.entry.as_str())
+                    .chain(self.observed.keys().map(String::as_str).filter(|path| {
+                        *path != self.entry
+                            && !crate::source::is_remote(crate::source::dependency_path(path))
+                    }))
+                    .chain(self.observed.keys().map(String::as_str).filter(|path| {
+                        crate::source::is_remote(crate::source::dependency_path(path))
+                    }));
             changed = paths.into_iter().any(|path| {
-                let current = match sources.read_snapshot(path) {
+                let current = match crate::source::resource_snapshot(sources, path) {
                     Ok((_, fingerprint)) => fingerprint,
                     Err(error) => format!("error:{error}"),
                 };

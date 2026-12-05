@@ -1777,6 +1777,7 @@ dependencies = [
  "ika",
  "lyon_path",
  "panko",
+ "panko-core",
  "pollster",
  "serde_json",
  "web-time",
@@ -1793,6 +1794,7 @@ dependencies = [
  "ebi-render",
  "notify",
  "serde_json",
+ "shrimply-asset",
 ]
 
 [[package]]
@@ -3297,6 +3299,7 @@ dependencies = [
  "ika-icons",
  "ika-image",
  "ika-layout",
+ "ika-video",
  "ika-wgpu",
  "lyon_path",
  "pango",
@@ -3383,6 +3386,23 @@ dependencies = [
  "fraction",
  "ika-animation",
  "taffy",
+]
+
+[[package]]
+name = "ika-video"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "ffmpeg-next",
+ "libc",
+ "ndk",
+ "panko-core",
+ "shrimply-asset",
+ "shrimply-gpu-cuda",
+ "shrimply-media-info",
+ "shrimply-profiling",
+ "shrimply-visual-frame",
+ "tracing",
 ]
 
 [[package]]
@@ -9776,16 +9796,13 @@ dependencies = [
 name = "shrimply-video-decoder"
 version = "0.1.0"
 dependencies = [
- "cc",
  "ffmpeg-next",
- "libc",
- "ndk",
+ "ika-video",
  "panko-core",
  "panko-media",
  "shrimply-asset",
  "shrimply-decoder-pool",
  "shrimply-gpu-cuda",
- "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-visual-frame",

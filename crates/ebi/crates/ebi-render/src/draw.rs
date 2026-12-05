@@ -490,6 +490,7 @@ impl Context {
                 (_, media::Source::Icon(_)) => "Icon",
                 (media::Kind::Bitmap, _) => "Image",
                 (media::Kind::Svg, _) => "SVG",
+                (media::Kind::Video, _) => "Video",
             },
             Geometry::Code { .. } => "Code",
         };
@@ -519,6 +520,7 @@ pub(crate) struct Drawing<'a> {
     pub renderer: &'a mut Renderer,
     pub work: usize,
     pub commands: Vec<Command>,
+    pub video: Option<crate::video::SampleTime>,
 }
 
 struct Shape<'a> {
@@ -1114,6 +1116,12 @@ impl Drawing<'_> {
             let image = kernel.image(size)?;
             self.charge(image.work())?;
             Arc::new(Prepared::Shader(Arc::new(image)))
+        } else if let media::Source::Video(video) = asset.source() {
+            let time = self.video.ok_or("Video requires an Ebi timeline")?;
+            let Some(texture) = self.renderer.video.sample(&element.id, video, time)? else {
+                return Ok(());
+            };
+            Arc::new(Prepared::Bitmap(texture))
         } else {
             ebi_data::media::prepare(asset, ebi_data::Limits::default())?
         };

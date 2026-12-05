@@ -3,9 +3,24 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::DECODER_FREE_MEMORY_RESERVE_DIVISOR;
 use crate::cuda::cuda_memory_info;
 use crate::session::{DecodeControl, DecodeControls};
-use crate::track::VideoSource;
+use shrimply_asset::AssetSnapshot;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(crate) const DECODER_STARTUP_MEMORY_EXHAUSTED: &str =
+static DECODER_PRESSURE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub fn take_decoder_pressure() -> Option<u64> {
+    match DECODER_PRESSURE_BYTES.swap(0, Ordering::AcqRel) {
+        0 => None,
+        u64::MAX => Some(u64::MAX),
+        bytes => Some(bytes - 1),
+    }
+}
+
+fn report_decoder_pressure(startup_bytes: u64) {
+    DECODER_PRESSURE_BYTES.fetch_max(startup_bytes.saturating_add(1), Ordering::Release);
+}
+
+pub const DECODER_STARTUP_MEMORY_EXHAUSTED: &str =
     "not enough free CUDA memory to initialize video decoder";
 
 pub fn is_decoder_startup_pressure(error: &str) -> bool {
@@ -13,7 +28,7 @@ pub fn is_decoder_startup_pressure(error: &str) -> bool {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct VideoDecoderContext {
+pub struct VideoDecoderContext {
     lifecycle: Arc<DecoderLifecycle>,
 }
 
@@ -31,14 +46,14 @@ struct DecoderLifecycleState {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum DecoderPriority {
+pub enum DecoderPriority {
     Speculative,
     Foreground,
     Required,
     Retirement,
 }
 
-pub(crate) struct DecoderPermit {
+pub struct DecoderPermit {
     lifecycle: Arc<DecoderLifecycle>,
 }
 
@@ -54,7 +69,7 @@ impl Drop for DecoderPermit {
     }
 }
 
-pub(crate) struct DecoderStartupMeasurement {
+pub struct DecoderStartupMeasurement {
     permit: DecoderPermit,
     free_before: u64,
     speculative: bool,
@@ -63,7 +78,7 @@ pub(crate) struct DecoderStartupMeasurement {
 impl VideoDecoderContext {
     /// Reserves a lifecycle operation without holding the bookkeeping mutex while it runs.
     /// Foreground startup takes precedence over queued cleanup and speculative startup.
-    pub(crate) fn reserve(
+    pub fn reserve(
         &self,
         priority: DecoderPriority,
         controls: DecodeControls<'_>,
@@ -111,9 +126,9 @@ impl VideoDecoderContext {
         })
     }
 
-    pub(crate) fn begin_startup(
+    pub fn begin_startup(
         &self,
-        source: &VideoSource,
+        source: (&AssetSnapshot, u32),
         priority: DecoderPriority,
         controls: DecodeControls<'_>,
         retained_bytes: u64,
@@ -140,7 +155,7 @@ impl VideoDecoderContext {
                     "{DECODER_STARTUP_MEMORY_EXHAUSTED}: free={free}, required={required_free}"
                 ));
             }
-            crate::report_decoder_pressure(state.observed_bytes);
+            report_decoder_pressure(state.observed_bytes);
             return Ok(None);
         }
         Ok(Some(DecoderStartupMeasurement {
@@ -152,7 +167,7 @@ impl VideoDecoderContext {
 }
 
 impl DecoderStartupMeasurement {
-    pub(crate) fn record(&self, error: Option<&str>, retained_bytes: &mut u64) -> bool {
+    pub fn record(&self, error: Option<&str>, retained_bytes: &mut u64) -> bool {
         let memory_after = cuda_memory_info()
             .and_then(|(free, total)| {
                 Ok((
@@ -194,14 +209,14 @@ impl DecoderStartupMeasurement {
             shrimply_profiling::increment("Temporal decoder / Starts failed under GPU pressure");
         }
         if pressure_failure && self.speculative {
-            crate::report_decoder_pressure(u64::MAX);
+            report_decoder_pressure(u64::MAX);
         }
         pressure_failure
     }
 }
 
 fn trace_startup_throttled(
-    source: &VideoSource,
+    source: (&AssetSnapshot, u32),
     free: u64,
     total: u64,
     required: u64,
@@ -209,8 +224,8 @@ fn trace_startup_throttled(
 ) {
     shrimply_profiling::increment("Temporal decoder / Starts throttled by GPU pressure");
     tracing::trace!(
-        file = %source.asset.path().display(),
-        media_track_id = source.media_track_id,
+        file = %source.0.path().display(),
+        media_track_id = source.1,
         free_vram_bytes = free,
         total_vram_bytes = total,
         required_vram_bytes = required,

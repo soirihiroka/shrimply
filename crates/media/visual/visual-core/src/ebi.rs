@@ -1,5 +1,6 @@
 //! Shared native Ebi source for all preview/export backends.
 pub use ebi_core::Viewport;
+pub use ebi_runtime::ebi_render::VideoMode;
 use ebi_runtime::{
     Runtime,
     ebi_render::{Options, Recording, Renderer, Scene},
@@ -37,6 +38,7 @@ pub struct Source {
     time_extent: ebi_core::Fraction,
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
+    video_mode: VideoMode,
     scene: Option<(String, Scene)>,
     generation: u64,
     warned_revision: u64,
@@ -71,6 +73,7 @@ impl Source {
             time_extent,
             waker: None,
             renderer: Renderer::default(),
+            video_mode: VideoMode::Scrub,
             scene: None,
             generation: 0,
             warned_revision: 0,
@@ -93,10 +96,14 @@ impl Source {
             }
         })));
         self.waker = wake;
+        self.renderer.set_video_waker(self.waker.clone());
+    }
+    pub fn set_video_mode(&mut self, mode: VideoMode) {
+        self.video_mode = mode;
     }
     pub fn needs_update(&self) -> bool {
         let state = self.runtime.snapshot();
-        state.generation != self.generation
+        state.generation != self.generation || self.renderer.video_changed()
     }
     pub fn take_error(&mut self) -> Option<String> {
         self.error.take()
@@ -230,7 +237,14 @@ impl Source {
         options.width = canvas.width;
         options.height = canvas.height;
         (options.logical_width, options.logical_height) = scene.animation().logical_size();
-        let frame = self.renderer.record(scene, time, &options)?;
+        let mode = if strict {
+            VideoMode::Export
+        } else {
+            self.video_mode
+        };
+        let frame = self
+            .renderer
+            .record_gpu_video(scene, time, &options, mode)?;
         if !strict {
             let state = self.runtime.snapshot();
             if !state.preparing && state.diagnostic.is_some() {

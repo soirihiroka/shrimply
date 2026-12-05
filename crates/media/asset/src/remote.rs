@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+mod seekable;
+pub use seekable::open_seekable;
 
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
@@ -64,9 +66,9 @@ pub fn invalidate(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, String> {
+fn client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    let client = CLIENT
+    CLIENT
         .get_or_init(|| {
             Client::builder()
                 .user_agent(concat!("shrimply/", env!("CARGO_PKG_VERSION")))
@@ -86,7 +88,11 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
                 .map_err(|error| error.to_string())
         })
         .as_ref()
-        .map_err(Clone::clone)?;
+        .map_err(Clone::clone)
+}
+
+fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, String> {
+    let client = client()?;
     let url = canonical_url(url)?;
     let slot = {
         let mut cache = cache().lock().expect("HTTP asset cache poisoned");

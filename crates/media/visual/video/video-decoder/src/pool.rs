@@ -12,16 +12,16 @@ use shrimply_project_document::project::{
 };
 use uuid::Uuid;
 
-use crate::lifecycle::{DECODER_STARTUP_MEMORY_EXHAUSTED, DecoderPriority, VideoDecoderContext};
-use crate::session::{
-    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, VideoDecoderSession,
-};
 use crate::track::{VideoDecoderOwner, VideoPlane, VideoSource};
 use crate::{
     DEFAULT_VIDEO_DECODER_POOL_SIZE, MAX_HANDOFF_FORWARD_FRAMES,
     MAX_LATEST_REQUEST_DISTANCE_FRAMES, NEXT_DECODER_WORKER_ID, NEXT_TEMPORAL_CONSUMER_ID,
     TEMPORAL_CURRENT_BYTES, TEMPORAL_CURRENT_FRAMES,
 };
+use ika_video::lifecycle::{
+    DECODER_STARTUP_MEMORY_EXHAUSTED, DecoderPriority, VideoDecoderContext,
+};
+use ika_video::{DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, VideoDecoderSession};
 
 #[derive(Default)]
 struct DecoderMetadata {
@@ -31,8 +31,7 @@ struct DecoderMetadata {
 
 impl DecoderMetadata {
     fn update(&mut self, decoder: &VideoDecoderSession) {
-        self.position = decoder.last_decoded_position;
-        self.frame_duration = decoder.frame_duration;
+        (_, self.position, self.frame_duration) = decoder.cursor();
     }
 }
 
@@ -257,9 +256,9 @@ impl PooledVideoDecoder {
                     };
                     let mut startup_pressure_failure = false;
                     let mut result = (|| {
-                        if decoder.as_ref().is_none_or(|decoder| !decoder.initialized) {
+                        if decoder.as_ref().is_none_or(|decoder| !decoder.cursor().0) {
                             let Some(startup) = worker_context.begin_startup(
-                                &worker_source,
+                                (&worker_source.asset, worker_source.media_track_id),
                                 if !latest {
                                     DecoderPriority::Required
                                 } else if foreground {

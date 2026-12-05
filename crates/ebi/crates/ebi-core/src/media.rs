@@ -16,6 +16,7 @@ pub fn svg_group_has_effects(group: &usvg::Group) -> bool {
 pub enum Kind {
     Bitmap,
     Svg,
+    Video,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +36,19 @@ pub enum Source {
     #[serde(skip)]
     Shader(Arc<crate::math::texture::shader::Image>),
     Kernel(Arc<crate::math::texture::shader::Kernel>),
+    Video(Video),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Video {
+    pub revision: String,
+    pub duration: crate::Fraction,
+    pub offset: crate::Fraction,
+    pub rate: crate::Fraction,
+    pub repeat: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub source: Option<ika::video::Source>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Asset {
@@ -46,6 +60,19 @@ pub struct Asset {
     pub height: u32,
 }
 impl Asset {
+    pub fn from_video(video: Video, [width, height]: [u32; 2]) -> Result<Self, String> {
+        if width == 0 || height == 0 || video.duration <= crate::Fraction::from(0) {
+            return Err("video requires positive dimensions and duration".into());
+        }
+        let fingerprint = crate::digest(&serde_json::to_vec(&video).map_err(|e| e.to_string())?);
+        Ok(Self {
+            kind: Kind::Video,
+            source: Source::Video(video),
+            fingerprint,
+            width,
+            height,
+        })
+    }
     pub fn new(kind: Kind, bytes: Arc<Vec<u8>>, width: u32, height: u32) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err("media intrinsic dimensions must be positive".into());
@@ -151,6 +178,13 @@ impl<'de> Deserialize<'de> for Asset {
                 Ok(Self::from_kernel(kernel))
             }
             super::media::Source::Shader(_) => unreachable!("renderer-only shader"),
+            super::media::Source::Video(video) => {
+                if source.kind != Kind::Video {
+                    return Err(serde::de::Error::custom("invalid video asset kind"));
+                }
+                Self::from_video(video, [source.width, source.height])
+                    .map_err(serde::de::Error::custom)
+            }
         }
     }
 }

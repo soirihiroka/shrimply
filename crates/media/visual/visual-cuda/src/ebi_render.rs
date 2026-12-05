@@ -44,6 +44,13 @@ impl VisualElement for EbiElement {
         _track: uuid::Uuid,
         _cache: &mut VisualSourceCache,
     ) -> Result<VisualRender, String> {
+        use shrimply_visual_core::ebi::VideoMode;
+        self.source
+            .set_video_mode(if request.accuracy.continuous_playback() {
+                VideoMode::Playback
+            } else {
+                VideoMode::Scrub
+            });
         let status = self.source.poll(
             request.item,
             request.position,
