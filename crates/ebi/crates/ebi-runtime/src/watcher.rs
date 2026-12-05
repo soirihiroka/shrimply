@@ -254,9 +254,6 @@ impl WatchedSources {
         Ok(self.sources.get().expect("initialized Ebi file sources"))
     }
     fn watch(&self, path: &str) -> Result<(), String> {
-        if ebi_lang::source::is_remote(path) {
-            return Ok(());
-        }
         let absolute = self.root.join(path);
         let mut paths = BTreeSet::from([absolute.clone()]);
         let canonical = absolute.canonicalize();
@@ -314,15 +311,12 @@ impl WatchedSources {
         Ok(())
     }
     pub fn invalidate_all(&self) {
-        let remote = {
-            let mut state = self.state.lock().expect("Ebi watch dependencies poisoned");
-            state.clear();
-            state.remote.iter().cloned().collect::<Vec<_>>()
-        };
-        for url in remote {
-            // Invalid URLs have no cached response; their normal read reports
-            // the source diagnostic during the next preparation.
-            let _ = ebi_lang::source::invalidate_remote(&url);
+        self.state
+            .lock()
+            .expect("Ebi watch dependencies poisoned")
+            .clear();
+        if let Some(sources) = self.sources.get() {
+            sources.clear_downloads();
         }
     }
     pub fn retain(&self, dependencies: impl Iterator<Item = impl AsRef<str>>) {

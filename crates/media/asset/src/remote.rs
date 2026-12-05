@@ -116,9 +116,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         }
         return Ok(previous.clone());
     }
-    let mut request = client
-        .get(&url)
-        .header(header::ACCEPT, "image/*, font/*, text/plain");
+    let mut request = client.get(&url);
     if let Some(previous) = retained.as_ref() {
         if let Some(etag) = &previous.etag {
             request = request.header(header::IF_NONE_MATCH, etag);

@@ -1,5 +1,32 @@
 # Functions and data
 
+```ebi-demo-open
+type WeatherDay = {
+    date: String, precipitation: Number, temp_max: Number,
+    temp_min: Number, wind: Number, weather: String
+}
+let url = "https://raw.githubusercontent.com/vega/vega/main/docs/data/seattle-weather.csv"
+let days = read<List<WeatherDay>>(url)
+let points = days.map(fn (day: WeatherDay): List<Number, 2> {
+    return [day.temp_min, day.temp_max]
+})
+let ax = NumberPlane(x_range=[-10, 20, 5], y_range=[-5, 40, 5], x_length=330pt, y_length=200pt)
+<Plot axes={ax}>
+    {ax.scatter(points, radius=1.5pt, fill=Color("blue2"))}
+    {ax.get_axis_labels(x_label="Daily low (°C)", y_label="Daily high (°C)", font_size=12pt)}
+</Plot>
+wait(1s)
+```
+
+Each dot pairs the daily low and high from one of Seattle’s 1,461 weather
+observations between 2012 and 2015. [NOAA data via Vega Datasets](https://vega.github.io/vega-datasets/datasets/seattle_weather/)
+
+`read<List<WeatherDay>>` accepts a project-relative path or an HTTP(S) URL.
+Ebi uses the URL’s path extension to select the data format. Downloads stay
+in memory across hot reloads and are fetched again when the session restarts.
+In a browser, the server must allow cross-origin fetches when it’s on a
+different origin.
+
 | Use | To draw |
 | --- | --- |
 | `Axes`, `NumberPlane`, `PolarPlane`, `ComplexPlane` | Cartesian axes, a rectangular grid, polar guides, or a complex plane. Call `frame()` to show it. |

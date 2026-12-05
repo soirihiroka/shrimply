@@ -22,5 +22,5 @@ wasm-bindgen-futures.workspace = true
 js-sys = "0.3"
 web-sys = { workspace = true, features = [
     "ClipboardEvent", "DataTransfer", "Document", "FontFace", "FontFaceSet", "HtmlCanvasElement", "PointerEvent", "ReadableStream",
-    "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "Window",
+    "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestInit", "RequestRedirect", "Response", "Window",
 ] }
