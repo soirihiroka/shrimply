@@ -14,12 +14,72 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn configure_web_fonts(
-    sans: &str,
-    monospace: &str,
-    faces: &[Arc<Vec<u8>>],
-) -> Result<(), String> {
-    portable::configure_web_fonts(sans, monospace, faces, crate::Limits::default().max_bytes)
+pub fn configure_web_fonts() {
+    portable::configure_web_fonts(WebFont::Fallback.family(), WebFont::Monospace.family());
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WebFont {
+    Sans,
+    Monospace,
+    Fallback,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static SANS_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebFont {
+    pub const fn family(self) -> &'static str {
+        match self {
+            Self::Sans => Font::DEFAULT_SANS_SERIF_FAMILY,
+            Self::Monospace => "JetBrains Mono",
+            Self::Fallback => "Noto Sans",
+        }
+    }
+
+    fn requirement(self) -> &'static str {
+        match self {
+            Self::Sans => "Urbanist is required to shape this text",
+            Self::Monospace => "JetBrains Mono is required to shape this text",
+            Self::Fallback => "Noto Sans is required to shape this text",
+        }
+    }
+
+    pub fn required_by(message: &str) -> Option<Self> {
+        [Self::Sans, Self::Monospace, Self::Fallback]
+            .into_iter()
+            .find(|font| message.contains(font.requirement()))
+    }
+
+    pub fn use_sans_fallback() {
+        SANS_FALLBACK.set(true);
+    }
+
+    fn sans() -> Self {
+        if SANS_FALLBACK.get() {
+            Self::Fallback
+        } else {
+            Self::Sans
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn require_web_fallback(font: &Font, error: String) -> String {
+    if matches!(font, Font::Family(_))
+        && (error.contains("font has a missing glyph")
+            || error.contains("no font is available to shape this text"))
+        && let Some(required) = [WebFont::sans(), WebFont::Fallback]
+            .into_iter()
+            .find(|font| matches!(family_available(font.family()), Ok(false)))
+    {
+        return required.requirement().into();
+    }
+    error
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -70,7 +130,10 @@ pub(super) fn shape(
         return Ok(entry.1.clone());
     }
     let layout = paragraph_layout(font, text, size, weight, italic, recipe, &mut [])?;
-    let shape = outlines(&layout, max_bytes)?;
+    let shape = outlines(&layout, max_bytes);
+    #[cfg(target_arch = "wasm32")]
+    let shape = shape.map_err(|error| require_web_fallback(font, error));
+    let shape = shape?;
     let retained = text.len()
         + std::mem::size_of_val(shape.outline.as_slice())
         + match font {
@@ -156,6 +219,26 @@ pub(crate) fn layout(
     recipe: Option<Recipe>,
     style: impl FnOnce(&mut parley::RangedBuilder<'_, ()>),
 ) -> Result<Layout<()>, String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Font::Family(names) = font {
+        for name in names.iter() {
+            let required = match name.to_ascii_lowercase().as_str() {
+                "sans-serif" => Some(WebFont::sans()),
+                "monospace" => Some(WebFont::Monospace),
+                "serif" | "system-ui" => Some(WebFont::Fallback),
+                _ => None,
+            };
+            if let Some(required) = required {
+                if !family_available(required.family())? {
+                    return Err(required.requirement().into());
+                }
+                break;
+            }
+            if family_available(name)? {
+                break;
+            }
+        }
+    }
     let size = to_f64(size).or_else(|error| {
         font.validate()?;
         Err(error)
@@ -170,7 +253,10 @@ pub(crate) fn layout(
         }),
         max_bytes: crate::Limits::default().max_bytes,
     };
-    portable::layout(font, text, options, style)
+    let layout = portable::layout(font, text, options, style);
+    #[cfg(target_arch = "wasm32")]
+    let layout = layout.map_err(|error| require_web_fallback(font, error));
+    layout
 }
 
 pub(crate) fn caret_element(

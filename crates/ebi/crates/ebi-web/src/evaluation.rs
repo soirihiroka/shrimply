@@ -1,18 +1,24 @@
 use crate::{Graphics, fonts};
 use ebi_core::{Animation, Diagnostic, Fraction, Type, Value, Viewport};
-use ebi_data::inspect;
+use ebi_data::{font::WebFont, inspect};
 use ebi_lang::Prepared;
 use ebi_render::TextureBake;
 use ebi_runtime::SourceRuntime;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
 
 const ENTRY: &str = "main.ebi";
 
 #[wasm_bindgen]
 pub async fn load_default_fonts() -> Result<(), JsError> {
     fonts::load_defaults().await
+}
+
+#[wasm_bindgen]
+pub fn load_editor_font() -> js_sys::Promise {
+    fonts::font(WebFont::Monospace)
 }
 
 #[wasm_bindgen]
@@ -111,6 +117,7 @@ impl Evaluator {
         }
         viewport.validate().map_err(|error| JsError::new(&error))?;
         let engine = SourceRuntime::new(viewport);
+        ebi_data::font::configure_web_fonts();
         ebi_render::install_texture_drawing();
         ebi_render::install_texture_shader();
         Ok(Self {
@@ -131,12 +138,10 @@ impl Evaluator {
         &mut self,
         path: &str,
         overrides: &BTreeMap<String, Json>,
-    ) -> Result<Prepared, JsValue> {
+    ) -> Result<Prepared, Diagnostic> {
         self.sources.take_missing();
         self.sources.take_missing_video();
-        self.engine
-            .prepare_json(path, &self.sources, overrides)
-            .map_err(|diagnostic| self.diagnostic(path, diagnostic))
+        self.engine.prepare_json(path, &self.sources, overrides)
     }
 
     pub(super) async fn prepare_async(
@@ -149,13 +154,21 @@ impl Evaluator {
         let mut headless = None;
         let mut requested = BTreeSet::new();
         let mut video_requested = BTreeSet::new();
+        let mut fonts_requested = BTreeSet::new();
         let mut budget = self.engine.limits.data.max_bytes;
         for _ in 0..128 {
             let (result, bake) = TextureBake::capture(|| self.prepare(path, overrides));
             let missing = self.sources.take_missing();
             let videos = self.sources.take_missing_video();
             if result.is_ok() || missing.is_empty() && videos.is_empty() && bake.is_none() {
-                return result;
+                if let Err(error) = &result
+                    && let Some(font) = WebFont::required_by(&error.message)
+                    && fonts_requested.insert(font)
+                {
+                    JsFuture::from(fonts::font(font)).await?;
+                    continue;
+                }
+                return result.map_err(|diagnostic| self.diagnostic(path, diagnostic));
             }
             for video in videos {
                 if video_requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
@@ -194,7 +207,7 @@ impl Evaluator {
         Err(JsError::new("Ebi preparation exceeded its asynchronous resource budget").into())
     }
 
-    fn diagnostic(&self, path: &str, diagnostic: Diagnostic) -> JsValue {
+    pub(super) fn diagnostic(&self, path: &str, diagnostic: Diagnostic) -> JsValue {
         let error: JsValue = JsError::new(&diagnostic.to_string()).into();
         let _ = js_sys::Reflect::set(&error, &"code".into(), &diagnostic.code.into());
         if diagnostic.source == path
