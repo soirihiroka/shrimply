@@ -1,7 +1,7 @@
 use crate::render_options::Options;
 use shrimply_export_core::video::{ExportProgress, ExportVideoCodec, settings::VideoEncoder};
 #[cfg(not(target_os = "macos"))]
-use shrimply_export_cuda::settings_backend;
+use shrimply_export_core::vulkan::settings_backend;
 #[cfg(target_os = "macos")]
 use shrimply_export_metal::settings_backend;
 use shrimply_preferences_core as preferences;
@@ -19,8 +19,6 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
     };
     use shrimply_export_core::video::settings::parse_configuration;
 
-    #[cfg(target_os = "linux")]
-    shrimply_export_cuda::configure_gtk_backend()?;
     let encoders = settings_backend();
     let format = encoders
         .formats()
@@ -73,14 +71,19 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
     )?;
     #[cfg(not(target_os = "macos"))]
     {
-        let settings = shrimply_export_cuda::configure(
+        let settings = shrimply_export_core::vulkan::configure(
             configuration,
-            shrimply_export_cuda::RenderResourceConfig {
+            shrimply_export_core::vulkan::RenderResourceConfig {
                 maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: preferences.gpu_host_memory_gib,
             },
         );
-        shrimply_export_cuda::export_project(project, settings, Default::default(), |_| {})?;
+        shrimply_export_core::vulkan::export_project(
+            project,
+            settings,
+            Default::default(),
+            |_| {},
+        )?;
     }
     Ok(format.ffmpeg.to_owned())
 }
@@ -92,8 +95,6 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
         shrimply_trust_core::require(&source)?;
     }
     project::set_active_project_path(&path);
-    #[cfg(target_os = "linux")]
-    shrimply_export_cuda::configure_gtk_backend()?;
     let preferences = preferences::snapshot(&preferences::open_with_defaults());
     shrimply_blender_core::set_binary(preferences.blender_binary.clone());
     shrimply_audio_engine::pneuma::set_server_url(&preferences.compute_server_url);
@@ -109,7 +110,7 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
     let mut last_progress = Instant::now();
     let mut last_status = Vec::new();
     #[cfg(not(target_os = "macos"))]
-    use shrimply_export_cuda::export_project;
+    use shrimply_export_core::vulkan::export_project;
     #[cfg(target_os = "macos")]
     use shrimply_export_metal::export_project;
     export_project(project, settings, Default::default(), |event| {
@@ -148,12 +149,10 @@ fn settings(
     fps: panko_core::Fraction,
     preferences: &preferences::PreferencesSnapshot,
     encoder: VideoEncoder,
-) -> shrimply_export_cuda::ExportSettings {
-    use shrimply_export_cuda::{
-        ExportMultipass, ExportPreset, ExportProfile, ExportRateControl, ExportSettings,
-        ExportTuning,
-    };
-    ExportSettings {
+) -> shrimply_export_core::vulkan::ExportSettings {
+    use shrimply_export_core::video::{ExportRateControl, ExportSettings, settings::Configuration};
+    use shrimply_export_core::vulkan::{RenderResourceConfig, configure};
+    let common = ExportSettings {
         path: options.output.clone(),
         overwrite: options.overwrite,
         benchmark: true,
@@ -173,23 +172,24 @@ fn settings(
         target_quality: 20,
         format_options: Default::default(),
         keyframe_interval_seconds: 0,
-        preset: ExportPreset::P6,
-        tuning: ExportTuning::HighQuality,
-        multipass: ExportMultipass::QuarterResolution,
-        profile: ExportProfile::Main,
-        look_ahead: true,
-        adaptive_quantization: true,
         b_frames: 2,
-        b_frame_as_reference: false,
         include_audio: options.include_audio,
         include_subtitles: options.include_subtitles,
         audio_encoder: options.audio_encoder,
         audio_sample_rate: options.audio_sample_rate,
         audio_bitrate_kbps: options.audio_bitrate,
         opus_bitrate_mode: Default::default(),
-        maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
-        gpu_host_memory_gib: preferences.gpu_host_memory_gib,
-    }
+    };
+    configure(
+        Configuration {
+            common,
+            encoder: Default::default(),
+        },
+        RenderResourceConfig {
+            maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
+            gpu_host_memory_gib: preferences.gpu_host_memory_gib,
+        },
+    )
 }
 
 #[cfg(target_os = "macos")]

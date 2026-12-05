@@ -1,7 +1,7 @@
-#[cfg(any(target_os = "linux", feature = "android-media"))]
+#[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 #[path = "imported_frame.rs"]
 mod imported_frame;
-#[cfg(any(target_os = "linux", feature = "android-media"))]
+#[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 pub use imported_frame::ImportedFrame;
 #[cfg(all(target_os = "android", feature = "android-media"))]
 #[path = "android_image.rs"]
@@ -19,13 +19,13 @@ use crate::device;
 pub use texture::Texture;
 #[path = "effects.rs"]
 mod effects;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[path = "external.rs"]
 mod external;
-#[cfg(target_os = "linux")]
-#[path = "vaapi.rs"]
-mod vaapi;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[path = "video_surface.rs"]
+mod video_surface;
+#[cfg(any(target_os = "linux", windows))]
 pub use external::ExternalImage;
 #[path = "denoise.rs"]
 mod denoise;
@@ -40,8 +40,8 @@ mod oidn;
 mod optical_flow;
 pub use buffer::Buffer;
 pub use optical_flow::OpticalFlow;
-#[cfg(target_os = "linux")]
-pub use vaapi::decoder_backend;
+#[cfg(any(target_os = "linux", windows))]
+pub use video_surface::decoder_backend;
 
 use ash::vk::{self, Handle};
 use device::Device;
@@ -114,8 +114,8 @@ pub struct Submission {
     fence: vk::Fence,
     submitted: bool,
     _resources: Vec<Buffer>,
-    #[cfg(target_os = "linux")]
-    _video: Option<vaapi::MappedVideo>,
+    #[cfg(any(target_os = "linux", windows))]
+    _video: Option<video_surface::MappedVideo>,
     _prior: Vec<Submission>,
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -177,9 +177,12 @@ pub struct Renderer {
     pool: Rc<Pool>,
     pipeline_layout: vk::PipelineLayout,
     kernels: HashMap<(&'static str, u32, u64), vk::Pipeline>,
-    #[cfg(target_os = "linux")]
-    video_contexts: VecDeque<(vaapi::VideoContextKey, Rc<vaapi::FramesContext>)>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
+    video_contexts: VecDeque<(
+        video_surface::VideoContextKey,
+        Rc<video_surface::FramesContext>,
+    )>,
+    #[cfg(any(target_os = "linux", windows))]
     video_context_limit: usize,
     buffers: RefCell<Vec<(bool, Buffer)>>,
     textures: RefCell<VecDeque<Texture>>,
@@ -230,16 +233,16 @@ impl Renderer {
             device,
             pipeline_layout,
             kernels: HashMap::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             video_contexts: VecDeque::new(),
             // A source decoder and an encoder; the compositor applies its decoder limit.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             video_context_limit: 2,
             buffers: RefCell::new(Vec::new()),
             textures: RefCell::new(VecDeque::new()),
         })
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub fn set_video_context_limit(&mut self, maximum: usize) {
         assert!(maximum > 0, "video context limit must be positive");
         self.video_context_limit = maximum;
@@ -248,7 +251,7 @@ impl Renderer {
         }
     }
     pub fn clear_video_contexts(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.video_contexts.clear();
         #[cfg(all(target_os = "android", feature = "android-media"))]
         self.native_images.clear();
@@ -441,7 +444,7 @@ impl Renderer {
             fence: vk::Fence::null(),
             submitted: false,
             _resources: resources,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             _video: None,
             _prior: Vec::new(),
             _textures: Vec::new(),
@@ -1014,7 +1017,7 @@ impl Renderer {
                 );
             }
             let (source_family, destination_family, access, stage) =
-                if cfg!(target_os = "linux") && presentation {
+                if cfg!(any(target_os = "linux", windows)) && presentation {
                     (
                         self.device.family,
                         vk::QUEUE_FAMILY_EXTERNAL,

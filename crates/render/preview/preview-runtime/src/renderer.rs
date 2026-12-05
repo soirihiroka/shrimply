@@ -5,8 +5,8 @@ use panko::IVec2;
 use crate::gl_loader;
 use crate::preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod};
 use ika_video_render::opengl::ImportedTexture;
-use shrimply_preview_render_vulkan::worker::Frame;
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect};
+use shrimply_preview_render_vulkan::worker::Frame;
 use shrimply_surface_gl::CanvasPresenter;
 
 #[derive(Clone, Copy)]
@@ -107,7 +107,8 @@ impl VideoRenderer {
             if let Some(frame) = frame {
                 self.import_frame(frame)?;
                 if let Some(imported) = &self.imported {
-                    self.gl.bind_texture(glow::TEXTURE_2D, Some(imported.texture));
+                    self.gl
+                        .bind_texture(glow::TEXTURE_2D, Some(imported.texture));
                     self.set_sampling(appearance.upsample_method, appearance.downsample_method);
                 }
             }
@@ -147,7 +148,11 @@ impl VideoRenderer {
     }
 
     fn import_frame(&mut self, frame: &Frame) -> Result<(), String> {
-        if self.imported.as_ref().is_some_and(|imported| imported.source == frame.display) {
+        if self
+            .imported
+            .as_ref()
+            .is_some_and(|imported| imported.source == frame.display)
+        {
             return Ok(());
         }
         let imported = ImportedTexture::new(&self.gl, &frame.display, gl_loader::proc_address)?;

@@ -1,8 +1,14 @@
-use glow::HasContext;
 use crate::Texture;
+use glow::HasContext;
+#[cfg(target_os = "linux")]
 use std::os::fd::IntoRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 
-const HANDLE_TYPE_OPAQUE_FD_EXT: u32 = 0x9586;
+#[cfg(target_os = "linux")]
+const HANDLE_TYPE: u32 = 0x9586; // GL_HANDLE_TYPE_OPAQUE_FD_EXT
+#[cfg(windows)]
+const HANDLE_TYPE: u32 = 0x9587; // GL_HANDLE_TYPE_OPAQUE_WIN32_EXT
 const DEDICATED_MEMORY_OBJECT_EXT: u32 = 0x9581;
 const TEXTURE_TILING_EXT: u32 = 0x9580;
 const OPTIMAL_TILING_EXT: i32 = 0x9584;
@@ -26,11 +32,13 @@ impl ImportedTexture {
         source: &Texture,
         proc_address: impl Fn(&str) -> *const std::ffi::c_void,
     ) -> Result<Self, String> {
-        for extension in ["GL_EXT_memory_object_fd", "GL_EXT_semaphore_fd"] {
+        #[cfg(target_os = "linux")]
+        let extensions = ["GL_EXT_memory_object_fd", "GL_EXT_semaphore_fd"];
+        #[cfg(windows)]
+        let extensions = ["GL_EXT_memory_object_win32", "GL_EXT_semaphore_win32"];
+        for extension in extensions {
             if !gl.supported_extensions().contains(extension) {
-                return Err(format!(
-                    "OpenGL driver lacks {extension}"
-                ));
+                return Err(format!("OpenGL driver lacks {extension}"));
             }
         }
         macro_rules! function {
@@ -81,9 +89,15 @@ impl ImportedTexture {
             "glMemoryObjectParameterivEXT",
             unsafe extern "system" fn(u32, u32, *const i32)
         );
+        #[cfg(target_os = "linux")]
         let import_memory = function!(
             "glImportMemoryFdEXT",
             unsafe extern "system" fn(u32, u64, u32, i32)
+        );
+        #[cfg(windows)]
+        let import_memory = function!(
+            "glImportMemoryWin32HandleEXT",
+            unsafe extern "system" fn(u32, u64, u32, *mut std::ffi::c_void)
         );
         let texture_storage = function!(
             "glTexStorageMem2DEXT",
@@ -97,15 +111,21 @@ impl ImportedTexture {
             "glDeleteSemaphoresEXT",
             unsafe extern "system" fn(i32, *const u32)
         );
+        #[cfg(target_os = "linux")]
         let import_semaphore = function!(
             "glImportSemaphoreFdEXT",
             unsafe extern "system" fn(u32, u32, i32)
+        );
+        #[cfg(windows)]
+        let import_semaphore = function!(
+            "glImportSemaphoreWin32HandleEXT",
+            unsafe extern "system" fn(u32, u32, *mut std::ffi::c_void)
         );
         let wait_semaphore = function!(
             "glWaitSemaphoreEXT",
             unsafe extern "system" fn(u32, u32, *const u32, u32, *const u32, *const u32)
         );
-        let (memory_fd, allocation_size, semaphore_fd) = source.export()?;
+        let (memory, allocation_size, semaphore) = source.export()?;
         let texture = unsafe { gl.create_texture() }?;
         let mut imported = Self {
             source: source.clone(),
@@ -119,30 +139,29 @@ impl ImportedTexture {
             create_memory(1, &mut imported.memory);
             create_semaphore(1, &mut imported.semaphore);
             memory_parameter(imported.memory, DEDICATED_MEMORY_OBJECT_EXT, &1);
-            let fd = memory_fd.into_raw_fd();
-            import_memory(
-                imported.memory,
-                allocation_size,
-                HANDLE_TYPE_OPAQUE_FD_EXT,
-                fd,
-            );
+            #[cfg(target_os = "linux")]
+            let handle = memory.into_raw_fd();
+            #[cfg(windows)]
+            let handle = memory.as_raw_handle();
+            import_memory(imported.memory, allocation_size, HANDLE_TYPE, handle);
             let error = gl.get_error();
             if error != glow::NO_ERROR {
-                libc::close(fd);
+                #[cfg(target_os = "linux")]
+                libc::close(handle);
                 imported.destroy(gl);
-                return Err(format!(
-                    "Import Vulkan memory into OpenGL: OpenGL error 0x{error:x}"
-                ));
+                return Err(format!("Import Vulkan memory into OpenGL: 0x{error:x}"));
             }
-            let fd = semaphore_fd.into_raw_fd();
-            import_semaphore(imported.semaphore, HANDLE_TYPE_OPAQUE_FD_EXT, fd);
+            #[cfg(target_os = "linux")]
+            let handle = semaphore.into_raw_fd();
+            #[cfg(windows)]
+            let handle = semaphore.as_raw_handle();
+            import_semaphore(imported.semaphore, HANDLE_TYPE, handle);
             let error = gl.get_error();
             if error != glow::NO_ERROR {
-                libc::close(fd);
+                #[cfg(target_os = "linux")]
+                libc::close(handle);
                 imported.destroy(gl);
-                return Err(format!(
-                    "Import Vulkan semaphore into OpenGL: OpenGL error 0x{error:x}"
-                ));
+                return Err(format!("Import Vulkan semaphore into OpenGL: 0x{error:x}"));
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_parameter_i32(

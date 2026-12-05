@@ -1,8 +1,8 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
+    use ika_video_render::{ImportedFrame, Renderer};
     use shrimply_asset::Asset;
     use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod};
-    use ika_video_render::{ImportedFrame, Renderer};
     use shrimply_video_decoder::{NextFrame, VideoDecoderSession};
     use shrimply_visual_frame::{GpuFrame, VideoFrame};
     use std::{sync::Arc, time::Instant};

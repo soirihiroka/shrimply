@@ -1,17 +1,27 @@
 use super::*;
 use ash::vk::Handle;
 use ffmpeg_next::sys;
-use std::{ffi::CString, path::PathBuf, ptr};
+use std::ptr;
+#[cfg(target_os = "linux")]
+use std::{ffi::CString, path::PathBuf};
 
+#[cfg(target_os = "linux")]
 static SELECTED_DEVICE: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(target_os = "linux")]
+static SELECTED_NVDEC: OnceLock<[u8; vk::UUID_SIZE]> = OnceLock::new();
 
 impl Device {
     /// Return an owned FFmpeg reference on the compositor's physical adapter.
-    pub fn encoder_device(&self) -> Result<(ffmpeg_next::format::Pixel, *mut sys::AVBufferRef), String> {
+    pub fn encoder_device(
+        &self,
+    ) -> Result<(ffmpeg_next::format::Pixel, *mut sys::AVBufferRef), String> {
         use ffmpeg_next::format::Pixel;
 
         if let Some(ika_video::DecoderBackend::Hardware(device)) = &self.nvdec {
             return Ok((Pixel::CUDA, device.ffmpeg_reference()?));
+        }
+        if self.va.is_null() {
+            return Err("This Vulkan adapter has no available hardware encoder".into());
         }
         let reference = unsafe { sys::av_buffer_ref(self.va) };
         if reference.is_null() {
@@ -20,50 +30,44 @@ impl Device {
         Ok((Pixel::VAAPI, reference))
     }
 
-    pub fn select_render_device(path: PathBuf) -> Result<(), String> {
-        if SELECTED_DEVICE.set(path.clone()).is_err() && SELECTED_DEVICE.get() != Some(&path) {
-            return Err("The GPU render node cannot change after startup".into());
+    #[cfg(target_os = "linux")]
+    pub fn select_adapter(id: &str) -> Result<(), String> {
+        if id.is_empty() || std::env::var_os("SHRIMPLY_GPU").is_some() {
+            return Ok(());
+        }
+        let uuid = id.split_once(':').map_or(id, |(_, uuid)| uuid);
+        let adapter = adapters()?
+            .into_iter()
+            .find(|adapter| adapter.id.strip_prefix("vulkan:") == Some(uuid))
+            .ok_or_else(|| format!("Saved Vulkan adapter {id} is unavailable"))?;
+        if adapter.vendor == adapters::NVIDIA {
+            if SELECTED_NVDEC.set(adapter.uuid).is_err()
+                && SELECTED_NVDEC.get() != Some(&adapter.uuid)
+            {
+                return Err("The Vulkan adapter cannot change after startup".into());
+            }
+        } else if let Some(path) = adapter.render_node
+            && SELECTED_DEVICE.set(path.clone()).is_err()
+            && SELECTED_DEVICE.get() != Some(&path)
+        {
+            return Err("The Vulkan render node cannot change after startup".into());
         }
         Ok(())
     }
     pub(super) fn new() -> Result<Self, String> {
         ffmpeg_next::init().map_err(|e| e.to_string())?;
-        let render_node = SELECTED_DEVICE.get().cloned().or_else(|| {
-            std::env::var_os("SHRIMPLY_GPU_RENDER_NODE")
-                .or_else(|| std::env::var_os("SHRIMPLY_INTEL_DEVICE"))
-                .map(PathBuf::from)
-        });
-        let nvdec = || {
-            let decoder = ika_video::DecoderBackend::nvdec()?;
-            Ok((
+        #[cfg(target_os = "linux")]
+        let (mut va, mut vulkan, drm_path, nvdec) = linux_device()?;
+        #[cfg(windows)]
+        let (mut va, mut vulkan, drm_path, nvdec) = {
+            let decoder = ika_video::DecoderBackend::nvdec(None)?;
+            (
                 ptr::null_mut(),
                 decoder.derive_vulkan_device()?,
                 None,
                 Some(decoder),
-            ))
+            )
         };
-        let vaapi = || {
-            let (va, vulkan, node) = vaapi_device(render_node.as_deref())?;
-            Ok((va, vulkan, Some(node), None))
-        };
-        let selected = match std::env::var("SHRIMPLY_GPU").as_deref() {
-            Ok("nvdec" | "cuda") => nvdec(),
-            Ok("vaapi" | "intel") => vaapi(),
-            Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent)
-                if render_node.is_some() =>
-            {
-                vaapi()
-            }
-            Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
-                nvdec().or_else(|nvdec_error: String| {
-                    vaapi().map_err(|vaapi_error: String| {
-                        format!("NVDEC: {nvdec_error}. VA-API: {vaapi_error}")
-                    })
-                })
-            }
-            _ => return Err("SHRIMPLY_GPU must be auto, nvdec, or vaapi".into()),
-        };
-        let (mut va, mut vulkan, drm_path, nvdec) = selected?;
         let result = (|| {
             let context = unsafe { &*((*vulkan).data.cast::<sys::AVHWDeviceContext>()) };
             let native = unsafe { &*context.hwctx.cast::<sys::AVVulkanDeviceContext>() };
@@ -177,6 +181,104 @@ impl Device {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_device() -> Result<
+    (
+        *mut sys::AVBufferRef,
+        *mut sys::AVBufferRef,
+        Option<PathBuf>,
+        Option<ika_video::DecoderBackend>,
+    ),
+    String,
+> {
+    let render_node = SELECTED_DEVICE.get().cloned().or_else(|| {
+        std::env::var_os("SHRIMPLY_GPU_RENDER_NODE")
+            .or_else(|| std::env::var_os("SHRIMPLY_INTEL_DEVICE"))
+            .map(PathBuf::from)
+    });
+    let nvdec = || {
+        let (vulkan, decoder) = nvdec_device(SELECTED_NVDEC.get())?;
+        Ok((ptr::null_mut(), vulkan, None, Some(decoder)))
+    };
+    let vaapi = || {
+        let (va, vulkan, node) = vaapi_device(render_node.as_deref())?;
+        Ok((va, vulkan, Some(node), None))
+    };
+    match std::env::var("SHRIMPLY_GPU").as_deref() {
+        Ok("nvdec" | "cuda") => nvdec(),
+        Ok("vaapi" | "intel") => vaapi(),
+        Err(std::env::VarError::NotPresent) if SELECTED_NVDEC.get().is_some() => nvdec(),
+        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) if render_node.is_some() => {
+            vaapi()
+        }
+        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
+            nvdec().or_else(|nvdec_error: String| {
+                vaapi().map_err(|vaapi_error: String| {
+                    format!("NVDEC: {nvdec_error}. VA-API: {vaapi_error}")
+                })
+            })
+        }
+        _ => Err("SHRIMPLY_GPU must be auto, nvdec, or vaapi".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn nvdec_device(
+    uuid: Option<&[u8; vk::UUID_SIZE]>,
+) -> Result<(*mut sys::AVBufferRef, ika_video::DecoderBackend), String> {
+    let Some(uuid) = uuid else {
+        let decoder = ika_video::DecoderBackend::nvdec(None)?;
+        return Ok((decoder.derive_vulkan_device()?, decoder));
+    };
+    let count = adapters()?
+        .into_iter()
+        .filter(|adapter| adapter.vendor == adapters::NVIDIA)
+        .count();
+    let entry = unsafe { ash::Entry::load() }.map_err(|error| error.to_string())?;
+    for index in 0..count {
+        let Ok(decoder) = ika_video::DecoderBackend::nvdec(Some(index)) else {
+            continue;
+        };
+        let Ok(mut vulkan) = decoder.derive_vulkan_device() else {
+            continue;
+        };
+        let context = unsafe { &*((*vulkan).data.cast::<sys::AVHWDeviceContext>()) };
+        let native = unsafe { &*context.hwctx.cast::<sys::AVVulkanDeviceContext>() };
+        let instance = unsafe {
+            ash::Instance::load(
+                entry.static_fn(),
+                vk::Instance::from_raw(native.inst as u64),
+            )
+        };
+        let mut identity = vk::PhysicalDeviceIDProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut identity);
+        unsafe {
+            instance.get_physical_device_properties2(
+                vk::PhysicalDevice::from_raw(native.phys_dev as u64),
+                &mut properties,
+            )
+        };
+        if &identity.device_uuid == uuid {
+            return Ok((vulkan, decoder));
+        }
+        unsafe { sys::av_buffer_unref(&mut vulkan) };
+    }
+    Err("NVDEC cannot open the saved Vulkan adapter".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn render_nodes() -> Result<Vec<PathBuf>, String> {
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        .map_err(|error| format!("Find DRM render nodes: {error}"))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        .map(|entry| entry.path())
+        .collect();
+    nodes.sort();
+    Ok(nodes)
+}
+
+#[cfg(target_os = "linux")]
 fn vaapi_device(
     node: Option<&std::path::Path>,
 ) -> Result<
@@ -190,15 +292,8 @@ fn vaapi_device(
     if let Some(node) = node {
         return open_vaapi_device(node.to_path_buf());
     }
-    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
-        .map_err(|error| format!("Find DRM render nodes: {error}"))?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
-        .map(|entry| entry.path())
-        .collect();
-    nodes.sort();
     let mut errors = Vec::new();
-    for node in nodes {
+    for node in render_nodes()? {
         match open_vaapi_device(node) {
             Ok(device) => return Ok(device),
             Err(error) => errors.push(error),
@@ -210,6 +305,7 @@ fn vaapi_device(
     Err(errors.join("\n"))
 }
 
+#[cfg(target_os = "linux")]
 fn open_vaapi_device(
     drm_path: PathBuf,
 ) -> Result<(*mut sys::AVBufferRef, *mut sys::AVBufferRef, PathBuf), String> {
