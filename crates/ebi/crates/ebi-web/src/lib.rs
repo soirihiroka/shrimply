@@ -104,7 +104,6 @@ pub struct Player {
     renderer: Renderer,
     scene: Option<Scene>,
     presented: Option<Arc<Recording>>,
-    _instance: wgpu::Instance,
 }
 
 #[wasm_bindgen]
@@ -133,7 +132,7 @@ impl Player {
         configuration.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &configuration);
-        let graphics = Graphics::new(device.clone(), queue, configuration.format);
+        let graphics = Graphics::new(instance, device.clone(), queue, configuration.format);
         if let Some(error) = validation.pop().await {
             return Err(JsError::new(&format!(
                 "Configure Ebi WebGPU renderer: {error}"
@@ -147,7 +146,6 @@ impl Player {
             renderer: Renderer::default(),
             scene: None,
             presented: None,
-            _instance: instance,
         })
     }
 
@@ -407,6 +405,7 @@ struct Graphics {
     gpu: GpuRenderer,
     texture_gpu: Option<GpuRenderer>,
     playback: playback::Playback,
+    _instance: wgpu::Instance,
 }
 
 impl Drop for Graphics {
@@ -416,20 +415,32 @@ impl Drop for Graphics {
 }
 
 impl Graphics {
-    fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    fn new(
+        instance: wgpu::Instance,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         Self {
             playback: playback::Playback::new(&device),
             gpu: GpuRenderer::new(device.clone(), queue.clone(), format),
             device,
             queue,
             texture_gpu: None,
+            _instance: instance,
         }
     }
 
     async fn headless() -> Result<Self, JsError> {
-        let adapter = request_adapter(&browser_instance()).await?;
+        let instance = browser_instance();
+        let adapter = request_adapter(&instance).await?;
         let (device, queue) = request_device(&adapter).await?;
-        Ok(Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
+        Ok(Self::new(
+            instance,
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
     }
 
     async fn bake(&mut self, bake: TextureBake) -> Result<(), JsError> {
