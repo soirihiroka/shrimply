@@ -317,8 +317,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   }
   if (!session) {
     if (sessions.size >= maximumSessions) {
-      const [key, expired] = sessions.entries().next().value!;
-      close(ffmpeg, expired);
+      const key = [...sessions.keys()].pop()!;
+      close(ffmpeg, sessions.get(key)!);
       sessions.delete(key);
     }
     session = {
@@ -333,8 +333,6 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     await configure(ffmpeg, session, source.metadata);
     if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
   }
-  sessions.delete(request.cursor);
-  sessions.set(request.cursor, session);
   if (active) {
     active.session = session;
     active.lastBlock = undefined;

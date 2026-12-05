@@ -473,7 +473,7 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
                 serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?
             );
         }
-        "video" => video::render(std::sync::Arc::new(prepared), &args, &lint, video_export)?,
+        "video" => video::render(prepared, &args, &lint, video_export)?,
         "profile" => {
             let result = profile::run(&prepared, &args)?;
             println!(

@@ -268,6 +268,7 @@ pub enum BrowserSample {
 pub struct BrowserDecoder {
     id: u32,
     slots: HashMap<String, Cursor>,
+    pixels: u64,
 }
 
 #[derive(Default)]
@@ -282,6 +283,7 @@ struct Cursor {
 
 impl BrowserDecoder {
     pub fn begin_frame(&mut self) {
+        self.pixels = 0;
         for slot in self.slots.values_mut() {
             slot.seen = false;
         }
@@ -293,6 +295,7 @@ impl BrowserDecoder {
 
     pub fn clear(&mut self) {
         self.retain(|_| false);
+        self.pixels = 0;
     }
 
     pub fn pending(&self) -> bool {
@@ -311,6 +314,13 @@ impl BrowserDecoder {
         }
         let worker = connection()?;
         let cursor = format!("{}:{consumer}", self.id);
+        if self
+            .slots
+            .get(&cursor)
+            .is_none_or(|slot| !slot.seen || slot.source != source.0.id)
+        {
+            super::reserve_frame(&mut self.pixels, source.metadata())?;
+        }
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
             if slot.source != 0 {
