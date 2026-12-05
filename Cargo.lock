@@ -8130,6 +8130,7 @@ dependencies = [
  "shrimply-export-core",
  "shrimply-preview-render-metal",
  "shrimply-project-document",
+ "shrimply-render-metal",
  "tracing",
 ]
 
@@ -9403,6 +9404,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "objc2",
+ "objc2-core-foundation",
  "objc2-core-video",
  "objc2-foundation",
  "objc2-metal",
@@ -9918,6 +9920,7 @@ dependencies = [
  "shrimply-shape-3d",
  "shrimply-text-3d",
  "shrimply-transform-3d",
+ "shrimply-visual-frame",
  "shrimply-visual-modifiers",
  "tempfile",
  "tracing",

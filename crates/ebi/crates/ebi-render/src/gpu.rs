@@ -34,6 +34,21 @@ impl GpuRenderer {
         canvas.render(&mut self.0, target, panko::Color::TRANSPARENT)
     }
 
+    pub fn render_with_inputs(
+        &mut self,
+        recording: &Recording,
+        target: &wgpu::TextureView,
+        inputs: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        self.0.render_with_inputs(
+            [recording.width, recording.height],
+            &recording.commands,
+            target,
+            wgpu::Color::TRANSPARENT,
+            inputs,
+        )
+    }
+
     /// Present an inspector's text layer using the shared portable font and Ika paths.
     pub fn render_inspector(
         &mut self,

@@ -172,6 +172,17 @@ impl Compositor {
         time: Time,
         expected_size: CanvasSize,
     ) -> Result<Option<RgbaFrame>, String> {
+        self.poll_accurate_frame(project, time, expected_size)?
+            .map(|frame| super::capture::rgba(&frame.buffer, frame.size))
+            .transpose()
+    }
+
+    fn poll_accurate_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        expected_size: CanvasSize,
+    ) -> Result<Option<Presented>, String> {
         self.scene.set_strict_sources(true);
         self.update(project, time, 0)?;
         shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
@@ -183,7 +194,7 @@ impl Compositor {
                 if frame.size != (expected_size.width, expected_size.height) {
                     return Err("Captured image does not match the requested canvas size".into());
                 }
-                super::capture::rgba(&frame.buffer, frame.size)
+                Ok(frame)
             })
             .transpose()
     }
@@ -195,12 +206,37 @@ impl Compositor {
         cancelled: &AtomicBool,
         cancellation_message: &str,
     ) -> Result<RgbaFrame, String> {
+        let frame = self.render_accurate_frame(project, time, cancelled, cancellation_message)?;
+        super::capture::rgba(&frame.buffer, frame.size)
+    }
+
+    pub(super) fn render_to_video_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        output: &ffmpeg_next::frame::Video,
+    ) -> Result<(), String> {
+        let frame = self.render_accurate_frame(project, time, cancelled, "Export cancelled")?;
+        self.compute
+            .as_mut()
+            .ok_or("Metal export renderer is unavailable")?
+            .write_video(&frame.buffer, output)
+    }
+
+    fn render_accurate_frame(
+        &mut self,
+        project: &Project,
+        time: Time,
+        cancelled: &AtomicBool,
+        cancellation_message: &str,
+    ) -> Result<Presented, String> {
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err(cancellation_message.into());
             }
             if let Some(frame) = objc2::rc::autoreleasepool(|_| {
-                self.poll_accurate_rgba(project, time, project.canvas_size)
+                self.poll_accurate_frame(project, time, project.canvas_size)
             })? {
                 return Ok(frame);
             }

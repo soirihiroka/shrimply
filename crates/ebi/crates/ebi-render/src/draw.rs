@@ -51,6 +51,8 @@ pub(crate) enum Image {
     Shader(Arc<ebi_core::math::texture::shader::Image>),
     #[cfg(target_arch = "wasm32")]
     WebVideo(std::rc::Rc<ika::video::BrowserFrame>),
+    #[cfg(not(target_arch = "wasm32"))]
+    NativeVideo(crate::video::Frame),
 }
 
 enum MediaImage {
@@ -297,6 +299,8 @@ impl render::DrawCommand for Command {
                         frame: frame.raw(),
                         id: frame.id(),
                     },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Image::NativeVideo(video) => render::Image::Input(video.frame.id()),
                     Image::Shader(image) => render::Image::Shader {
                         identity: Arc::as_ptr(image) as usize,
                         shader: render::Shader {
@@ -401,6 +405,8 @@ impl Command {
                             Image::Shader(image) => image.kernel.bytes(),
                             #[cfg(target_arch = "wasm32")]
                             Image::WebVideo(_) => 0,
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Image::NativeVideo(_) => 0,
                         })
                         + match &draw.surface {
                             Some(Surface::Shader { source, .. }) => source.len(),

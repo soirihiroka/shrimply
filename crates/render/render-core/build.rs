@@ -24,7 +24,12 @@ fn compile_shaders() {
     compiler.compile(
         &shader_directory.join("composite_webgpu.slang"),
         shrimply_slang_build::Target::Wgsl,
-        &["full_screen", "straight_alpha", "composite_layer"],
+        &[
+            "full_screen",
+            "straight_alpha",
+            "composite_layer",
+            "buffer_rgba",
+        ],
     );
     let artifacts = compiler.compile(
         &source,

@@ -228,6 +228,7 @@ pub struct GpuRenderer {
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, bool), CachedImage>,
+    input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     video_images: Cache<u32, wgpu::BindGroup>,
     strokes: Cache<usize, CachedStroke>,
@@ -370,6 +371,7 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
+            input_textures: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             video_images: Cache::new(128 * 1024 * 1024, 4),
             strokes: Cache::new(32 * 1024 * 1024, 128),
@@ -394,6 +396,29 @@ impl GpuRenderer {
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         let encoder = self.encode(size, commands, target, clear, None)?;
         self.submit(encoder)
+    }
+
+    pub fn render_with_inputs(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+        textures: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        self.input_textures
+            .extend(textures.into_iter().map(|(id, view)| {
+                let group = bind_image(
+                    &self.device,
+                    &self.image_layout,
+                    &self.linear_sampler,
+                    &view,
+                );
+                (id, Arc::new(group))
+            }));
+        let result = self.render(size, commands, target, clear);
+        self.input_textures.clear();
+        result
     }
 
     fn submit(
@@ -788,6 +813,14 @@ impl GpuRenderer {
                             sampling.mode(),
                             None,
                         ),
+                        Some(Image::Input(id)) => (
+                            self.input_textures
+                                .get(&id)
+                                .cloned()
+                                .ok_or("Ika render input was not imported")?,
+                            ImageSampling::Linear.mode(),
+                            None,
+                        ),
                         #[cfg(target_arch = "wasm32")]
                         Some(Image::WebVideo { frame, id }) => (
                             self.web_video(frame, id)?,
@@ -1053,7 +1086,7 @@ impl GpuRenderer {
         );
         self.queue.copy_external_image_to_texture(
             &wgpu::CopyExternalImageSourceInfo {
-                source: wgpu::ExternalImageSource::VideoFrame(frame.clone()),
+                source: wgpu::ExternalImageSource::VideoFrame(Clone::clone(frame)),
                 origin: wgpu::Origin2d::ZERO,
                 flip_y: false,
             },

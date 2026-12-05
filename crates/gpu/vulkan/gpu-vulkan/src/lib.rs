@@ -380,7 +380,9 @@ fn make_export_texture(
         .usage(
             vk::ImageUsageFlags::COLOR_ATTACHMENT
                 | vk::ImageUsageFlags::STORAGE
-                | vk::ImageUsageFlags::TRANSFER_SRC,
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::SAMPLED,
         )
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
@@ -432,7 +434,9 @@ fn make_export_texture(
     }
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::STORAGE_BINDING
-        | wgpu::TextureUsages::COPY_SRC;
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING;
     let descriptor = wgpu::TextureDescriptor {
         label: Some("Vulkan export image"),
         size: wgpu::Extent3d {
@@ -457,7 +461,9 @@ fn make_export_texture(
         format: descriptor.format,
         usage: wgpu::TextureUses::COLOR_TARGET
             | wgpu::TextureUses::STORAGE_WRITE_ONLY
-            | wgpu::TextureUses::COPY_SRC,
+            | wgpu::TextureUses::COPY_SRC
+            | wgpu::TextureUses::COPY_DST
+            | wgpu::TextureUses::RESOURCE,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
         texture_binding_view_dimension: None,
         view_formats: Vec::new(),

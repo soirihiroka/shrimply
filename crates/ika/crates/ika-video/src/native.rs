@@ -95,6 +95,7 @@ struct Cursor {
     pending: Option<Request>,
     result: Option<Result<Sample, String>>,
     running: bool,
+    seen: u64,
 }
 
 #[derive(Default)]
@@ -103,6 +104,7 @@ struct Work {
     order: VecDeque<(Arc<str>, String)>,
     wake: Option<Wake>,
     stopped: bool,
+    epoch: u64,
 }
 
 type Shared = (Mutex<Work>, Condvar);
@@ -141,6 +143,34 @@ impl Decoder {
             .any(|slot| slot.running || slot.pending.is_some())
     }
 
+    pub fn begin_frame(&self) {
+        let mut work = self.shared.0.lock().expect("Ika video work");
+        work.epoch = work
+            .epoch
+            .checked_add(1)
+            .expect("Ika video epoch exhausted");
+    }
+
+    pub fn end_frame(&self) {
+        let (lock, changed) = &*self.shared;
+        let mut work = lock.lock().expect("Ika video work");
+        let epoch = work.epoch;
+        if epoch == 0 {
+            return;
+        }
+        let Work { cursors, order, .. } = &mut *work;
+        cursors.retain(|_, cursor| {
+            if cursor.seen != epoch {
+                cursor.generation.fetch_add(1, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        order.retain(|key| cursors.contains_key(key));
+        changed.notify_all();
+    }
+
     /// Preview returns the latest available sample, if any. Export waits for the
     /// specific target and reports errors instead of presenting a stale sample.
     pub fn sample(
@@ -154,21 +184,36 @@ impl Decoder {
         let mut work = lock.lock().expect("Ika video work");
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
-        if work.cursors.get(&key).and_then(|slot| slot.requested) != Some(target) {
-            work.order.retain(|candidate| candidate != &key);
-            while work.order.len() >= MAX_SESSIONS {
-                let expired = work.order.pop_front().expect("full video queue");
-                if let Some(cursor) = work.cursors.remove(&expired) {
-                    cursor.generation.fetch_add(1, Ordering::Release);
-                }
+        let epoch = work.epoch;
+        if !work.cursors.contains_key(&key) && work.cursors.len() >= MAX_SESSIONS {
+            let expired = work
+                .order
+                .iter()
+                .find(|candidate| {
+                    epoch == 0
+                        || work
+                            .cursors
+                            .get(*candidate)
+                            .is_some_and(|slot| slot.seen != epoch)
+                })
+                .cloned()
+                .ok_or("Ika video supports up to four simultaneously visible video cursors")?;
+            if let Some(cursor) = work.cursors.remove(&expired) {
+                cursor.generation.fetch_add(1, Ordering::Release);
             }
-            work.order.push_back(key.clone());
-            let slot = work.cursors.entry(key.clone()).or_default();
+            work.order.retain(|key| key != &expired);
+        }
+        work.order.retain(|candidate| candidate != &key);
+        work.order.push_back(key.clone());
+        let slot = work.cursors.entry(key.clone()).or_default();
+        slot.seen = epoch;
+        if slot.requested != Some(target) {
             let generation = if mode != Mode::Playback
-                || slot
-                    .requested
-                    .is_none_or(|previous| previous.mode != mode || time < previous.time)
-            {
+                || slot.requested.is_none_or(|previous| {
+                    previous.mode != mode
+                        || time < previous.time
+                        || time.abs_diff(previous.time) > Time::from_seconds(1)
+                }) {
                 slot.result = slot.result.take().filter(Result::is_ok);
                 slot.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {
@@ -236,7 +281,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
             }
         };
         let result = sample(&mut sessions, &key, &request, &backend);
-        if result.is_err() {
+        if result.is_err() && !request.control.superseded() {
             sessions.remove(&key);
         }
         let wake = {
@@ -310,9 +355,14 @@ fn sample(
     }
     let session = sessions.get_mut(key).expect("open video cursor");
     session.decoder.update_io_control(request.control.clone());
-    let mode = match request.target.mode {
-        Mode::Scrub | Mode::Export => DecodeMode::Accurate,
-        Mode::Playback => DecodeMode::Continuous,
+    let mode = if matches!(request.target.mode, Mode::Playback | Mode::Export)
+        && session.cached.as_ref().is_some_and(|cached| {
+            request.target.time >= cached.position
+                && request.target.time.abs_diff(cached.position) <= Time::from_seconds(1)
+        }) {
+        DecodeMode::Continuous
+    } else {
+        DecodeMode::Accurate
     };
     let cached: Option<DecodedVisual> = session
         .cached

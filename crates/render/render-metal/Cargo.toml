@@ -8,6 +8,7 @@ shrimply-gpu-metal.workspace = true
 shrimply-visual-frame.workspace = true
 ffmpeg-next.workspace = true
 objc2-core-video.workspace = true
+objc2-core-foundation = "0.3"
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-metal.workspace = true
