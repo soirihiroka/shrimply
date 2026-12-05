@@ -9175,6 +9175,7 @@ dependencies = [
 name = "shrimply-project-document"
 version = "0.1.0"
 dependencies = [
+ "ebi-lang",
  "hashbrown 0.17.2",
  "icu_locale",
  "libc",

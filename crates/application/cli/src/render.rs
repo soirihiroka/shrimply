@@ -13,6 +13,79 @@ use std::{
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
+pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
+    use project::{
+        Asset, CanvasSize, EbiItem, Project, Time, VideoItem, VisualSource, VisualTrack,
+    };
+    use shrimply_export_core::video::settings::parse_configuration;
+
+    #[cfg(target_os = "linux")]
+    shrimply_export_cuda::configure_gtk_backend()?;
+    let encoders = settings_backend();
+    let format = encoders
+        .formats()
+        .iter()
+        .map(|encoder| encoder.format())
+        .find(|format| format.codec == ExportVideoCodec::H264 && format.hardware)
+        .ok_or("No usable hardware H.264 encoder")?;
+    let source = std::path::absolute(job.source).map_err(|error| error.to_string())?;
+    let animation = &job.prepared.animation;
+    let rate = animation.rate;
+    let canvas_size = CanvasSize {
+        width: animation.width,
+        height: animation.height,
+    };
+    let end = panko_core::time_from_frame(job.frames, rate)
+        .ok_or("Ebi export timeline exceeds the exact time range")?;
+    let mut item = VideoItem::background_item(canvas_size, Time::ZERO, end);
+    item.file = Asset::new(source);
+    item.source_duration = end;
+    item.content = VisualSource::Ebi(Box::new(EbiItem {
+        prepared_export: Some(job.prepared),
+        ..Default::default()
+    }));
+    let project = Project {
+        fps: rate,
+        canvas_size,
+        video_tracks: vec![VisualTrack {
+            items: vec![item],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut configuration = parse_configuration(
+        &project,
+        job.output.to_owned(),
+        &serde_json::json!({
+            "container":"mp4", "video_codec":format.value, "include_audio":false, "include_subtitles":false
+        }),
+        encoders,
+    )?;
+    configuration.common.overwrite = true;
+    configuration.common.benchmark = false;
+    let preferences = preferences::snapshot(&preferences::open_with_defaults());
+    #[cfg(target_os = "macos")]
+    shrimply_export_metal::export_configured(
+        project,
+        configuration,
+        preferences.temporal_decoder_pool_size as usize,
+        Default::default(),
+        &mut |_| {},
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let settings = shrimply_export_cuda::configure(
+            configuration,
+            shrimply_export_cuda::RenderResourceConfig {
+                maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
+                gpu_host_memory_gib: preferences.gpu_host_memory_gib,
+            },
+        );
+        shrimply_export_cuda::export_project(project, settings, Default::default(), |_| {})?;
+    }
+    Ok(format.ffmpeg.to_owned())
+}
+
 pub fn run(options: Options, force_version: bool) -> Result<(), String> {
     eprintln!("Loading {}", options.project.display());
     let (path, project) = load(&options, force_version)?;
@@ -84,6 +157,7 @@ fn settings(
     ExportSettings {
         path: options.output.clone(),
         overwrite: options.overwrite,
+        benchmark: true,
         video_encoder: encoder,
         container: options.container,
         fps,
@@ -132,6 +206,7 @@ fn settings(
     ExportSettings {
         path: options.output.clone(),
         overwrite: options.overwrite,
+        benchmark: true,
         video_encoder: encoder,
         container: options.container,
         fps,

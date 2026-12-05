@@ -1,4 +1,3 @@
-import material_support;
 import material_noise;
 #include "geometry.slang"
 #define IKA_CUSTOM_SURFACE

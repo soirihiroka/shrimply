@@ -77,7 +77,7 @@ float4 for_compositing(float4 pixel, bool linear_space) {
 
 float4 from_compositing(float4 pixel, bool linear_space) {
     let color = straight(pixel);
-    return float4(choose(color.rgb, svg_srgb(clamp(color.rgb, float3(0.), float3(1.))), linear_space), color.a);
+    return float4((linear_space ? svg_srgb(clamp(color.rgb, float3(0.), float3(1.))) : color.rgb), color.a);
 }
 
 float4 compose(float4 source, float4 destination, uint mode) {
@@ -98,14 +98,14 @@ float4 compose(float4 source, float4 destination, uint mode) {
 float4 morphology(float2 uv, float2 step, int radius, bool erode) {
     let size = int2(texture_size(ika_surface_layer));
     let center = int2(uv * float2(size));
-    float4 result = choose(float4(0.0), float4(1.0), erode);
+    float4 result = (erode ? float4(1.0) : float4(0.0));
     for (int i = -radius; i <= radius; i++) {
         let pixel = center + int2(round(step * float(i)));
         float4 sample = float4(0.0);
         if (all(pixel >= int2(0)) && all(pixel < size)) {
             sample = ika_surface_layer.Load(int3(pixel, 0));
         }
-        result = choose(max(result, sample), min(result, sample), erode);
+        result = (erode ? min(result, sample) : max(result, sample));
     }
     return result;
 }
@@ -157,7 +157,7 @@ float alpha_slope(int2 pixel, int2 axis, int2 across, int2 size) {
         let first = low + shift;
         let last = high + shift;
         if (all(first >= int2(0)) && all(last < size)) {
-            let weight = choose(1.0, 2.0, offset == 0);
+            let weight = (offset == 0 ? 2.0 : 1.0);
             delta += weight * (ika_surface_layer.Load(int3(last, 0)).a - ika_surface_layer.Load(int3(first, 0)).a);
             divisor += weight;
         }
@@ -184,18 +184,18 @@ float4 lighting(float2 uv, float alpha, float mode, bool linear_space) {
     let gradient = float2(dot(float2(basis.w, -basis.y), slope), dot(float2(-basis.z, basis.x), slope)) / determinant;
     let normal = unit_or_zero(float3(-colors.a * gradient, 1.0));
     let position = float3(origin.xy + basis.xy * sample_pixel.x + basis.zw * sample_pixel.y, colors.a * alpha);
-    let light = choose(source.xyz, unit_or_zero(source.xyz - position), mode > 0.0);
+    let light = (mode > 0.0 ? unit_or_zero(source.xyz - position) : source.xyz);
     float strength = source.w;
     if (mode == 2.0) {
         let cone = dot(-light, spot.xyz);
-        strength *= choose(0.0, pow(max(cone, 0.0), origin.z), cone >= origin.w);
+        strength *= (cone >= origin.w ? pow(max(cone, 0.0), origin.z) : 0.0);
     }
     let specular = spot.w > 0.0;
-    let direction = choose(light, unit_or_zero(light + float3(0.0, 0.0, 1.0)), specular);
+    let direction = (specular ? unit_or_zero(light + float3(0.0, 0.0, 1.0)) : light);
     let alignment = max(dot(normal, direction), 0.0);
-    let color = choose(colors.rgb, svg_linear(colors.rgb), linear_space);
-    let shading = clamp(color * strength * pow(alignment, choose(1.0, spot.w, specular)), float3(0.0), float3(1.0));
-    let coverage = choose(1.0, max(shading.r, max(shading.g, shading.b)), specular);
+    let color = (linear_space ? svg_linear(colors.rgb) : colors.rgb);
+    let shading = clamp(color * strength * pow(alignment, (specular ? spot.w : 1.0)), float3(0.0), float3(1.0));
+    let coverage = (specular ? max(shading.r, max(shading.g, shading.b)) : 1.0);
     return from_compositing(float4(shading, coverage), linear_space);
 }
 
@@ -231,14 +231,14 @@ float4 turbulence(float2 uv, bool fractal, bool linear_space) {
         let upper = lerp(lattice_dot(cell, local, span, end), lattice_dot(cell + float2(1.0, 0.0), local - float2(1.0, 0.0), span, end), curve.x);
         let lower = lerp(lattice_dot(cell + float2(0.0, 1.0), local - float2(0.0, 1.0), span, end), lattice_dot(cell + float2(1.0), local - float2(1.0), span, end), curve.x);
         let noise = lerp(upper, lower, curve.y);
-        sum += choose(abs(noise), noise, fractal) * fade;
+        sum += (fractal ? noise : abs(noise)) * fade;
         fade *= 0.5;
         point *= 2.0;
         span *= 2.0;
         end *= 2.0;
     }
-    let color = clamp(choose(sum, sum * 0.5 + 0.5, fractal), float4(0.0), float4(1.0));
-    return float4(choose(color.rgb, svg_srgb(color.rgb), linear_space), color.a);
+    let color = clamp((fractal ? sum * 0.5 + 0.5 : sum), float4(0.0), float4(1.0));
+    return float4((linear_space ? svg_srgb(color.rgb) : color.rgb), color.a);
 }
 
 float4 material(SurfaceInput input) {
@@ -261,23 +261,23 @@ float4 material(SurfaceInput input) {
             return straight(outline_layer(input.uv, settings.z, settings.w, param(1u)) * opacity);
         }
         case 4u: {
-            let direction = choose(float2(0., 1.), float2(1., 0.), settings.w != 0.0);
+            let direction = (settings.w != 0.0 ? float2(1., 0.) : float2(0., 1.));
             return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, direction, false, false) * opacity);
         }
         case 8u: {
-            let coverage = choose(source.a, dot(source.rgb, float3(0.2126, 0.7152, 0.0722)), settings.z != 0.0);
+            let coverage = (settings.z != 0.0 ? dot(source.rgb, float3(0.2126, 0.7152, 0.0722)) : source.a);
             return float4(0., 0., 0., coverage * opacity);
         }
         case 9u: {
             let linear_space = settings.z != 0.0;
             let color = straight(source);
             let rgb = clamp(color.rgb, float3(0.0), float3(1.0));
-            let input_color = float4(choose(rgb, svg_linear(rgb), linear_space), color.a);
+            let input_color = float4((linear_space ? svg_linear(rgb) : rgb), color.a);
             let output_color = clamp(
                 float4(dot(param(1u), input_color), dot(param(2u), input_color),
                       dot(param(3u), input_color), dot(surface.parameters[4], input_color)) + surface.parameters[5],
                 float4(0.0), float4(1.0));
-            return float4(choose(output_color.rgb, svg_srgb(output_color.rgb), linear_space), output_color.a * opacity);
+            return float4((linear_space ? svg_srgb(output_color.rgb) : output_color.rgb), output_color.a * opacity);
         }
         case 10u: {
             let size = float2(texture_size(ika_surface_layer));
@@ -319,7 +319,7 @@ float4 material(SurfaceInput input) {
                 transformed[channel] = transfer_component(source_color[channel], surface.parameters[1u + channel]);
             }
             transformed = clamp(transformed, float4(0.0), float4(1.0));
-            return float4(choose(transformed.rgb, svg_srgb(transformed.rgb), linear_space), transformed.a * opacity);
+            return float4((linear_space ? svg_srgb(transformed.rgb) : transformed.rgb), transformed.a * opacity);
         }
         case 16u: {
             let shade = lighting(input.uv, source.a, settings.z, settings.w != 0.0);

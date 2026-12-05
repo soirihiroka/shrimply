@@ -87,12 +87,7 @@ fn main() {
                 let mut fields = line.split('\t');
                 if fields.next() == Some("metal-texture") && fields.next() == Some(name) {
                     let texture = fields.next().expect("texture name");
-                    let index: usize = fields
-                        .next()
-                        .expect("texture binding")
-                        .parse()
-                        .expect("numeric texture binding");
-                    writeln!(generated, "({texture:?}, {index}),").unwrap();
+                    writeln!(generated, "{texture:?},").unwrap();
                 }
             }
             generated.push_str("] },\n");
@@ -127,7 +122,7 @@ fn cached_artifacts(
     let source = if source.is_file() {
         source
     } else {
-        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(filename)
+        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(&filename)
     };
     let mut inputs = vec![
         source,

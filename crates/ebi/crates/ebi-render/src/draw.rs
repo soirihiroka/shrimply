@@ -1274,7 +1274,9 @@ impl Drawing<'_> {
         inherited: Reveal,
     ) -> Result<(), String> {
         if context.in_depth_group && !element.layout.effects.is_empty() {
-            return Err("Apply pixel effects to the whole 3D scene to preserve depth ordering".into());
+            return Err(
+                "Apply pixel effects to the whole 3D scene to preserve depth ordering".into(),
+            );
         }
         let start = self.commands.len();
         self.element_body(context, element, inherited)?;

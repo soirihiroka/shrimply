@@ -1,4 +1,3 @@
-import material_support;
 
 [noinline]
 float ika_noise_hash(int2 point, uint channel) {
@@ -19,7 +18,7 @@ float2 ika_noise_gradient(int2 point, uint channel, bool discrete) {
         if (direction < 4u) {
             return sign * 0.70710678118;
         }
-        return choose(float2(sign.y, 0.), float2(0., sign.y), (direction & 1u) != 0u);
+        return ((direction & 1u) != 0u ? float2(0., sign.y) : float2(sign.y, 0.));
     }
     let theta = hash * 6.28318530718;
     return float2(cos(theta), sin(theta));

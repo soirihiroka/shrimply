@@ -1,4 +1,3 @@
-import material_support;
 import material_noise;
 #include "geometry.slang"
 #include "surface_parameters.slang"
@@ -14,7 +13,7 @@ struct HatchPattern {
 
 float hatch_bundle(int2 cell, float2 point, float2 offset, HatchPattern pattern) {
     let turn = pattern.cross && (cell.x & 1) != (cell.y & 1);
-    let base = choose(pattern.normal, float2(-pattern.normal.y, pattern.normal.x), turn);
+    let base = (turn ? float2(-pattern.normal.y, pattern.normal.x) : pattern.normal);
     let bend = (2.0 * ika_noise_hash(cell, 37u) - 1.0) * 1.45 * pattern.roughness;
     let normal = normalize(base + bend * float2(-base.y, base.x));
     let shift = ika_noise_hash(cell, 71u);

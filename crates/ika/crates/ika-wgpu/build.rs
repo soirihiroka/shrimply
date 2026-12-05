@@ -13,6 +13,7 @@ fn compile() {
     let shaders = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Ika shader output"));
     let compiler = Compiler::new(&shaders, &output);
+    println!("cargo:rerun-if-changed=shader_adapter.rs");
     let material_entries = &["vertex", "surface_overlay", "surface_backdrop"][..];
     for (module, entries) in [
         (
@@ -36,11 +37,16 @@ fn compile() {
             Target::Wgsl,
             entries,
         );
-        std::fs::write(
-            output.join(format!("{module}_bindings.rs")),
-            generate_webgpu(&artifacts.abi),
-        )
-        .expect("write Ika shader bindings");
+        if matches!(
+            module,
+            "geometry" | "stroke" | "transparency" | "backdrop_blur" | "material_layer"
+        ) {
+            std::fs::write(
+                output.join(format!("{module}_bindings.rs")),
+                generate_webgpu(&artifacts.abi),
+            )
+            .expect("write Ika shader bindings");
+        }
     }
     shader_adapter::write(&output);
 }

@@ -6,9 +6,11 @@ edition = "2024"
 [features]
 default = ["editor", "preview"]
 editor = []
+prepared-ebi-export = ["dep:ebi-lang"]
 preview = ["dep:shrimply-paint-edit-nori", "dep:shrimply-preview-provider-nori", "shrimply-visual-modifiers/preview", "shrimply-visual-modifiers/text-mesh"]
 
 [dependencies]
+ebi-lang = { workspace = true, optional = true }
 shrimply-trust-core.workspace = true
 shrimply-resource-pipeline.workspace = true
 hashbrown.workspace = true
