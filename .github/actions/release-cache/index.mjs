@@ -7,6 +7,7 @@ import {
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const env = process.env;
 const cacheInputs = ['scope', 'key', 'restore-prefix', 'root', 'paths', 'mode'];
@@ -29,22 +30,28 @@ const label = Buffer.byteLength(key) <= 240 ? key : `sha256:${keyHash}:${prefixH
 let scratch;
 
 async function request(url, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...options.headers,
-    },
-  });
-  if (!response.ok) {
-    if (options.method === 'DELETE' && response.status === 404) return response;
+  const method = options.method ?? 'GET';
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(url, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...options.headers,
+      },
+    });
+    if (response.ok || (method === 'DELETE' && response.status === 404)) return response;
+    const unavailable = method === 'GET' && response.status >= 500;
+    if (unavailable && attempt < 2) {
+      await response.body?.cancel();
+      await delay(1000 * (attempt + 1));
+      continue;
+    }
     const details = await response.json().catch(() => null);
     const message = details?.errors?.[0]?.message || details?.message;
-    throw new Error(`${options.method ?? 'GET'} ${new URL(url).pathname} returned HTTP ${response.status}${message ? ` (${message})` : ''}`);
+    throw Object.assign(new Error(`${method} ${new URL(url).pathname} returned HTTP ${response.status}${message ? ` (${message})` : ''}`), { unavailable });
   }
-  return response;
 }
 
 async function* pages(url) {
@@ -261,6 +268,9 @@ async function main() {
     const assets = draft ? await listAssets(draft) : [];
     if (saving) await save(draft, assets);
     else if (draft) hit = await restore(assets);
+  } catch (error) {
+    if (!error.unavailable) throw error;
+    console.log(`::warning::Release cache ${scope} is unavailable: ${error.message}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
