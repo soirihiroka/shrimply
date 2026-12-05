@@ -1,6 +1,6 @@
 //! JPEG XL codestreams and containers share the same color-managed Rust decoder.
 use super::{
-    DecodeLimits,
+    COLOR_WORKING_BYTES_PER_PIXEL, DecodeLimits,
     animation::{Animation, Decoder},
 };
 use crate::{PixelData, Raster, RgbProfile};
@@ -29,8 +29,7 @@ impl JpegXl {
         }
         // Allow working planes for decoding and color conversion; cap retained animation
         // references as well as a single frame's dimensions.
-        const WORKING_BYTES_PER_PIXEL: usize = 12 * size_of::<f32>();
-        let budget = limits.max_pixels.min(super::MAX_PIXELS) * WORKING_BYTES_PER_PIXEL;
+        let budget = limits.max_pixels.min(super::MAX_PIXELS) * COLOR_WORKING_BYTES_PER_PIXEL;
         let tracker =
             AllocTracker::with_limit(budget.max(super::MAX_SOURCE_BYTES).min(limits.max_bytes));
         let builder = JxlImage::builder().alloc_tracker(tracker);
@@ -48,7 +47,10 @@ impl JpegXl {
             match state.try_init().map_err(|e| format!("Open JPEG XL: {e}"))? {
                 InitializeResult::NeedMoreData(next) => state = next,
                 InitializeResult::Initialized(mut image) => {
-                    limits.check_size([image.width(), image.height()], WORKING_BYTES_PER_PIXEL)?;
+                    limits.check_size(
+                        [image.width(), image.height()],
+                        COLOR_WORKING_BYTES_PER_PIXEL,
+                    )?;
                     // Moxcms converts embedded ICC profiles before quantization.
                     image.request_color_encoding(EnumColourEncoding::srgb(
                         RenderingIntent::Relative,

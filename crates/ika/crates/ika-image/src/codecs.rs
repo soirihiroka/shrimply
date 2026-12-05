@@ -10,6 +10,16 @@ mod raster;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 67_108_864;
+const COLOR_WORKING_BYTES_PER_PIXEL: usize = 48;
+const MAX_SOURCE_COPIES: usize = 4;
+
+/// Conservative working-byte estimate when the caller only has encoded media and its size.
+pub fn estimated_working_bytes([width, height]: [u32; 2], source_bytes: usize) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(COLOR_WORKING_BYTES_PER_PIXEL)?
+        .checked_add(source_bytes.checked_mul(MAX_SOURCE_COPIES)?)
+}
 
 #[derive(Clone, Copy)]
 pub struct DecodeLimits {

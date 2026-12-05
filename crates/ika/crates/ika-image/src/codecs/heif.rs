@@ -1,5 +1,5 @@
 //! HEIF and AVIF share the same Rust container, grid, crop, alpha and transform decoder.
-use super::DecodeLimits;
+use super::{COLOR_WORKING_BYTES_PER_PIXEL, DecodeLimits};
 use crate::{PixelData, Raster, RgbProfile};
 use imgalifier_heif::{
     CodecBackend, Colr, Decoder, FourCc, Limits, Property, YuvImage,
@@ -10,11 +10,8 @@ use imgalifier_heif::{
     },
 };
 
-// Allow for decoded planes, composed RGBA, and color conversion.
-const WORKING_BYTES_PER_PIXEL: usize = 48;
-
 pub(super) fn decode(bytes: &[u8], budget: DecodeLimits) -> Result<Raster, String> {
-    let max_pixels = budget.pixel_budget(WORKING_BYTES_PER_PIXEL);
+    let max_pixels = budget.pixel_budget(COLOR_WORKING_BYTES_PER_PIXEL);
     let limits = Limits {
         max_pixels: max_pixels as u64,
         max_item_bytes: super::MAX_SOURCE_BYTES.min(budget.max_bytes),
@@ -100,7 +97,7 @@ impl CodecBackend for BoundedHevc {
 
 fn render(decoder: Decoder<'_, impl CodecBackend>, budget: DecodeLimits) -> Result<Raster, String> {
     let info = decoder.info().map_err(|e| e.to_string())?;
-    budget.check_size([info.width, info.height], WORKING_BYTES_PER_PIXEL)?;
+    budget.check_size([info.width, info.height], COLOR_WORKING_BYTES_PER_PIXEL)?;
     let container = decoder.container();
     let color_space = container
         .primary()
@@ -128,7 +125,7 @@ fn render(decoder: Decoder<'_, impl CodecBackend>, budget: DecodeLimits) -> Resu
         })
         .unwrap_or(RgbProfile::Srgb);
     let image = decoder.decode_primary().map_err(|e| e.to_string())?;
-    budget.check_size([image.width, image.height], WORKING_BYTES_PER_PIXEL)?;
+    budget.check_size([image.width, image.height], COLOR_WORKING_BYTES_PER_PIXEL)?;
     Raster::new(
         [image.width, image.height],
         PixelData::Rgba8(image.data.into()),
