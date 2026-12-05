@@ -27,3 +27,5 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 tonic.workspace = true
 tower.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+
+# Build scope fixture
