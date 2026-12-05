@@ -141,6 +141,14 @@ fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32
     }
 }
 
+fn store_alpha_run(base: u32, column_bits: u32, start: u32, end: u32, opacity: u32) {
+    if opacity == 0u { return; }
+    let mask = (1u << column_bits) - 1u;
+    for (var position = start; position < end; position++) {
+        alpha[base + (position >> column_bits) * picture.pitch + (position & mask)] = opacity;
+    }
+}
+
 fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
     let width = count * 16u;
     let column_bits = countTrailingZeros(width);
@@ -150,26 +158,25 @@ fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
     let small = select(4u, 7u, picture.alpha_bits == 16u);
     var opacity = mask;
     var position = 0u;
-    while position < length {
-        var end = length;
-        if (*bits).position < (*bits).end {
-            if read_bits(bits, 1u) == 1u {
-                opacity = (opacity + read_bits(bits, picture.alpha_bits)) & mask;
-            } else {
-                let delta = read_bits(bits, small);
-                let sign = -i32(delta & 1u);
-                opacity = (opacity + u32((i32((delta + 2u) >> 1u) ^ sign) - sign)) & mask;
-            }
-            var repeat = 0u;
-            if position + 1u < length && read_bits(bits, 1u) == 0u {
-                repeat = read_bits(bits, 4u);
-                if repeat == 0u { repeat = read_bits(bits, 11u); }
-            }
-            end = min(position + 1u + repeat, length);
+    while position < length && (*bits).position < (*bits).end {
+        if read_bits(bits, 1u) == 1u {
+            opacity = (opacity + read_bits(bits, picture.alpha_bits)) & mask;
+        } else {
+            let delta = read_bits(bits, small);
+            let sign = -i32(delta & 1u);
+            opacity = (opacity + u32((i32((delta + 2u) >> 1u) ^ sign) - sign)) & mask;
         }
-        for (; position < end; position++) {
-            alpha[base + (position >> column_bits) * picture.pitch + (position & (width - 1u))] = opacity;
+        var repeat = 0u;
+        if position + 1u < length && read_bits(bits, 1u) == 0u {
+            repeat = read_bits(bits, 4u);
+            if repeat == 0u { repeat = read_bits(bits, 11u); }
         }
+        let end = min(position + 1u + repeat, length);
+        store_alpha_run(base, column_bits, position, end, opacity);
+        position = end;
+    }
+    if position < length {
+        store_alpha_run(base, column_bits, position, length, opacity);
     }
 }
 
