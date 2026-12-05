@@ -1,0 +1,48 @@
+name: Ebi native stack probe
+on: [push]
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_UNSTABLE_CHECKSUM_FRESHNESS: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gdb
+      - uses: ./.github/actions/cache-cargo
+        with:
+          scope: linux
+      - uses: cachix/install-nix-action@v30
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
+      - name: Restore the native check cache
+        uses: ./.github/actions/release-cache
+        env:
+          CHECK_ABI: ${{ format('{0}-{1}', '74e4393595cf2b5857f0da925c4e0dd74ea306e5', hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
+          CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
+        with:
+          scope: linux-check-target-X64
+          root: target
+          paths: .
+          key: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}
+          restore-prefix: '*'
+          mode: restore
+      - run: |
+          export CARGO_TARGET_DIR="$PWD/target"
+          nix develop .#gtk --accept-flake-config --command make -f Makefile -f /dev/stdin ebi-boolean-probe <<'MAKE'
+          .PHONY: ebi-boolean-probe
+          ebi-boolean-probe: linux-ffmpeg
+          	$(FFMPEG_RUNTIME_ENV) $(CARGO) test --manifest-path crates/ebi/Cargo.toml -p ebi-lang --test boolean_assertions --no-run --message-format=json > "$(RUNNER_TEMP)/ebi-build.json"
+          	executable=$$(jq -r 'select(.target.name == "boolean_assertions" and .executable != null) | .executable' '$(RUNNER_TEMP)/ebi-build.json' | tail -1); test -x "$$executable"; $(FFMPEG_RUNTIME_ENV) /usr/bin/gdb -batch -ex 'set pagination off' -ex run -ex bt --args "$$executable" --exact visual_predicates_and_recorded_checks_still_require_mut
+          	executable=$$(jq -r 'select(.target.name == "boolean_assertions" and .executable != null) | .executable' '$(RUNNER_TEMP)/ebi-build.json' | tail -1); $(FFMPEG_RUNTIME_ENV) RUST_MIN_STACK=8388608 "$$executable" --exact visual_predicates_and_recorded_checks_still_require_mut
+          MAKE

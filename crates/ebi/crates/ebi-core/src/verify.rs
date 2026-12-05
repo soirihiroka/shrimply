@@ -4,6 +4,7 @@ use crate::{
     math::{float_arithmetic as calc, to_f64, transform},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
@@ -69,7 +70,7 @@ pub struct Predicate {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Contract {
-    pub predicate: Predicate,
+    pub predicate: Arc<Predicate>,
     pub time: Fraction,
     pub required: bool,
     pub module: String,

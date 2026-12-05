@@ -263,7 +263,7 @@ impl Runtime<'_, '_> {
                     self.checks.push_back(verification);
                 }
                 Value::Predicate(predicate) => self.assertions.push_back(Assertion {
-                    predicate: predicate.as_ref().clone(),
+                    predicate,
                     time,
                     required,
                     module: self.module.clone(),
