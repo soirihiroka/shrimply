@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // ProRes entropy tables and scan order from SMPTE RDD 36 and FFmpeg's
-// libavcodec/proresdec.c and proresdata.c, copyright 2010–2011 Maxim Poliakovski.
+// libavcodec/proresdec.c and proresdata.c.
+// Copyright (c) 2010–2011 Maxim Poliakovski
+// Copyright (c) 2010–2011 Elvis Presley
 
 struct Picture {
     width: u32,
@@ -107,6 +109,7 @@ fn block_offset(base: vec2<u32>, block: u32, plane: u32) -> u32 {
 fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32) {
     let shift = select(picture.chroma_shift, 0u, plane == 0u);
     let blocks = count << (2u - shift);
+    let index_bits = countTrailingZeros(blocks);
     let base = mb * vec2<u32>(16u >> shift, 16u);
     let first = codeword(bits, 0xb8, peek(bits));
     var dc = i32(first >> 1u) ^ -i32(first & 1u);
@@ -131,8 +134,8 @@ fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32
         if position >= blocks * 64u { break; }
         level = codeword(bits, LEVEL[min(level, 9u)], peek(bits)) + 1u;
         let sign_bit = -i32(read_bits(bits, 1u));
-        let coordinate = SCAN[position / blocks];
-        let index = block_offset(base, position % blocks, plane) +
+        let coordinate = SCAN[position >> index_bits];
+        let index = block_offset(base, position & (blocks - 1u), plane) +
             (coordinate >> 3u) * color_pitch(plane) + (coordinate & 7u);
         color[index] = (i32(level) ^ sign_bit) - sign_bit;
     }
@@ -140,6 +143,7 @@ fn decode_color(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32, plane: u32
 
 fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
     let width = count * 16u;
+    let column_bits = countTrailingZeros(width);
     let base = mb.y * 16u * picture.pitch + mb.x * 16u;
     let length = width * min(picture.height - mb.y * 16u, 16u);
     let mask = (1u << picture.alpha_bits) - 1u;
@@ -161,7 +165,7 @@ fn decode_alpha(bits: ptr<function, Bits>, mb: vec2<u32>, count: u32) {
         }
         let end = min(position + 1u + repeat, length);
         for (; position < end; position++) {
-            alpha[base + (position / width) * picture.pitch + position % width] = opacity;
+            alpha[base + (position >> column_bits) * picture.pitch + (position & (width - 1u))] = opacity;
         }
     }
 }

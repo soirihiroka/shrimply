@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! Decode progressive Apple ProRes packets into straight-alpha WebGPU textures.
+//! Decode progressive Apple ProRes packets into WebGPU textures.
 
 mod packet;
 

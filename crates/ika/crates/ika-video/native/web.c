@@ -192,6 +192,9 @@ EMSCRIPTEN_KEEPALIVE int ika_video_prores_depth(const IkaVideo *v) {
         return 10;
     }
 }
+EMSCRIPTEN_KEEPALIVE int ika_video_premultiplied(const IkaVideo *v) {
+    return v->stream->codecpar->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
+}
 EMSCRIPTEN_KEEPALIVE const uint8_t *ika_video_config(const IkaVideo *v) { return v->stream->codecpar->extradata; }
 EMSCRIPTEN_KEEPALIVE int ika_video_config_size(const IkaVideo *v) { return v->stream->codecpar->extradata_size; }
 
@@ -226,7 +229,12 @@ static double presentation_us(const IkaVideo *video, int64_t pts) {
         return NAN;
     return (double)av_rescale_q(pts - video->first_pts, video->stream->time_base, AV_TIME_BASE_Q);
 }
-EMSCRIPTEN_KEEPALIVE double ika_packet_time(const IkaVideo *v) { return presentation_us(v, v->packet->pts); }
+EMSCRIPTEN_KEEPALIVE double ika_packet_time(const IkaVideo *v) {
+    int64_t pts = v->packet->pts;
+    if (pts == AV_NOPTS_VALUE && v->stream->codecpar->codec_id == AV_CODEC_ID_PRORES)
+        pts = v->packet->dts;
+    return presentation_us(v, pts);
+}
 EMSCRIPTEN_KEEPALIVE const uint8_t *ika_packet_data(const IkaVideo *v) { return v->packet->data; }
 EMSCRIPTEN_KEEPALIVE int ika_packet_size(const IkaVideo *v) { return v->packet->size; }
 EMSCRIPTEN_KEEPALIVE int ika_packet_key(const IkaVideo *v) { return !!(v->packet->flags & AV_PKT_FLAG_KEY); }

@@ -13,7 +13,7 @@ type Source = {
   validator?: string;
   metadata?: Metadata;
 };
-type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number };
+type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
 type ReadBlock = { offset: number; bytes: Uint8Array };
 type Session = {
@@ -229,6 +229,7 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
       rotation: call(ffmpeg, "ika_video_rotation", ref),
       duration: call(ffmpeg, "ika_video_duration", ref),
       proresDepth: call(ffmpeg, "ika_video_prores_depth", ref),
+      premultiplied: call(ffmpeg, "ika_video_premultiplied", ref),
     };
     source.metadata = metadata;
     call(ffmpeg, "ika_video_close", ref);
@@ -327,8 +328,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   if (!source?.metadata) throw new Error("Video is no longer open");
   const prores = request.prores && source.metadata.proresDepth !== 0;
   let session = sessions.get(request.cursor);
-  const fallback = session?.prores && !prores && session.source === request.source;
-  if (session && (session.source !== request.source || session.prores !== prores)) {
+  if (session && session.source !== request.source) {
     close(ffmpeg, session);
     sessions.delete(request.cursor);
     session = undefined;
@@ -355,11 +355,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     active.session = session;
     active.lastBlock = undefined;
   }
-  const seek = fallback || request.time < session.target ||
+  const modeChanged = session.prores !== prores;
+  session.prores = prores;
+  const seek = modeChanged || request.time < session.target ||
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
   try {
-    const configureDecoder = fresh || seek && Boolean(session.codec);
+    const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
     if (configureDecoder && !session.prores) {
       await configure(ffmpeg, session, source.metadata);
@@ -392,7 +394,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       context.postMessage({ request: request.request, time: selected.time, prores: selected.decoded });
     } else {
       const frame = selected.decoded.clone();
-      context.postMessage({ request: request.request, time: selected.time, video: frame, rotation: source.metadata.rotation }, [frame]);
+      context.postMessage({ request: request.request, time: selected.time, video: frame }, [frame]);
     }
   } catch (error) {
     sessions.delete(request.cursor);
