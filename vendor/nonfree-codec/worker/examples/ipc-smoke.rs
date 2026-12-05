@@ -5,7 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node = NodeBuilder::new().create::<VideoService>()?;
     let channel = video_channel(&node, &name)?;
     let subscriber = channel.subscriber_builder().create()?;
-    let mut worker = Command::new(std::env::args_os().nth(1).unwrap()).arg(name).arg("synthetic.braw")
+    let mut worker = Command::new(std::env::args_os().nth(1).unwrap()).arg(name).arg("braw").arg("synthetic.braw")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut input = worker.stdin.take().unwrap();
     let mut output = worker.stdout.take().unwrap();
@@ -17,12 +17,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut ready = [0]; output.read_exact(&mut ready)?;
         assert_eq!(ready, [1]);
         let sample = subscriber.receive()?.expect("frame");
-        assert_eq!((*sample.user_header(), sample.payload()), (12, &[index as u8; 24][..]));
+        assert_eq!(&sample.payload()[..24], &[index as u8; 24]); assert_eq!(&sample.payload()[24..], &[0; 64]);
         retained.push(sample);
     }
     drop(input);
     assert!(worker.wait()?.success());
-    assert_eq!(retained[0].payload(), &[2; 24]);
+    assert_eq!(&retained[0].payload()[..24], &[2; 24]);
     std::thread::spawn(move || drop(retained)).join().unwrap();
     Ok(())
 }

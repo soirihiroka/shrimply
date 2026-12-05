@@ -4,17 +4,20 @@ use iceoryx2::{prelude::*, sample::Sample, service::port_factory::publish_subscr
 use std::io::{self, Read, Write};
 
 pub type VideoService = ipc_threadsafe::Service;
-pub type VideoSample = Sample<VideoService, [u8], u32>;
+pub type VideoSample = Sample<VideoService, [u8], ()>;
+pub const RGB48_BYTES_PER_PIXEL: u32 = 6;
+// FFmpeg readers may touch the bytes immediately after a plane.
+pub const FRAME_PADDING: usize = 64;
 
-// The header is the packed RGB48 row stride. Pixel bytes live only in shared memory.
+// Packed RGB48 has no per-frame header. Some SDKs require an aligned output buffer.
 pub fn video_channel(
     node: &Node<VideoService>,
     name: &str,
-) -> Result<PortFactory<VideoService, [u8], u32>, String> {
+) -> Result<PortFactory<VideoService, [u8], ()>, String> {
     let name = ServiceName::new(name).map_err(|error| error.to_string())?;
     node.service_builder(&name)
         .publish_subscribe::<[u8]>()
-        .user_header::<u32>()
+        .payload_alignment(Alignment::new(64).expect("valid decoder alignment"))
         .max_publishers(1)
         .max_subscribers(1)
         .subscriber_max_buffer_size(1)

@@ -5,6 +5,7 @@ use super::*;
 use ffmpeg::{codec, encoder, format, media};
 use ffmpeg_next as ffmpeg;
 use shrimply_resource_pipeline::CancelToken;
+use shrimply_video_decoder::VideoDecoderSession;
 
 pub(super) fn inspect(
     source: Asset,
@@ -12,15 +13,19 @@ pub(super) fn inspect(
     file_kind: FileKind,
 ) -> Result<MediaInfo, String> {
     let path = snapshot.path();
-    let input = shrimply_media_info::demux::open(path)
-        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let vendor = VideoDecoderSession::open_vendor(&snapshot, 0, None, None)?;
+    let input = match shrimply_media_info::demux::open(path) {
+        Ok(input) => Some(input),
+        Err(_) if vendor.is_some() => None,
+        Err(error) => return Err(format!("could not open {}: {error}", path.display())),
+    };
     let mut video_streams = 0;
     let mut video_sizes = Vec::new();
-    let mut video_fps = None;
+    let mut video_fps = vendor.as_ref().map(VideoDecoderSession::frame_rate);
     let mut audio_streams = 0;
     let mut stream_duration = Time::ZERO;
 
-    for stream in input.streams() {
+    for stream in input.iter().flat_map(|input| input.streams()) {
         // Cover art is reported as video, but has no playback timestamps.
         if stream
             .disposition()
@@ -43,7 +48,15 @@ pub(super) fn inspect(
                         ));
                     }
                 }
-                video_sizes.push(track_dimensions(&snapshot, video_streams - 1, &stream)?);
+                let size = if let Some(vendor) = &vendor
+                    && video_streams == 1
+                {
+                    let (width, height) = vendor.dimensions();
+                    UVec2::new(width, height)
+                } else {
+                    track_dimensions(&snapshot, video_streams - 1, &stream)?
+                };
+                video_sizes.push(size);
             }
             media::Type::Audio => audio_streams += 1,
             _ => {}
@@ -63,15 +76,28 @@ pub(super) fn inspect(
         }
     }
 
+    if let Some(vendor) = &vendor
+        && video_streams == 0
+    {
+        let (width, height) = vendor.dimensions();
+        video_sizes.push(UVec2::new(width, height));
+        video_streams = 1;
+    }
     if video_streams == 0 && audio_streams == 0 {
         return Err(format!("{} has no audio or video streams", path.display()));
     }
 
     let duration = Time::from_fraction(
-        input.duration().max(0),
+        input.as_ref().map_or(0, |input| input.duration().max(0)),
         i64::from(ffmpeg::sys::AV_TIME_BASE),
     )
-    .max(stream_duration);
+    .max(stream_duration)
+    .max(
+        vendor
+            .as_ref()
+            .and_then(VideoDecoderSession::duration)
+            .unwrap_or(Time::ZERO),
+    );
     let visual_kind = (video_streams > 0).then_some(VisualMediaKind::Video);
     snapshot.verify_current()?;
     Ok(MediaInfo {
@@ -91,6 +117,13 @@ pub(super) fn inspect(
 pub fn video_dimensions(path: &Path, track_id: u32) -> Option<UVec2> {
     ffmpeg::init().ok()?;
     let source = Asset::new(path).snapshot().ok()?;
+    if let Some(vendor) = VideoDecoderSession::open_vendor(&source, track_id, None, None)
+        .ok()
+        .flatten()
+    {
+        let (width, height) = vendor.dimensions();
+        return Some(UVec2::new(width, height));
+    }
     let input = shrimply_media_info::demux::open(path).ok()?;
     let stream = input
         .streams()
@@ -114,7 +147,7 @@ fn track_dimensions(
     if raw.width > 0 && raw.height > 0 {
         return Ok(UVec2::new(raw.width as u32, raw.height as u32));
     }
-    use shrimply_video_decoder::{DecoderBackend, NextFrame, VideoDecoderSession};
+    use shrimply_video_decoder::{DecoderBackend, NextFrame};
     let mut decoder = VideoDecoderSession::open(
         source,
         index.try_into().map_err(|_| "Video track index overflow")?,

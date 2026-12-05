@@ -12235,9 +12235,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a881a0f9badf3255e78aee9fb9b09e3122f6d0c6dbdc268e7add769b86c6528"
 dependencies = [
  "cfg-if",
- "lock_api 0.5.0",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot 0.13.0",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
 ]

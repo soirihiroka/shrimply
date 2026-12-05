@@ -3,7 +3,7 @@ ROOT := $(abspath ../..)
 BUILD := $(ROOT)/target/nonfree-codec
 FFMPEG := $(ROOT)/external/ffmpeg
 
-.PHONY: all worker braw red fdk
+.PHONY: all worker braw red fdk package-braw
 all: worker
 
 $(BUILD):
@@ -25,6 +25,22 @@ red: worker
 	test -f "$(RED_SDK)/Include/R3DSDK.h"
 	$(CXX) -std=c++17 -O2 -fPIC -shared -I"$(RED_SDK)/Include" red.cpp \
 		-L"$(RED_SDK)/Lib/linux64" -lR3DSDKPIC-cpp11 -pthread -ldl -o "$(BUILD)/libshrimply-red.so"
+
+# Stage only the runtime libraries designated redistributable by the SDK.
+package-braw: braw
+	test -f "$(BRAW_REDISTRIBUTABLES)/libBlackmagicRawAPI.so"
+	test -f "$(BRAW_LICENSE)"
+	set -eu; stage=$$(mktemp -d "$(BUILD)/braw-package.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	mkdir "$$stage/BlackmagicRawAPI"; \
+	install -m755 "$(BUILD)/shrimply-codec-worker" "$(BUILD)/libshrimply-braw.so" "$$stage/"; \
+	install -m644 LICENSE README.md "$$stage/"; \
+	install -m644 "$(BRAW_LICENSE)" "$$stage/Blackmagic-RAW-LICENSE"; \
+	find "$(BRAW_REDISTRIBUTABLES)" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
+		-exec cp -L -t "$$stage/BlackmagicRawAPI" -- {} +; \
+	test -f "$$stage/BlackmagicRawAPI/libBlackmagicRawAPI.so"; \
+	trap - EXIT; \
+	printf 'Codec package: %s\n' "$$stage"
 
 $(BUILD)/ffmpeg-fdk/config.h: $(FFMPEG)/configure Makefile
 	pkg-config --exists fdk-aac

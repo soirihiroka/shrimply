@@ -26,7 +26,7 @@ struct Clip {
 int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1* info) {
     if (!path || !out || !info) return -1;
     const char* runtime = std::getenv("R3DSDK_DIR");
-    if (!runtime) return -2;
+    if (!runtime || runtime[0] != '/') return -2;
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
     if (!clip || R3DSDK::InitializeSdk(runtime, R3DSDK::OPTION_RED_NONE) != R3DSDK::ISInitializeOK) return -2;
     clip->runtime.initialized = true;
@@ -44,25 +44,22 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     return 0;
 }
 
-int shrimply_video_read_v1(void* handle, uint64_t index, shrimply_video_frame_v1* frame) {
+int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t size) {
     auto* clip = static_cast<Clip*>(handle);
-    if (!clip || !frame || index >= clip->info.frames || clip->info.width > UINT32_MAX / 6) return -1;
+    if (!clip || !output || index >= clip->info.frames || clip->info.width > UINT32_MAX / 6 ||
+        reinterpret_cast<uintptr_t>(output) % 64 != 0) return -1;
     const uint32_t stride = clip->info.width * 6;
     const uint64_t bytes = uint64_t{stride} * clip->info.height;
-    if (bytes == 0 || bytes > SIZE_MAX) return -1;
-    void* buffer = nullptr;
-    if (posix_memalign(&buffer, 64, static_cast<size_t>(bytes)) != 0) return -2;
-    std::unique_ptr<void, decltype(&std::free)> pixels(buffer, std::free);
+    if (bytes == 0 || bytes != size) return -1;
     R3DSDK::VideoDecodeJob job{};
     job.Mode = R3DSDK::DECODE_FULL_RES_PREMIUM;
     job.PixelType = R3DSDK::PixelType_16Bit_RGB_Interleaved;
-    job.OutputBuffer = static_cast<unsigned char*>(buffer);
-    job.OutputBufferSize = static_cast<size_t>(bytes);
+    job.OutputBuffer = output;
+    job.OutputBufferSize = size;
     job.ImageProcessing = &clip->settings;
     try {
         if (clip->source->DecodeVideoFrame(index, job) != R3DSDK::DSDecodeOK) return -3;
     } catch (...) { return -3; }
-    *frame = {static_cast<const uint8_t*>(pixels.get()), static_cast<size_t>(bytes), stride, pixels.release(), std::free};
     return 0;
 }
 

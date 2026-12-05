@@ -24,9 +24,8 @@ jobs:
           int shrimply_video_open_v1(const char *path, void **clip, struct shrimply_video_info_v1 *info) {
               (void) path; *clip = malloc(1); *info = (struct shrimply_video_info_v1){2, 2, 24000, 1001, 3}; return *clip ? 0 : -1;
           }
-          int shrimply_video_read_v1(void *clip, uint64_t index, struct shrimply_video_frame_v1 *frame) {
-              (void) clip; void *pixels = malloc(24); if (!pixels) return -1; memset(pixels, index, 24);
-              *frame = (struct shrimply_video_frame_v1){pixels, 24, 12, pixels, free}; return 0;
+          int shrimply_video_read_v1(void *clip, uint64_t index, uint8_t *output, size_t capacity) {
+              (void) clip; if (capacity != 24 || (uintptr_t)output % 64 != 0) return -1; memset(output, index, capacity); return 0;
           }
           void shrimply_video_close_v1(void *clip) { free(clip); }
           PROVIDER
@@ -34,4 +33,24 @@ jobs:
           make -f - smoke <<'MAKE'
           smoke:
           	cargo run --locked --manifest-path vendor/nonfree-codec/worker/Cargo.toml --target-dir target/nonfree-codec/cargo --release --example ipc-smoke -- target/nonfree-codec/shrimply-codec-worker
+          MAKE
+      - name: Build pinned FFmpeg for the native Ika session check
+        run: |
+          git submodule update --init --depth 1 external/ffmpeg external/vtracer external/adwaita-icon-theme external/icon-development-kit
+          mkdir -p "$RUNNER_TEMP/ffmpeg-codec-host"
+          source="$PWD/external/ffmpeg/configure"
+          prefix="$RUNNER_TEMP/ffmpeg-codec-host/install"
+          cd "$RUNNER_TEMP/ffmpeg-codec-host"
+          "$source" --prefix="$prefix" --disable-everything --enable-swscale --enable-shared --disable-static --disable-programs --disable-doc --disable-x86asm
+          make -j4 install
+      - name: Open media with the real native Ika decoder session
+        run: |
+          prefix="$RUNNER_TEMP/ffmpeg-codec-host/install"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig" LD_LIBRARY_PATH="$prefix/lib" FFMPEG_DIR="$prefix"
+          export SHRIMPLY_CODEC_WORKER="$PWD/target/nonfree-codec/shrimply-codec-worker"
+          touch "$RUNNER_TEMP/synthetic.braw"
+          export CODEC_SMOKE_INPUT="$RUNNER_TEMP/synthetic.braw"
+          make -f - smoke <<'MAKE'
+          smoke:
+          	cargo run --locked -p ika-video --example codec-host-smoke -- "$$CODEC_SMOKE_INPUT"
           MAKE

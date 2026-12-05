@@ -79,10 +79,6 @@ struct Clip {
     shrimply_video_info_v1 info{};
 };
 
-void release_image(void* owner) {
-    static_cast<IBlackmagicRawProcessedImage*>(owner)->Release();
-}
-
 } // namespace
 
 int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1* info) {
@@ -90,7 +86,8 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
     if (!clip) return -1;
     const char* runtime = std::getenv("BRAW_RUNTIME_DIR");
-    clip->factory.reset(CreateBlackmagicRawFactoryInstanceFromPath(runtime ? runtime : "."));
+    if (!runtime || runtime[0] != '/') return -2;
+    clip->factory.reset(CreateBlackmagicRawFactoryInstanceFromPath(runtime));
     if (!clip->factory) return -2;
     IBlackmagicRaw* raw_decoder = nullptr;
     const HRESULT status = clip->factory->CreateCodec(&raw_decoder);
@@ -114,9 +111,9 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     return 0;
 }
 
-int shrimply_video_read_v1(void* handle, uint64_t index, shrimply_video_frame_v1* frame) {
+int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t size) {
     auto* clip = static_cast<Clip*>(handle);
-    if (!clip || !frame || index >= clip->info.frames) return -1;
+    if (!clip || !output || index >= clip->info.frames) return -1;
     IBlackmagicRawJob* raw = nullptr;
     const HRESULT status = clip->source->CreateJobReadFrame(index, &raw);
     SdkPtr<IBlackmagicRawJob> job(raw);
@@ -131,8 +128,9 @@ int shrimply_video_read_v1(void* handle, uint64_t index, shrimply_video_frame_v1
         image->GetResourceType(&type) != S_OK || type != blackmagicRawResourceTypeBufferCPU ||
         image->GetResourceFormat(&format) != S_OK || format != blackmagicRawResourceFormatRGBU16 ||
         image->GetResource(&resource) != S_OK || !resource ||
-        image->GetResourceSizeBytes(&capacity) != S_OK || uint64_t{width} * height > capacity / 6) return -3;
-    *frame = {static_cast<const uint8_t*>(resource), capacity, width * 6, image.release(), release_image};
+        image->GetResourceSizeBytes(&capacity) != S_OK || uint64_t{width} * height > capacity / 6 ||
+        uint64_t{width} * height * 6 != size) return -3;
+    std::memcpy(output, resource, size);
     return 0;
 }
 

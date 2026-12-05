@@ -1,30 +1,36 @@
-use crate::{DecodeControls, DecodedVisual, NextFrame, VideoFrame};
+use crate::{DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame};
 use ffmpeg_next::{self as ffmpeg, sys};
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_codec_ipc::{
-    Node, NodeBuilder, Subscriber, VideoInfo, VideoSample, VideoService, video_channel,
+    FRAME_PADDING, Node, NodeBuilder, RGB48_BYTES_PER_PIXEL, Subscriber, VideoInfo, VideoSample,
+    VideoService, video_channel,
 };
 use std::{
     ffi::c_void,
-    io::{Read, Write},
+    io::{self, Read, Write},
+    os::fd::AsRawFd,
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(0);
+const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
+const CANCELLATION_POLL_MS: i32 = 25;
 
 pub(crate) struct VendorSession {
     source: AssetSnapshot,
     process: Worker,
-    subscriber: Subscriber<VideoService, [u8], u32>,
+    subscriber: Subscriber<VideoService, [u8], ()>,
     _node: Node<VideoService>,
     info: VideoInfo,
     next: u64,
+    pending: Option<u64>,
 }
 
 struct Worker {
@@ -40,11 +46,39 @@ impl Drop for Worker {
     }
 }
 
+impl Worker {
+    fn wait(&self, cancelled: impl Fn() -> bool) -> Result<bool, String> {
+        let started = Instant::now();
+        let mut descriptor = libc::pollfd {
+            fd: self.output.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        while !cancelled() {
+            let status = unsafe { libc::poll(&mut descriptor, 1, CANCELLATION_POLL_MS) };
+            if status > 0 {
+                return Ok(true);
+            }
+            if status < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error.to_string());
+                }
+            }
+            if started.elapsed() >= WORKER_TIMEOUT {
+                return Err("Codec worker timed out".into());
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl VendorSession {
     pub(crate) fn open(
         source: &AssetSnapshot,
         track: u32,
         pixel_limit: Option<i64>,
+        cancellation: Option<&DecodeControl>,
     ) -> Result<Option<Self>, String> {
         let Some(executable) = std::env::var_os("SHRIMPLY_CODEC_WORKER").map(PathBuf::from) else {
             return Ok(None);
@@ -52,7 +86,8 @@ impl VendorSession {
         let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
             return Ok(None);
         };
-        let provider = match extension.to_ascii_lowercase().as_str() {
+        let codec = extension.to_ascii_lowercase();
+        let provider = match codec.as_str() {
             "braw" => "libshrimply-braw.so",
             "r3d" => "libshrimply-red.so",
             _ => return Ok(None),
@@ -83,6 +118,7 @@ impl VendorSession {
             .map_err(|error| error.to_string())?;
         let mut child = Command::new(executable)
             .arg(&name)
+            .arg(codec)
             .arg(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -93,6 +129,9 @@ impl VendorSession {
             output: child.stdout.take().expect("piped codec output"),
             child,
         };
+        if !process.wait(|| cancellation.is_some_and(DecodeControl::superseded))? {
+            return Err("Vendor video open superseded".into());
+        }
         let info = VideoInfo::read(&mut process.output)
             .map_err(|error| format!("Open vendor video: {error}"))?;
         let pixels = u64::from(info.width) * u64::from(info.height);
@@ -113,6 +152,7 @@ impl VendorSession {
             _node: node,
             info,
             next: 0,
+            pending: None,
         }))
     }
 
@@ -152,23 +192,34 @@ impl VendorSession {
             return Ok(NextFrame::EndOfStream);
         };
         self.source.verify_current()?;
-        self.process
-            .input
-            .write_all(&self.next.to_le_bytes())
-            .map_err(|error| format!("Request vendor frame: {error}"))?;
-        let mut ready = [0];
-        self.process
-            .output
-            .read_exact(&mut ready)
-            .map_err(|error| format!("Decode vendor frame: {error}"))?;
-        if ready != [1] {
-            return Err("Invalid codec worker response".into());
-        }
-        let sample = self
-            .subscriber
-            .receive()
-            .map_err(|error| error.to_string())?
-            .ok_or("Codec worker did not publish a frame")?;
+        let sample = loop {
+            if self.pending.is_none() {
+                self.process
+                    .input
+                    .write_all(&self.next.to_le_bytes())
+                    .map_err(|error| format!("Request vendor frame: {error}"))?;
+                self.pending = Some(self.next);
+            }
+            if !self.process.wait(superseded)? {
+                return Ok(NextFrame::Superseded);
+            }
+            let mut ready = [0];
+            self.process
+                .output
+                .read_exact(&mut ready)
+                .map_err(|error| format!("Decode vendor frame: {error}"))?;
+            if ready != [1] {
+                return Err("Invalid codec worker response".into());
+            }
+            let sample = self
+                .subscriber
+                .receive()
+                .map_err(|error| error.to_string())?
+                .ok_or("Codec worker did not publish a frame")?;
+            if self.pending.take() == Some(self.next) {
+                break sample;
+            }
+        };
         if superseded() {
             return Ok(NextFrame::Superseded);
         }
@@ -191,6 +242,8 @@ impl VendorSession {
                 .any(|control| control.superseded())
             && time_from_frame(index, self.frame_rate()) == Some(frame.0)
         {
+            self.source.verify_current()?;
+            self.next = index.saturating_add(1);
             return Ok(NextFrame::Frame(frame));
         }
         self.next = index;
@@ -199,12 +252,12 @@ impl VendorSession {
 
     fn frame_from_sample(&self, sample: VideoSample) -> Result<VideoFrame, String> {
         let (width, height) = self.dimensions();
-        let stride = *sample.user_header();
+        let stride = width
+            .checked_mul(RGB48_BYTES_PER_PIXEL)
+            .filter(|value| *value <= i32::MAX as u32)
+            .ok_or("Invalid shared RGB frame stride")?;
         let bytes = sample.payload();
-        if u64::from(stride) < u64::from(width) * 6
-            || stride > i32::MAX as u32
-            || u64::from(stride) * u64::from(height) > bytes.len() as u64
-        {
+        if u64::from(stride) * u64::from(height) + FRAME_PADDING as u64 != bytes.len() as u64 {
             return Err("Invalid shared RGB frame layout".into());
         }
         let data = bytes.as_ptr().cast_mut();

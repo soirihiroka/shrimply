@@ -85,6 +85,24 @@ enum Session {
 }
 
 impl VideoDecoderSession {
+    pub fn open_vendor(
+        source: &AssetSnapshot,
+        track: u32,
+        max_pixels: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+    ) -> Result<Option<Self>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)
+                .map(|decoder| decoder.map(|decoder| Self(Session::Vendor(decoder))))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (source, track, max_pixels, cancellation);
+            Ok(None)
+        }
+    }
+
     pub fn open(
         source: &AssetSnapshot,
         track: u32,
@@ -121,9 +139,9 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         allow_software: bool,
     ) -> Result<Self, String> {
-        #[cfg(target_os = "linux")]
-        if let Some(decoder) = crate::vendor::VendorSession::open(source, track, max_pixels)? {
-            return Ok(Self(Session::Vendor(decoder)));
+        if let Some(decoder) = Self::open_vendor(source, track, max_pixels, cancellation.as_ref())?
+        {
+            return Ok(decoder);
         }
         FfmpegSession::open_inner(
             source,
