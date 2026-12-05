@@ -272,6 +272,7 @@ pub struct BrowserDecoder {
 
 #[derive(Default)]
 struct Cursor {
+    seen: bool,
     source: u32,
     target: Option<(Time, Mode)>,
     queued: Option<oneshot::Receiver<Reply>>,
@@ -280,6 +281,20 @@ struct Cursor {
 }
 
 impl BrowserDecoder {
+    pub fn begin_frame(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.seen = false;
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.retain(|slot| slot.seen);
+    }
+
+    pub fn clear(&mut self) {
+        self.retain(|_| false);
+    }
+
     pub fn pending(&self) -> bool {
         self.slots.values().any(|slot| slot.queued.is_some())
     }
@@ -298,12 +313,15 @@ impl BrowserDecoder {
         let cursor = format!("{}:{consumer}", self.id);
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
-            cancel(&worker, &cursor, false);
+            if slot.source != 0 {
+                cancel(&worker, &cursor, false);
+            }
             *slot = Cursor {
                 source: source.0.id,
                 ..Default::default()
             };
         }
+        slot.seen = true;
         if let Some(pending) = slot.queued.as_mut() {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
@@ -344,9 +362,10 @@ impl BrowserDecoder {
             if let Some((previous, _)) = &slot.current {
                 set(&sample, "previous", &JsValue::from_f64(*previous))?;
             }
+            let pending = worker.send(next_id(), &sample)?;
             slot.target = Some((time, mode));
             slot.last_error = None;
-            slot.queued = Some(worker.send(next_id(), &sample)?);
+            slot.queued = Some(pending);
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
@@ -357,13 +376,13 @@ impl BrowserDecoder {
         Ok(slot.current.as_ref().map(|(_, frame)| frame.clone()))
     }
 
-    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+    fn retain(&mut self, keep: impl Fn(&Cursor) -> bool) {
         if self.slots.is_empty() {
             return;
         }
         let Ok(worker) = connection() else { return };
-        self.slots.retain(|key, _| {
-            let keep = key.split_once(':').is_some_and(|(_, key)| keep(key));
+        self.slots.retain(|key, slot| {
+            let keep = keep(slot);
             if !keep {
                 cancel(&worker, key, true);
             }
@@ -374,9 +393,7 @@ impl BrowserDecoder {
 
 impl Drop for BrowserDecoder {
     fn drop(&mut self) {
-        if !self.slots.is_empty() {
-            self.retain(|_| false);
-        }
+        self.clear();
     }
 }
 

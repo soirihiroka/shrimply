@@ -1,5 +1,5 @@
 import material_noise;
-#include "geometry.slang"
+import scene_geometry;
 #include "surface_parameters.slang"
 
 float lens_bend(float inset, float half_extent) {

@@ -830,11 +830,20 @@ pub(crate) fn qualified_builtin_member(namespace: &str, name: &str) -> Option<&'
 }
 
 pub(crate) fn qualified_builtins(namespace: &str) -> impl Iterator<Item = &'static Builtin> {
-    (namespace == "Material")
-        .then_some(ebi_core::material::Op::ALL)
-        .into_iter()
-        .flatten()
-        .filter_map(|operation| builtin(operation.declaration().0))
+    static QUALIFIED: std::sync::OnceLock<Vec<(&'static str, &'static Builtin)>> =
+        std::sync::OnceLock::new();
+    QUALIFIED
+        .get_or_init(|| {
+            builtins()
+                .iter()
+                .filter_map(|builtin| {
+                    let (owner, _) = builtin.name.rsplit_once('.')?;
+                    Some((owner, builtin))
+                })
+                .collect()
+        })
+        .iter()
+        .filter_map(move |(owner, builtin)| (*owner == namespace).then_some(*builtin))
 }
 
 // These methods use the same registry entries as the free functions. Method

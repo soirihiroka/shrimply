@@ -1,5 +1,5 @@
 import material_noise;
-#include "geometry.slang"
+import scene_geometry;
 #include "surface_parameters.slang"
 
 float eggshell_aggregate(float2 local, float pixel_size, float spacing, uint seed) {

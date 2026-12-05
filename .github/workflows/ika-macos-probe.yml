@@ -1,5 +1,7 @@
 name: Ika Metal video probe
 on: [push]
+permissions:
+  contents: write
 jobs:
   metal:
     runs-on: macos-26
@@ -15,8 +17,47 @@ jobs:
         with:
           profile: debug
       - run: |
+          ffmpeg -v error -f lavfi -i testsrc2=s=256x128:r=24:d=3 -c:v libx264 -g 24 -pix_fmt yuv420p "$RUNNER_TEMP/ika-input.mp4"
+          cat > "$RUNNER_TEMP/ika-source.ebi" <<'EBI'
+          let clip = Video(src="ika-input.mp4", width=100%, height=100%, effects=[Effect.invert()])
+          clip
+          wait(250ms)
+          EBI
+          mkdir -p crates/media/visual/visual-core/examples
+          cat > crates/media/visual/visual-core/examples/ika_native_decode.rs <<'RUST'
+          use ika::video::{Decoder, DecoderBackend, Mode, Source};
+          use panko_core::Time;
+          use shrimply_asset::Asset;
+          use std::path::PathBuf;
+          fn main() -> Result<(), String> {
+              let input = PathBuf::from(std::env::args_os().nth(1).expect("input MP4"));
+              let source = Source::open(&Asset::new(input))?;
+              let decoder = Decoder::new(DecoderBackend::videotoolbox()?)?;
+              let mut first = None;
+              for time in [0, 2400, 0] {
+                  decoder.begin_frame();
+                  let target = Time::from_fraction(time, 1000);
+                  let sample = decoder.sample(&source, "probe", target, Mode::Export)?.expect("exact frame");
+                  assert_eq!(sample.frame.native().format(), ffmpeg_next::format::Pixel::VIDEOTOOLBOX);
+                  assert!(sample.rgba.is_none());
+                  assert!(sample.position <= target && target - sample.position < Time::from_fraction(42, 1000));
+                  if time == 0 {
+                      assert_eq!(*first.get_or_insert(sample.position), sample.position);
+                  }
+                  decoder.end_frame();
+              }
+              println!("Ika exact VideoToolbox decoding kept every sampled frame on the GPU");
+              Ok(())
+          }
+          RUST
           make -f Makefile -f /dev/stdin ika-macos-video-probe <<'MAKE'
           .PHONY: ika-macos-video-probe
           ika-macos-video-probe: appkit-ffmpeg
           	$(APPKIT_BUILD_ENV) $(CARGO) run -p shrimply-render-metal --example ika_video_probe
+          	$(APPKIT_BUILD_ENV) $(CARGO) run -p shrimply-visual-core --example ika_native_decode -- "$(RUNNER_TEMP)/ika-input.mp4"
+          	$(APPKIT_BUILD_ENV) $(CARGO) run -p $(APPKIT_LAUNCHER_PACKAGE) --bin shrimply -- ebi video "$(RUNNER_TEMP)/ika-source.ebi" --output "$(RUNNER_TEMP)/ika-result.mp4" --width 256 --height 128 --fps 24
           MAKE
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,nb_frames -of csv=p=0 "$RUNNER_TEMP/ika-result.mp4" | grep -Fx 'h264,256,128,6'
+          ffmpeg -v error -i "$RUNNER_TEMP/ika-result.mp4" -f framemd5 "$RUNNER_TEMP/ika-result.md5"
+          test "$(awk -F, '/^0,/ {print $NF}' "$RUNNER_TEMP/ika-result.md5" | sort -u | wc -l | xargs)" -gt 1
+          echo 'Shrimply encoded six distinct-time Ebi frames with native VideoToolbox'

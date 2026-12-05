@@ -14,8 +14,7 @@ use std::{
     thread,
 };
 
-const MAX_SESSIONS: usize = 4;
-const MAX_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_WARM_SESSIONS: usize = 4;
 const MAX_PIXELS: i64 = 4096 * 2160;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -98,10 +97,12 @@ struct Cursor {
     seen: u64,
 }
 
+type CursorKey = (Arc<str>, String);
+
 #[derive(Default)]
 struct Work {
-    cursors: HashMap<(Arc<str>, String), Cursor>,
-    order: VecDeque<(Arc<str>, String)>,
+    cursors: HashMap<CursorKey, Cursor>,
+    order: VecDeque<CursorKey>,
     wake: Option<Wake>,
     stopped: bool,
     epoch: u64,
@@ -185,26 +186,9 @@ impl Decoder {
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
         let epoch = work.epoch;
-        if !work.cursors.contains_key(&key) && work.cursors.len() >= MAX_SESSIONS {
-            let expired = work
-                .order
-                .iter()
-                .find(|candidate| {
-                    epoch == 0
-                        || work
-                            .cursors
-                            .get(*candidate)
-                            .is_some_and(|slot| slot.seen != epoch)
-                })
-                .cloned()
-                .ok_or("Ika video supports up to four simultaneously visible video cursors")?;
-            if let Some(cursor) = work.cursors.remove(&expired) {
-                cursor.generation.fetch_add(1, Ordering::Release);
-            }
-            work.order.retain(|key| key != &expired);
+        if !work.cursors.contains_key(&key) {
+            work.order.push_back(key.clone());
         }
-        work.order.retain(|candidate| candidate != &key);
-        work.order.push_back(key.clone());
         let slot = work.cursors.entry(key.clone()).or_default();
         slot.seen = epoch;
         if slot.requested != Some(target) {
@@ -231,6 +215,7 @@ impl Decoder {
             let slot = work
                 .cursors
                 .get(&key)
+                .filter(|slot| mode != Mode::Export || slot.requested == Some(target))
                 .ok_or("video request was superseded")?;
             if mode != Mode::Export || !slot.running && slot.pending.is_none() {
                 return slot.result.clone().transpose();
@@ -254,7 +239,7 @@ impl Drop for Decoder {
 
 fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
     let (lock, changed) = &*shared;
-    let mut sessions = HashMap::new();
+    let mut sessions: VecDeque<(CursorKey, Session)> = VecDeque::new();
     loop {
         let (key, request) = {
             let mut work = lock.lock().expect("Ika video work");
@@ -262,17 +247,23 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 if work.stopped {
                     return;
                 }
-                sessions.retain(|key, _| work.cursors.contains_key(key));
-                let key = work
-                    .order
+                if let Some(expired) = sessions
                     .iter()
-                    .find(|key| {
-                        work.cursors
-                            .get(*key)
-                            .is_some_and(|slot| slot.pending.is_some())
-                    })
-                    .cloned();
-                if let Some(key) = key {
+                    .position(|(key, _)| !work.cursors.contains_key(key))
+                {
+                    let expired = sessions.remove(expired);
+                    drop(work);
+                    drop(expired);
+                    work = lock.lock().expect("Ika video work");
+                    continue;
+                }
+                if let Some(index) = work.order.iter().position(|key| {
+                    work.cursors
+                        .get(key)
+                        .is_some_and(|slot| slot.pending.is_some())
+                }) {
+                    let key = work.order.remove(index).expect("queued video cursor");
+                    work.order.push_back(key.clone());
                     let slot = work.cursors.get_mut(&key).expect("queued video cursor");
                     slot.running = true;
                     break (key, slot.pending.take().expect("queued video sample"));
@@ -280,10 +271,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 work = changed.wait(work).expect("Ika video request");
             }
         };
-        let result = sample(&mut sessions, &key, &request, &backend);
-        if result.is_err() && !request.control.superseded() {
-            sessions.remove(&key);
-        }
+        let result = sample(&mut sessions, key.clone(), &request, &backend);
         let wake = {
             let mut work = lock.lock().expect("Ika video work");
             if request.control.superseded() {
@@ -339,28 +327,35 @@ fn open(
 }
 
 fn sample(
-    sessions: &mut HashMap<(Arc<str>, String), Session>,
-    key: &(Arc<str>, String),
+    sessions: &mut VecDeque<(CursorKey, Session)>,
+    key: CursorKey,
     request: &Request,
     backend: &DecoderBackend,
 ) -> Result<Sample, String> {
-    if let std::collections::hash_map::Entry::Vacant(entry) = sessions.entry(key.clone()) {
-        let session = Session::open(request, backend.clone()).or_else(|error| {
+    let mut session = if let Some(index) = sessions.iter().position(|(cached, _)| *cached == key) {
+        sessions.remove(index).expect("warm video cursor").1
+    } else {
+        if sessions.len() == MAX_WARM_SESSIONS {
+            sessions.pop_front();
+        }
+        Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
             }
             Session::open(request, DecoderBackend::Software)
-        })?;
-        entry.insert(session);
-    }
-    let session = sessions.get_mut(key).expect("open video cursor");
-    match decode_sample(session, request) {
+        })?
+    };
+    let result = match decode_sample(&mut session, request) {
         Err(_) if !session.software && !request.control.superseded() => {
-            *session = Session::open(request, DecoderBackend::Software)?;
-            decode_sample(session, request)
+            session = Session::open(request, DecoderBackend::Software)?;
+            decode_sample(&mut session, request)
         }
         result => result,
+    };
+    if result.is_ok() || request.control.superseded() {
+        sessions.push_back((key, session));
     }
+    result
 }
 
 fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, String> {
@@ -434,9 +429,6 @@ fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>
     let width = frame.width() as usize;
     let height = frame.height() as usize;
     let length = width * height * 4;
-    if length as u64 > MAX_RETAINED_BYTES / MAX_SESSIONS as u64 {
-        return Err("video frame exceeds Ika's per-session upload budget".into());
-    }
     let stride = frame.stride(0);
     let rows = frame.data(0).chunks_exact(stride).take(height);
     let mut output = Vec::with_capacity(length);
