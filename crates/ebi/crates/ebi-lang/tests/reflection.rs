@@ -9,6 +9,71 @@ fn run(source: &str) -> Prepared {
         .prepare("main.ebi", &files, &BTreeMap::new())
         .unwrap_or_else(|e| panic!("{e}"))
 }
+
+#[test]
+fn reflected_numeric_ranges_keep_units_bounds_and_editor_increments() {
+    let mut engine = Engine::default();
+    let mut files = MemorySources::default();
+    files.insert(
+        "main.ebi",
+        r#"
+type Opacity = Percent<0%, # inclusive bounds
+    100%, 5%>
+let opacity: Opacity = reflect(50%, key="opacity")
+let speed: Number<-0.25, 3, 0.05> = reflect(1, key="speed")
+let third: Number<0, 1, 0.1> = reflect(1 / 3)
+let limits: List<Number < 2, 1> = [1]
+Animation()
+"#,
+    );
+    let input = |opacity: &str| BTreeMap::from([("opacity".into(), serde_json::json!(opacity))]);
+    let prepared = engine
+        .prepare_json("main.ebi", &files, &input("53%"))
+        .unwrap();
+    let domain = prepared.reflected[0].ty.numeric_domain().unwrap();
+    assert_eq!(
+        domain.display_range(),
+        Some(([0.into(), 100.into(), 5.into()], "%"))
+    );
+    assert_eq!(
+        prepared.bindings["opacity"],
+        Value::Number(ebi_core::Number::parse("53%").unwrap())
+    );
+    assert_eq!(prepared.reflected[1].ty.numeric_unit(), Some(Unit::Number));
+    assert_eq!(
+        prepared.bindings["third"],
+        Value::Number(ebi_core::Number::parse("1/3").unwrap())
+    );
+    for invalid in ["-1%", "101%", "20pt"] {
+        assert!(
+            engine
+                .prepare_json("main.ebi", &files, &input(invalid))
+                .is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn reflected_numeric_ranges_reject_invalid_arguments_and_defaults() {
+    let mut engine = Engine::default();
+    let mut files = MemorySources::default();
+    for source in [
+        "let x: Number<2, 1, 0.1> = reflect(1)",
+        "let x: Number<0, 2, 0> = reflect(1)",
+        "let x: Percent<0%, 100%, 1> = reflect(50%)",
+        "let x: Int<0, 2, 0.5> = reflect(1)",
+        "let x: Number<0, 2, 0.1> = reflect(3)",
+    ] {
+        files.insert("main.ebi", format!("{source}\nAnimation()"));
+        assert!(
+            engine
+                .prepare("main.ebi", &files, &BTreeMap::new())
+                .is_err(),
+            "{source}"
+        );
+    }
+}
 #[test]
 fn declarations_expose_config_key_display_label_type_and_source_location() {
     let p = run(r#"

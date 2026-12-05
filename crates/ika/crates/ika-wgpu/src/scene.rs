@@ -1181,13 +1181,13 @@ impl GpuRenderer {
     #[cfg(target_arch = "wasm32")]
     fn web_video(
         &mut self,
-        frame: &web_sys::VideoFrame,
+        frame: &wgpu::ExternalImageSource,
         id: u32,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         if let Some(binding) = self.video_images.get(&id) {
             return Ok(binding);
         }
-        let size = [frame.display_width(), frame.display_height()];
+        let size = [frame.width(), frame.height()];
         self.check_dimensions(size)?;
         let texture = texture_2d(
             &self.device,
@@ -1201,7 +1201,7 @@ impl GpuRenderer {
         );
         self.queue.copy_external_image_to_texture(
             &wgpu::CopyExternalImageSourceInfo {
-                source: wgpu::ExternalImageSource::VideoFrame(Clone::clone(frame)),
+                source: frame.clone(),
                 origin: wgpu::Origin2d::ZERO,
                 flip_y: false,
             },

@@ -5,13 +5,13 @@ Use a signal on a texture operation to change its inputs during playback. The le
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue4"), Color("yellow3"), Color("yellow3"), Color("blue4")])
 let pattern = tile.resize(size=[12,12], filter="nearest").tile(size=[72,72])
-let max_blur = reflect(4, label="Maximum blur")
+let max_blur: Number<0, 8, 0.25> = reflect(4, label="Maximum blur")
 mut radius = 0
 sig filtered = pattern.blur(radius=radius)
 
 <Image src={pattern} width={162pt} position={[-96pt,0pt]}/>
 <Image src={filtered} width={162pt} position={[96pt,0pt]}/>
-animate(radius, to=clamp(max_blur, 0, 8), duration=1.4s, ease="smootherstep")
+animate(radius, to=max_blur, duration=1.4s, ease="smootherstep")
 animate(radius, to=0, duration=1.4s, ease="smootherstep")
 ```
 

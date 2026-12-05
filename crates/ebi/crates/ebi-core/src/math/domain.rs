@@ -9,6 +9,15 @@ pub struct NumericDomain {
     pub integer: bool,
     pub lower: Option<(Fraction, bool)>,
     pub upper: Option<(Fraction, bool)>,
+    // The interval constrains values. The step controls numeric editors.
+    #[serde(default)]
+    step: Option<Box<Fraction>>,
+}
+
+/// Use a floating-point editor only when its decimal display preserves the value.
+pub fn editor_magnitude(value: Fraction) -> Option<f64> {
+    let magnitude = super::to_f64(value).ok()?;
+    (super::decimal(&magnitude.to_string()).ok()? == value).then_some(magnitude)
 }
 
 impl NumericDomain {
@@ -18,6 +27,7 @@ impl NumericDomain {
             integer,
             lower: None,
             upper: None,
+            step: None,
         }
     }
     pub fn singleton(number: Number) -> Self {
@@ -26,6 +36,7 @@ impl NumericDomain {
             integer: number.value.fract() == Fraction::from(0),
             lower: Some((number.value, true)),
             upper: Some((number.value, true)),
+            step: None,
         }
     }
     pub fn is_singleton(&self) -> bool {
@@ -42,7 +53,58 @@ impl NumericDomain {
                 number.value < bound || inclusive && number.value == bound
             })
     }
-    pub fn constrained(mut self, operator: &str, number: Number) -> Result<Self, String> {
+    pub fn with_range(self, [min, max, step]: [Number; 3]) -> Result<Self, String> {
+        if ![min, max, step]
+            .into_iter()
+            .all(|number| number.unit == self.unit && super::finite(&number.value))
+        {
+            return Err(
+                "numeric range arguments must be finite and use the annotated type's unit".into(),
+            );
+        }
+        if min.value > max.value || step.value <= Fraction::from(0) {
+            return Err("numeric ranges require min <= max and a positive step".into());
+        }
+        if !self.contains(min)
+            || !self.contains(max)
+            || self.integer && step.value.fract() != Fraction::from(0)
+        {
+            return Err("numeric range bounds and step must fit the annotated type".into());
+        }
+        Ok(Self {
+            lower: Some((min.value, true)),
+            upper: Some((max.value, true)),
+            step: Some(Box::new(step.value)),
+            ..self
+        })
+    }
+
+    pub fn step(&self) -> Option<Fraction> {
+        self.step.as_deref().copied()
+    }
+
+    pub fn display_range(&self) -> Option<([Fraction; 3], &'static str)> {
+        let (min, true) = self.lower? else {
+            return None;
+        };
+        let (max, true) = self.upper? else {
+            return None;
+        };
+        let [Ok((min, suffix)), Ok((max, _)), Ok((step, _))] =
+            [min, max, self.step()?].map(|value| {
+                Number {
+                    unit: self.unit,
+                    value,
+                }
+                .display_parts()
+            })
+        else {
+            return None;
+        };
+        Some(([min, max, step], suffix))
+    }
+
+    pub fn constrained(self, operator: &str, number: Number) -> Result<Self, String> {
         if number.unit != self.unit || !super::finite(&number.value) {
             return Err(
                 "numeric refinement bounds must be finite and use the annotated type's unit".into(),
@@ -58,10 +120,8 @@ impl NumericDomain {
             }
             _ => return Err("numeric refinements support <, <=, >, >= and ==".into()),
         }
-        self = self
-            .intersection(&constraint)
-            .ok_or("numeric refinement is empty; no value satisfies these bounds")?;
-        Ok(self)
+        self.intersection(&constraint)
+            .ok_or_else(|| "numeric refinement is empty; no value satisfies these bounds".into())
     }
     pub fn intersection(&self, other: &Self) -> Option<Self> {
         if self.unit != other.unit {
@@ -72,6 +132,7 @@ impl NumericDomain {
             integer: self.integer || other.integer,
             lower: self.lower,
             upper: self.upper,
+            step: None,
         };
         if let Some(bound) = other.lower
             && result
@@ -115,17 +176,34 @@ impl NumericDomain {
         {
             return None;
         }
+        result.step = match (
+            self.step.as_ref().filter(|_| result.same_interval(self)),
+            other.step.as_ref().filter(|_| result.same_interval(other)),
+        ) {
+            (Some(left), Some(right)) if left != right => None,
+            (left, right) => left.or(right).cloned(),
+        };
         Some(result)
+    }
+    fn same_interval(&self, other: &Self) -> bool {
+        self.unit == other.unit
+            && self.integer == other.integer
+            && self.lower == other.lower
+            && self.upper == other.upper
     }
     pub fn accepts(&self, other: &Self) -> bool {
         self.intersection(other)
-            .is_some_and(|intersection| intersection == *other)
+            .is_some_and(|intersection| intersection.same_interval(other))
     }
     /// Merge only when the union remains one exact interval. In particular,
     /// discrete integer holes never turn into a continuous Number range.
     pub fn union(&self, other: &Self) -> Option<Self> {
         if self.accepts(other) {
-            return Some(self.clone());
+            let mut result = self.clone();
+            if self.same_interval(other) && self.step != other.step {
+                result.step = None;
+            }
+            return Some(result);
         }
         if other.accepts(self) {
             return Some(other.clone());
@@ -174,6 +252,7 @@ impl NumericDomain {
             integer: self.integer,
             lower,
             upper,
+            step: None,
         })
     }
     pub fn difference(&self, other: &Self) -> Result<Vec<Self>, String> {

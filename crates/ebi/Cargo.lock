@@ -2660,7 +2660,6 @@ dependencies = [
  "pollster",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
- "web-sys",
  "wgpu",
 ]
 

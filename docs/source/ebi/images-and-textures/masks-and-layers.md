@@ -8,8 +8,8 @@ let pattern = tile.resize(size=[16,16], filter="nearest").tile(size=[96,96])
 let mask = Texture(size=[96,96]).draw(
     <Box w-54 h-54 rounded-full fill="white" x_align={Align.Center} y_align={Align.Center}/>
 )
-let opacity = reflect(0.8, label="Overlay opacity")
-let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=clamp(opacity, 0.0, 1.0))
+let opacity: Number<0, 1, 0.05> = reflect(0.8, label="Overlay opacity")
+let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=opacity)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 
 <Image src={mask} width={160pt} position={[-96pt,0pt]}/>

@@ -233,7 +233,10 @@ impl InspectorController {
         let key = parameter_key(path)?;
         Some((|| {
             let (prepared, declaration) = self.ebi_definition(target, key)?;
-            let value = if declaration.ty.as_ref() == &source::Type::String {
+            let value = if declaration.ty.as_ref() == &source::Type::String
+                || (declaration.ty.numeric_unit().is_some()
+                    && source::math::Number::parse(text).is_ok())
+            {
                 serde_json::Value::String(text.into())
             } else {
                 serde_json::from_str(text)
@@ -252,22 +255,20 @@ impl InspectorController {
         let key = parameter_key(path)?;
         Some((|| {
             let (prepared, declaration) = self.ebi_definition(target, key)?;
-            let value = match declaration.ty.as_ref() {
-                source::Type::Numeric(unit) => {
-                    let (_, suffix) = source::math::Number {
-                        value: 0.into(),
-                        unit: *unit,
-                    }
-                    .display_parts()?;
-                    source::Value::Number(source::math::Number::parse(&format!("{value}{suffix}"))?)
+            let value = if let Some(unit) = declaration.ty.numeric_unit() {
+                let (_, suffix) = source::math::Number {
+                    value: 0.into(),
+                    unit,
                 }
-                source::Type::Fraction => source::Value::Fraction(value),
-                _ => {
-                    return Err(format!(
-                        "{} requires {}; it is not a scalar numeric control",
-                        declaration.label, declaration.ty
-                    ));
-                }
+                .display_parts()?;
+                source::Value::Number(source::math::Number::parse(&format!("{value}{suffix}"))?)
+            } else if declaration.ty.as_ref() == &source::Type::Fraction {
+                source::Value::Fraction(value)
+            } else {
+                return Err(format!(
+                    "{} requires {}; it is not a scalar numeric control",
+                    declaration.label, declaration.ty
+                ));
             };
             self.store_ebi_parameter(
                 target,
@@ -370,33 +371,75 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
         source::Value::String(value) => base(ControlKind::Text).value(value.to_string()),
         source::Value::Number(value) => {
             let (display, suffix) = value.display_parts()?;
-            numeric_control(base, display, &input.value, suffix)?
+            let spec = match input.ty.as_ref() {
+                source::Type::RefinedNumeric(domain) => domain.display_range(),
+                _ => None,
+            }
+            .map_or_else(
+                || Some(fraction_spec(suffix)),
+                |([min, max, step], _)| {
+                    use source::math::domain::editor_magnitude;
+                    let values = [min, max, step, display].map(editor_magnitude);
+                    let [Some(minimum), Some(maximum), Some(drag_step), Some(current)] = values
+                    else {
+                        return None;
+                    };
+                    let digits = [minimum, maximum, drag_step, current]
+                        .iter()
+                        .map(|value| {
+                            value
+                                .to_string()
+                                .split_once('.')
+                                .map_or(0, |(_, tail)| tail.len() as i32)
+                        })
+                        .max()
+                        .unwrap_or_default();
+                    // The native picker converts GUI values back to fractions with 12 decimal places.
+                    (digits <= 12).then_some(NumberSpec {
+                        minimum,
+                        maximum,
+                        drag_step,
+                        digits,
+                        unit: suffix,
+                    })
+                },
+            );
+            numeric_control(base, display, &input.value, spec)?
         }
-        source::Value::Fraction(value) => numeric_control(base, *value, &input.value, "")?,
+        source::Value::Fraction(value) => {
+            numeric_control(base, *value, &input.value, Some(fraction_spec("")))?
+        }
         _ => base(ControlKind::Text).value(
             serde_json::to_string(&source::to_json(&input.value)?).map_err(|e| e.to_string())?,
         ),
     })
 }
+fn fraction_spec(unit: &'static str) -> NumberSpec {
+    NumberSpec {
+        minimum: i64::MIN as f64,
+        maximum: i64::MAX as f64,
+        drag_step: 0.1,
+        digits: 3,
+        unit,
+    }
+}
+
 fn numeric_control(
     base: impl Fn(ControlKind) -> InspectorControl,
     value: panko_core::Fraction,
     original: &source::Value,
-    suffix: &'static str,
+    spec: Option<NumberSpec>,
 ) -> Result<InspectorControl, String> {
     let text = value.to_string();
     let (numerator, denominator) = text.split_once('/').unwrap_or((&text, "1"));
-    if numerator.parse::<i64>().is_ok() && denominator.parse::<i64>().is_ok() {
+    if let Some(spec) = spec
+        && numerator.parse::<i64>().is_ok()
+        && denominator.parse::<i64>().is_ok()
+    {
         Ok(base(ControlKind::Fraction)
             .components(vec![numerator.into(), denominator.into()])
-            .suffix(suffix)
-            .number(NumberSpec {
-                minimum: i64::MIN as f64,
-                maximum: i64::MAX as f64,
-                drag_step: 0.1,
-                digits: 3,
-                unit: suffix,
-            }))
+            .suffix(spec.unit)
+            .number(spec))
     } else {
         let json = source::to_json(original)?;
         Ok(base(ControlKind::Text).value(
