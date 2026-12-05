@@ -174,10 +174,7 @@ impl Svg {
             || node.opacity().get() < 1.
             || node.blend_mode() != usvg::BlendMode::Normal;
         if isolated {
-            canvas.save_layer_with(
-                node.opacity().get(),
-                LayerEffect::Blend(blend(node.blend_mode())),
-            );
+            canvas.save_layer_with(node.opacity().get(), blend_effect(node.blend_mode(), false));
         }
         let content = || {
             if let Some(filters) = filters {
@@ -576,9 +573,12 @@ fn image_key(kind: &usvg::ImageKind) -> Option<usize> {
     image_bytes(kind).map(|bytes| Arc::as_ptr(bytes) as usize)
 }
 
-fn blend(mode: usvg::BlendMode) -> LayerBlendMode {
+const LIGHTER: crate::gpu::scene::Composite =
+    crate::gpu::scene::Composite::Arithmetic([0., 1., 1., 0.]);
+
+fn blend_effect(mode: usvg::BlendMode, linear: bool) -> LayerEffect {
     use usvg::BlendMode as Svg;
-    match mode {
+    let blend = match mode {
         Svg::Normal => LayerBlendMode::Normal,
         Svg::Multiply => LayerBlendMode::Multiply,
         Svg::Screen => LayerBlendMode::Screen,
@@ -595,5 +595,16 @@ fn blend(mode: usvg::BlendMode) -> LayerBlendMode {
         Svg::Saturation => LayerBlendMode::Saturation,
         Svg::Color => LayerBlendMode::Color,
         Svg::Luminosity => LayerBlendMode::Luminosity,
+        Svg::PlusLighter => {
+            return LayerEffect::Composite {
+                operation: LIGHTER,
+                linear,
+            };
+        }
+    };
+    if linear {
+        LayerEffect::BlendLinear(blend)
+    } else {
+        LayerEffect::Blend(blend)
     }
 }

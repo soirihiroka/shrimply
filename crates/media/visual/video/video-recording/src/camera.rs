@@ -121,7 +121,7 @@ fn enumerate() -> Result<Vec<(String, String)>, String> {
                     let properties: IPropertyBag = camera.BindToStorage(&context, None).ok()?;
                     let mut value = VARIANT::default();
                     properties.Read(w!("FriendlyName"), &mut value, None).ok()?;
-                    Some(BSTR::try_from(&value).ok()?.to_string())
+                    Some(BSTR::try_from(&value).ok()?.display().to_string())
                 })()
                 .unwrap_or_else(|| name.clone());
                 rows.push((name, label));

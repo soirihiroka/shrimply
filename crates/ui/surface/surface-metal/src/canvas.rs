@@ -150,6 +150,7 @@ impl CanvasRenderer {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             };
             // Metal commands have finished writing every mip. The HAL owns a
@@ -168,6 +169,7 @@ impl CanvasRenderer {
                     native,
                     &description,
                     wgpu::TextureUses::RESOURCE,
+                    true,
                 )
             };
             Ok(texture.create_view(&Default::default()))

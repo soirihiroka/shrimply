@@ -46,6 +46,18 @@ def inference_dtype(
             return torch.float32
 
 
+def generate_token_ids(
+    model: torch.nn.Module, *args: object, **kwargs: object
+) -> torch.Tensor:
+    generate = getattr(model, "generate", None)
+    if not callable(generate):
+        raise TypeError(f"{type(model).__name__} does not support generation")
+    token_ids = generate(*args, **kwargs)
+    if not isinstance(token_ids, torch.Tensor):
+        raise TypeError(f"{type(model).__name__} returned invalid token IDs")
+    return token_ids
+
+
 def is_out_of_memory(message: str) -> bool:
     lowered = message.lower()
     return "out of memory" in lowered or "not enough gpu memory" in lowered

@@ -83,6 +83,7 @@ impl Renderer {
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 }),
             );
@@ -110,7 +111,7 @@ impl Renderer {
             self.shared
                 .device
                 .create_buffer_from_hal::<wgpu::hal::api::Metal>(
-                    wgpu::hal::metal::Device::buffer_from_raw(buffer.metal().clone(), size),
+                    wgpu::hal::metal::Device::buffer_from_raw(buffer.metal().clone()),
                     &wgpu::BufferDescriptor {
                         label: Some("Manim Metal interop buffer"),
                         size,
@@ -144,7 +145,11 @@ impl Renderer {
             },
             texture.size(),
         );
-        let submission = self.shared.queue.submit([encoder.finish()]);
+        let submission = self
+            .shared
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("Manim Metal submission failed")?;
         self.shared
             .device
             .poll(wgpu::PollType::Wait {

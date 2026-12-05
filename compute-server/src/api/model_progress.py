@@ -1,7 +1,7 @@
 import importlib
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Protocol
+from typing import cast
 
 from tqdm.auto import tqdm
 
@@ -31,28 +31,13 @@ class StreamedModelProgress(tqdm):
             report_progress(message)
 
 
-type ProgressArgument = None | bool | int | float | str | Iterable[ProgressArgument]
-
-
-class ProgressConstructor(Protocol):
-    def __call__(
-        self,
-        *args: ProgressArgument,
-        **kwargs: ProgressArgument,
-    ) -> StreamedModelProgress: ...
-
-
 def _transformers_progress(
-    _factory: ProgressConstructor,
-    args: tuple[ProgressArgument, ...],
-    kwargs: dict[str, ProgressArgument],
+    _factory: Callable[..., object],
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
 ) -> StreamedModelProgress:
-    progress = StreamedModelProgress.__new__(StreamedModelProgress)
-    initializer = getattr(progress, "__init__", None)
-    if not callable(initializer):
-        raise TypeError("tqdm progress implementation has no initializer")
-    initializer(*args, **kwargs)
-    return progress
+    factory = cast(Callable[..., StreamedModelProgress], StreamedModelProgress)
+    return factory(*args, **kwargs)
 
 
 @contextmanager
