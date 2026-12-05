@@ -9061,6 +9061,7 @@ name = "shrimply-preview-runtime"
 version = "0.1.0"
 dependencies = [
  "glow",
+ "ika",
  "ika-video-render",
  "panko",
  "shrimply-audio-engine",

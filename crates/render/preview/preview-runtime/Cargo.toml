@@ -5,6 +5,7 @@ edition = "2024"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 glow.workspace = true
+ika.workspace = true
 ika-video-render = { workspace = true, features = ["preview"] }
 panko.workspace = true
 shrimply-audio-engine.workspace = true
