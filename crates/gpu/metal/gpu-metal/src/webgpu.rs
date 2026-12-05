@@ -1,8 +1,18 @@
 use objc2::{rc::Retained, runtime::ProtocolObject};
-use objc2_metal::MTLDevice;
+use objc2_metal::{MTLCommandQueue, MTLDevice};
 
 pub fn for_device(
     native: &Retained<ProtocolObject<dyn MTLDevice>>,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let queue = native
+        .newCommandQueue()
+        .ok_or("create shared Metal queue")?;
+    for_queue(native, &queue)
+}
+
+pub fn for_queue(
+    native: &Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: &Retained<ProtocolObject<dyn MTLCommandQueue>>,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::METAL;
@@ -18,9 +28,6 @@ pub fn for_device(
         label: Some("Shrimply shared Metal device"),
         ..Default::default()
     };
-    let queue = native
-        .newCommandQueue()
-        .ok_or("create shared Metal queue")?;
     // Timestamps returned by Metal are expressed in nanoseconds.
     const TIMESTAMP_PERIOD_NS: f32 = 1.0;
     let hal = unsafe {
@@ -30,11 +37,36 @@ pub fn for_device(
                 descriptor.required_features,
                 &descriptor.required_limits,
             ),
-            queue: wgpu::hal::metal::Queue::queue_from_raw(queue, TIMESTAMP_PERIOD_NS),
+            queue: wgpu::hal::metal::Queue::queue_from_raw(queue.clone(), TIMESTAMP_PERIOD_NS),
         }
     };
     unsafe { adapter.create_device_from_hal::<wgpu::hal::api::Metal>(hal, &descriptor) }
         .map_err(|error| format!("create WebGPU device from Metal: {error}"))
+}
+
+pub fn buffer(
+    device: &wgpu::Device,
+    buffer: &super::Buffer,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> Result<wgpu::Buffer, String> {
+    use objc2_metal::MTLBuffer;
+    if size == 0 || size > buffer.metal().length() as u64 || size > device.limits().max_buffer_size
+    {
+        return Err("Metal buffer does not cover the requested WebGPU range".into());
+    }
+    // Command buffer ordering on the native queue protects GPU producers and consumers.
+    Ok(unsafe {
+        device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
+            wgpu::hal::metal::Device::buffer_from_raw(buffer.metal().clone()),
+            &wgpu::BufferDescriptor {
+                label: Some("Shared Metal buffer"),
+                size,
+                usage,
+                mapped_at_creation: false,
+            },
+        )
+    })
 }
 
 /// Texel copy row pitch for the existing Metal RGBA layer layout.
@@ -53,22 +85,7 @@ pub fn copy_rgba_to_buffer(
 ) -> Result<(), String> {
     let row_bytes = rgba_row_bytes(texture.width())?;
     let size = u64::from(row_bytes) * u64::from(texture.height());
-    use objc2_metal::MTLBuffer;
-    if size > buffer.metal().length() as u64 {
-        return Err("Metal buffer is smaller than the RGBA transfer".into());
-    }
-    // Both APIs retain the same allocation. No CPU bytes are mapped.
-    let buffer = unsafe {
-        device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
-            wgpu::hal::metal::Device::buffer_from_raw(buffer.metal().clone()),
-            &wgpu::BufferDescriptor {
-                label: Some("Metal interop output"),
-                size,
-                usage: wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            },
-        )
-    };
+    let buffer = self::buffer(device, buffer, size, wgpu::BufferUsages::COPY_DST)?;
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,

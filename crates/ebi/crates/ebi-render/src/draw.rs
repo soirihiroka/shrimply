@@ -1208,20 +1208,24 @@ impl Drawing<'_> {
         hit: Arc<crate::Hit>,
     ) -> Result<(), String> {
         self.charge(6)?;
-        let (bounds, transform) = match &image {
+        let rotation = match &image {
             #[cfg(not(target_arch = "wasm32"))]
-            Image::NativeVideo(frame) if frame.rotation.rem_euclid(360) != 0 => {
-                let center =
-                    Point::new(bounds.min.x + bounds.max.x, bounds.min.y + bounds.max.y) * 0.5;
-                let size = Point::new(bounds.width(), bounds.height());
-                let (orientation, size) = math::media::orient_video(frame.rotation, size)?;
-                let half = size * 0.5;
-                (
-                    rect([-half.x, -half.y, half.x, half.y]),
-                    context.transform * Affine2::from_translation(center) * orientation,
-                )
-            }
-            _ => (bounds, context.transform),
+            Image::NativeVideo(frame) => frame.rotation,
+            #[cfg(target_arch = "wasm32")]
+            Image::WebVideo(frame) => frame.rotation(),
+            _ => 0,
+        };
+        let (bounds, transform) = if rotation.rem_euclid(360) == 0 {
+            (bounds, context.transform)
+        } else {
+            let center = Point::new(bounds.min.x + bounds.max.x, bounds.min.y + bounds.max.y) * 0.5;
+            let size = Point::new(bounds.width(), bounds.height());
+            let (orientation, size) = math::media::orient_video(rotation, size)?;
+            let half = size * 0.5;
+            (
+                rect([-half.x, -half.y, half.x, half.y]),
+                context.transform * Affine2::from_translation(center) * orientation,
+            )
         };
         self.commands.push(Command::Draw(Box::new(Primitive {
             geometry: render::Geometry {

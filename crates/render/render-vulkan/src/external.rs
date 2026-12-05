@@ -126,10 +126,6 @@ impl Drop for ExternalImage {
 }
 
 impl Renderer {
-    pub fn device_uuid(&self) -> [u8; vk::UUID_SIZE] {
-        self.device.device_uuid()
-    }
-
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
         let length = (source.width as usize)
@@ -171,13 +167,16 @@ impl Renderer {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
+        let source_buffer = [vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
         unsafe {
             self.device.raw.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
-                &[],
+                if write { &source_buffer } else { &[] },
                 &[],
                 &[vk::ImageMemoryBarrier::default()
                     .image(source.image)

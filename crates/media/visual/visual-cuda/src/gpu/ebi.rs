@@ -11,7 +11,7 @@ use shrimply_visual_frame::{GpuFrame as _, cuda::ImportedFrame};
 use std::sync::Arc;
 
 pub(super) struct Output {
-    renderer: VulkanOutput,
+    renderer: VulkanOutput<ImportedImage>,
     image: Option<ImportedImage>,
 }
 
@@ -41,13 +41,16 @@ impl CudaVideoCompositor {
             if let Some(image) = &output.image {
                 image.synchronize()?;
             }
+            let mut video = Vec::new();
             for input in visual.video_frames() {
-                output
-                    .renderer
-                    .import_video(input, false, |export, semaphore| {
+                video.push(output.renderer.import_video(
+                    input,
+                    |export| import_image(context.clone(), stream.clone(), export),
+                    |image, semaphore| {
+                        let native = input.frame.native();
                         let size = CanvasSize {
-                            width: export.width,
-                            height: export.height,
+                            width: native.width(),
+                            height: native.height(),
                         };
                         let decoded =
                             ImportedFrame::import(&mut context.clone(), input.frame.clone())?;
@@ -64,15 +67,15 @@ impl CudaVideoCompositor {
                             },
                         );
                         let rgba = self.render_layer_to_rgba(size, &layer)?;
-                        let image = import_image(context.clone(), stream.clone(), export)?;
                         image.copy_rgba_from(&stream, semaphore, linear_rgba(&rgba)?)?;
                         image.synchronize()
-                    })?;
+                    },
+                )?);
             }
             let (semaphore, export) =
                 output
                     .renderer
-                    .render(visual, render_size, canvas_size, operations, false)?;
+                    .render(visual, render_size, canvas_size, operations, video)?;
             if let Some(export) = export {
                 output.image = Some(import_image(context, stream.clone(), export)?);
             }

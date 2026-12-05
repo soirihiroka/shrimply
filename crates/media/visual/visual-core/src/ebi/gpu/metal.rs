@@ -9,15 +9,17 @@ pub struct MetalOutput {
     renderer: Renderer,
     target: Option<([u32; 2], wgpu::Texture)>,
     video: Cache<u64, wgpu::TextureView>,
+    decoding: Vec<ImportedFrame>,
 }
 
 impl MetalOutput {
     pub fn new(metal: &MetalRenderer) -> Result<Self, String> {
-        let (device, queue) = webgpu::for_device(metal.device())?;
+        let (device, queue) = webgpu::for_queue(metal.device(), metal.queue())?;
         Ok(Self {
             renderer: Renderer::new(device, queue),
             target: None,
             video: Cache::new(128 * 1024 * 1024, 4),
+            decoding: Vec::new(),
         })
     }
 
@@ -28,6 +30,11 @@ impl MetalOutput {
     ) -> Result<(Buffer, usize), String> {
         let size = generated::size(frame.render_size);
         let visual = frame.visual.ebi().ok_or("expected an Ebi GPU recording")?;
+        for index in (0..self.decoding.len()).rev() {
+            if self.decoding[index].completed()? {
+                self.decoding.swap_remove(index);
+            }
+        }
         let mut video = Vec::new();
         for input in visual.recording.video_frames() {
             let id = input.frame.id();
@@ -41,6 +48,26 @@ impl MetalOutput {
             self.video
                 .insert(id, std::sync::Arc::new(texture.clone()), bytes);
             video.push((id, texture));
+        }
+        let pixels = self.renderer.render_premultiplied(
+            visual,
+            frame.render_size,
+            frame.canvas_size,
+            &frame.operations,
+            video,
+        )?;
+        let device = &self.renderer.device;
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        if bytes <= device.limits().max_storage_buffer_binding_size {
+            let length = usize::try_from(bytes).map_err(|_| "Ebi Metal output overflow")?;
+            let buffer = metal.allocate(length)?;
+            let output = webgpu::buffer(device, &buffer, bytes, wgpu::BufferUsages::STORAGE)?;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            self.renderer
+                .compositor
+                .pack_rgba(device, &mut encoder, &pixels, &output);
+            self.submit(encoder)?;
+            return Ok((buffer, size[0] as usize * 4));
         }
         if self
             .target
@@ -60,43 +87,37 @@ impl MetalOutput {
             ));
         }
         let texture = &self.target.as_ref().expect("Ebi Metal target").1;
-        self.renderer.render_with_inputs(
-            visual,
-            frame.render_size,
-            frame.canvas_size,
-            &frame.operations,
-            &texture.create_view(&Default::default()),
-            video,
-        )?;
+        self.renderer
+            .convert(&pixels, &texture.create_view(&Default::default()))?;
         let row_bytes = webgpu::rgba_row_bytes(size[0])? as usize;
         let length = row_bytes
             .checked_mul(size[1] as usize)
             .ok_or("Ebi Metal output overflow")?;
         let buffer = metal.allocate(length)?;
-        let device = &self.renderer.device;
         let mut encoder = device.create_command_encoder(&Default::default());
         webgpu::copy_rgba_to_buffer(device, &mut encoder, texture, &buffer)?;
-        let submission_index = self
-            .renderer
-            .queue
-            .submit([encoder.finish()])
-            .ok_or("submit Ebi Metal frame")?;
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission_index),
-                timeout: None,
-            })
-            .map_err(|error| format!("wait for Ebi Metal output: {error}"))?;
+        self.submit(encoder)?;
         Ok((buffer, row_bytes))
     }
 
+    fn submit(&self, encoder: wgpu::CommandEncoder) -> Result<(), String> {
+        self.renderer
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("submit Ebi Metal frame")?;
+        self.renderer
+            .device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|error| format!("poll Ebi Metal output: {error}"))?;
+        Ok(())
+    }
+
     fn video_texture(
-        &self,
+        &mut self,
         metal: &mut MetalRenderer,
         input: &ebi_runtime::ebi_render::VideoFrame,
     ) -> Result<wgpu::TextureView, String> {
         let imported = ImportedFrame::import(metal, input.frame.clone())?;
-        imported.wait()?;
         let source = input.frame.native();
         let size = [source.width(), source.height()];
         let device = &self.renderer.device;
@@ -109,17 +130,12 @@ impl MetalOutput {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let view = texture.create_view(&Default::default());
-        let buffer = unsafe {
-            device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
-                wgpu::hal::metal::Device::buffer_from_raw(imported.output.metal().clone()),
-                &wgpu::BufferDescriptor {
-                    label: Some("Ika GPU-decoded Metal pixels"),
-                    size: u64::from(size[0]) * u64::from(size[1]) * 4,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                },
-            )
-        };
+        let buffer = webgpu::buffer(
+            device,
+            &imported.output,
+            u64::from(size[0]) * u64::from(size[1]) * 4,
+            wgpu::BufferUsages::STORAGE,
+        )?;
         let mut encoder = device.create_command_encoder(&Default::default());
         self.renderer
             .compositor
@@ -128,6 +144,11 @@ impl MetalOutput {
             .queue
             .submit([encoder.finish()])
             .ok_or("submit decoded Metal video texture")?;
+        const MAX_IMPORTS_IN_FLIGHT: usize = shrimply_render_core::PREVIEW_FRAMES_IN_FLIGHT * 4;
+        if self.decoding.len() >= MAX_IMPORTS_IN_FLIGHT {
+            self.decoding.remove(0);
+        }
+        self.decoding.push(imported);
         Ok(view)
     }
 }

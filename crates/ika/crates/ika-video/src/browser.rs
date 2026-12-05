@@ -235,6 +235,7 @@ impl Source {
 pub struct BrowserFrame {
     frame: VideoFrame,
     id: u32,
+    rotation: i32,
 }
 
 impl Drop for BrowserFrame {
@@ -251,12 +252,16 @@ impl BrowserFrame {
     pub fn id(&self) -> u32 {
         self.id
     }
+
+    pub fn rotation(&self) -> i32 {
+        self.rotation
+    }
 }
 
 #[derive(Clone)]
 pub enum BrowserSample {
     Hardware(Rc<BrowserFrame>),
-    Software(Arc<[u8]>),
+    Software { id: u32, rgba: Arc<[u8]> },
 }
 
 #[derive(Default)]
@@ -293,7 +298,7 @@ impl BrowserDecoder {
         let cursor = format!("{}:{consumer}", self.id);
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
-            cancel(&worker, &cursor);
+            cancel(&worker, &cursor, false);
             *slot = Cursor {
                 source: source.0.id,
                 ..Default::default()
@@ -314,7 +319,7 @@ impl BrowserDecoder {
         }
         if slot.target != Some((time, mode)) && (mode != Mode::Playback || slot.queued.is_none()) {
             if slot.queued.is_some() {
-                cancel(&worker, &cursor);
+                cancel(&worker, &cursor, false);
             }
             let seconds =
                 panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
@@ -360,7 +365,7 @@ impl BrowserDecoder {
         self.slots.retain(|key, _| {
             let keep = key.split_once(':').is_some_and(|(_, key)| keep(key));
             if !keep {
-                cancel(&worker, key);
+                cancel(&worker, key, true);
             }
             keep
         });
@@ -375,8 +380,8 @@ impl Drop for BrowserDecoder {
     }
 }
 
-fn cancel(worker: &Connection, cursor: &str) {
-    let result = message("cancel", 0).and_then(|cancel| {
+fn cancel(worker: &Connection, cursor: &str, release: bool) {
+    let result = message(if release { "release" } else { "cancel" }, 0).and_then(|cancel| {
         set(&cancel, "cursor", &cursor.into())?;
         worker.worker.post_message(&cancel).map_err(js_error)
     });
@@ -394,10 +399,17 @@ impl Cursor {
                 BrowserSample::Hardware(Rc::new(BrowserFrame {
                     frame,
                     id: next_id(),
+                    rotation: integer(&reply, "rotation").unwrap_or(0) as i32,
                 })),
             ));
         } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {
-            self.current = Some((time, BrowserSample::Software(bytes.to_vec().into())));
+            self.current = Some((
+                time,
+                BrowserSample::Software {
+                    id: next_id(),
+                    rgba: bytes.to_vec().into(),
+                },
+            ));
         } else if self
             .current
             .as_ref()

@@ -32,7 +32,7 @@ $(OUTPUT)/ika-ffmpeg.js: native/web.c Makefile $(BUILD)/archives
 		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
 		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
 		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \
-		-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString -sEXPORTED_FUNCTIONS=_malloc,_free \
+		-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free \
 		-o "$@"
 
 $(OUTPUT)/ika-video-worker.js: web/worker.ts
