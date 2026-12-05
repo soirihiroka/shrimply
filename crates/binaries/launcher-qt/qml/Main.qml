@@ -62,7 +62,6 @@ DesktopWindow {
 
         ColumnLayout {
             Layout.minimumWidth: window.sidebarWidth
-            Layout.preferredWidth: window.sidebarWidth
             Layout.maximumWidth: window.sidebarWidth
             Layout.fillHeight: true
             Layout.margins: window.pageMargin
@@ -70,6 +69,8 @@ DesktopWindow {
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.leftMargin: 4
+                Layout.topMargin: 4
                 spacing: 10
                 Image {
                     Layout.preferredWidth: 40
@@ -104,13 +105,14 @@ DesktopWindow {
                 delegate: ItemDelegate {
                     required property var modelData
                     width: ListView.view.width
+                    height: 34
                     text: modelData.name
                     display: AbstractButton.TextBesideIcon
                     icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                     icon.width: 16
                     icon.height: 16
-                    spacing: 10
-                    leftPadding: 12
+                    spacing: 8
+                    leftPadding: 16
                     highlighted: backend.selectedSource === modelData.url
                     ToolTip.visible: hovered && modelData.url.startsWith("http")
                     ToolTip.text: modelData.url

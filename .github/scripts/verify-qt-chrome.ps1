@@ -46,12 +46,16 @@ TestCase {
         verify((settings.flags & Qt.WindowMaximizeButtonHint) === 0)
         verify(launcher.header.visible && settings.header.visible)
         verify(launcher.header.height >= 32 && launcher.header.height < 44)
-        compare(launcher.contentItem.mapToGlobal(0, 0).y - launcher.y, launcher.header.height)
-        compare(settings.contentItem.mapToGlobal(0, 0).y - settings.y, settings.header.height)
+        compare(launcher.contentItem.mapToItem(launcher.header, 0, 0).y, launcher.header.height)
+        compare(settings.contentItem.mapToItem(settings.header, 0, 0).y, settings.header.height)
         verify(launcher.width - launcher.headerWidth >= 144)
         verify(settings.width - settings.headerWidth >= 48)
     }
 }
 '@ | Set-Content (Join-Path $probe 'tst_chrome.qml')
-& qmltestrunner.exe -input (Join-Path $probe 'tst_chrome.qml') -o -,txt
-exit $LASTEXITCODE
+$runner = Join-Path $env:QT_ROOT_DIR 'bin/qmltestrunner.exe'
+$log = Join-Path $probe 'qml-results.txt'
+$test = Join-Path $probe 'tst_chrome.qml'
+$process = Start-Process $runner -ArgumentList @('-input', "`"$test`"", '-o', "`"$log,txt`"") -Wait -PassThru
+if (Test-Path $log) { Get-Content $log } else { throw 'QtTest did not create its result log' }
+exit $process.ExitCode
