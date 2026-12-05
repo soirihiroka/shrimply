@@ -40,7 +40,7 @@ jobs:
                   let sample = decoder.sample(&source, "probe", target, Mode::Export)?.expect("exact frame");
                   assert_eq!(sample.frame.native().format(), ffmpeg_next::format::Pixel::VIDEOTOOLBOX);
                   assert!(sample.rgba.is_none());
-                  assert!(sample.position <= target && target - sample.position < Time::from_fraction(42, 1000));
+                  assert!(sample.position <= target && target.abs_diff(sample.position) < Time::from_fraction(42, 1000));
                   if time == 0 {
                       assert_eq!(*first.get_or_insert(sample.position), sample.position);
                   }
