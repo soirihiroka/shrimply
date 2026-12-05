@@ -33,8 +33,6 @@ pub(crate) struct SampleTime {
 pub(crate) struct Playback {
     #[cfg(target_arch = "wasm32")]
     decoder: ika::video::BrowserDecoder,
-    #[cfg(target_arch = "wasm32")]
-    seen: std::collections::HashSet<String>,
     #[cfg(not(target_arch = "wasm32"))]
     decoder: Option<ika::video::Decoder>,
     textures: std::collections::HashMap<u64, std::sync::Weak<Texture>>,
@@ -51,7 +49,7 @@ impl Playback {
         self.textures
             .retain(|_, texture| texture.strong_count() != 0);
         #[cfg(target_arch = "wasm32")]
-        self.seen.clear();
+        self.decoder.begin_frame();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.ready
@@ -64,7 +62,7 @@ impl Playback {
 
     pub fn end_frame(&mut self) {
         #[cfg(target_arch = "wasm32")]
-        self.decoder.retain(|cursor| self.seen.contains(cursor));
+        self.decoder.end_frame();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(decoder) = &self.decoder {
             decoder.end_frame();
@@ -96,7 +94,7 @@ impl Playback {
     pub fn clear(&mut self) {
         self.textures.clear();
         #[cfg(target_arch = "wasm32")]
-        self.decoder.retain(|_| false);
+        self.decoder.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.decoder = None;
@@ -179,7 +177,6 @@ impl Playback {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.seen.insert(cursor.clone());
             let Some(sample) = self.decoder.sample(source, &cursor, target, time.mode)? else {
                 return Ok(None);
             };

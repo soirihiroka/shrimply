@@ -238,7 +238,7 @@ fn from_value(value: &Value) -> Result<PixelEffect, String> {
     Ok(effect)
 }
 
-pub fn list(value: &Value) -> Result<Arc<[PixelEffect]>, String> {
+pub fn list(value: &Value) -> Result<Vec<PixelEffect>, String> {
     const MAX_EFFECTS: usize = 8;
     let list = value.list()?;
     if list.len() > MAX_EFFECTS {

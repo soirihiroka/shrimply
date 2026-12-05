@@ -1,5 +1,5 @@
 import material_noise;
-#include "geometry.slang"
+import scene_geometry;
 #define IKA_CUSTOM_SURFACE
 #include "surface_parameters.slang"
 

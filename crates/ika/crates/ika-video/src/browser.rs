@@ -1,4 +1,4 @@
-use super::{Metadata, Mode};
+use super::{MAX_ACTIVE_CURSORS, Metadata, Mode};
 use futures_channel::oneshot;
 use js_sys::{Object, Reflect, Uint8Array};
 use panko_core::Time;
@@ -272,6 +272,7 @@ pub struct BrowserDecoder {
 
 #[derive(Default)]
 struct Cursor {
+    seen: bool,
     source: u32,
     target: Option<(Time, Mode)>,
     queued: Option<oneshot::Receiver<Reply>>,
@@ -280,6 +281,20 @@ struct Cursor {
 }
 
 impl BrowserDecoder {
+    pub fn begin_frame(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.seen = false;
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.retain(|slot| slot.seen);
+    }
+
+    pub fn clear(&mut self) {
+        self.retain(|_| false);
+    }
+
     pub fn pending(&self) -> bool {
         self.slots.values().any(|slot| slot.queued.is_some())
     }
@@ -296,6 +311,13 @@ impl BrowserDecoder {
         }
         let worker = connection()?;
         let cursor = format!("{}:{consumer}", self.id);
+        if !self.slots.contains_key(&cursor) && self.slots.len() == MAX_ACTIVE_CURSORS {
+            let expired = self.slots.iter().find(|(_, slot)| !slot.seen)
+                .map(|(key, _)| key.clone())
+                .ok_or_else(|| format!("Ika video supports up to {MAX_ACTIVE_CURSORS} simultaneously visible video cursors"))?;
+            self.slots.remove(&expired);
+            cancel(&worker, &expired, true);
+        }
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
             cancel(&worker, &cursor, false);
@@ -304,6 +326,7 @@ impl BrowserDecoder {
                 ..Default::default()
             };
         }
+        slot.seen = true;
         if let Some(pending) = slot.queued.as_mut() {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
@@ -357,13 +380,13 @@ impl BrowserDecoder {
         Ok(slot.current.as_ref().map(|(_, frame)| frame.clone()))
     }
 
-    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+    fn retain(&mut self, keep: impl Fn(&Cursor) -> bool) {
         if self.slots.is_empty() {
             return;
         }
         let Ok(worker) = connection() else { return };
-        self.slots.retain(|key, _| {
-            let keep = key.split_once(':').is_some_and(|(_, key)| keep(key));
+        self.slots.retain(|key, slot| {
+            let keep = keep(slot);
             if !keep {
                 cancel(&worker, key, true);
             }
@@ -374,9 +397,7 @@ impl BrowserDecoder {
 
 impl Drop for BrowserDecoder {
     fn drop(&mut self) {
-        if !self.slots.is_empty() {
-            self.retain(|_| false);
-        }
+        self.clear();
     }
 }
 

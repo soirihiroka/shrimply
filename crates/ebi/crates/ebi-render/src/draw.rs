@@ -1273,14 +1273,19 @@ impl Drawing<'_> {
         element: &Element,
         inherited: Reveal,
     ) -> Result<(), String> {
-        if context.in_depth_group && !element.layout.effects.is_empty() {
+        let effects = element
+            .layout
+            .effects
+            .as_deref()
+            .map_or(&[][..], Vec::as_slice);
+        if context.in_depth_group && !effects.is_empty() {
             return Err(
                 "Apply pixel effects to the whole 3D scene to preserve depth ordering".into(),
             );
         }
         let start = self.commands.len();
         self.element_body(context, element, inherited)?;
-        for &effect in element.layout.effects.iter() {
+        for &effect in effects {
             self.finish_group(context, start, 1.0, false, Some(effect))?;
         }
         Ok(())
