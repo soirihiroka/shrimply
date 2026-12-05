@@ -63,17 +63,19 @@ impl HardwareDevice {
     fn kind(&self) -> sys::AVHWDeviceType {
         unsafe { (*(*self.0.0).data.cast::<sys::AVHWDeviceContext>()).type_ }
     }
+
 }
 
 impl DecoderBackend {
-    #[cfg(target_os = "linux")]
-    pub fn nvdec() -> Result<Self, String> {
-        Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA)
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn nvdec(index: Option<usize>) -> Result<Self, String> {
+        let name = index.map(|index| std::ffi::CString::new(index.to_string()).expect("numeric device index"));
+        Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA, name.as_deref())
     }
 
     /// Create an owned Vulkan device reference on the exact decoder adapter.
     /// The caller releases the reference with `av_buffer_unref`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub fn derive_vulkan_device(&self) -> Result<*mut sys::AVBufferRef, String> {
         let Self::Hardware(device) = self else {
             return Err("Deriving a Vulkan device requires hardware video decoding".into());
@@ -97,7 +99,7 @@ impl DecoderBackend {
         Ok(vulkan)
     }
 
-    fn device(kind: sys::AVHWDeviceType) -> Result<Self, String> {
+    fn device(kind: sys::AVHWDeviceType, name: Option<&std::ffi::CStr>) -> Result<Self, String> {
         let cuda = kind == sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
         let mut options = ffmpeg::Dictionary::new();
         if cuda {
@@ -105,13 +107,7 @@ impl DecoderBackend {
         }
         let mut reference = ptr::null_mut();
         let result = unsafe {
-            sys::av_hwdevice_ctx_create(
-                &mut reference,
-                kind,
-                ptr::null(),
-                options.as_mut_ptr(),
-                0,
-            )
+            sys::av_hwdevice_ctx_create(&mut reference, kind, name.map_or(ptr::null(), std::ffi::CStr::as_ptr), options.as_mut_ptr(), 0)
         };
         if result < 0 {
             return Err(format!(
@@ -126,7 +122,7 @@ impl DecoderBackend {
 
     #[cfg(target_os = "macos")]
     pub fn videotoolbox() -> Result<Self, String> {
-        Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
+        Self::device(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX, None)
     }
 
     /// Hardware decoding for consumers which need addressable pixels. A MediaCodec
@@ -153,7 +149,7 @@ impl DecoderBackend {
             if Self::codec(parameters, kind).is_none() {
                 continue;
             }
-            match Self::device(kind) {
+            match Self::device(kind, None) {
                 Ok(device) => return Ok(device),
                 Err(error) => reasons.push(error),
             }

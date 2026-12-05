@@ -3,7 +3,7 @@ name = "shrimply-preview-runtime"
 version = "0.1.0"
 edition = "2024"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 glow.workspace = true
 ika-video-render = { workspace = true, features = ["opengl"] }
 panko.workspace = true

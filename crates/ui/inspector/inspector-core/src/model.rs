@@ -194,25 +194,12 @@ pub type TransparentFillAnalysis =
     ) -> Result<shrimply_visual_core::transparent_fill::analysis::RunId, String>;
 pub type VisualCacheBake = fn(Project, ItemAddress, uuid::Uuid) -> Result<(), String>;
 
-#[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "cuda-backend"), derive(Default))]
+#[derive(Clone, Copy, Default)]
 pub struct InspectorAnalysisBackend {
     pub(crate) camera: Option<CameraAnalysis>,
     pub(crate) transparent_fill: Option<TransparentFillAnalysis>,
     pub(crate) visual_cache: Option<VisualCacheBake>,
     pub(crate) visual_cache_images: bool,
-}
-
-#[cfg(feature = "cuda-backend")]
-impl Default for InspectorAnalysisBackend {
-    fn default() -> Self {
-        Self {
-            camera: Some(shrimply_visual_cuda::camera_reconstruction::analyze),
-            transparent_fill: Some(shrimply_visual_cuda::transparent_fill_analysis::analyze),
-            visual_cache: None,
-            visual_cache_images: false,
-        }
-    }
 }
 
 impl InspectorAnalysisBackend {

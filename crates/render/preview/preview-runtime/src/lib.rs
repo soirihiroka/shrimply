@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 pub use panko::Color;
 pub use shrimply_audio_engine as audio;
@@ -12,6 +12,8 @@ pub use shrimply_preview_interaction_nori::captions;
 pub use shrimply_preview_interaction_nori::surface::background_color;
 pub use shrimply_preview_interaction_nori::{geometry, guides, navigation, provider, surface};
 pub mod renderer;
+#[cfg(target_os = "linux")]
+pub mod gtk;
 
 pub use shrimply_preview_render_vulkan::worker::Frame;
 pub type VideoEvent = shrimply_preview_render_core::worker::VideoEvent<Frame>;

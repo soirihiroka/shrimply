@@ -1,7 +1,7 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
 use super::{Buffer, Compositor, Renderer, Scene};
 use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
 
 pub(super) fn scene() -> Scene {
@@ -9,7 +9,7 @@ pub(super) fn scene() -> Scene {
     {
         Scene::default()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         let mut scene = Scene::default();
         if let Ok(backend) = super::gpu::decoder_backend() {
@@ -83,13 +83,13 @@ fn render_native(
     Ok((native.import_rgba_hardware(&output.buffer)?, region))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct NativeOutput {
     renderer: shrimply_visual_core::ebi::gpu::VulkanOutput<super::gpu::ExternalImage>,
     image: Option<super::gpu::ExternalImage>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl NativeOutput {
     fn new(uuid: [u8; 16]) -> Result<Self, String> {
         Ok(Self {
@@ -100,7 +100,7 @@ impl NativeOutput {
 
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn render_native(
     output: &mut NativeOutput,
     native: &mut Renderer,

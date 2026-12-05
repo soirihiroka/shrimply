@@ -5,6 +5,8 @@ pub mod job;
 pub mod media;
 pub mod output;
 pub mod video;
+#[cfg(any(target_os = "linux", windows))]
+pub mod vulkan;
 
 use panko_media as math;
 use shrimply_project_document::project::{AssetSnapshot, Project};

@@ -1,10 +1,12 @@
 use crate::{Buffer, Renderer, device::Device};
+use super::texture::{MEMORY_HANDLE, SEMAPHORE_HANDLE};
 use ash::vk;
 use shrimply_gpu_vulkan::ExportedFrame;
-use std::{
-    os::fd::{AsRawFd, IntoRawFd},
-    sync::Arc,
-};
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, IntoRawFd};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 
 /// A persistent import of a WGPU render target on the same physical GPU.
 pub struct ExternalImage {
@@ -20,7 +22,7 @@ impl ExternalImage {
     pub fn new(exported: ExportedFrame) -> Result<Self, String> {
         let device = Device::get()?;
         let mut external = vk::ExternalMemoryImageCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            .handle_types(MEMORY_HANDLE);
         let image = unsafe {
             device.raw.create_image(
                 &vk::ImageCreateInfo::default()
@@ -65,21 +67,23 @@ impl ExternalImage {
                 "Shared Vulkan image allocation is incompatible with the compositor".into(),
             );
         }
-        let mut fd = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD)
-            .fd(exported.fd.as_raw_fd());
+        #[cfg(target_os = "linux")]
+        let mut handle = vk::ImportMemoryFdInfoKHR::default().handle_type(MEMORY_HANDLE).fd(exported.fd.as_raw_fd());
+        #[cfg(windows)]
+        let mut handle = vk::ImportMemoryWin32HandleInfoKHR::default().handle_type(MEMORY_HANDLE).handle(exported.handle.as_raw_handle() as isize);
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
         imported.memory = unsafe {
             imported.device.raw.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
                     .allocation_size(exported.allocation_size)
                     .memory_type_index(exported.memory_type_index)
-                    .push_next(&mut fd)
+                    .push_next(&mut handle)
                     .push_next(&mut dedicated),
                 None,
             )
         }
         .map_err(|error| format!("Import shared Vulkan memory: {error:?}"))?;
+        #[cfg(target_os = "linux")]
         let _ = exported.fd.into_raw_fd(); // Vulkan owns the FD after a successful import.
         unsafe {
             imported
@@ -97,6 +101,8 @@ impl ExternalImage {
             )
         }
         .map_err(|error| format!("Create shared Vulkan semaphore: {error:?}"))?;
+        #[cfg(target_os = "linux")]
+        {
         let extension = ash::khr::external_semaphore_fd::Device::new(
             &imported.device.instance,
             &imported.device.raw,
@@ -105,12 +111,21 @@ impl ExternalImage {
             extension.import_semaphore_fd(
                 &vk::ImportSemaphoreFdInfoKHR::default()
                     .semaphore(imported.semaphore)
-                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD)
+                    .handle_type(SEMAPHORE_HANDLE)
                     .fd(exported.semaphore_fd.as_raw_fd()),
             )
         }
         .map_err(|error| format!("Import shared Vulkan semaphore: {error:?}"))?;
         let _ = exported.semaphore_fd.into_raw_fd();
+        }
+        #[cfg(windows)]
+        unsafe {
+            let extension = ash::khr::external_semaphore_win32::Device::new(&imported.device.instance, &imported.device.raw);
+            extension.import_semaphore_win32_handle(&vk::ImportSemaphoreWin32HandleInfoKHR::default()
+                .semaphore(imported.semaphore)
+                .handle_type(SEMAPHORE_HANDLE)
+                .handle(exported.semaphore_handle.as_raw_handle() as isize))
+        }.map_err(|error| format!("Import shared Vulkan semaphore: {error:?}"))?;
         Ok(imported)
     }
 }

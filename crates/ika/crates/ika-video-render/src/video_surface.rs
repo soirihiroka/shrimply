@@ -25,6 +25,9 @@ pub fn decoder_backend() -> Result<ika_video::DecoderBackend, String> {
     if let Some(nvdec) = &device.nvdec {
         return Ok(nvdec.clone());
     }
+    if device.va.is_null() {
+        return Err("This Vulkan device has no hardware video decoder".into());
+    }
     let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
     Ok(ika_video::DecoderBackend::Hardware(retained))
 }

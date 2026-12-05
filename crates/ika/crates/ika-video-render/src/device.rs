@@ -1,13 +1,17 @@
 use ash::vk;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use ffmpeg_next::sys;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 mod cache;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "linux", windows))]
+mod desktop;
 #[cfg(target_os = "linux")]
-mod linux;
+mod adapters;
+#[cfg(target_os = "linux")]
+pub use adapters::{Adapter, adapters};
 #[cfg(target_os = "android")]
 pub use android::{API_VERSION, HardwareBufferProperties};
 
@@ -30,13 +34,13 @@ pub struct Device {
     pub presentation_timing: bool,
     submission: Mutex<()>,
     pipeline_cache: Mutex<Option<cache::Cache>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub va: *mut sys::AVBufferRef,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub drm_path: Option<std::path::PathBuf>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub nvdec: Option<ika_video::DecoderBackend>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub vulkan: *mut sys::AVBufferRef,
     pub entry: ash::Entry,
 }
@@ -48,7 +52,7 @@ pub struct QueueLock<'a> {
 
 impl Drop for QueueLock<'_> {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         unsafe {
             let context = (*self._device.vulkan).data.cast::<sys::AVHWDeviceContext>();
             let native = &*(*context).hwctx.cast::<sys::AVVulkanDeviceContext>();
@@ -71,7 +75,7 @@ impl Device {
             .submission
             .lock()
             .expect("Vulkan submission mutex poisoned");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let (context, native, queues) = unsafe {
             let context = (*self.vulkan).data.cast::<sys::AVHWDeviceContext>();
             let native = &*(*context).hwctx.cast::<sys::AVVulkanDeviceContext>();
@@ -91,7 +95,7 @@ impl Device {
             (context, native, queues)
         };
         let result = unsafe { self.raw.device_wait_idle() };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(unlock) = native.unlock_queue {
             for &(family, index) in queues.iter().rev() {
                 unsafe { unlock(context, family, index) };
@@ -133,7 +137,7 @@ impl Device {
             .submission
             .lock()
             .expect("Vulkan submission mutex poisoned");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         unsafe {
             let context = (*self.vulkan).data.cast::<sys::AVHWDeviceContext>();
             let native = &*(*context).hwctx.cast::<sys::AVVulkanDeviceContext>();
@@ -178,7 +182,7 @@ impl Drop for Device {
             .get_mut()
             .expect("Vulkan pipeline cache poisoned")
             .take();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         unsafe {
             sys::av_buffer_unref(&mut self.vulkan);
             sys::av_buffer_unref(&mut self.va);
