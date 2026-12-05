@@ -132,9 +132,17 @@ function release(ffmpeg: Module, frame: Frame) {
   else frame.decoded.close();
 }
 
-function close(ffmpeg: Module, session: Session) {
+function reset(ffmpeg: Module, session: Session) {
   if (session.codec && session.codec.state !== "closed") session.codec.close();
   for (const frame of session.frames) release(ffmpeg, frame);
+  session.frames.length = 0;
+  session.codec = undefined;
+  session.failure = undefined;
+  session.eof = false;
+}
+
+function close(ffmpeg: Module, session: Session) {
+  reset(ffmpeg, session);
   call(ffmpeg, "ika_video_close", session.context);
 }
 
@@ -315,6 +323,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     sessions.delete(request.cursor);
     session = undefined;
   }
+  const fresh = !session;
   if (!session) {
     if (sessions.size >= maximumSessions) {
       const key = [...sessions.keys()].pop()!;
@@ -330,8 +339,6 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       lastBlock: active?.lastBlock,
     };
     sessions.set(request.cursor, session);
-    await configure(ffmpeg, session, source.metadata);
-    if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
   }
   if (active) {
     active.session = session;
@@ -341,16 +348,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
   try {
+    const configureDecoder = fresh || seek && Boolean(session.codec);
+    if (seek) reset(ffmpeg, session);
+    if (configureDecoder) {
+      await configure(ffmpeg, session, source.metadata);
+      if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
+    }
     if (seek) {
-      for (const frame of session.frames) release(ffmpeg, frame);
-      session.frames.length = 0;
-      session.eof = false;
-      if (session.codec) {
-        if (session.codec.state !== "closed") session.codec.close();
-        session.codec = undefined;
-        await configure(ffmpeg, session, source.metadata);
-        if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
-      }
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek video");
     }
     try {
@@ -358,12 +362,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     } catch (error) {
       abortIfSuperseded();
       if (!session.codec) throw error;
-      if (session.codec.state !== "closed") session.codec.close();
-      session.codec = undefined;
-      session.failure = undefined;
-      session.eof = false;
-      for (const frame of session.frames) release(ffmpeg, frame);
-      session.frames.length = 0;
+      reset(ffmpeg, session);
       check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
       await fill(ffmpeg, session);
