@@ -10,9 +10,10 @@ num-traits.workspace = true
 panko = { workspace = true }
 panko-geometry = { workspace = true }
 ika-compositing.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
 
 [features]
-shaders = ["dep:serde_json", "dep:shrimply-slang-build", "ika-compositing/native"]
+shaders = ["dep:serde", "dep:serde_json", "dep:shrimply-slang-build", "ika-compositing/native"]
 cuda = ["shaders", "ika-compositing/cuda"]
 webgpu = ["shaders", "ika-compositing/gpu"]
 

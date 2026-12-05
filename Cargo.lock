@@ -9411,6 +9411,7 @@ dependencies = [
  "num-traits",
  "panko",
  "panko-geometry",
+ "serde",
  "serde_json",
  "shrimply-slang-build",
 ]

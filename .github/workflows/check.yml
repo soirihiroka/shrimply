@@ -123,6 +123,14 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Type-check the macOS settings form
+        if: matrix.platform == 'macos'
+        run: swiftc -typecheck -warnings-as-errors crates/binaries/editor-appkit/src/macos/settings_form.swift
+
+      - name: Check the Android settings frontend
+        if: matrix.platform == 'android'
+        run: android/gradlew -p android -PnativeAbi=arm64-v8a compileReleaseKotlin lintRelease
+
       - name: Check
         run: ${{ matrix.command }}
 
