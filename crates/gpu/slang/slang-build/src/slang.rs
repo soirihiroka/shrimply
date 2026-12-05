@@ -28,6 +28,7 @@ pub enum Target {
     VulkanPortable,
     VulkanWordStorage,
     SpirvPortable,
+    Wgsl,
 }
 
 #[repr(C)]
@@ -149,6 +150,7 @@ impl Compiler {
             Target::Cuda => "cu",
             Target::Metal => "metal",
             Target::Host => "cpp",
+            Target::Wgsl => "wgsl",
         };
         let filename = format!("{artifact_name}.{extension}");
         let code = self.output.join(&filename);

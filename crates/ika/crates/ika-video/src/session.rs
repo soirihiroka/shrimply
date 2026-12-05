@@ -1,6 +1,6 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use crate::backend::DecoderBackend;
@@ -87,17 +87,18 @@ pub struct VideoDecoderSession {
     source: AssetSnapshot,
     media_track_id: u32,
     input: ffmpeg::format::context::Input,
+    io_control: Option<Arc<Mutex<DecodeControl>>>,
     stream_index: usize,
     stream_time_base: ffmpeg::Rational,
     stream_start_time: i64,
-    pub(crate) frame_duration: Time,
+    frame_duration: Time,
     decoder: ffmpeg::decoder::Video,
     #[cfg(target_os = "android")]
     android_pool: Option<Arc<shrimply_visual_frame::android::AndroidFramePool>>,
     decoder_name: String,
     frame_index: usize,
     frame_number_clock: Option<crate::math::FrameNumberClock>,
-    pub(crate) last_decoded_position: Option<Time>,
+    last_decoded_position: Option<Time>,
     previous_decoded_frame: Weak<VideoFrame>,
     last_decoded_frame: Weak<VideoFrame>,
     lookahead: Option<DecodedVisual>,
@@ -105,11 +106,11 @@ pub struct VideoDecoderSession {
     input_eof: bool,
     eof_sent: bool,
     decoder_eof: bool,
-    pub(crate) initialized: bool,
+    initialized: bool,
     #[cfg(feature = "cuda")]
-    pub(crate) startup: Option<DecoderStartupMeasurement>,
+    pub startup: Option<DecoderStartupMeasurement>,
     #[cfg(feature = "cuda")]
-    pub(crate) startup_bytes: u64,
+    pub startup_bytes: u64,
     opened_at: Option<Instant>,
     seek_started_at: Option<Instant>,
     seek_target: Option<Time>,
@@ -123,6 +124,15 @@ pub struct VideoDecoderSession {
 }
 
 impl VideoDecoderSession {
+    #[cfg(feature = "cuda")]
+    pub fn cursor(&self) -> (bool, Option<Time>, Time) {
+        (
+            self.initialized,
+            self.last_decoded_position,
+            self.frame_duration,
+        )
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
         (self.decoder.width(), self.decoder.height())
     }
@@ -171,17 +181,58 @@ impl VideoDecoderSession {
         self.lookahead.as_ref().map(|frame| frame.0)
     }
 
+    pub fn duration(&self) -> Option<Time> {
+        let stream = self.input.stream(self.stream_index)?;
+        let duration = stream.duration();
+        if duration > 0 {
+            let base = stream.time_base();
+            let numerator = duration.checked_mul(i64::from(base.numerator()))?;
+            return Some(Time::from_fraction(
+                numerator,
+                i64::from(base.denominator()),
+            ));
+        }
+        let duration = self.input.duration();
+        (duration > 0).then(|| Time::from_fraction(duration, i64::from(sys::AV_TIME_BASE)))
+    }
+
+    pub fn update_io_control(&mut self, control: DecodeControl) {
+        if let Some(current) = &self.io_control {
+            *current.lock().expect("video I/O cancellation") = control;
+            self.input.clear_interrupt();
+        }
+    }
+
     pub fn open(
         source: &AssetSnapshot,
         media_track_id: u32,
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
     ) -> Result<Self, String> {
+        Self::open_with_pixel_limit(source, media_track_id, backend, cancellation, None)
+    }
+
+    pub fn open_with_pixel_limit(
+        source: &AssetSnapshot,
+        media_track_id: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+        max_pixels: Option<i64>,
+    ) -> Result<Self, String> {
         source.verify_current()?;
         ffmpeg::init().map_err(|error| error.to_string())?;
-        let mut input = shrimply_media_info::demux::open_asset_with_interrupt(source, move || {
-            cancellation.as_ref().is_some_and(DecodeControl::superseded)
-        })?;
+        let io_control = cancellation.map(|control| Arc::new(Mutex::new(control)));
+        let current = io_control.clone();
+        let cancelled = move || {
+            current
+                .as_ref()
+                .is_some_and(|control| control.lock().expect("video I/O cancellation").superseded())
+        };
+        let mut input = if max_pixels.is_some() {
+            shrimply_media_info::demux::open_isolated_asset_with_interrupt(source, cancelled)?
+        } else {
+            shrimply_media_info::demux::open_asset_with_interrupt(source, cancelled)?
+        };
         let (stream_index, stream_time_base, stream_start_time, frame_rate, parameters) = {
             let stream = input
                 .streams()
@@ -233,7 +284,7 @@ impl VideoDecoderSession {
             DecoderBackend::Android { pool, .. } => Some(pool.clone()),
             _ => None,
         };
-        let decoder = backend.open(&parameters, stream_time_base)?;
+        let decoder = backend.open(&parameters, stream_time_base, max_pixels)?;
         let decoder_name = decoder
             .codec()
             .ok_or("opened video decoder has no codec")?
@@ -243,6 +294,7 @@ impl VideoDecoderSession {
             source: source.clone(),
             media_track_id,
             input,
+            io_control,
             stream_index,
             stream_time_base,
             stream_start_time,
@@ -796,7 +848,7 @@ impl VideoDecoderSession {
         }
     }
 
-    pub(crate) fn seek(&mut self, position: Time) -> Result<(), String> {
+    pub fn seek(&mut self, position: Time) -> Result<(), String> {
         let target_timestamp = source_time_to_stream_timestamp(
             position,
             self.stream_time_base,

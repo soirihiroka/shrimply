@@ -113,6 +113,18 @@ impl crate::Prepared {
 /// Hosts supply bytes; Ebi itself has no network or ambient filesystem access.
 pub trait Sources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String>;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        Err(format!(
+            "this source provider has no seekable video for '{path}'"
+        ))
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+        Err(format!(
+            "this source provider has no seekable video for '{path}'"
+        ))
+    }
     /// One immutable resource revision and its content fingerprint. Event-driven
     /// hosts may retain these together until that resource is invalidated.
     /// Plain/strict providers deliberately read fresh bytes on every request.
@@ -180,6 +192,20 @@ impl FileSources {
             .clear();
     }
 
+    fn local_path(&self, path: &str) -> Result<PathBuf, String> {
+        let resolved = self
+            .root
+            .join(path)
+            .canonicalize()
+            .map_err(|e| format!("cannot read '{path}': {e}"))?;
+        if !resolved.starts_with(&self.root) {
+            return Err(format!(
+                "resource '{path}' escapes the source root (including symlinks)"
+            ));
+        }
+        Ok(resolved)
+    }
+
     fn download(&self, path: &str) -> Result<Arc<remote::Download>, String> {
         let url = canonical_url(path)?;
         let mut downloads = self.downloads.lock().expect("Ebi download cache poisoned");
@@ -201,6 +227,22 @@ impl FileSources {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Sources for FileSources {
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        let asset = if is_remote(path) {
+            remote::open_seekable(path)?
+        } else {
+            let path = self.local_path(path)?;
+            if !path.is_file() {
+                return Err(format!(
+                    "video source {} is not a regular file",
+                    path.display()
+                ));
+            }
+            shrimply_asset::Asset::new(path)
+        };
+        asset.snapshot()
+    }
+
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         if is_remote(path) {
             return self
@@ -208,16 +250,7 @@ impl Sources for FileSources {
                 .map(|download| download.bytes.as_ref().clone());
         }
         use std::io::Read;
-        let resolved = self
-            .root
-            .join(path)
-            .canonicalize()
-            .map_err(|e| format!("cannot read '{path}': {e}"))?;
-        if !resolved.starts_with(&self.root) {
-            return Err(format!(
-                "resource '{path}' escapes the source root (including symlinks)"
-            ));
-        }
+        let resolved = self.local_path(path)?;
         let mut bytes = vec![];
         std::fs::File::open(resolved)
             .map_err(|e| e.to_string())?
@@ -293,16 +326,22 @@ pub(crate) struct Snapshot<'a> {
 impl Snapshot<'_> {
     pub fn read(&mut self, path: &str) -> Result<Arc<Vec<u8>>, String> {
         if !self.reads.contains_key(path) {
-            let read = self
-                .provider
-                .read_snapshot(path)
-                .map(|(bytes, fingerprint)| {
-                    self.hashes.borrow_mut().insert(path.into(), fingerprint);
-                    bytes
-                });
+            let read = resource_snapshot(self.provider, path).map(|(bytes, fingerprint)| {
+                self.hashes.borrow_mut().insert(path.into(), fingerprint);
+                bytes
+            });
             self.reads.insert(path.into(), read);
         }
         self.reads[path].clone()
+    }
+
+    pub fn track_video(&mut self, path: String, revision: &Result<String, String>) {
+        let (result, revision) = match revision {
+            Ok(revision) => (Ok(Arc::default()), revision.clone()),
+            Err(error) => (Err(error.clone()), format!("error:{error}")),
+        };
+        self.reads.insert(path.clone(), result);
+        self.hashes.borrow_mut().insert(path, revision);
     }
     pub fn fingerprints(&self) -> BTreeMap<String, String> {
         self.reads
@@ -323,4 +362,29 @@ impl Snapshot<'_> {
             .insert(path.to_owned(), hash.clone());
         hash
     }
+}
+
+pub(crate) fn resource_snapshot(
+    provider: &dyn Sources,
+    path: &str,
+) -> Result<(Arc<Vec<u8>>, String), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path.strip_prefix(VIDEO_DEPENDENCY) {
+        return provider
+            .open_video(path)
+            .map(|asset| (Arc::default(), asset.cache_key()));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(path) = path.strip_prefix(VIDEO_DEPENDENCY) {
+        return provider
+            .open_video(path)
+            .map(|source| (Arc::default(), source.revision().to_owned()));
+    }
+    provider.read_snapshot(path)
+}
+
+pub(crate) const VIDEO_DEPENDENCY: &str = "\0video:";
+
+pub fn dependency_path(path: &str) -> &str {
+    path.strip_prefix(VIDEO_DEPENDENCY).unwrap_or(path)
 }

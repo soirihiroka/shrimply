@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../crates/ebi/web/playground-markup";
-import { playground } from "./ebi-web";
+import { bindings, playground } from "./ebi-web";
 import { highlightCode, highlightSignature, shellLanguages } from "./highlight";
 import { movedPages, pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
@@ -206,8 +206,8 @@ export async function renderSite() {
     ...[...assets].map((file) => ["/docs/" + file, source + "/" + file] as const),
     ...[...iconLicenses].map(([file, path]) => ["/docs/" + file, path] as const),
     ...["playground.css", "syntax.css"].map((file) => ["/docs/_ebi/" + file, ebiWeb + "/" + file] as const),
-    ...["pkg/ebi_web.js", "pkg/ebi_web_bg.wasm.gz", "pkg/ebi_web_local.js"]
-      .map((file) => ["/docs/_ebi/" + file, playground + "/" + file] as const),
+    ...bindings.filter((file) => file !== "ebi_web_bg.wasm")
+      .map((file) => ["/docs/_ebi/pkg/" + file, playground + "/pkg/" + file] as const),
     ...[...icons].map(([name, path]) => ["/docs/_images/" + name, path] as const),
   ]);
   return { documents, staticFiles, redirects, pageCount: pages.size };

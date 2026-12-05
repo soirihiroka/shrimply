@@ -84,7 +84,11 @@ void store_half(HalfStorage *data, BufferIndex index, uint value) {
 typedef uint8_t ByteStorage;
 typedef int8_t SignedByteStorage;
 typedef uint16_t HalfStorage;
+#if defined(SHRIMPLY_WEBGPU)
+typedef uint EnumStorage;
+#else
 typedef uint8_t EnumStorage;
+#endif
 uint load_byte(ByteStorage *data, BufferIndex index) { return data[index]; }
 int load_signed_byte(SignedByteStorage *data, BufferIndex index) { return data[index]; }
 uint load_half(HalfStorage *data, BufferIndex index) { return data[index]; }

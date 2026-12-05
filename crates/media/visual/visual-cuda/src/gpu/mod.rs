@@ -20,6 +20,7 @@ use shrimply_visual_frame::cuda::{
 
 mod denoising;
 mod device_buffer;
+mod ebi;
 pub use denoising::denoising_methods;
 mod frame;
 pub(crate) mod generated_gpu;
@@ -122,6 +123,7 @@ enum RenderTarget {
 pub struct CudaVideoCompositor {
     generated_renderer: Option<generated_gpu::GeneratedGpuRenderer>,
     generated_renderer_generation: u64,
+    ebi_gpu: Option<ebi::Output>,
     module: kernels::PreviewModule,
     export_module: Option<kernels::ExportModule>,
     stream: Arc<CudaStream>,
@@ -162,6 +164,7 @@ impl CudaVideoCompositor {
             export_module: None,
             generated_renderer: None,
             generated_renderer_generation: 0,
+            ebi_gpu: None,
             next_serial: 1,
             render_control: None,
             observed_gpu_oom_generation: gpu_oom_generation(),

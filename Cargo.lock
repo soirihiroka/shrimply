@@ -1777,6 +1777,7 @@ dependencies = [
  "ika",
  "lyon_path",
  "panko",
+ "panko-core",
  "pollster",
  "serde_json",
  "web-time",
@@ -1793,6 +1794,7 @@ dependencies = [
  "ebi-render",
  "notify",
  "serde_json",
+ "shrimply-asset",
 ]
 
 [[package]]
@@ -3297,6 +3299,7 @@ dependencies = [
  "ika-icons",
  "ika-image",
  "ika-layout",
+ "ika-video",
  "ika-wgpu",
  "lyon_path",
  "pango",
@@ -3386,6 +3389,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ika-video"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "ffmpeg-next",
+ "futures-channel",
+ "js-sys",
+ "libc",
+ "ndk",
+ "panko-core",
+ "shrimply-asset",
+ "shrimply-gpu-cuda",
+ "shrimply-media-info",
+ "shrimply-profiling",
+ "shrimply-visual-frame",
+ "tracing",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "ika-wgpu"
 version = "0.1.0"
 dependencies = [
@@ -3396,6 +3420,7 @@ dependencies = [
  "panko",
  "pollster",
  "shrimply-resource-pipeline",
+ "web-sys",
  "wgpu",
 ]
 
@@ -8105,6 +8130,7 @@ dependencies = [
  "shrimply-export-core",
  "shrimply-preview-render-metal",
  "shrimply-project-document",
+ "shrimply-render-metal",
  "tracing",
 ]
 
@@ -8192,6 +8218,8 @@ version = "0.1.0"
 dependencies = [
  "objc2",
  "objc2-metal",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -8199,6 +8227,7 @@ name = "shrimply-gpu-vulkan"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "ndk",
  "pollster",
  "tracing",
  "wgpu",
@@ -8592,9 +8621,7 @@ dependencies = [
 name = "shrimply-manim-metal"
 version = "0.1.0"
 dependencies = [
- "objc2",
- "objc2-metal",
- "pollster",
+ "shrimply-gpu-metal",
  "shrimply-manim-wgpu",
  "shrimply-render-metal",
  "wgpu",
@@ -9362,6 +9389,7 @@ dependencies = [
  "serde_json",
  "shrimply-gpu-cuda",
  "shrimply-slang-build",
+ "wgpu",
 ]
 
 [[package]]
@@ -9377,6 +9405,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "objc2",
+ "objc2-core-foundation",
  "objc2-core-video",
  "objc2-foundation",
  "objc2-metal",
@@ -9386,6 +9415,7 @@ dependencies = [
  "shrimply-slang-build",
  "shrimply-visual-frame",
  "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -9776,16 +9806,13 @@ dependencies = [
 name = "shrimply-video-decoder"
 version = "0.1.0"
 dependencies = [
- "cc",
  "ffmpeg-next",
- "libc",
- "ndk",
+ "ika-video",
  "panko-core",
  "panko-media",
  "shrimply-asset",
  "shrimply-decoder-pool",
  "shrimply-gpu-cuda",
- "shrimply-media-info",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-visual-frame",
@@ -9877,6 +9904,8 @@ dependencies = [
  "shrimply-background",
  "shrimply-blender-core",
  "shrimply-compute-client",
+ "shrimply-gpu-metal",
+ "shrimply-gpu-vulkan",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
  "shrimply-mesh-flow-stabilization",
@@ -9887,11 +9916,13 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-render-3d-core",
  "shrimply-render-core",
+ "shrimply-render-metal",
  "shrimply-resource-pipeline",
  "shrimply-scene-3d",
  "shrimply-shape-3d",
  "shrimply-text-3d",
  "shrimply-transform-3d",
+ "shrimply-visual-frame",
  "shrimply-visual-modifiers",
  "tempfile",
  "tracing",

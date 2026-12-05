@@ -169,6 +169,20 @@ impl Drop for HardwareImage {
 }
 
 impl Renderer {
+    pub fn import_rgba_hardware(&mut self, buffer: &HardwareBuffer) -> Result<Buffer, String> {
+        let description = buffer.describe();
+        let size = (description.width, description.height);
+        let (output, submission) = self.import_hardware_image(
+            buffer,
+            size,
+            [0, 0, size.0 as i32, size.1 as i32],
+            // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
+            Arc::new(()),
+        )?;
+        submission.wait()?;
+        Ok(output)
+    }
+
     pub(super) fn import_video(
         &mut self,
         source: &Arc<VideoFrame>,

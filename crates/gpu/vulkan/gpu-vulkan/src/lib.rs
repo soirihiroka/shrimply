@@ -1,12 +1,22 @@
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "android", windows))]
 
-use ash_wgpu::{khr, vk};
+#[cfg(any(target_os = "linux", windows))]
+use ash_wgpu::khr;
+use ash_wgpu::vk;
 #[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
+#[cfg(any(target_os = "linux", windows))]
 use std::{borrow::Cow, cell::Cell};
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::HardwareOutput;
+
+#[cfg(any(target_os = "linux", windows))]
 pub struct ExportedFrame {
     #[cfg(target_os = "linux")]
     pub fd: OwnedFd,
@@ -22,6 +32,7 @@ pub struct ExportedFrame {
     pub height: u32,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 pub struct ExternalImage {
     width: u32,
     height: u32,
@@ -78,7 +89,14 @@ pub fn device_for_uuid(
                 &descriptor.required_limits,
                 &descriptor.memory_hints,
                 Some(Box::new(|args| {
-                    for extension in [external_memory_extension(), external_semaphore_extension()] {
+                    #[cfg(any(target_os = "linux", windows))]
+                    let external = [external_memory_extension(), external_semaphore_extension()];
+                    #[cfg(target_os = "android")]
+                    let external = [
+                        ash_wgpu::android::external_memory_android_hardware_buffer::NAME,
+                        ash_wgpu::ext::queue_family_foreign::NAME,
+                    ];
+                    for extension in external {
                         if !args.extensions.contains(&extension) {
                             args.extensions.push(extension);
                         }
@@ -96,6 +114,7 @@ pub fn device_for_uuid(
     Ok((device, queue))
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl ExternalImage {
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Result<Self, String> {
         let [width, height] = size;
@@ -208,6 +227,7 @@ impl ExternalImage {
     pub fn acquire_external(&self, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         if self.external_owner.get() {
             self.transfer_ownership(encoder, true)?;
+            self.external_owner.set(false);
         }
         Ok(())
     }
@@ -340,6 +360,7 @@ impl ExternalImage {
         })
     }
 }
+#[cfg(any(target_os = "linux", windows))]
 impl Drop for ExternalImage {
     fn drop(&mut self) {
         if unsafe { self.raw_device.device_wait_idle() }.is_err() {
@@ -349,6 +370,7 @@ impl Drop for ExternalImage {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn make_export_texture(
     device: &wgpu::Device,
     width: u32,
@@ -380,7 +402,9 @@ fn make_export_texture(
         .usage(
             vk::ImageUsageFlags::COLOR_ATTACHMENT
                 | vk::ImageUsageFlags::STORAGE
-                | vk::ImageUsageFlags::TRANSFER_SRC,
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::SAMPLED,
         )
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
@@ -432,7 +456,9 @@ fn make_export_texture(
     }
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::STORAGE_BINDING
-        | wgpu::TextureUsages::COPY_SRC;
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING;
     let descriptor = wgpu::TextureDescriptor {
         label: Some("Vulkan export image"),
         size: wgpu::Extent3d {
@@ -457,7 +483,9 @@ fn make_export_texture(
         format: descriptor.format,
         usage: wgpu::TextureUses::COLOR_TARGET
             | wgpu::TextureUses::STORAGE_WRITE_ONLY
-            | wgpu::TextureUses::COPY_SRC,
+            | wgpu::TextureUses::COPY_SRC
+            | wgpu::TextureUses::COPY_DST
+            | wgpu::TextureUses::RESOURCE,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
         texture_binding_view_dimension: None,
         view_formats: Vec::new(),
@@ -482,6 +510,7 @@ fn make_export_texture(
     Ok((texture, memory, requirements.size, memory_type))
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn make_export_semaphore(
     device: &wgpu::Device,
 ) -> Result<(vk::Semaphore, ash_wgpu::Device), String> {

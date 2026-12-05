@@ -91,6 +91,13 @@ pub struct Compositor {
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     #[cfg(target_os = "linux")]
+    ebi_gpu: Option<(
+        shrimply_visual_core::ebi::gpu::VulkanOutput<gpu::ExternalImage>,
+        Option<gpu::ExternalImage>,
+    )>,
+    #[cfg(target_os = "android")]
+    ebi_gpu: Option<shrimply_visual_core::ebi::gpu::AndroidOutput>,
+    #[cfg(target_os = "linux")]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
     #[cfg(target_os = "linux")]
     manim_slots: HashMap<uuid::Uuid, manim::Slot>,
@@ -102,11 +109,88 @@ pub struct Compositor {
 }
 
 impl Compositor {
+    #[cfg(target_os = "android")]
+    fn render_ebi(
+        &mut self,
+        frame: &shrimply_visual_core::generated::GeneratedFrame,
+        _: &shrimply_visual_core::ebi::RecordedVisual,
+    ) -> Result<Buffer, String> {
+        if self.ebi_gpu.is_none() {
+            self.ebi_gpu = Some(shrimply_visual_core::ebi::gpu::AndroidOutput::new(
+                self.renderer.device_uuid(),
+            )?);
+        }
+        let output = self
+            .ebi_gpu
+            .as_mut()
+            .expect("Android Ebi GPU output")
+            .render(frame)?;
+        self.renderer.import_rgba_hardware(&output.buffer)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn render_ebi(
+        &mut self,
+        frame: &shrimply_visual_core::generated::GeneratedFrame,
+        visual: &shrimply_visual_core::ebi::RecordedVisual,
+    ) -> Result<Buffer, String> {
+        if self.ebi_gpu.is_none() {
+            self.ebi_gpu = Some((
+                shrimply_visual_core::ebi::gpu::VulkanOutput::new(self.renderer.device_uuid())?,
+                None,
+            ));
+        }
+        let (gpu, image) = self.ebi_gpu.as_mut().expect("initialized Ebi GPU output");
+        let result = (|| {
+            use shrimply_visual_frame::GpuFrame;
+
+            let mut video = Vec::new();
+            for input in visual.video_frames() {
+                video.push(gpu.import_video(
+                    input,
+                    gpu::ExternalImage::new,
+                    |target, semaphore| {
+                        let input =
+                            gpu::ImportedFrame::import(&mut self.renderer, input.frame.clone())?;
+                        self.renderer
+                            .copy_to_external(target, &input.output, semaphore)
+                    },
+                )?);
+            }
+            let (semaphore, exported) = gpu.render(
+                visual,
+                frame.render_size,
+                frame.canvas_size,
+                &frame.operations,
+                video,
+            )?;
+            if let Some(exported) = exported {
+                *image = Some(gpu::ExternalImage::new(exported)?);
+            }
+            self.renderer
+                .copy_external(image.as_ref().ok_or("missing Ebi Vulkan image")?, semaphore)
+        })();
+        if result.is_err() {
+            self.ebi_gpu = None;
+        }
+        result
+    }
+
     pub fn new() -> Result<Self, String> {
         let renderer = Renderer::new()?;
+        #[cfg(target_os = "linux")]
+        let scene = {
+            let mut scene = Scene::default();
+            if let Ok(backend) = gpu::decoder_backend() {
+                scene.set_ebi_video_backend(backend);
+            }
+            scene
+        };
+        #[cfg(target_os = "android")]
+        let scene = Scene::default();
         Ok(Self {
             presentation: None,
-            scene: Scene::default(),
+            scene,
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
             renderer,
@@ -119,6 +203,7 @@ impl Compositor {
             used_layered_sources: HashSet::new(),
             sam2_proxy: None,
             sam2_target: None,
+            ebi_gpu: None,
             #[cfg(target_os = "linux")]
             manim: None,
             #[cfg(target_os = "linux")]
@@ -430,7 +515,13 @@ impl Compositor {
                     }
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => self.renderer.upload(&frame.rasterize()?)?,
+                Source::Generated(frame) => {
+                    if let Some(visual) = frame.visual.ebi() {
+                        self.render_ebi(frame, visual)?
+                    } else {
+                        self.renderer.upload(&frame.rasterize()?)?
+                    }
+                }
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;
                     submissions.push(submission);

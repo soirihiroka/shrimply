@@ -1,7 +1,8 @@
 #![cfg(target_os = "macos")]
 
 mod video;
-pub use video::ImportedFrame;
+mod webgpu;
+pub use video::{ImportedFrame, VideoToolboxFrames};
 
 use objc2::{msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
@@ -192,6 +193,7 @@ impl Renderer {
 
 /// Metal resource management and dispatch for the shared Slang rendering modules.
 pub struct Renderer {
+    compositor: Option<webgpu::Compositor>,
     video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
     context: shrimply_gpu_metal::Context,
     libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
@@ -350,6 +352,7 @@ impl Renderer {
 
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            compositor: None,
             video_cache: None,
             context: shrimply_gpu_metal::Context::new()?,
             libraries: HashMap::new(),
@@ -506,6 +509,16 @@ impl Renderer {
         resources: Vec<Buffer>,
         extent: [usize; 3],
     ) -> Result<Submission, String> {
+        unsafe { self.dispatch_with_textures(arguments, resources, extent, &[]) }
+    }
+
+    unsafe fn dispatch_with_textures(
+        &mut self,
+        arguments: Arguments,
+        resources: Vec<Buffer>,
+        extent: [usize; 3],
+        textures: &[(&str, &ProtocolObject<dyn MTLTexture>)],
+    ) -> Result<Submission, String> {
         if extent.contains(&0) {
             return Err("Metal dispatch dimensions must be nonzero".into());
         }
@@ -522,6 +535,15 @@ impl Renderer {
         encoder.setComputePipelineState(&kernel.pipeline);
         unsafe {
             encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
+        }
+        for (name, texture) in textures {
+            let (_, index) = kernel
+                .layout
+                .textures
+                .iter()
+                .find(|(field, _)| field == name)
+                .ok_or_else(|| format!("Metal shader has no {name} texture binding"))?;
+            unsafe { encoder.setTexture_atIndex(Some(texture), *index) };
         }
         let mut resources = resources;
         resources.push(argument_buffer);
@@ -572,6 +594,9 @@ impl Renderer {
         height: u32,
         background: u32,
     ) -> Result<Frame, String> {
+        if let Some(frame) = self.composite_aligned(layers, [width, height], background)? {
+            return Ok(frame);
+        }
         self.composite_buffers_with_transforms(layers, width, height, background, &[])
     }
 

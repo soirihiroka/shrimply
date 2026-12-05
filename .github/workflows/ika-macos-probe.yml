@@ -1,0 +1,22 @@
+name: Ika Metal video probe
+on: [push]
+jobs:
+  metal:
+    runs-on: macos-26
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - run: |
+          make -f Makefile -f /dev/stdin ika-macos-video-probe <<'MAKE'
+          .PHONY: ika-macos-video-probe
+          ika-macos-video-probe: appkit-ffmpeg
+          	$(APPKIT_BUILD_ENV) $(CARGO) run -p shrimply-render-metal --example ika_video_probe
+          MAKE
