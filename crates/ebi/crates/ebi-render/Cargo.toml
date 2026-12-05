@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ika = { workspace = true, features = ["svg-paint", "scene"] }
+ika = { workspace = true, features = ["compositing", "svg-paint", "scene", "video"] }
+panko-core.workspace = true
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true

@@ -149,6 +149,6 @@ impl Stage {
                 return false;
             }
         }
-        player.playing()
+        player.needs_frames()
     }
 }

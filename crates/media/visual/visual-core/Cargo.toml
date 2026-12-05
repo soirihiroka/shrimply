@@ -20,7 +20,7 @@ shrimply-property-model = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
 panko-media = { workspace = true }
-shrimply-render-core = { workspace = true, features = ["shaders"] }
+shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }
 shrimply-project-evaluation = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 panko = { workspace = true }
@@ -53,3 +53,11 @@ tempfile.workspace = true
 
 ffmpeg-next.workspace = true
 libc.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
+shrimply-gpu-vulkan.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+shrimply-gpu-metal.workspace = true
+shrimply-render-metal.workspace = true
+shrimply-visual-frame.workspace = true

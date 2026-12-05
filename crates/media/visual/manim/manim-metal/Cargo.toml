@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
-objc2-metal.workspace = true
-pollster = "1"
+shrimply-gpu-metal.workspace = true
 shrimply-manim-wgpu = { workspace = true }
 shrimply-render-metal = { workspace = true }
 wgpu = { workspace = true, features = ["metal"] }

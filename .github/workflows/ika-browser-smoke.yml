@@ -1,0 +1,202 @@
+name: Ika browser video offscreen smoke
+on: [push]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: git submodule update --init --depth 1 external/ffmpeg external/adwaita-icon-theme external/icon-development-kit
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: ika-web-runtime
+          path: crates/ebi/target/web/pkg
+          run-id: '47491752402'
+          github-token: ${{ github.token }}
+      - run: |
+          ffmpeg -v error -f lavfi -i testsrc2=s=128x72:r=24:d=5 -c:v libvpx-vp9 -g 48 /tmp/fixture.webm
+          cp /tmp/fixture.webm crates/ebi/target/web/
+          cd "$RUNNER_TEMP"
+          bun add playwright
+          bun x playwright install --with-deps chromium
+          cat > browser.ts <<'SCRIPT'
+          import { chromium } from "playwright";
+          import { join } from "node:path";
+          const root = join(process.env.GITHUB_WORKSPACE!, "crates/ebi/target/web");
+          let rangeRequests = 0;
+          const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+            const path = new URL(request.url).pathname;
+            if (path === "/probe") return new Response("<!doctype html><body></body>", { headers: { "Content-Type": "text/html" } });
+            if (path === "/range.webm") {
+              const file = Bun.file(join(root, "fixture.webm"));
+              const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("Range") ?? "");
+              if (!match) return new Response("Range required", { status: 400 });
+              const start = Number(match[1]), end = Number(match[2]);
+              rangeRequests++;
+              return new Response(file.slice(start, end + 1), { status: 206, headers: {
+                "Content-Type": "video/webm", "Content-Range": `bytes ${start}-${end}/${file.size}`, "ETag": '"fixture"',
+              } });
+            }
+            if (path === "/worker-cpu.js") {
+              return new Response("import '/pkg/ika-video-worker.js'; self.VideoDecoder = undefined;", { headers: { "Content-Type": "application/javascript" } });
+            }
+            return new Response(Bun.file(join(root, path === "/" ? "index.html" : path.slice(1))));
+          }});
+          const browser = await chromium.launch({ args: ["--enable-unsafe-webgpu", "--use-angle=swiftshader", "--no-sandbox"] });
+          try {
+            const page = await browser.newPage();
+            page.on("console", (log) => console.log(log.type(), log.text()));
+            page.on("pageerror", (error) => console.error(error));
+            page.on("request", (request) => {
+              if (request.url().endsWith("range.webm")) console.log("Ebi video range", request.headers()["range"]);
+            });
+            await page.goto(new URL("/probe", server.url).href);
+            for (const workerUrl of ["/pkg/ika-video-worker.js", "/worker-cpu.js"]) {
+              const result = await page.evaluate(async (workerUrl) => {
+                const worker = new Worker(workerUrl, { type: "module" });
+                try {
+                  const blob = await (await fetch("/fixture.webm")).blob();
+                  let id = 0;
+                  const call = (message: object) => new Promise<any>((resolve, reject) => {
+                    const request = ++id;
+                    const timer = setTimeout(() => reject(new Error("worker timeout " + request)), 10000);
+                    worker.onmessage = ({ data }) => {
+                      clearTimeout(timer);
+                      if (data.error) reject(new Error(data.error));
+                      else resolve(data);
+                    };
+                    worker.onerror = (event) => reject(new Error(event.message));
+                    worker.postMessage({ request, ...message });
+                  });
+                  const { metadata } = await call({ type: "open", source: 100, input: blob });
+                  const results = [];
+                  for (const time of [0, 1000000, 2500000, 200000, 4980000]) {
+                    const frame = await call({ type: "sample", source: 100, cursor: "clip", time, mode: "export" });
+                    if (frame.time > time || time - frame.time > 42000) throw new Error(`wrong PTS ${frame.time} for ${time}`);
+                    const backend = frame.video ? "webcodecs" : frame.rgba?.length === 128 * 72 * 4 ? "ffmpeg" : "invalid";
+                    frame.video?.close();
+                    if (backend === "invalid") throw new Error("missing decoded frame");
+                    results.push([time, frame.time, backend]);
+                  }
+                  return { metadata, results };
+                } finally { worker.terminate(); }
+              }, workerUrl);
+              console.log(workerUrl, result);
+              const expected = workerUrl.includes("cpu") ? "ffmpeg" : "webcodecs";
+              if (result.results.some((frame) => frame[2] !== expected)) throw new Error("wrong worker backend: " + workerUrl);
+            }
+            const scene = await page.evaluate(async () => {
+              const targets = new WeakMap();
+              GPUCanvasContext.prototype.configure = function (configuration) {
+                targets.get(this)?.texture.destroy();
+                const canvas = this.canvas;
+                const device = configuration.device;
+                const format = configuration.format;
+                const texture = device.createTexture({
+                  format, size: [canvas.width, canvas.height],
+                  usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+                });
+                targets.set(this, { device, texture, format });
+              };
+              GPUCanvasContext.prototype.getCurrentTexture = function () {
+                return targets.get(this).texture;
+              };
+              GPUCanvasContext.prototype.unconfigure = function () {
+                targets.get(this)?.texture.destroy();
+                targets.delete(this);
+              };
+              const ebi = await import("/pkg/ebi_web.js");
+              await ebi.default();
+              ebi.configure_video_worker(new URL("/pkg/ika-video-worker.js", location.href).href);
+              const canvas = document.createElement("canvas");
+              canvas.width = 128;
+              canvas.height = 72;
+              document.body.append(canvas);
+              const player = await ebi.Player.create(canvas, false, 24);
+              try {
+                const source = new URL("/range.webm", location.href).href;
+                let bitmap: Uint8ClampedArray;
+                const read = async () => {
+                  const { device, texture, format } = targets.get(canvas.getContext("webgpu"));
+                  const size = canvas.width * canvas.height * 4;
+                  const readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                  const commands = device.createCommandEncoder();
+                  commands.copyTextureToBuffer({ texture }, { buffer: readback, bytesPerRow: canvas.width * 4 }, [canvas.width, canvas.height]);
+                  device.queue.submit([commands.finish()]);
+                  await readback.mapAsync(GPUMapMode.READ);
+                  const result = new Uint8ClampedArray(readback.getMappedRange()).slice();
+                  readback.unmap();
+                  readback.destroy();
+                  if (format.startsWith("bgra")) {
+                    for (let i = 0; i < result.length; i += 4) {
+                      const blue = result[i];
+                      result[i] = result[i + 2];
+                      result[i + 2] = blue;
+                    }
+                  }
+                  return result;
+                };
+                const hasColor = (bytes: Uint8ClampedArray) => bytes.some((value, index) => index % 4 === 3 && value > 0);
+                const take = async (time: number, label: string) => {
+                  await player.draw_exact_async(time);
+                  let bytes = await read();
+                  if (!hasColor(bytes)) {
+                    await new Promise(requestAnimationFrame);
+                    bytes = await read();
+                  }
+                  bitmap = bytes;
+                  if (!hasColor(bytes)) throw new Error(`${label} produced a transparent frame at ${time}`);
+                  return Array.from(bytes).reduce((hash, value) => (Math.imul(hash, 16777619) ^ value) >>> 0, 2166136261);
+                };
+                player.set_source("video.ebi", new TextEncoder().encode(`<Box w-full h-full fill="orange1"/>\nwait(1s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const staticFrame = await take(0, "static box");
+                player.set_source("video.ebi", new TextEncoder().encode(`let clip = Video(src="${source}", width=128px, height=72px)\nclip\nwait(5s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const first = await take(0, "video");
+                const middle = await take(2400, "video");
+                const rewind = await take(0, "video");
+                if (first === middle || first !== rewind) throw new Error("video exact seek did not reproduce pixels");
+                const baseline = bitmap!.slice();
+                player.set_source("video.ebi", new TextEncoder().encode(`let clip = Video(src="${source}", width=128px, height=72px, effects=[Effect.invert()])\nclip\nwait(5s)\n`));
+                await player.load_with_fonts("video.ebi");
+                const inverted = await take(0, "inverted video");
+                let compared = 0;
+                for (let i = 0; i < baseline.length; i += 4) {
+                  if (baseline[i + 3] !== 255 || bitmap![i + 3] !== 255) continue;
+                  for (let rgb = 0; rgb < 3; rgb++) {
+                    if (Math.abs(baseline[i + rgb] + bitmap![i + rgb] - 255) > 3)
+                      throw new Error("The GPU invert did not produce the complementary color");
+                  }
+                  compared++;
+                }
+                if (compared < 32 || first === inverted) throw new Error("No video pixels reached the Slang effect");
+                player.set_source("video.ebi", new TextEncoder().encode(`fn<sig> solid(ctx: ShaderContext, shade: Color): Color { return shade }
+          let surface = Material.shader(shader=solid(shade=Color("#ff0000")))
+          <Box w-full h-full material={surface}/>
+          wait(1s)
+          `));
+                await player.load_with_fonts("video.ebi");
+                const solid = await take(0, "custom material");
+                if (!bitmap!.some((value, index) => index % 4 === 0 && value > 250 && bitmap![index + 1] < 5 && bitmap![index + 2] < 5 && bitmap![index + 3] === 255))
+                  throw new Error("Authored surface produced no red pixels");
+                return { staticFrame, first, middle, rewind, inverted, compared, solid };
+              } finally { player.free(); }
+            });
+            if (rangeRequests < 2) throw new Error("The browser did not use byte ranges");
+            console.log("Ebi WebGPU exact render", scene, { rangeRequests });
+          } finally {
+            await browser.close();
+            server.stop();
+          }
+          SCRIPT
+          bun browser.ts
+

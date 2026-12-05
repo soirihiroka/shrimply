@@ -6,3 +6,5 @@ edition = "2024"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-metal.workspace = true
+pollster = "1"
+wgpu = { workspace = true, features = ["metal"] }
