@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-preview-runtime.workspace = true
 shrimply-components-core.workspace = true
 shrimply-surface-gl = { workspace = true }
 shrimply-audio-engine = { workspace = true }
@@ -16,11 +17,9 @@ panko = { workspace = true }
 shrimply-playback-performance = { workspace = true }
 shrimply-paint-edit-nori = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-preview-runtime-cuda = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-components-nori = { workspace = true }
 shrimply-editor-state = { workspace = true }
-shrimply-visual-cuda = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
 

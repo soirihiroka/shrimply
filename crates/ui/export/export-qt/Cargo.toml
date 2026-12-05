@@ -10,7 +10,6 @@ cxx-qt-lib = { workspace = true, features = ["qt_full"] }
 serde_json.workspace = true
 shrimply-cross-ui-core = { workspace = true }
 shrimply-export-core = { workspace = true, default-features = true }
-shrimply-export-cuda = { workspace = true }
 shrimply-i18n-qt = { workspace = true }
 shrimply-components-qt = { workspace = true }
 shrimply-application-qt = { workspace = true }

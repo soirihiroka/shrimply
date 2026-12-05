@@ -10,9 +10,9 @@ use shrimply_preview_provider_nori::{
     CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
     PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewResponse,
 };
-use shrimply_preview_runtime_cuda::captions::{self, CaptionAppearance};
-use shrimply_preview_runtime_cuda::renderer::{Appearance, VideoRenderer};
-use shrimply_preview_runtime_cuda::surface::{Clock, Configuration, Surface};
+use shrimply_preview_runtime::captions::{self, CaptionAppearance};
+use shrimply_preview_runtime::renderer::{Appearance, VideoRenderer};
+use shrimply_preview_runtime::surface::{Clock, Configuration, Surface};
 
 use crate::PreviewMedia;
 use crate::player_state::{self, SharedPlayerState};
@@ -21,7 +21,7 @@ use crate::preview_focus::{self, SharedPreviewFocus};
 use crate::project::{ItemAddress, Project, Time};
 use crate::selection_state::{self, SharedSelectionState};
 use crate::timeline::renderer::{Color, Rect, vec2};
-use crate::video::gpu::CompositedVideoFrame;
+use shrimply_preview_runtime::Frame as CompositedVideoFrame;
 
 #[path = "preview_surface/dispatch.rs"]
 mod dispatch;
@@ -335,7 +335,7 @@ impl PreviewController {
         output.expect("preview state updated")
     }
 
-    pub fn poll_media(&self) -> shrimply_preview_runtime_cuda::PreviewMediaUpdate {
+    pub fn poll_media(&self) -> shrimply_preview_runtime::PreviewMediaUpdate {
         let media = self.surface.state.borrow().media.clone();
         media.poll_with_surface(|apply| apply(&mut self.surface.state.borrow_mut().surface))
     }
@@ -357,7 +357,7 @@ impl PreviewController {
             revision,
             settled,
         });
-        if state.frame.as_ref().map(|item| item.storage_key) != Some(frame.storage_key) {
+        if state.frame.as_ref().map(|item| item.serial) != Some(frame.serial) {
             state.frame = Some(frame);
         }
         drop(state);
@@ -473,7 +473,7 @@ fn attach_render(
         let exclusion = state.surface.exclusion_update();
         state.media.sync_exclusion(exclusion);
         let layout = state.surface.layout(&project, configuration);
-        let background_color = shrimply_preview_runtime_cuda::background_color(
+        let background_color = shrimply_preview_runtime::background_color(
             geometry::theme_window_color(area),
             state.fullscreen,
         );

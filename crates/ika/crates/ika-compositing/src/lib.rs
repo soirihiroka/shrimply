@@ -38,9 +38,6 @@ impl VideoSampleMethod {
     }
 }
 
-#[cfg(all(feature = "cuda", target_os = "linux"))]
-unsafe impl shrimply_gpu_cuda::DeviceCopy for VideoSampleMethod {}
-
 pub use panko::ColorCorrectionParams;
 use serde::{Deserialize, Serialize};
 use shrimply_resource_pipeline::cache::Cache;

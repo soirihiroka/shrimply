@@ -11,8 +11,6 @@ use panko_core::Time;
 use shrimply_asset::AssetSnapshot;
 use shrimply_visual_frame::VideoFrame;
 
-#[cfg(feature = "cuda")]
-use crate::lifecycle::DecoderStartupMeasurement;
 use crate::{LOCAL_FORWARD_DECODE_SECONDS, MAX_NONADVANCING_FRAMES};
 
 #[derive(Clone)]
@@ -50,7 +48,6 @@ pub enum DecodeMode {
     Accurate,
     Continuous,
     LocalScrub,
-    ExactScrub,
 }
 
 impl DecodeMode {
@@ -66,9 +63,6 @@ impl DecodeMode {
         matches!(self, Self::Continuous | Self::LocalScrub)
     }
 
-    pub const fn exact_scrub(self) -> bool {
-        matches!(self, Self::ExactScrub)
-    }
 }
 
 pub type DecodeControls<'a> = [Option<&'a DecodeControl>; 2];
@@ -108,32 +102,15 @@ pub struct VideoDecoderSession {
     eof_sent: bool,
     decoder_eof: bool,
     initialized: bool,
-    #[cfg(feature = "cuda")]
-    pub startup: Option<DecoderStartupMeasurement>,
-    #[cfg(feature = "cuda")]
-    pub startup_bytes: u64,
     opened_at: Option<Instant>,
     seek_started_at: Option<Instant>,
     seek_target: Option<Time>,
     seek_first_frame_received: bool,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
-    #[cfg(feature = "cuda")]
-    scrub: Option<crate::scrub::ScrubState>,
-    #[cfg(feature = "cuda")]
-    skip_nonref_before_pts: Option<(i64, i64)>,
 }
 
 impl VideoDecoderSession {
-    #[cfg(feature = "cuda")]
-    pub fn cursor(&self) -> (bool, Option<Time>, Time) {
-        (
-            self.initialized,
-            self.last_decoded_position,
-            self.frame_duration,
-        )
-    }
-
     pub fn dimensions(&self) -> (u32, u32) {
         (self.decoder.width(), self.decoder.height())
     }
@@ -357,20 +334,12 @@ impl VideoDecoderSession {
             eof_sent: false,
             decoder_eof: false,
             initialized: false,
-            #[cfg(feature = "cuda")]
-            startup: None,
-            #[cfg(feature = "cuda")]
-            startup_bytes: 0,
             opened_at: Some(decoder_open_started),
             seek_started_at: None,
             seek_target: None,
             seek_first_frame_received: false,
             active_request: None,
             nonadvancing_frames: 0,
-            #[cfg(feature = "cuda")]
-            scrub: None,
-            #[cfg(feature = "cuda")]
-            skip_nonref_before_pts: None,
         })
     }
 
@@ -381,8 +350,6 @@ impl VideoDecoderSession {
         index: u64,
         controls: DecodeControls<'_>,
     ) -> Result<DecodeOutcome, String> {
-        #[cfg(feature = "cuda")]
-        self.invalidate_dirty_scrub_cursor();
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(None));
         }
@@ -565,12 +532,6 @@ impl VideoDecoderSession {
         controls: DecodeControls<'_>,
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
-        #[cfg(feature = "cuda")]
-        if mode.exact_scrub() {
-            return self.frame_at_exact_scrub(position, cached, controls);
-        }
-        #[cfg(feature = "cuda")]
-        self.invalidate_dirty_scrub_cursor();
         if mode.time_accurate() {
             self.frame_at_exact(position, cached, controls, mode.continuous())
         } else {
@@ -590,232 +551,6 @@ impl VideoDecoderSession {
         self.decoder_eof = false;
         self.nonadvancing_frames = 0;
         self.active_request = None;
-    }
-
-    #[cfg(feature = "cuda")]
-    fn invalidate_dirty_scrub_cursor(&mut self) {
-        if self
-            .scrub
-            .as_mut()
-            .is_some_and(|scrub| std::mem::replace(&mut scrub.ffmpeg_cursor_dirty, false))
-        {
-            self.decoder.flush();
-            self.reset_stream_state();
-        }
-    }
-
-    #[cfg(feature = "cuda")]
-    fn set_decoder_skip_nonref(&mut self, skip: bool) {
-        let mode = if skip {
-            sys::AVDiscard::AVDISCARD_NONREF
-        } else {
-            sys::AVDiscard::AVDISCARD_NONE
-        };
-        unsafe {
-            let raw = self.decoder.as_mut_ptr();
-            if (*raw).skip_frame != mode {
-                (*raw).skip_frame = mode;
-            }
-        }
-    }
-
-    #[cfg(feature = "cuda")]
-    fn ensure_scrub_state(&mut self) -> &mut crate::scrub::ScrubState {
-        if self.scrub.is_none() {
-            let hw_device_ctx = unsafe { (*self.decoder.as_ptr()).hw_device_ctx };
-            let codecpar = self
-                .input
-                .stream(self.stream_index)
-                .expect("selected video stream")
-                .parameters();
-            self.scrub = Some(crate::scrub::ScrubState::new(
-                hw_device_ctx,
-                unsafe { codecpar.as_ptr() },
-                self.stream_time_base,
-            ));
-        }
-        self.scrub.as_mut().expect("scrub state initialized")
-    }
-
-    #[cfg(feature = "cuda")]
-    fn frame_at_exact_scrub(
-        &mut self,
-        position: Time,
-        cached: Option<DecodedVisual>,
-        controls: DecodeControls<'_>,
-    ) -> Result<DecodeOutcome, String> {
-        const NONREF_PREROLL_MARGIN_FRAMES: i64 = 8;
-
-        let _measurement = shrimply_profiling::measure("Video decode / Exact scrub total");
-        if self.cancel_if_superseded(controls) {
-            return Ok(DecodeOutcome::Superseded(cached));
-        }
-        let target_pts = source_time_to_stream_timestamp(
-            position,
-            self.stream_time_base,
-            self.stream_start_time,
-        );
-        self.ensure_scrub_state();
-        if let Some(hit) = self
-            .scrub
-            .as_mut()
-            .expect("scrub state")
-            .lookup_frame(target_pts)
-        {
-            return Ok(DecodeOutcome::Frame(Some(hit)));
-        }
-
-        let direct = {
-            let scrub = self.scrub.as_mut().expect("scrub state");
-            if scrub.has_native() {
-                scrub.decode_direct(
-                    &mut self.input,
-                    self.stream_index,
-                    self.stream_time_base,
-                    self.stream_start_time,
-                    self.frame_duration,
-                    target_pts,
-                )?
-            } else {
-                crate::scrub::DirectScrubOutcome::Fallback
-            }
-        };
-
-        match direct {
-            crate::scrub::DirectScrubOutcome::Hit(visual) => {
-                if self.cancel_if_superseded(controls) {
-                    return Ok(DecodeOutcome::Superseded(Some(visual)));
-                }
-                return Ok(DecodeOutcome::Frame(Some(visual)));
-            }
-            crate::scrub::DirectScrubOutcome::Decoded(visual) => {
-                self.scrub.as_ref().expect("scrub state").record_miss();
-                self.record_first_frame(visual.1.native());
-                if self.cancel_if_superseded(controls) {
-                    return Ok(DecodeOutcome::Superseded(Some(visual)));
-                }
-                return Ok(DecodeOutcome::Frame(Some(visual)));
-            }
-            crate::scrub::DirectScrubOutcome::Fallback => {}
-        }
-
-        // Fallback to unified FFmpeg exact decode with safe non-reference preroll skipping.
-        {
-            let scrub = self.scrub.as_ref().expect("scrub state");
-            scrub.record_miss();
-            scrub.record_ffmpeg_fallback();
-        }
-        self.invalidate_dirty_scrub_cursor();
-
-        let frame_ts_step =
-            source_time_to_stream_timestamp(self.frame_duration, self.stream_time_base, 0).max(1);
-        self.skip_nonref_before_pts = Some((
-            target_pts.saturating_sub(frame_ts_step.saturating_mul(NONREF_PREROLL_MARGIN_FRAMES)),
-            frame_ts_step.saturating_mul(2),
-        ));
-        let outcome = self.frame_at_exact(position, None, controls, false);
-        self.skip_nonref_before_pts = None;
-        self.set_decoder_skip_nonref(false);
-        let outcome = outcome?;
-
-        if let DecodeOutcome::Frame(Some(ref visual)) = outcome {
-            let start_pts = visual.1.native().timestamp().unwrap_or(target_pts);
-            let end_pts = self
-                .lookahead
-                .as_ref()
-                .and_then(|next| next.1.native().timestamp())
-                .filter(|&next_pts| next_pts > start_pts)
-                .unwrap_or_else(|| {
-                    if self.decoder_eof {
-                        i64::MAX
-                    } else {
-                        let dur = unsafe { (*visual.1.native().as_ptr()).duration };
-                        start_pts.saturating_add(dur.max(1))
-                    }
-                });
-            self.scrub.as_mut().expect("scrub state").insert_frame(
-                start_pts,
-                end_pts,
-                visual.clone(),
-            );
-        }
-        Ok(outcome)
-    }
-
-    fn frame_at(
-        &mut self,
-        position: Time,
-        cached: Option<DecodedVisual>,
-        controls: DecodeControls<'_>,
-    ) -> Result<DecodeOutcome, String> {
-        let _measurement = shrimply_profiling::measure("Video decode / Interactive total");
-        if self.cancel_if_superseded(controls) {
-            return Ok(DecodeOutcome::Superseded(cached));
-        }
-        if let Some(frame) = cached_frame(cached.as_ref(), position, self.frame_duration) {
-            shrimply_profiling::increment("Video decoder retained state / Hit");
-            return Ok(DecodeOutcome::Frame(Some(frame)));
-        }
-        if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
-            self.active_request = None;
-            let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
-                self.missing_frame_error(position, "interactive request started at end-of-stream")
-            })?;
-            return Ok(DecodeOutcome::Frame(Some(frame)));
-        }
-
-        // Random interactive seeks deliberately return the first decoded frame. A later settled
-        // request takes the exact path and decodes from that keyframe to the requested timestamp.
-        let decode_to_target = self.can_decode_forward(
-            position,
-            self.frame_duration,
-            Some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS)),
-        );
-        let continuing_active_seek = self
-            .active_request
-            .as_ref()
-            .is_some_and(|request| request.target == position);
-        if !decode_to_target && !continuing_active_seek {
-            self.seek(position)?;
-        } else {
-            self.active_request = Some(DecodeRequestState {
-                target: position,
-                best_before: cached.clone().filter(|frame| frame.0 <= position),
-            });
-        }
-
-        let target = decode_to_target.then_some(position);
-        let mut progress = cached.clone().filter(|frame| frame.0 <= position);
-        let _packet_loop = shrimply_profiling::measure("Video decode / Interactive packet loop");
-        loop {
-            let frame = match self.next_frame(controls)? {
-                NextFrame::Frame(frame) => frame,
-                NextFrame::EndOfStream => {
-                    self.active_request = None;
-                    let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
-                        self.missing_frame_error(
-                            position,
-                            "interactive request reached end-of-stream",
-                        )
-                    })?;
-                    return Ok(DecodeOutcome::Frame(Some(frame)));
-                }
-                NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(progress)),
-            };
-            if frame.0 <= position {
-                progress = Some(frame.clone());
-                if let Some(request) = self.active_request.as_mut() {
-                    request.best_before = Some(frame.clone());
-                }
-            }
-            if target.is_some_and(|target| frame.0.saturating_add(self.frame_duration) < target) {
-                shrimply_profiling::increment(
-                    "Video decode / Frames skipped before requested timestamp",
-                );
-            } else {
-                return Ok(DecodeOutcome::Frame(Some(frame)));
-            }
-        }
     }
 
     fn frame_at_exact(
@@ -969,10 +704,6 @@ impl VideoDecoderSession {
         }
         self.decoder.flush();
         shrimply_profiling::increment("Video decode / Decoder flush");
-        #[cfg(feature = "cuda")]
-        if let Some(scrub) = self.scrub.as_mut() {
-            scrub.ffmpeg_cursor_dirty = false;
-        }
         self.reset_stream_state();
         self.seek_started_at = Some(Instant::now());
         self.seek_target = Some(position);
@@ -1054,17 +785,6 @@ impl VideoDecoderSession {
             }
 
             if self.pending_packet.is_some() {
-                #[cfg(feature = "cuda")]
-                if let Some((cutoff, max_cfr_dur)) = self.skip_nonref_before_pts {
-                    let packet = self.pending_packet.as_ref().expect("pending packet");
-                    let pkt_pts = packet.pts().unwrap_or(i64::MAX);
-                    let pkt_dur = packet.duration();
-                    let want_skip = pkt_dur > 0
-                        && pkt_dur <= max_cfr_dur
-                        && pkt_pts < cutoff
-                        && pkt_pts.saturating_add(pkt_dur) < cutoff;
-                    self.set_decoder_skip_nonref(want_skip);
-                }
                 let packet = self.pending_packet.as_ref().expect("pending packet");
                 shrimply_profiling::increment("Video decode / Video packets offered");
                 match self.decoder.send_packet(packet) {
@@ -1087,10 +807,6 @@ impl VideoDecoderSession {
                 continue;
             }
 
-            #[cfg(feature = "cuda")]
-            if self.skip_nonref_before_pts.is_some() {
-                self.set_decoder_skip_nonref(false);
-            }
 
             if self.eof_sent {
                 shrimply_profiling::increment("Video decode / Fatal receive errors");
@@ -1240,10 +956,6 @@ impl VideoDecoderSession {
         if self.initialized {
             return;
         }
-        #[cfg(feature = "cuda")]
-        if let Some(startup) = self.startup.take() {
-            startup.record(None, &mut self.startup_bytes);
-        }
         self.initialized = true;
 
         unsafe {
@@ -1332,13 +1044,6 @@ enum ReceiveState {
     EndOfStream,
 }
 
-#[cfg(feature = "cuda")]
-fn startup_pressure(error: &str) -> bool {
-    crate::lifecycle::is_decoder_startup_pressure(error)
-        || error.to_ascii_lowercase().contains("out of memory")
-}
-
-#[cfg(not(feature = "cuda"))]
 fn startup_pressure(error: &str) -> bool {
     error.to_ascii_lowercase().contains("out of memory")
 }

@@ -10,8 +10,6 @@ use ffmpeg_next::{frame::Video, sys};
 pub mod android;
 pub mod math;
 
-#[cfg(feature = "cuda")]
-pub mod cuda;
 
 /// An immutable FFmpeg frame reference. Cloning its Arc never copies pixels.
 /// Native frame metadata and hardware-pool ownership survive until the last reader.

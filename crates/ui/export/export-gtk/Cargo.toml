@@ -8,7 +8,6 @@ adw.workspace = true
 panko.workspace = true
 gtk.workspace = true
 shrimply-export-core = { workspace = true, default-features = true }
-shrimply-export-cuda = { workspace = true }
 panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-editor-state = { workspace = true }

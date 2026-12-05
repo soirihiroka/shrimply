@@ -159,11 +159,13 @@ mod portable {
         limits: Limits,
     ) -> Result<(Prepared, usize), String> {
         let retained = source_bytes.saturating_add(svg_bytes(tree.root(), 0, limits)?);
-        let svg = ika::svg::Svg::from_tree(tree)?;
+        let available_bytes = limits
+            .max_bytes
+            .checked_sub(retained)
+            .ok_or("prepared SVG exceeds its byte budget")?;
+        let max_pixels = limits.max_values.min(available_bytes / size_of::<u32>());
+        let svg = ika::svg::Svg::from_tree(tree, max_pixels)?;
         let decoded = svg.decoded_image_bytes();
-        if decoded / size_of::<u32>() > limits.max_values {
-            return Err("SVG embedded pixels exceed the value budget".into());
-        }
         Ok((
             Prepared::Svg(Arc::new(svg)),
             retained.saturating_add(decoded),

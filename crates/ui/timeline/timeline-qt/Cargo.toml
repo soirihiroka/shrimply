@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-visual-core.workspace = true
+shrimply-preview-render-core.workspace = true
+shrimply-preview-render-vulkan.workspace = true
 shrimply-components-core.workspace = true
 shrimply-timeline-nori.workspace = true
 shrimply-timeline-edit = { workspace = true }
@@ -15,7 +18,6 @@ shrimply-project-document.workspace = true
 shrimply-property-transfer.workspace = true
 shrimply-surface-gl.workspace = true
 shrimply-cross-ui-theme.workspace = true
-shrimply-visual-cuda.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 shrimply-pointer-lock-wayland.workspace = true

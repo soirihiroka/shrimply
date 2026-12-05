@@ -1,6 +1,6 @@
 //! Inspect the renderer's current cached Ebi scene without evaluating source on GTK.
 use super::*;
-use crate::video::ebi_inspection as inspection;
+use shrimply_visual_core::ebi::inspection as inspection;
 use shrimply_components_gtk::tr;
 use std::path::PathBuf;
 
@@ -216,11 +216,11 @@ pub(super) fn inspect(surface: ProviderDispatch<'_>, point: GlamVec2) {
             let prepared = &provider.context;
             (&prepared.evaluation, prepared.geometry, prepared.viewport)
         } else {
-            fallback = shrimply_preview_runtime_cuda::provider::prepare_geometry(
+            fallback = shrimply_preview_runtime::provider::prepare_geometry(
                 &project,
                 &address,
                 selected.position,
-                shrimply_preview_runtime_cuda::provider::GeometryPreparation {
+                shrimply_preview_runtime::provider::GeometryPreparation {
                     audio_analysis: state.surface.audio_analysis(),
                     expression_cache: state.surface.expressions(),
                     viewport,
@@ -492,11 +492,11 @@ mod tests {
         let (project, address, viewport, modifier) = scene();
         let expressions = RefCell::new(crate::transform_eval::TransformExpressionCache::default());
         let audio = FrameAudioAnalysis::default();
-        let prepared = shrimply_preview_runtime_cuda::provider::prepare_geometry(
+        let prepared = shrimply_preview_runtime::provider::prepare_geometry(
             &project,
             &address,
             Time::ZERO,
-            shrimply_preview_runtime_cuda::provider::GeometryPreparation {
+            shrimply_preview_runtime::provider::GeometryPreparation {
                 audio_analysis: &audio,
                 expression_cache: &expressions,
                 viewport,
@@ -542,11 +542,11 @@ mod tests {
             let started = std::time::Instant::now();
             for _ in 0..CLICKS {
                 std::hint::black_box(
-                    shrimply_preview_runtime_cuda::provider::prepare_geometry(
+                    shrimply_preview_runtime::provider::prepare_geometry(
                         &project,
                         &address,
                         Time::ZERO,
-                        shrimply_preview_runtime_cuda::provider::GeometryPreparation {
+                        shrimply_preview_runtime::provider::GeometryPreparation {
                             audio_analysis: &audio,
                             expression_cache: &expressions,
                             viewport,

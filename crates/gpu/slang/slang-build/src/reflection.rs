@@ -55,7 +55,7 @@ pub fn generate_module(
 
     let abi = parse_abi(abi_reflection);
     let mut output = format!("pub mod {module} {{\n");
-    generate_enums(&abi.enums, &abi.rust_types, false, &mut output);
+    generate_enums(&abi.enums, &abi.rust_types, &mut output);
     let mut generated_structs = HashSet::new();
     for parameter in parameters {
         let ty = required(parameter, "type");
@@ -104,7 +104,7 @@ pub fn generate_abi(reflection: &Value, abi_reflection: &[u8]) -> String {
         .expect("Slang reflection has no entryPoints array");
     let abi = parse_abi(abi_reflection);
     let mut output = String::from("// @generated from Slang host reflection.\n");
-    generate_enums(&abi.enums, &abi.rust_types, true, &mut output);
+    generate_enums(&abi.enums, &abi.rust_types, &mut output);
     let mut generated_structs = HashSet::new();
     for entry_point in entry_points {
         for parameter in required(entry_point, "parameters")
@@ -430,7 +430,6 @@ fn parse_abi(reflection: &[u8]) -> AbiReflection<'_> {
 fn generate_enums(
     enums: &[ReflectedEnum<'_>],
     rust_types: &HashMap<&str, &str>,
-    device_copy: bool,
     output: &mut String,
 ) {
     for reflected in enums {
@@ -473,11 +472,6 @@ fn generate_enums(
             output.push_str(&format!("        {variant} = {value},\n"));
         }
         output.push_str("    }\n");
-        if device_copy {
-            output.push_str(&format!(
-                "    #[cfg(all(feature = \"cuda\", target_os = \"linux\"))]\n    unsafe impl shrimply_gpu_cuda::DeviceCopy for {name} {{}}\n"
-            ));
-        }
     }
 }
 
@@ -617,11 +611,6 @@ fn generate_struct(
         ));
     }
     output.push_str("    }\n");
-    if device_copy {
-        output.push_str(&format!(
-            "    #[cfg(all(feature = \"cuda\", target_os = \"linux\"))]\n    unsafe impl shrimply_gpu_cuda::DeviceCopy for {name} {{}}\n"
-        ));
-    }
     output.push_str(&format!(
         "    const _: () = {{\n        assert!(::std::mem::size_of::<{name}>() == {size});\n        assert!(::std::mem::align_of::<{name}>() == {alignment});\n{assertions}    }};\n"
     ));

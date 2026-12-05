@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-visual-core.workspace = true
+shrimply-preview-runtime.workspace = true
 adw.workspace = true
-shrimply-gpu-cuda.workspace = true
 glow.workspace = true
 gtk.workspace = true
 libc.workspace = true
@@ -14,13 +15,11 @@ shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
 panko-core = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
-shrimply-gpu-cuda-memory = { workspace = true }
 shrimply-paint-edit-nori = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-preview-render-core = { workspace = true }
 shrimply-preview-interaction-nori = { workspace = true }
-shrimply-preview-runtime-cuda = { workspace = true }
 shrimply-playback-performance = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-components-nori = { workspace = true }
@@ -28,7 +27,6 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-components-gtk = { workspace = true }
-shrimply-visual-cuda = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, default-features = true }
 panko = { workspace = true, features = ["gdk"] }
 tracing.workspace = true

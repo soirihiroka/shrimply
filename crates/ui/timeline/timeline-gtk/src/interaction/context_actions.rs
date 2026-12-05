@@ -360,8 +360,11 @@ fn render_selected_video_frame(
         );
     let mut job = match Job::spawn(
         move |cancelled, _| {
-            shrimply_visual_cuda::compositor::render_items_rgba(
-                project, position, &item_ids, &cancelled,
+            shrimply_preview_render_vulkan::Compositor::new()?.render_rgba(
+                &project,
+                position,
+                Some(shrimply_preview_render_core::CaptureTarget::Items(item_ids)),
+                &cancelled,
             )
         },
         || {},

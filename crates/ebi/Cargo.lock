@@ -2177,6 +2177,7 @@ dependencies = [
  "ika-video",
  "ika-wgpu",
  "panko",
+ "svgtypes",
  "usvg",
  "wgpu",
 ]
@@ -2272,7 +2273,6 @@ dependencies = [
 name = "ika-video"
 version = "0.1.0"
 dependencies = [
- "cc",
  "ffmpeg-next",
  "futures-channel",
  "js-sys",

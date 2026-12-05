@@ -8,8 +8,9 @@ export async function ebiRuntimeKey() {
     ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
     "crates/ika",
-    ...["2d", "animation", "fonts", "icons", "image", "layout", "video", "wgpu"]
+    ...["2d", "animation", "compositing", "fonts", "icons", "image", "layout", "video", "wgpu"]
       .map((name) => "crates/ika/crates/ika-" + name),
+    "crates/gpu/slang/slang-build",
     "crates/nori",
     "crates/panko",
     "crates/panko/crates/panko-core",
@@ -39,7 +40,7 @@ export async function ebiRuntimeKey() {
     ].flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: repository })]),
     ...crates.flatMap((dir) => [
       dir + "/Cargo.toml",
-      ...["build.rs", "src/**/*"].flatMap((suffix) =>
+      ...["build.rs", "compiler.cpp", "shader_adapter.rs", "shaders/**/*", "src/**/*"].flatMap((suffix) =>
         [...new Bun.Glob(dir + "/" + suffix).scanSync({ cwd: repository, dot: true })]),
     ]),
   ];

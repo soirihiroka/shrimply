@@ -1,6 +1,6 @@
 use super::Compositor;
 use shrimply_preview_render_core::ManimFrame;
-use shrimply_render_vulkan::{Buffer, ExternalImage};
+use ika_video_render::{Buffer, ExternalImage};
 use std::sync::Arc;
 
 pub(super) struct Slot {

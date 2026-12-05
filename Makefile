@@ -3,33 +3,12 @@
 HOST_OS := $(if $(filter Windows_NT,$(OS)),Windows_NT,$(shell uname -s))
 CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
-CUDA_HOME ?= $(if $(filter Windows_NT,$(HOST_OS)),$(CUDA_PATH),/usr/local/cuda)
-CUDA_TOOLKIT_PATH ?= $(CUDA_HOME)
-CUDA_TARGET ?= sm_86
-CUDA_IMAGE_FORMAT ?= cubin
-CUDA_PTX_TARGET ?= compute_50
-CUDA_HOST_CXX ?= g++-15
-CUDA_ALLOW_UNSUPPORTED_COMPILER ?=
 ifeq ($(HOST_OS),Windows_NT)
 WINDOWS_DEPS_ROOT ?= $(CURDIR)/target/windows-deps
 VCPKG_ROOT ?= $(WINDOWS_DEPS_ROOT)/vcpkg
 VCPKG_INSTALLED_DIR ?= $(WINDOWS_DEPS_ROOT)/installed
 FFMPEG_DIR := $(VCPKG_INSTALLED_DIR)/x64-windows
 endif
-ifeq ($(HOST_OS),Linux)
-CUDA_DEV_TARGETS := build dev dev-qt qt-build
-else ifeq ($(HOST_OS),Windows_NT)
-CUDA_DEV_TARGETS := build dev windows-build windows-dev
-endif
-ifneq ($(filter $(CUDA_DEV_TARGETS),$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))),)
-CUDA_NATIVE_TARGET := $(shell uv run --no-project python packaging/cuda-target.py)
-ifeq ($(strip $(CUDA_NATIVE_TARGET)),)
-$(error Could not detect the local CUDA architecture for the development build)
-endif
-$(CUDA_DEV_TARGETS): override CUDA_IMAGE_FORMAT = cubin
-$(CUDA_DEV_TARGETS): override CUDA_TARGET := $(CUDA_NATIVE_TARGET)
-endif
-OPTIX_ROOT ?= $(CURDIR)/external/optix-dev
 DNF ?= sudo dnf
 INSTALL ?= install
 PKG_CONFIG ?= $(if $(filter Windows_NT,$(HOST_OS)),pkg-config,/usr/bin/pkg-config)
@@ -39,7 +18,7 @@ LINUX_FFMPEG_CACHE := $(abspath $(CARGO_TARGET_DIR)/linux-ffmpeg)
 LINUX_FFMPEG_PREFIX = $(or $(SHRIMPLY_FFMPEG_PREFIX),$(LINUX_FFMPEG_CACHE)/install)
 # Use the resolved source-specific prefix so a gitlink update invalidates Rust bindings.
 FFMPEG_PREFIX = $(or $(realpath $(LINUX_FFMPEG_PREFIX)),$(LINUX_FFMPEG_PREFIX))
-FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(CUDA_HOME)/bin:$(PATH)" LD_LIBRARY_PATH="$(FFMPEG_PREFIX)/lib:/run/host/usr/local/libclang-deps:$${LD_LIBRARY_PATH}"
+FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" LD_LIBRARY_PATH="$(FFMPEG_PREFIX)/lib:/run/host/usr/local/libclang-deps:$${LD_LIBRARY_PATH}"
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) FFMPEG_DIR="$(FFMPEG_PREFIX)" SHRIMPLY_FFMPEG_PREFIX="$(FFMPEG_PREFIX)" \
     PKG_CONFIG_PATH="$(FFMPEG_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)" LIBRARY_PATH="$(FFMPEG_PREFIX)/lib:$${LIBRARY_PATH}"
 else ifeq ($(HOST_OS),Darwin)
@@ -52,7 +31,7 @@ FFMPEG_RUNTIME_ENV = FFMPEG_DIR="$(FFMPEG_PREFIX)" PATH="$(FFMPEG_PREFIX)/bin:$(
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) INCLUDE="$(FFMPEG_DIR)/include;$$INCLUDE" LIB="$(FFMPEG_DIR)/lib;$$LIB"
 endif
 QT_QMAKE ?= $(if $(filter Windows_NT,$(HOST_OS)),qmake.exe,qmake6)
-BUILD_ENV = CUDA_HOME="$(CUDA_HOME)" CUDA_TOOLKIT_PATH="$(CUDA_TOOLKIT_PATH)" CUDA_IMAGE_FORMAT=$(CUDA_IMAGE_FORMAT) CUDA_TARGET=$(CUDA_TARGET) CUDA_PTX_TARGET=$(CUDA_PTX_TARGET) CUDA_HOST_CXX=$(CUDA_HOST_CXX) CUDA_ALLOW_UNSUPPORTED_COMPILER=$(CUDA_ALLOW_UNSUPPORTED_COMPILER) PKG_CONFIG="$(PKG_CONFIG)" OPTIX_ROOT="$(OPTIX_ROOT)"
+BUILD_ENV = PKG_CONFIG="$(PKG_CONFIG)"
 ifeq ($(HOST_OS),Linux)
 # Native dependencies can add /usr/lib64 ahead of ffmpeg-sys's link search path.
 # Give the project ABI precedence in the final linker command for both profiles.
@@ -61,7 +40,6 @@ BUILD_ENV += $(HOST_MEDIA_ENV) RUSTFLAGS="$(FFMPEG_LINK_FLAG) $(or $(RUSTFLAGS),
 else
 BUILD_ENV += PKG_CONFIG_PATH="$(PKG_CONFIG_PATH)"
 ifneq ($(HOST_OS),Windows_NT)
-BUILD_ENV += PATH="$(CUDA_HOME)/bin:$(PATH)"
 BUILD_ENV += LD_LIBRARY_PATH="/run/host/usr/local/libclang-deps:$${LD_LIBRARY_PATH}"
 endif
 endif
@@ -188,7 +166,6 @@ native-deps:
 windows-native-deps: qt-native-deps
 	@test "$(HOST_OS)" = Windows_NT || { echo "Windows targets require native Windows" >&2; exit 1; }
 	@command -v cl.exe >/dev/null 2>&1 || { echo "Missing MSVC compiler (cl.exe)" >&2; exit 1; }
-	@command -v nvcc.exe >/dev/null 2>&1 || { echo "Missing CUDA compiler (nvcc.exe)" >&2; exit 1; }
 	@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/verify-ffmpeg.ps1 -FfmpegRoot "$(FFMPEG_DIR)" -DevelopmentFilesOnly
 	@$(PKG_CONFIG) --exists poppler-glib pango pangocairo || { echo "Missing vcpkg application libraries" >&2; exit 1; }
 
@@ -196,14 +173,6 @@ qt-native-deps:
 	@command -v $(QT_QMAKE) >/dev/null 2>&1 || { echo "Missing Qt 6 qmake ($(QT_QMAKE))" >&2; exit 1; }
 	@version="$$($(QT_QMAKE) -query QT_VERSION)"; case "$$version" in 6.*) echo "Using Qt $$version via $(QT_QMAKE)" ;; *) echo "$(QT_QMAKE) selected unsupported Qt $$version; Qt 6 is required" >&2; exit 1 ;; esac
 	@if test "$(HOST_OS)" != Windows_NT; then $(PKG_CONFIG) --exists Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2 Qt6OpenGL || { echo "Missing Qt 6 Quick/OpenGL development files" >&2; exit 1; }; fi
-
-cuda-target-check:
-	@case "$(HOST_OS)" in Linux|Windows_NT) ;; (*) echo "CUDA kernels require Linux or Windows" >&2; exit 1 ;; esac
-	@case "$(CUDA_IMAGE_FORMAT)" in \
-		(cubin) case "$(CUDA_TARGET)" in sm_*) ;; (*) echo "CUDA_TARGET=$(CUDA_TARGET) must be a physical SM architecture" >&2; exit 1 ;; esac ;; \
-		(ptx) case "$(CUDA_PTX_TARGET)" in compute_*) ;; (*) echo "CUDA_PTX_TARGET=$(CUDA_PTX_TARGET) must be a virtual compute architecture" >&2; exit 1 ;; esac ;; \
-		(*) echo "CUDA_IMAGE_FORMAT=$(CUDA_IMAGE_FORMAT) is unsupported; expected cubin or ptx" >&2; exit 1 ;; \
-	esac
 
 ifeq ($(HOST_OS),Linux)
 dev: build
@@ -273,7 +242,7 @@ appkit-components-showcase: appkit-ffmpeg
 	@test "$$(uname -s)" = Darwin || { echo "AppKit components require macOS" >&2; exit 1; }
 	$(APPKIT_BUILD_ENV) $(CARGO) run -p $(APPKIT_COMPONENTS_DEMO_PACKAGE)
 
-qt-build qt-release: native-deps qt-native-deps cuda-target-check
+qt-build qt-release: native-deps qt-native-deps
 	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) build --target-dir "$(QT_TARGET_DIR)" $(if $(filter qt-release,$@),--release) -p $(QT_LAUNCHER_PACKAGE) --bins
 
 dev-compute-server:
@@ -286,7 +255,7 @@ docs:
 docs-check: docs
 
 ifeq ($(HOST_OS),Linux)
-build release: native-deps cuda-target-check
+build release: native-deps
 	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
 
 check: fmt-check lint ebi-check project-server-check compute-server-check manim-python-check docs-check
@@ -304,7 +273,7 @@ check:
 endif
 
 ifeq ($(HOST_OS),Windows_NT)
-windows-build: windows-native-deps cuda-target-check
+windows-build: windows-native-deps
 	$(BUILD_ENV) QMAKE="$(QT_QMAKE)" CARGO_TERM_COLOR=always $(CARGO) build --target-dir "$(QT_TARGET_DIR)" -p $(QT_LAUNCHER_PACKAGE) --bins
 
 windows-dev: windows-build
@@ -315,9 +284,7 @@ windows-build windows-dev:
 	@exit 1
 endif
 
-windows-check: override CUDA_IMAGE_FORMAT = ptx
-windows-check: override CUDA_PTX_TARGET = compute_50
-windows-check: windows-native-deps fmt-check cuda-target-check
+windows-check: windows-native-deps fmt-check
 	$(BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) clippy -p $(QT_EDITOR_PACKAGE) -p $(QT_LAUNCHER_PACKAGE) --lib --bins -- -D warnings
 
 ifeq ($(HOST_OS),Windows_NT)
@@ -330,11 +297,8 @@ SHELL := bash.exe
 endif
 endif
 
-windows-package: override CUDA_IMAGE_FORMAT = ptx
-# Maxwell baseline; PTX is JIT-compiled for newer GPUs, including Blackwell.
-windows-package: override CUDA_PTX_TARGET = compute_50
 windows-package:
-	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "packaging/windows/windows-release.ps1" -VcpkgRoot "$(VCPKG_ROOT)" -InstalledDir "$(VCPKG_INSTALLED_DIR)" -Qmake "$(QT_QMAKE)" -CargoTargetDir "$(CARGO_TARGET_DIR)" -CudaHome "$(CUDA_HOME)" -CudaImageFormat "$(CUDA_IMAGE_FORMAT)" -CudaTarget "$(CUDA_TARGET)" -CudaPtxTarget "$(CUDA_PTX_TARGET)" -CudaHostCxx "$(CUDA_HOST_CXX)" -CudaAllowUnsupportedCompiler "$(CUDA_ALLOW_UNSUPPORTED_COMPILER)" -OptixRoot "$(OPTIX_ROOT)" -QtLauncherPackage "$(QT_LAUNCHER_PACKAGE)"
+	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "packaging/windows/windows-release.ps1" -VcpkgRoot "$(VCPKG_ROOT)" -InstalledDir "$(VCPKG_INSTALLED_DIR)" -Qmake "$(QT_QMAKE)" -CargoTargetDir "$(CARGO_TARGET_DIR)" -QtLauncherPackage "$(QT_LAUNCHER_PACKAGE)"
 
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1
 
@@ -385,10 +349,10 @@ manim-python-check:
 fmt fmt-check:
 	$(CARGO) fmt $(if $(filter fmt-check,$@),--check)
 
-lint: native-deps cuda-target-check
+lint: native-deps
 	$(DEV_BUILD_ENV) $(CARGO) clippy -p $(EDITOR_PACKAGE) -p $(LAUNCHER_PACKAGE) --lib --bins -- -D warnings
 
-test: $(if $(filter Linux,$(HOST_OS)),native-deps cuda-target-check)
+test: $(if $(filter Linux,$(HOST_OS)),native-deps)
 	$(DEV_BUILD_ENV) $(CARGO) test $(ARGS)
 
 crash-report:
@@ -512,7 +476,7 @@ android-benchmark: android-device-check
 android-dependency-check:
 	mkdir -p $(CARGO_TARGET_DIR)
 	@$(CARGO) tree -p shrimply-editor-android --target $(ANDROID_TARGET) --prefix none --edges normal > $(CARGO_TARGET_DIR)/android-dependencies.txt
-	@if rg '^(gtk4[^ ]*|gdk4[^ ]*|shrimply-visual-cuda|shrimply-preview-runtime-cuda|shrimply-editor-gtk) ' $(CARGO_TARGET_DIR)/android-dependencies.txt; then echo "Desktop dependency leaked into Android" >&2; exit 1; fi
+	@if rg '^(gtk4[^ ]*|gdk4[^ ]*|shrimply-editor-gtk) ' $(CARGO_TARGET_DIR)/android-dependencies.txt; then echo "Desktop dependency leaked into Android" >&2; exit 1; fi
 
 android-device-check:
 	@test -n "$(ANDROID_SERIAL)" || { echo "Set ANDROID_SERIAL to the intended device (wireless IP:port or USB serial)" >&2; exit 1; }
@@ -524,7 +488,7 @@ ANDROID_MEDIA_PKG_CONFIG = $(ANDROID_MEDIA_PREFIX)/../pkgconfig-$(shell cat "$(A
 ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="$(ANDROID_MEDIA_PKG_CONFIG)" PKG_CONFIG_PATH="$(ANDROID_MEDIA_PKG_CONFIG)" BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(ANDROID_TOOLCHAIN)/sysroot --target=$(ANDROID_TARGET)33"
 
 .PHONY: build release dev dev-qt dev-mac qt-build qt-release install uninstall clean
-.PHONY: native-deps linux-ffmpeg qt-native-deps cuda-target-check deps-fedora crash-report
+.PHONY: native-deps linux-ffmpeg qt-native-deps deps-fedora crash-report
 .PHONY: appkit-ffmpeg appkit-icon appkit-release appkit-check appkit-components-showcase
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check

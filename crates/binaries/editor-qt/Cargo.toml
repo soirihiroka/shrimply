@@ -4,8 +4,9 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+ika-video-render.workspace = true
+shrimply-preview-runtime.workspace = true
 shrimply-trust-core.workspace = true
-shrimply-visual-cuda.workspace = true
 serde_json.workspace = true
 shrimply-settings-ffi.workspace = true
 shrimply-timeline-nori.workspace = true
@@ -20,7 +21,6 @@ shrimply-inspector-qt = { workspace = true }
 panko-core = { workspace = true }
 shrimply-preview-qt = { workspace = true }
 shrimply-preview-render-core.workspace = true
-shrimply-preview-runtime-cuda = { workspace = true }
 shrimply-preferences-qt = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-application-qt = { workspace = true }

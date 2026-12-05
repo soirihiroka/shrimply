@@ -6,5 +6,3 @@ edition = "2024"
 [dependencies]
 libloading.workspace = true
 
-[dev-dependencies]
-shrimply-gpu-cuda.workspace = true

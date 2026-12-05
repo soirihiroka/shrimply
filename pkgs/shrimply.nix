@@ -3,7 +3,6 @@
   boost,
   clang,
   cmake,
-  cudaPackages,
   expat,
   ffmpeg,
   fontconfig,
@@ -45,10 +44,6 @@
   wrapGAppsHook4,
   zlib,
 }:
-let
-  cudaStubs = lib.getOutput "stubs" cudaPackages.cuda_cudart;
-  cudaToolkit = cudaPackages.cudatoolkit;
-in
 rustPlatform.buildRustPackage {
   pname = "shrimply";
   version = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
@@ -73,7 +68,6 @@ rustPlatform.buildRustPackage {
   ];
 
   buildInputs = [
-    cudaToolkit
     alsa-lib
     boost
     expat
@@ -103,21 +97,17 @@ rustPlatform.buildRustPackage {
 
   CARGO = "cargo";
   RUSTC = "rustc";
-  CUDA_HOME = cudaToolkit;
-  CUDA_HOST_CXX = "g++";
-  CUDA_TOOLKIT_PATH = cudaToolkit;
   CLANGCC = "${clang}/bin/clang";
   CLANGCXX = "${clang}/bin/clang++";
   SHRIMPLY_FFMPEG_PREFIX = ffmpeg;
   LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
-  NIX_LDFLAGS = "-L${cudaStubs}/lib/stubs -L${shrimply-slang}/lib";
+  NIX_LDFLAGS = "-L${shrimply-slang}/lib";
   PKG_CONFIG = "pkg-config";
   SLANG_INCLUDE_DIR = "${shrimply-slang}/include";
   SLANG_LIBRARY_DIR = "${shrimply-slang}/lib";
 
   buildPhase = ''
     runHook preBuild
-    export OPTIX_ROOT="$PWD/external/optix-dev"
     export SHRIMPLY_POCKETSPHINX_CACHE="$PWD/.pocketsphinx-cache"
     mkdir "$SHRIMPLY_POCKETSPHINX_CACHE"
     cp ${rhubarbSrc}/rhubarb/lib/cmusphinx-en-us-5.2/{mdef,means,variances,mixture_weights,transition_matrices,feature_transform} \

@@ -6,7 +6,6 @@ license = "GPL-3.0-or-later"
 
 [features]
 native = ["dep:serde_json", "dep:shrimply-slang-build"]
-cuda = ["native", "dep:shrimply-gpu-cuda"]
 gpu = ["dep:wgpu", "dep:shrimply-slang-build"]
 
 [dependencies]
@@ -14,9 +13,6 @@ panko.workspace = true
 serde.workspace = true
 shrimply-resource-pipeline.workspace = true
 wgpu = { workspace = true, optional = true }
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-shrimply-gpu-cuda = { workspace = true, optional = true }
 
 [build-dependencies]
 serde_json = { workspace = true, optional = true }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -363,10 +364,20 @@ private fun SettingsIcon(entry: JSONObject) {
 }
 
 @Composable
-internal fun SettingsGroup(title: String = "", modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(
+    title: String = "",
+    modifier: Modifier = Modifier,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-        if (title.isNotEmpty()) Text(title, Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
-            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
+        if (title.isNotEmpty() || headerAction != null) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f).padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
+                headerAction?.invoke()
+            }
+        }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)),
             verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
     }
@@ -376,6 +387,7 @@ internal fun SettingsGroup(title: String = "", modifier: Modifier = Modifier, co
 internal fun SettingsList(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, edit: (JSONObject) -> Unit) {
     val add = control.getJSONObject("add")
     val rows = control.getJSONArray("rows").objects()
+    val selection = control.optString("selection")
     fun activate(action: JSONObject) {
         action.optJSONObject("editor")?.let(edit) ?: send(action.getJSONObject("command"))
     }
@@ -387,23 +399,34 @@ internal fun SettingsList(control: JSONObject, enabled: Boolean, send: (JSONObje
         }
     }
 
-    Column(if (rows.any { it.has("select") }) Modifier.selectableGroup() else Modifier,
+    Column(if (selection == "radio") Modifier.selectableGroup() else Modifier,
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         rows.forEach { row ->
             val name = row.getString("label")
             val select = row.optJSONObject("select")
             val selected = row.optBoolean("selected")
+            val selectionEnabled = enabled && row.optBoolean("enabled", true)
+            val radio = select != null && selection == "radio"
+            val checkbox = select != null && selection == "checkbox"
             val icon = row.optString("icon")
             val suffix = row.optJSONObject("suffix")
             key(name, suffix?.optString("icon")) {
                 val leading: (@Composable () -> Unit)? = when {
-                    select != null -> { { RadioButton(selected, onClick = null, enabled = enabled) } }
+                    radio -> { { RadioButton(selected, onClick = null, enabled = selectionEnabled) } }
+                    checkbox -> { { Checkbox(selected, onCheckedChange = null, enabled = selectionEnabled) } }
                     icon.isNotEmpty() -> { { Icon(iconVector(icon), null, Modifier.size(20.dp)) } }
                     else -> null
                 }
                 SettingsRow(name, row.optString("subtitle"), enabled,
-                    modifier = if (select == null) Modifier else Modifier.selectable(selected,
-                        enabled = enabled, role = Role.RadioButton) { send(select) },
+                    modifier = when {
+                        radio && select != null -> Modifier.selectable(selected,
+                            enabled = selectionEnabled, role = Role.RadioButton) { if (!selected) send(select) }
+                        checkbox && select != null -> Modifier.toggleable(selected,
+                            enabled = selectionEnabled, role = Role.Checkbox) { checked ->
+                            send(JSONObject(select.toString()).put("value", checked))
+                        }
+                        else -> Modifier
+                    },
                     leading = leading, trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             suffix?.let { Icon(iconVector(it.getString("icon")), it.getString("label"), Modifier.size(20.dp)) }

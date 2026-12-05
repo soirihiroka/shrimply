@@ -3,9 +3,6 @@ name = "shrimply-visual-core"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-cuda-stabilization = ["shrimply-affine-l1-stabilization/nvidia"]
-
 [dependencies]
 ika = { workspace = true, features = ["media", "loading"] }
 shrimply-i18n.workspace = true

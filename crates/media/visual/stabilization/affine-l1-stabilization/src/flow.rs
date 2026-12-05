@@ -7,8 +7,8 @@ use shrimply_vision::RgbaImage;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub struct Estimator {
-    renderer: shrimply_render_vulkan::Renderer,
-    previous: shrimply_render_vulkan::Buffer,
+    renderer: ika_video_render::Renderer,
+    previous: ika_video_render::Buffer,
 }
 
 #[cfg(target_os = "macos")]
@@ -26,7 +26,7 @@ impl Estimator {
     pub fn new(previous: &RgbaImage) -> Result<Self, String> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let renderer = shrimply_render_vulkan::Renderer::new()?;
+            let renderer = ika_video_render::Renderer::new()?;
             let previous = renderer.upload(&previous.data)?;
             Ok(Self { renderer, previous })
         }
@@ -97,7 +97,7 @@ impl Estimator {
             .last()
             .ok_or("GPU optical flow submitted no work")?
             .wait()?;
-        let read = |buffer: &shrimply_render_vulkan::Buffer| -> Result<_, String> {
+        let read = |buffer: &ika_video_render::Buffer| -> Result<_, String> {
             Ok(self
                 .renderer
                 .readback(buffer)?

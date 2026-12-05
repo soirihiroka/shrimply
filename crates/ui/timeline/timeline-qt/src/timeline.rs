@@ -26,7 +26,7 @@ use shrimply_timeline_nori::{
 };
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_video_recording as video_recording;
-pub use shrimply_visual_cuda::compositor::RgbaVideoFrame as RenderedVideoFrame;
+pub use shrimply_preview_render_core::capture::RgbaFrame as RenderedVideoFrame;
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -83,7 +83,7 @@ impl ToolkitTimeline {
             clipboard,
             performance,
         );
-        scene.set_stabilization_handler(shrimply_visual_cuda::video_stabilization::request);
+        scene.set_stabilization_handler(shrimply_visual_core::stabilization::request);
         Self {
             scene,
             renderer: TimelineRenderer::new(),
@@ -521,10 +521,10 @@ impl ToolkitTimeline {
                 &self.selection,
                 selection,
             );
-        shrimply_visual_cuda::compositor::render_items_rgba(
-            project,
+        shrimply_preview_render_vulkan::Compositor::new()?.render_rgba(
+            &project,
             position,
-            &ids,
+            Some(shrimply_preview_render_core::CaptureTarget::Items(ids)),
             &std::sync::atomic::AtomicBool::new(false),
         )
     }

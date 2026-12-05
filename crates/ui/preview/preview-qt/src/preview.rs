@@ -5,7 +5,7 @@ use shrimply_preview_provider_nori::{
     Cursor, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerInput,
     PointerSample, PointerTool, PreviewResponse,
 };
-use shrimply_preview_runtime_cuda::surface::{Clock, Configuration, Surface};
+use shrimply_preview_runtime::surface::{Clock, Configuration, Surface};
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use std::cell::Cell;
 
@@ -39,7 +39,7 @@ impl ToolkitPreview {
             player_state.clone(),
             playback_performance,
             preferences.clone(),
-            shrimply_visual_cuda::compositor::spawn_worker_with_resources_and_observer,
+            shrimply_preview_runtime::spawn_worker,
         );
         let provider_invalidated = Rc::new(Cell::new(false));
         let selection_invalidated = provider_invalidated.clone();
@@ -120,7 +120,7 @@ impl ToolkitPreview {
         self.fullscreen = fullscreen;
         self.prepare_invalidation();
         let background_color =
-            shrimply_preview_runtime_cuda::background_color(background_color, fullscreen);
+            shrimply_preview_runtime::background_color(background_color, fullscreen);
         let media = self.media.clone();
         let update = media.poll_with_surface(|apply| apply(&mut self.surface));
         assert!(update.running, "video compositor stopped unexpectedly");

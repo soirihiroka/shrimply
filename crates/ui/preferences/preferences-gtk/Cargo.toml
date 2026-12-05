@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika-video-render.workspace = true
 adw.workspace = true
 gtk.workspace = true
 serde_json.workspace = true
@@ -13,4 +14,3 @@ shrimply-settings-ffi.workspace = true
 shrimply-components-gtk = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-shrimply-visual-cuda.workspace = true

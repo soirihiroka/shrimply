@@ -209,7 +209,7 @@ impl Default for InspectorAnalysisBackend {
         Self {
             camera: Some(shrimply_visual_cuda::camera_reconstruction::analyze),
             transparent_fill: Some(shrimply_visual_cuda::transparent_fill_analysis::analyze),
-            visual_cache: Some(shrimply_visual_cuda::modifier_cache::bake),
+            visual_cache: None,
             visual_cache_images: false,
         }
     }

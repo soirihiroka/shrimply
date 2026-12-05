@@ -39,7 +39,7 @@ mod codec_impl {
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
     #[cfg(target_os = "android")]
-    use shrimply_render_vulkan::surface::Renderer;
+    use ika_video_render::surface::Renderer;
 
     const DEFAULT_STREAM_FPS: i32 = 24;
     const DEFAULT_BITRATE_BPS: usize = 750_000;
@@ -135,7 +135,7 @@ mod codec_impl {
         #[cfg(target_os = "android")]
         surface: Option<Renderer>,
         #[cfg(target_os = "android")]
-        uploader: Option<shrimply_render_vulkan::Renderer>,
+        uploader: Option<ika_video_render::Renderer>,
         codec: LiveVideoCodec,
         hardware: bool,
         encoder: codec::encoder::video::Encoder,
@@ -244,7 +244,7 @@ mod codec_impl {
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
             if self.uploader.is_none() {
-                self.uploader = Some(shrimply_render_vulkan::Renderer::new()?);
+                self.uploader = Some(ika_video_render::Renderer::new()?);
             }
             let uploader = self.uploader.as_mut().expect("Android capture renderer");
             let (width, height) = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
@@ -255,8 +255,8 @@ mod codec_impl {
                 submitted.wait()?;
                 let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
                 let mut layer =
-                    shrimply_render_vulkan::surface::Layer::full(&texture, surface.size());
-                layer.sampling = shrimply_render_vulkan::surface::Sampling::Nearest;
+                    ika_video_render::surface::Layer::full(&texture, surface.size());
+                layer.sampling = ika_video_render::surface::Sampling::Nearest;
                 layer.turns = match rotation {
                     90 => 1,
                     180 => 2,
@@ -516,7 +516,7 @@ mod codec_impl {
                 #[cfg(target_os = "android")]
                 let window = (pixel == Pixel::MEDIACODEC)
                     .then(|| {
-                        if !shrimply_render_vulkan::device::Device::get()?.presentation_timing {
+                        if !ika_video_render::device::Device::get()?.presentation_timing {
                             return Err(
                                 "Android encoder surface requires Vulkan presentation timing"
                                     .into(),

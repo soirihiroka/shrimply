@@ -158,6 +158,9 @@ impl InspectorController {
                     }
                 }
                 let status = crate::cache_control_presentation(status, "").analysis();
+                if control.kind == ControlKind::VisualCache {
+                    control.sensitive &= self.analysis_backend.visual_cache.is_some() || status.active();
+                }
                 control.value = status.label.clone();
                 control.tooltip = status.tooltip.as_str().into();
                 control.busy = status.active();

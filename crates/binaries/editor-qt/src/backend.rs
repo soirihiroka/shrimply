@@ -302,7 +302,7 @@ pub struct EditorBackendRust {
     pending_trust: Option<shrimply_trust_core::Request>,
     trust_open: bool,
     #[cfg(windows)]
-    cuda_preflight: Option<(PathBuf, Receiver<Result<(), String>>)>,
+    gpu_preflight: Option<(PathBuf, Receiver<Result<(), String>>)>,
     loader: Option<ProjectLoader>,
     session: Option<Pin<Box<EditorSession>>>,
     settings: RefCell<Preferences>,
@@ -321,7 +321,7 @@ impl Default for EditorBackendRust {
         Self {
             ready: false,
             loading_text: QString::from(if cfg!(windows) {
-                "Compiling CUDA kernels…"
+                "Preparing GPU renderer…"
             } else {
                 "Loading project…"
             }),
@@ -345,7 +345,7 @@ impl Default for EditorBackendRust {
             pending_trust: None,
             trust_open: false,
             #[cfg(windows)]
-            cuda_preflight: None,
+            gpu_preflight: None,
             loader: None,
             session: None,
             settings: RefCell::default(),
@@ -397,16 +397,16 @@ impl qobject::EditorBackend {
         {
             let mut this = self;
             assert!(
-                this.cuda_preflight.is_none(),
-                "Qt editor CUDA preflight already started"
+                this.gpu_preflight.is_none(),
+                "Qt editor GPU preflight already started"
             );
             this.as_mut()
-                .set_loading_text(QString::from("Compiling CUDA kernels…"));
+                .set_loading_text(QString::from("Preparing GPU renderer…"));
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sender.send(shrimply_visual_cuda::gpu::preflight());
+                let _ = sender.send(ika_video_render::Renderer::new().and_then(|mut renderer| renderer.warmup()));
             });
-            this.as_mut().rust_mut().get_mut().cuda_preflight = Some((path, receiver));
+            this.as_mut().rust_mut().get_mut().gpu_preflight = Some((path, receiver));
         }
         #[cfg(not(windows))]
         self.start_project_loader(path);
@@ -421,7 +421,7 @@ impl qobject::EditorBackend {
 
     pub fn poll(mut self: Pin<&mut Self>) {
         #[cfg(windows)]
-        self.as_mut().poll_cuda_preflight();
+        self.as_mut().poll_gpu_preflight();
         for error in shrimply_trust_core::poll_edits() {
             self.as_mut().emit_error("Could not change source", &error);
         }
@@ -473,17 +473,17 @@ impl qobject::EditorBackend {
     }
 
     #[cfg(windows)]
-    fn poll_cuda_preflight(mut self: Pin<&mut Self>) {
+    fn poll_gpu_preflight(mut self: Pin<&mut Self>) {
         let result = self
             .as_ref()
             .rust()
-            .cuda_preflight
+            .gpu_preflight
             .as_ref()
             .map(|(_, receiver)| receiver.try_recv());
         let result = match result {
             Some(Ok(result)) => result,
             Some(Err(TryRecvError::Disconnected)) => {
-                Err("CUDA kernel preflight worker stopped unexpectedly".into())
+                Err("GPU preflight worker stopped unexpectedly".into())
             }
             Some(Err(TryRecvError::Empty)) | None => return,
         };
@@ -491,9 +491,9 @@ impl qobject::EditorBackend {
             .as_mut()
             .rust_mut()
             .get_mut()
-            .cuda_preflight
+            .gpu_preflight
             .take()
-            .expect("CUDA preflight exists");
+            .expect("GPU preflight exists");
         match result {
             Ok(()) => {
                 self.as_mut()
@@ -502,7 +502,7 @@ impl qobject::EditorBackend {
             }
             Err(error) => self
                 .as_mut()
-                .emit_error("Could not initialize CUDA", &error),
+                .emit_error("Could not initialize the GPU", &error),
         }
     }
 
@@ -1064,7 +1064,7 @@ impl qobject::EditorBackend {
         let duration_frame = frame_count(snapshot.duration, snapshot.frame_rate)
             .and_then(|frame| i64::try_from(frame).ok())
             .unwrap_or(i64::MAX);
-        let time_label = QString::from(shrimply_preview_runtime_cuda::playback_time_label(
+        let time_label = QString::from(shrimply_preview_runtime::playback_time_label(
             snapshot.position,
             snapshot.duration,
         ));

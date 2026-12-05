@@ -9,7 +9,7 @@ use shrimply_export_core::{
     video::settings,
 };
 use shrimply_export_core::{media::Request, output, project, time_format};
-use shrimply_export_cuda as video;
+use shrimply_export_core::vulkan as video;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;

@@ -14,7 +14,7 @@ use ndk::native_window::NativeWindow;
 use panko_core as math;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
-use shrimply_render_vulkan::surface::Renderer;
+use ika_video_render::surface::Renderer;
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -84,7 +84,7 @@ struct Frame {
     size: (u32, u32),
     palette: Option<crate::runtime::palette::NativePalette>,
     drawing: Option<ika::gpu::canvas::Canvas>,
-    raster: OnceLock<shrimply_render_vulkan::Texture>,
+    raster: OnceLock<ika_video_render::Texture>,
     preview: Option<crate::preview::Frame>,
     density: f32,
     input_at: Option<Instant>,
@@ -1005,9 +1005,9 @@ impl RenderState {
                         .expect("transfer Android editor UI")
                 });
                 let mut layer =
-                    shrimply_render_vulkan::surface::Layer::full(texture, (width, height));
+                    ika_video_render::surface::Layer::full(texture, (width, height));
                 layer.premultiplied = true;
-                layer.sampling = shrimply_render_vulkan::surface::Sampling::Nearest;
+                layer.sampling = ika_video_render::surface::Sampling::Nearest;
                 renderer
                     .present(clear, &[layer], None)
                     .expect("present Android editor UI")
@@ -1318,7 +1318,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
             let cache = cache.try_to_string(env)?;
             shrimply_path_core::initialize_android_directories(config.into(), cache.into())
                 .expect("initialize Android application directories");
-            shrimply_render_vulkan::device::Device::set_pipeline_cache_path(
+            ika_video_render::device::Device::set_pipeline_cache_path(
                 shrimply_path_core::cache_directory()
                     .expect("Android cache directory")
                     .join("vulkan-pipelines.bin"),

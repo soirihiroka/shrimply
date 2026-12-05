@@ -24,7 +24,9 @@ pub fn benchmark(
     }
     shrimply_process_reporting::diagnostics::init();
     #[cfg(not(target_os = "macos"))]
-    let report = shrimply_visual_cuda::compositor::benchmark_playback(project, frames)?;
+    let report = benchmark::run(project, frames, |project, observer| {
+        shrimply_preview_render_vulkan::worker::spawn_worker(project, Default::default(), Some(observer), None)
+    })?;
     #[cfg(target_os = "macos")]
     let report = benchmark::run(project, frames, |project, observer| {
         let (commands, events, _) = shrimply_preview_render_metal::spawn_worker(

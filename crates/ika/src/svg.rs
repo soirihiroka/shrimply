@@ -79,23 +79,24 @@ struct Prepared {
 impl Svg {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let (tree, viewport, natural_size) = tree(bytes, 0)?;
-        Self::prepare(Arc::new(tree), viewport, natural_size)
+        Self::prepare(Arc::new(tree), viewport, natural_size, MAX_IMAGE_PIXELS)
     }
 
     /// Prepare a validated SVG tree for Ika drawing, stretching it to the supplied bounds.
-    pub fn from_tree(tree: Arc<usvg::Tree>) -> Result<Self, String> {
+    pub fn from_tree(tree: Arc<usvg::Tree>, max_image_pixels: usize) -> Result<Self, String> {
         let size = Vec2::new(tree.size().width(), tree.size().height());
-        Self::prepare(tree, None, size)
+        Self::prepare(tree, None, size, max_image_pixels.min(MAX_IMAGE_PIXELS))
     }
 
     fn prepare(
         tree: Arc<usvg::Tree>,
         viewport: Option<Viewport>,
         natural_size: Vec2,
+        max_image_pixels: usize,
     ) -> Result<Self, String> {
         let mut prepared = Prepared {
             nodes: MAX_NODES,
-            pixels: MAX_IMAGE_PIXELS,
+            pixels: max_image_pixels,
             ..Default::default()
         };
         prepared.inspect(tree.root(), 0)?;

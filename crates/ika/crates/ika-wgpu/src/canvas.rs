@@ -73,6 +73,12 @@ pub struct AlphaPattern {
 #[derive(Clone)]
 pub struct VectorTile(Arc<DisplayList>);
 
+impl VectorTile {
+    pub fn is_valid(&self) -> bool {
+        self.0.error.is_none()
+    }
+}
+
 // Check native resources for thread safety at record time, keeping their
 // internal types out of callers' auto-trait checks.
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,6 +93,7 @@ pub struct DisplayList {
     error: Option<String>,
     bounds: Option<Region>,
     bytes: usize,
+    work: usize,
 }
 
 impl DisplayList {
@@ -171,23 +178,23 @@ impl Item {
     }
 
     fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + match self {
-                Self::Layer(children, ..) => {
-                    children.as_ref().borrow().iter().map(Self::bytes).sum()
-                }
-                _ => {
-                    let g = self.geometry().expect("canvas item geometry");
-                    g.retained_bytes()
-                        + match self {
-                            Self::Image(_, bitmap, _) => bitmap.pixels.len(),
-                            Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
-                            Self::Tile(_, tile, _) => tile.0.bytes,
-                            _ => 0,
-                        }
-                }
+        std::mem::size_of::<Self>().saturating_add(match self {
+            Self::Layer(children, ..) => retained_bytes(children.as_ref().borrow()),
+            _ => {
+                let g = self.geometry().expect("canvas item geometry");
+                g.retained_bytes().saturating_add(match self {
+                    Self::Image(_, bitmap, _) => bitmap.pixels.len(),
+                    Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
+                    Self::Tile(_, tile, _) => tile.0.bytes,
+                    _ => 0,
+                })
             }
+        })
     }
+}
+
+fn retained_bytes(items: &[Item]) -> usize {
+    items.iter().map(Item::bytes).fold(0, usize::saturating_add)
 }
 
 fn pick_items(items: &[Item], point: Vec2, luminance: bool) -> Option<f32> {
@@ -316,10 +323,25 @@ struct Recording {
     work: Option<usize>,
 }
 
+impl Recording {
+    fn charge(&mut self, amount: usize) -> bool {
+        if let Some(remaining) = &mut self.work {
+            let Some(left) = remaining.checked_sub(amount) else {
+                self.error
+                    .get_or_insert_with(|| "Ika drawing exceeds render work budget".into());
+                return false;
+            };
+            *remaining = left;
+        }
+        true
+    }
+}
+
 /// Records native drawing in device-independent coordinates for Ika's WebGPU scene pass.
 pub struct Canvas {
     size: [u32; 2],
     recording: RefCell<Recording>,
+    work_limit: Option<usize>,
 }
 
 impl Canvas {
@@ -327,6 +349,7 @@ impl Canvas {
         Self {
             size,
             recording: RefCell::default(),
+            work_limit: None,
         }
     }
 
@@ -341,7 +364,8 @@ impl Canvas {
         clips: Arc<Vec<Clip>>,
         work: usize,
     ) -> Self {
-        let canvas = Self::new(size);
+        let mut canvas = Self::new(size);
+        canvas.work_limit = Some(work);
         {
             let mut recording = canvas.recording.borrow_mut();
             recording.state = DrawingState {
@@ -352,6 +376,10 @@ impl Canvas {
             recording.work = Some(work);
         }
         canvas
+    }
+
+    pub fn remaining_work(&self) -> Option<usize> {
+        self.recording.borrow().work
     }
 
     pub fn set_depth_plane(&self, depth: Option<[f32; 3]>, normal: Option<[f32; 3]>) {
@@ -400,15 +428,9 @@ impl Canvas {
             let children = recording.items.split_off(start);
             let region = region.or_else(|| self.layer_region(&children, &effect));
             if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
-                if let Some(remaining) = &mut recording.work {
-                    let area = (region.size[0] as usize).saturating_mul(region.size[1] as usize);
-                    let Some(left) = remaining.checked_sub(area) else {
-                        recording
-                            .error
-                            .get_or_insert_with(|| "Ika layer exceeds render work budget".into());
-                        return;
-                    };
-                    *remaining = left;
+                let area = (region.size[0] as usize).saturating_mul(region.size[1] as usize);
+                if !recording.charge(area) {
+                    return;
                 }
                 recording
                     .items
@@ -663,7 +685,7 @@ impl Canvas {
             let canvas = Canvas::new(size);
             canvas.layer_region(&items, &LayerEffect::Normal)
         };
-        let bytes = items.iter().map(Item::bytes).sum();
+        let bytes = retained_bytes(&items);
         (
             DisplayList {
                 size,
@@ -671,6 +693,10 @@ impl Canvas {
                 error,
                 bounds,
                 bytes,
+                work: self
+                    .work_limit
+                    .zip(work)
+                    .map_or(0, |(limit, left)| limit - left),
             },
             work,
         )
@@ -694,6 +720,9 @@ impl Canvas {
             return;
         }
         if tile.0.items().is_empty() {
+            return;
+        }
+        if !self.recording.borrow_mut().charge(tile.0.work) {
             return;
         }
         self.draw(

@@ -1,7 +1,7 @@
 use super::{Compositor, Presented};
 use shrimply_preview_render_core::{CompositeAccuracy, FrameAudioAnalysis, Scene, worker::*};
 use shrimply_project_document::project::{Project, Time};
-use shrimply_render_vulkan::{Buffer, Texture};
+use ika_video_render::{Buffer, Texture};
 use std::sync::{Arc, mpsc::Receiver};
 
 #[derive(Clone)]
@@ -16,9 +16,13 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn rgba_bytes(&self) -> Result<Vec<u8>, String> {
+        ika_video_render::Renderer::new()?.readback(&self.rendered)
+    }
+
     /// Explicit capture reads the completed GPU composite; presentation stays on the GPU.
     pub fn png(&self) -> Result<Vec<u8>, String> {
-        let pixels = shrimply_render_vulkan::Renderer::new()?.readback(&self.rendered)?;
+        let pixels = self.rgba_bytes()?;
         let width = i32::try_from(self.width).map_err(|_| "Preview width is too large")?;
         let height = i32::try_from(self.height).map_err(|_| "Preview height is too large")?;
         shrimply_preview_render_core::capture::RgbaFrame {

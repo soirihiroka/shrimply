@@ -5,16 +5,17 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
-    NSButton, NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate,
-    NSFont, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK,
-    NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView,
-    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSToolbar,
-    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
+    NSButton, NSButtonType, NSCellImagePosition, NSColor, NSControl, NSControlSize,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSImage,
+    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPasteboard,
+    NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSSplitViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
+    NSStepper, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
+    NSTextField, NSTextFieldBezelStyle, NSToolbar, NSToolbarDelegate, NSToolbarItem,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
+    NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -82,6 +83,20 @@ struct ListEntry {
     remove: Value,
     details: Value,
     select: Option<Value>,
+    selected: bool,
+    enabled: bool,
+}
+
+impl ListEntry {
+    fn selection_command(&self, mode: NSButtonType) -> Option<Value> {
+        let mut command = self.select.clone().filter(|_| self.enabled)?;
+        if mode == NSButtonType::Switch {
+            command["value"] = json!(!self.selected);
+        } else if self.selected {
+            return None;
+        }
+        Some(command)
+    }
 }
 
 struct SettingsList {
@@ -89,6 +104,7 @@ struct SettingsList {
     buttons: Retained<NSArray<NSButton>>,
     rows: Vec<ListEntry>,
     kind: ListKind,
+    selection: Option<NSButtonType>,
     add: Value,
 }
 
@@ -108,11 +124,10 @@ impl SettingsList {
         .filter(|control| !control.is_null() && control["enabled"] != false)
     }
 
-    fn update_actions(&self) -> Option<Value> {
+    fn update_actions(&self) {
         for button in self.buttons.iter() {
             button.setEnabled(self.action(button.tag()).is_some());
         }
-        self.selected()?.select.clone()
     }
 }
 
@@ -203,18 +218,35 @@ define_class!(
                     return PreferencePage::ALL.get(index).map(|page| sidebar_row(*page, self.mtm()));
                 }
                 let lists = self.ivars().lists.borrow();
-                let row = lists.iter().find(|list| &*list.table == table)?.rows.get(index)?;
+                let list = lists.iter().find(|list| &*list.table == table)?;
+                let row = list.rows.get(index)?;
                 let mtm = self.mtm();
                 let label = settings_label(&row.label, mtm);
-                let cell = if row.subtitle.is_empty() {
-                    table_cell(&label, &label, 5.0, mtm)
-                } else {
-                    let stack = column_stack(1.0, mtm);
+                let stack = column_stack(1.0, mtm);
+                column_append(&stack, &label);
+                if !row.subtitle.is_empty() {
                     let subtitle = settings_label(&row.subtitle, mtm);
                     subtitle.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
                     subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                    column_append(&stack, &label);
                     column_append(&stack, &subtitle);
+                }
+                let cell = if let Some(mode) = list.selection.filter(|_| row.select.is_some()) {
+                    let create = if mode == NSButtonType::Radio {
+                        NSButton::radioButtonWithTitle_target_action
+                    } else {
+                        NSButton::checkboxWithTitle_target_action
+                    };
+                    let button = unsafe {
+                        create(ns_string!(""), Some(self), Some(sel!(selectSettingsListEntry:)), mtm)
+                    };
+                    button.setAccessibilityLabel(Some(&NSString::from_str(&row.label)));
+                    button.setEnabled(row.enabled);
+                    button.setState(if row.selected { NSControlStateValueOn } else { NSControlStateValueOff });
+                    let line = row_stack(6.0, mtm);
+                    line.addArrangedSubview(&button);
+                    line.addArrangedSubview(&stack);
+                    table_cell(&line, &label, 5.0, mtm)
+                } else {
                     table_cell(&stack, &label, 5.0, mtm)
                 };
                 Some(cell.into_super())
@@ -233,7 +265,11 @@ define_class!(
                 return;
             }
             let select = self.ivars().lists.borrow().iter()
-                .find(|list| list.table == table).and_then(SettingsList::update_actions);
+                .find(|list| list.table == table).and_then(|list| {
+                    list.update_actions();
+                    let mode = list.selection.filter(|&mode| mode == NSButtonType::Radio)?;
+                    list.selected()?.selection_command(mode)
+                });
             if let Some(command) = select {
                 self.apply(&command);
             }
@@ -281,6 +317,20 @@ define_class!(
                 } else {
                     self.apply(&action["command"]);
                 }
+            }
+        }
+
+        #[unsafe(method(selectSettingsListEntry:))]
+        fn select_settings_list_entry(&self, sender: &NSButton) {
+            let command = self.ivars().lists.borrow().iter().find_map(|list| {
+                let mode = list.selection?;
+                let index = usize::try_from(list.table.rowForView(sender)).ok()?;
+                let row = list.rows.get(index)?;
+                sender.setState(if row.selected { NSControlStateValueOn } else { NSControlStateValueOff });
+                row.selection_command(mode)
+            });
+            if let Some(command) = command {
+                self.apply(&command);
             }
         }
 
@@ -677,7 +727,14 @@ impl SettingsWindow {
                         rows.push(self.control(control));
                     }
                 }
-                let contents: Vec<&AnyObject> = std::iter::once(title.as_ref())
+                let action = section["header_action"]
+                    .is_object()
+                    .then(|| self.command_button(&section["header_action"]));
+                let heading: Vec<&AnyObject> = std::iter::once(title.as_ref())
+                    .chain(action.as_ref().map(|button| button.view().as_ref()))
+                    .collect();
+                let heading = NSArray::from_slice(&heading);
+                let contents: Vec<&AnyObject> = std::iter::once(heading.as_ref())
                     .chain(rows.iter().map(|row| (**row).as_ref()))
                     .collect();
                 NSArray::from_slice(&contents)
@@ -741,7 +798,11 @@ impl SettingsWindow {
             }
         };
         let entries = items(&list["rows"]);
-        let selected = entries.iter().position(|entry| entry["selected"] == true);
+        let selection = match string(&list["selection"]) {
+            "radio" => Some(NSButtonType::Radio),
+            "checkbox" => Some(NSButtonType::Switch),
+            _ => None,
+        };
         let rows = entries
             .iter()
             .map(|entry| {
@@ -754,8 +815,9 @@ impl SettingsWindow {
                     subtitle: string(&entry["subtitle"]).to_owned(),
                     remove: entry["remove"].clone(),
                     details: entry["details"].clone(),
-                    select: (entry["select"].is_object() && entry["selected"] != true)
-                        .then(|| entry["select"].clone()),
+                    select: entry["select"].is_object().then(|| entry["select"].clone()),
+                    selected: entry["selected"] == true,
+                    enabled: entry["enabled"] != false,
                 }
             })
             .collect::<Vec<_>>();
@@ -781,18 +843,21 @@ impl SettingsWindow {
         let descriptions = labels.map(|label| NSString::from_str(&text(label)));
         let buttons =
             chrome::settings_list_controls(self, &descriptions, &NSString::from_str(symbol));
-        let selected = selected.or_else(|| {
+        let selected = if selection == Some(NSButtonType::Radio) {
+            rows.iter().position(|row| row.selected)
+        } else {
             prior.and_then(|prior| {
                 rows.iter().position(|row| {
                     row.label == prior.label && row.remove["command"] == prior.remove["command"]
                 })
             })
-        });
+        };
         self.ivars().lists.borrow_mut().push(SettingsList {
             table: table.clone(),
             buttons: buttons.clone(),
             rows,
             kind,
+            selection,
             add: list["add"].clone(),
         });
         unsafe {
