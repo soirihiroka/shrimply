@@ -109,6 +109,7 @@ function setupExample(
   async function evaluate(request: number, source: string, edits: Map<string, string>) {
     const loaded: { evaluation?: Evaluation } = {};
     try {
+      preview?.prepareAnimation();
       const rate = preview ? await frameRate : defaultFrameRate;
       if (signal.aborted || revision !== request) return;
       evaluator ??= new ebi.Evaluator(previewWidth, previewHeight, rate, !!result);
@@ -246,7 +247,7 @@ export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSign
   void mountAll(examples, base, signal).catch((error) => {
     if (signal.aborted) return;
     for (const { root } of examples) {
-      root.querySelector(".ebi-spinner")?.setAttribute("hidden", "");
+      root.querySelector(".ebi-preview-slot")?.removeAttribute("data-loading");
       root.querySelector(".ebi-evaluation-status")!.textContent = describe(error);
     }
   });

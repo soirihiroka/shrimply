@@ -14,10 +14,13 @@ function previewMarkup() {
   return `
   <div class="ebi-preview">
     <canvas data-preview width="${previewWidth}" height="${previewHeight}" role="img" aria-label="Ebi animation preview"></canvas>
-    <svg class="ebi-spinner" viewBox="0 0 32 32" width="32" height="32" role="progressbar" aria-label="Loading preview">
-      <circle cx="16" cy="16" r="14" opacity=".15"/>
-      <circle cx="16" cy="16" r="14" pathLength="100"/>
-    </svg>
+    <div class="ebi-loading">
+      <svg class="ebi-spinner" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+        <circle cx="16" cy="16" r="14" opacity=".15"/>
+        <circle cx="16" cy="16" r="14" pathLength="100"/>
+      </svg>
+      <span class="ebi-loading-stage" role="status">Loading Ebi…</span>
+    </div>
     <output class="ebi-preview-status" role="status"></output>
   </div>
   <div class="ebi-playbar" role="group" aria-label="Playback controls" aria-hidden="true" tabindex="-1">
