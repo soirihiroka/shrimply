@@ -366,6 +366,20 @@ fn player(
         player_state::toggle_playing(&play_state);
     });
 
+    if std::env::var_os("SHRIMPLY_GTK_PLAYBACK_TRACE").is_some() {
+        let started = Cell::new(false);
+        play_button.connect_map(move |button| {
+            if !started.replace(true) {
+                let button = button.downgrade();
+                gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                    if let Some(button) = button.upgrade() {
+                        eprintln!("GTK benchmark play click monotonic_us={}", gtk::glib::monotonic_time());
+                        button.emit_clicked();
+                    }
+                });
+            }
+        });
+    }
     attach_step_button(&step_back_button, player_state.clone(), -1);
     attach_step_button(&step_forward_button, player_state.clone(), 1);
     fullscreen::attach(

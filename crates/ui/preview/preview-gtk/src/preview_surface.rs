@@ -430,6 +430,75 @@ fn attach_render(
     preview_focus: SharedPreviewFocus,
     state: Rc<RefCell<VideoSurfaceState>>,
 ) {
+    let trace = std::env::var_os("SHRIMPLY_GTK_PLAYBACK_TRACE").map(|path| {
+        // Only this CI benchmark snapshot contains the frame-clock hook.
+        #[derive(Clone, Copy)]
+        struct Sample {
+            frame: f64,
+            serial: u64,
+            render_us: i64,
+            after_paint_us: i64,
+            clock_frame: i64,
+            presented_us: i64,
+        }
+        let pending = Rc::new(Cell::new(None::<Sample>));
+        let samples = Rc::new(RefCell::new(Vec::<Sample>::with_capacity(1024)));
+        let started = Cell::new(false);
+        area.connect_map({
+            let pending = pending.clone();
+            let samples = samples.clone();
+            move |area| {
+                if started.replace(true) {
+                    return;
+                }
+                let clock = area.frame_clock().expect("mapped GTK preview frame clock");
+                let latest = Cell::new(None);
+                clock.connect_after_paint({
+                    let pending = pending.clone();
+                    let samples = samples.clone();
+                    move |clock| {
+                        let mut samples = samples.borrow_mut();
+                        for sample in samples.iter_mut().rev().take(8) {
+                            if sample.presented_us == 0
+                                && let Some(timing) = clock.timings(sample.clock_frame)
+                            {
+                                sample.presented_us = timing.presentation_time();
+                            }
+                        }
+                        if let Some(mut sample) = pending.take()
+                            && latest.get() != Some(sample.frame)
+                        {
+                            latest.set(Some(sample.frame));
+                            sample.after_paint_us = glib::monotonic_time();
+                            sample.clock_frame = clock.frame_counter();
+                            samples.push(sample);
+                        }
+                    }
+                });
+                let path = path.clone();
+                let samples = samples.clone();
+                let trace_area = area.downgrade();
+                glib::timeout_add_local_once(std::time::Duration::from_secs(18), move || {
+                    use std::io::Write;
+                    let mut output = std::io::BufWriter::new(std::fs::File::create(path).expect("trace file"));
+                    writeln!(output, "position_seconds,serial,render_us,after_paint_us,frame_clock,presented_us").expect("trace header");
+                    for sample in samples.borrow().iter() {
+                        writeln!(output, "{},{},{},{},{},{}", sample.frame, sample.serial, sample.render_us,
+                            sample.after_paint_us, sample.clock_frame, sample.presented_us).expect("trace row");
+                    }
+                    output.flush().expect("flush trace");
+                    if let Some(window) = trace_area.upgrade().and_then(|area| area.root()).and_downcast::<gtk::Window>() {
+                        window.close();
+                    }
+                });
+            }
+        });
+        move |position: Time, serial, render_us| {
+            pending.set(Some(Sample {
+                frame: position.as_secs_f64(), serial, render_us, after_paint_us: 0, clock_frame: 0, presented_us: 0,
+            }));
+        }
+    });
     area.connect_render(move |area, _| {
         if let Some(error) = area.error() {
             tracing::error!("Video GLArea error: {error}");
@@ -494,6 +563,8 @@ fn attach_render(
         };
         let ebi_inspector = state.ebi_inspector.clone();
         let ebi_sources = state.frame.as_ref().map(|frame| frame.ebi_sources.clone());
+        let benchmark_position = state.presentation.filter(|presentation| player.playing && presentation.settled);
+        let benchmark_start = trace.as_ref().map(|_| glib::monotonic_time());
         let VideoSurfaceState {
             renderer,
             frame,
@@ -525,6 +596,10 @@ fn attach_render(
             );
         if let Err(error) = result {
             tracing::error!("Could not render video preview: {error}");
+        } else if let (Some(trace), Some(start), Some(presentation), Some(frame)) =
+            (&trace, benchmark_start, benchmark_position, frame.as_ref())
+        {
+            trace(presentation.position, frame.serial, glib::monotonic_time() - start);
         }
         glib::Propagation::Stop
     });

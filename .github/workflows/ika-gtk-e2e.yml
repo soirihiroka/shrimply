@@ -1,16 +1,16 @@
-name: Ika GTK preview fixture
+name: Ika GTK end-to-end playback
 on:
   push:
-    branches: ['verify/ika-desktop-*']
+    branches: ['verify/ika-gtk-e2e-*']
 permissions:
   contents: write
 jobs:
-  fixture:
+  gtk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 90
     env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_BUILD_JOBS: "4"
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,11 +27,11 @@ jobs:
             accept-flake-config = true
             extra-substituters = https://shrimply.cachix.org
             extra-trusted-public-keys = shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
-      - name: Build the existing GTK GPU fixture
-        run: nix develop .#gtk --accept-flake-config --command make verify-ika-desktop
+      - name: Build the real GTK editor with a frame-clock probe
+        run: nix develop .#gtk --accept-flake-config --command make release
       - uses: actions/upload-artifact@v7
         with:
-          name: ika-gtk-gpu-fixture
-          path: target/debug/examples/gpu_preferences
+          name: ika-gtk-editor-e2e
+          path: target/release/shrimply
           if-no-files-found: error
           retention-days: 1
