@@ -294,9 +294,17 @@
   border-radius: inherit;
 }
 [data-loading] .ebi-preview canvas { visibility: hidden; }
-.ebi-spinner {
+.ebi-loading {
   position: absolute;
+  display: none;
+  justify-items: center;
+  gap: .65rem;
   color: #fff;
+  font: .875rem system-ui, sans-serif;
+  text-align: center;
+}
+[data-loading] .ebi-loading { display: grid; }
+.ebi-spinner {
   fill: none;
   stroke: currentColor;
   stroke-width: 4;

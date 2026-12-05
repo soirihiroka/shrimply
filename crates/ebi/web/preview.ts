@@ -76,7 +76,7 @@ export function mountPreview(
   const icon = playback.querySelector("path")!;
   const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = panel.querySelector<HTMLOutputElement>("output")!;
-  const spinner = panel.querySelector<SVGSVGElement>(".ebi-spinner")!;
+  const stage = panel.querySelector<HTMLElement>(".ebi-loading-stage")!;
   let requested: Evaluation | undefined;
   let applied: Evaluation | undefined;
   let player: Promise<Player> | undefined;
@@ -138,10 +138,12 @@ export function mountPreview(
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
+      if (applied !== evaluation) setStage("Starting WebGPU…");
       renderer = await preparePlayer();
       if (signal.aborted || requested !== evaluation) return;
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
+        setStage("Preparing graphics…");
         const nextDuration = 1000 * renderer.show(evaluation);
         await renderer.prepare_playback();
         if (signal.aborted || requested !== evaluation) return;
@@ -173,6 +175,7 @@ export function mountPreview(
       }
       const elapsed = Math.max(0, sample - startTime);
       const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
+      if (firstFrame) setStage("Drawing the first frame…");
       await renderer.draw_async(time, seek === undefined && !paused && !playback.hidden, firstFrame);
       if (signal.aborted || requested !== evaluation) return;
       videoPending = renderer.video_pending;
@@ -258,17 +261,26 @@ export function mountPreview(
     failed = false;
     recovering = false;
     status.textContent = "";
-    if (!applied) {
-      spinner.removeAttribute("hidden");
+    if (!applied && !panel.hasAttribute("data-loading")) {
       panel.setAttribute("data-loading", "");
+      setStage("Starting WebGPU…");
     }
     schedule();
   }
 
+  function prepareAnimation() {
+    if (applied) return;
+    panel.setAttribute("data-loading", "");
+    setStage("Preparing animation…");
+  }
+
+  function setStage(message: string) {
+    if (panel.hasAttribute("data-loading")) stage.textContent = message;
+  }
+
   function stopLoading() {
-    spinner.toggleAttribute("hidden", true);
     panel.removeAttribute("data-loading");
   }
 
-  return { show, stopLoading };
+  return { prepareAnimation, show, stopLoading };
 }
