@@ -10,6 +10,8 @@ make -C vendor/nonfree-codec braw BRAW_SDK=/path/to/Blackmagic-RAW-SDK/Linux
 make -C vendor/nonfree-codec red RED_SDK=/path/to/RED-R3D-SDK
 ```
 
+For RED R3D SDK 9.2.1, set `RED_SDK` to the extracted `R3DSDKv9_2_1` directory and `R3DSDK_DIR` to its `Redistributable/linux` subdirectory.
+
 Set `SHRIMPLY_CODEC_WORKER` to the absolute path of `target/nonfree-codec/shrimply-codec-worker`. Keep the selected adapter libraries beside that executable. Set `BRAW_RUNTIME_DIR` to the absolute path of the matching installed Blackmagic runtime, or `R3DSDK_DIR` to the absolute path of the RED runtime directory. Video assets go through the regular native decoder. Only the main video track is exposed by these adapters. Audio uses the standard application path when FFmpeg can demux it from the original clip.
 
 `make -C vendor/nonfree-codec fdk` builds a separate LGPL-only FFmpeg library set against the installed FDK AAC development package. The FDK build exposes AAC decoding and encoding via FFmpeg’s FFI. The worker does not yet route AAC packets to that library set.
@@ -22,6 +24,8 @@ The consumer reads shared memory without copying the frame. RED’s adapter deco
 
 ## Distribution
 
-The worker code is [MIT licensed](LICENSE) and provided as is. Each SDK and runtime keeps its own terms. Blackmagic allows redistribution of designated API libraries with SDK-based applications under §1.1(d). RED’s terms require an end-user agreement and restrict which SDK artifacts may ship with a developer program. FDK’s software license has separate notice, source-availability and patent requirements. Keep reviewed runtime and license bundles separate from the main app release. [Blackmagic SDK agreement](https://www.blackmagicdesign.com/support/modal/download-with-terms-start/bmd-braw-sdk-2) · [RED SDK agreement](https://www.reddigitalcinema.com/legal/red-r3d-sdk-license-agreement) · [FDK AAC license](https://raw.githubusercontent.com/mstorsjo/fdk-aac/master/NOTICE)
+The worker code is [MIT licensed](LICENSE) and provided as is. Each SDK and runtime keeps its own terms. Blackmagic allows redistribution of designated API libraries with SDK-based applications under §1.1(d). FDK’s software license has separate notice, source-availability and patent requirements. Keep reviewed runtime and license bundles separate from the main app release. [Blackmagic SDK agreement](https://www.blackmagicdesign.com/support/modal/download-with-terms-start/bmd-braw-sdk-2) · [FDK AAC license](https://raw.githubusercontent.com/mstorsjo/fdk-aac/master/NOTICE)
 
 `make -C vendor/nonfree-codec package-braw` stages a Linux worker with the runtime files in `BRAW_REDISTRIBUTABLES` and the SDK agreement in `BRAW_LICENSE`. Point `BRAW_REDISTRIBUTABLES` at a directory containing only the redistributable libraries designated in the SDK. When running the packaged worker, set `BRAW_RUNTIME_DIR` to the absolute path of its `BlackmagicRawAPI` directory.
+
+Keep the RED SDK ZIP, headers, static libraries, documentation, and sample source in the internal build environment. RED permits shipping the designated runtime libraries in their original form alongside a qualifying developer program under a RED-compliant end-user agreement. Install those libraries in a private directory used only by that program. [RED SDK agreement, §§1.4, 1.9, and 2](https://www.reddigitalcinema.com/legal/red-r3d-sdk-license-agreement)

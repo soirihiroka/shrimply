@@ -1,14 +1,51 @@
-use ika_video::{DecoderBackend, DecodeOutcome, VideoDecoderSession};
+use ffmpeg_next::format::Pixel;
+use ika_video::{DecodeOutcome, VideoDecoderSession};
 use shrimply_asset::Asset;
-fn main() -> Result<(), String> {
-    let source = Asset::new(std::env::args_os().nth(1).unwrap()).snapshot()?;
-    let mut session = VideoDecoderSession::open(&source, 0, |_| Ok(DecoderBackend::Software), None)?;
-    assert_eq!(session.dimensions(), (2, 2));
-    let DecodeOutcome::Frame(Some((_, frame))) = session.frame_by_index(2, [None, None])? else {
-        panic!("expected decoded video frame");
-    };
+use std::{env, fs, path::PathBuf};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = env::args_os().skip(1);
+    let input = PathBuf::from(args.next().ok_or("expected clip path")?);
+    let output = args.next().map(PathBuf::from);
+    let source = Asset::new(input).snapshot()?;
+    let mut session =
+        VideoDecoderSession::open(&source, 0, |_| panic!("expected vendor worker"), None)?;
+    let (width, height) = session.dimensions();
+    println!(
+        "{width}x{height}, {} fps, duration {:?}",
+        session.frame_rate(),
+        session.duration()
+    );
+    let mut frames = Vec::new();
+    for index in [0, 2, 0] {
+        let DecodeOutcome::Frame(Some((time, frame))) =
+            session.frame_by_index(index, [None, None])?
+        else {
+            return Err("expected decoded vendor frame".into());
+        };
+        assert_eq!(time.as_frame(session.frame_rate()), index);
+        assert_eq!(frame.native().format(), Pixel::RGB48LE);
+        assert_eq!(
+            (frame.native().width(), frame.native().height()),
+            (width, height)
+        );
+        frames.push(frame);
+    }
     drop(session);
-    assert_eq!(frame.native().format(), ffmpeg_next::format::Pixel::RGB48LE);
-    assert_eq!(&frame.native().data(0)[..24], &[2; 24]);
+    std::thread::spawn(move || {
+        let bytes = width as usize * height as usize * 6;
+        for (number, frame) in frames.iter().enumerate() {
+            let pixels = &frame.native().data(0)[..bytes];
+            if let Some(output) = &output {
+                fs::write(output.join(format!("frame-{number}.rgb48")), pixels)
+                    .expect("write decoded frame for comparison");
+            } else {
+                assert_eq!(bytes, 24);
+                assert!(pixels.iter().all(|&pixel| pixel == [0, 2, 0][number]));
+            }
+        }
+    })
+    .join()
+    .expect("retained frames must survive session shutdown");
     Ok(())
 }

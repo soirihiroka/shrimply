@@ -10,8 +10,8 @@
 namespace {
 
 struct RedRuntime {
-    ~RedRuntime() { if (initialized) R3DSDK::FinalizeSdk(); }
-    bool initialized = false;
+    ~RedRuntime() { if (attempted) R3DSDK::FinalizeSdk(); }
+    bool attempted = false;
 };
 
 struct Clip {
@@ -28,8 +28,9 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
     const char* runtime = std::getenv("R3DSDK_DIR");
     if (!runtime || runtime[0] != '/') return -2;
     auto clip = std::unique_ptr<Clip>(new (std::nothrow) Clip);
-    if (!clip || R3DSDK::InitializeSdk(runtime, R3DSDK::OPTION_RED_NONE) != R3DSDK::ISInitializeOK) return -2;
-    clip->runtime.initialized = true;
+    if (!clip) return -2;
+    clip->runtime.attempted = true;
+    if (R3DSDK::InitializeSdk(runtime, OPTION_RED_NONE) != R3DSDK::ISInitializeOK) return -2;
     try {
         clip->source = std::make_unique<R3DSDK::Clip>(path);
         if (clip->source->Status() != R3DSDK::LSClipLoaded) return -3;
