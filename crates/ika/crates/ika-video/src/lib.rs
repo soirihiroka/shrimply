@@ -73,3 +73,10 @@ impl Metadata {
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{Decoder, Sample, Source, Wake};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shrimply_visual_frame::VideoFrame;
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+pub use browser::{BrowserDecoder, BrowserFrame, BrowserSample, Source, configure_worker};

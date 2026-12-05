@@ -9,6 +9,7 @@ float4 full_screen(uint index : SV_VertexID) : SV_Position {
 
 [[vk::binding(0, 0)]] Texture2D<float4> foreground;
 [[vk::binding(1, 0)]] Texture2D<float4> background;
+[[vk::binding(3, 0)]] ByteAddressBuffer packed_rgba;
 
 struct BlendParameters {
   float opacity;
@@ -18,10 +19,22 @@ struct BlendParameters {
 };
 [[vk::binding(2, 0)]] ConstantBuffer<BlendParameters> blend;
 
+struct BufferParameters {
+  uint width;
+};
+[[vk::binding(4, 0)]] ConstantBuffer<BufferParameters> buffer_params;
+
 [shader("fragment")]
 float4 straight_alpha(float4 position : SV_Position) : SV_Target {
   let sample = foreground.Load(int3(int2(position.xy), 0));
   let result = color_unpremultiply(color(sample.r, sample.g, sample.b, sample.a));
+  return float4(result.r, result.g, result.b, result.a);
+}
+
+[shader("fragment")]
+float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
+  let pixel = uint2(position.xy);
+  let result = color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x)));
   return float4(result.r, result.g, result.b, result.a);
 }
 

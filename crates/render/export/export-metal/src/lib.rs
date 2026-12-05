@@ -15,13 +15,23 @@ use shrimply_export_core::video::{
 };
 use shrimply_preview_render_metal::ExportRenderer;
 use shrimply_project_document::project::{Project, Time};
+use shrimply_render_metal::VideoToolboxFrames;
 
 pub fn settings_backend() -> &'static core::settings::Encoders {
     use core::settings::Encoders;
     static ENCODERS: std::sync::OnceLock<Encoders> = std::sync::OnceLock::new();
     ENCODERS.get_or_init(|| {
         Encoders::probe(|encoder| {
-            core::hardware_encoder_opens(encoder.format().ffmpeg, Pixel::NV12, |_, _| Ok(()))
+            core::hardware_encoder_opens(
+                encoder.format().ffmpeg,
+                Pixel::VIDEOTOOLBOX,
+                |encoder, options| {
+                    encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
+                    options.set("allow_sw", "0");
+                    VideoToolboxFrames::new([encoder.width(), encoder.height()], Pixel::NV12)?
+                        .attach(encoder)
+                },
+            )
         })
     })
 }
@@ -183,7 +193,7 @@ pub fn export_configured(
 struct VideoToolboxBackend {
     settings: ExportSettings,
     renderer: Option<ExportRenderer>,
-    scaler: Option<ffmpeg::software::scaling::Context>,
+    hardware_frames: Option<VideoToolboxFrames>,
 }
 
 impl VideoToolboxBackend {
@@ -191,7 +201,7 @@ impl VideoToolboxBackend {
         Self {
             settings,
             renderer: None,
-            scaler: None,
+            hardware_frames: None,
         }
     }
 
@@ -266,7 +276,17 @@ impl VideoBackend for VideoToolboxBackend {
             .encoder()
             .video()
             .map_err(|error| error.to_string())?;
-        core::configure_video_encoder(&mut encoder, project, settings, pixel, global_header)?;
+        core::configure_video_encoder(
+            &mut encoder,
+            project,
+            settings,
+            Pixel::VIDEOTOOLBOX,
+            global_header,
+        )?;
+        let size = project.canvas_size;
+        let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
+        frames.attach(&mut encoder)?;
+        self.hardware_frames = Some(frames);
         let mut options = ffmpeg::Dictionary::new();
         options.set("allow_sw", "0");
         options.set("require_sw", "0");
@@ -321,13 +341,16 @@ impl VideoBackend for VideoToolboxBackend {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<RenderedFrame, String> {
-        let rgba = self.rgba_frame(project, position, cancelled)?;
-        let pixel = if self.settings.profile == VideoToolboxProfile::HevcMain10 {
-            Pixel::P010LE
-        } else {
-            Pixel::NV12
-        };
-        let frame = core::rgba_to_yuv(&mut self.scaler, &rgba, pixel, ffmpeg::color::Space::BT709)?;
+        let mut frame = self
+            .hardware_frames
+            .as_ref()
+            .ok_or("VideoToolbox frame pool was not prepared")?
+            .allocate()?;
+        self.renderer
+            .as_mut()
+            .ok_or("Metal export renderer was not prepared")?
+            .render_to_video_frame(project, position, cancelled, &frame)?;
+        core::set_bt709_frame_metadata(&mut frame);
         Ok(RenderedFrame {
             frame,
             timing: FrameTiming::default(),

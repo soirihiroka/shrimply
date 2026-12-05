@@ -26,3 +26,9 @@ tracing.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false }
 ffmpeg-next = { workspace = true, features = ["static"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Blob", "ErrorEvent", "MessageEvent", "VideoFrame", "Worker", "WorkerOptions", "WorkerType"] }

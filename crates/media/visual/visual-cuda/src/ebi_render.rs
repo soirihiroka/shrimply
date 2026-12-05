@@ -11,16 +11,20 @@ pub struct EbiElement {
 }
 impl EbiElement {
     pub fn new(item: &VideoItem, canvas: CanvasSize) -> Result<Self, String> {
-        Ok(Self {
-            source: shrimply_visual_core::ebi::Source::with_viewport(
-                item,
-                shrimply_visual_core::ebi::Viewport {
-                    width: canvas.width,
-                    height: canvas.height,
-                    ..Default::default()
-                },
-            )?,
-        })
+        use shrimply_visual_core::ebi::{Source, VideoBackend, Viewport};
+
+        let mut source = Source::with_viewport(
+            item,
+            Viewport {
+                width: canvas.width,
+                height: canvas.height,
+                ..Default::default()
+            },
+        )?;
+        if let Ok(backend) = VideoBackend::cuda() {
+            source.set_video_backend(backend);
+        }
+        Ok(Self { source })
     }
 }
 impl VisualElement for EbiElement {

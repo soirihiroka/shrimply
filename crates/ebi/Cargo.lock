@@ -1000,6 +1000,7 @@ dependencies = [
  "ebi-lang",
  "ebi-render",
  "ebi-runtime",
+ "ika",
  "js-sys",
  "panko-core",
  "serde",
@@ -2257,6 +2258,8 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "ffmpeg-next",
+ "futures-channel",
+ "js-sys",
  "libc",
  "ndk",
  "panko-core",
@@ -2265,6 +2268,8 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-visual-frame",
  "tracing",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -2278,6 +2283,7 @@ dependencies = [
  "panko",
  "pollster",
  "shrimply-resource-pipeline",
+ "web-sys",
  "wgpu",
 ]
 

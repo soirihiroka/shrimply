@@ -46,8 +46,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out documentation icons
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+      - name: Check out documentation inputs
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -71,6 +71,9 @@ jobs:
             ebi_web_bg.wasm
             ebi_web_bg.wasm.gz
             ebi_web_local.js
+            ika-video-worker.js
+            ika-ffmpeg.js
+            ika-ffmpeg.wasm
           key: ${{ steps.runtime.outputs.key }}
 
       - name: Check the Wasm toolchain
@@ -78,6 +81,11 @@ jobs:
         run: |
           clang-18 --version
           rustup toolchain install --no-self-update
+
+      - uses: emscripten-core/setup-emsdk@v15
+        if: steps.wasm.outputs.cache-hit != 'true'
+        with:
+          version: '4.0.23'
 
       - name: Prerender documentation
         run: make docs

@@ -1,6 +1,6 @@
 //! Shared native Ebi source for all preview/export backends.
 pub use ebi_core::Viewport;
-pub use ebi_runtime::ebi_render::VideoMode;
+pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
     Runtime,
     ebi_render::{Options, Recording, Renderer, Scene},
@@ -40,6 +40,7 @@ pub struct Source {
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
     video_mode: VideoMode,
+    video_backend: Option<VideoBackend>,
     scene: Option<(String, Scene)>,
     generation: u64,
     warned_revision: u64,
@@ -75,6 +76,7 @@ impl Source {
             waker: None,
             renderer: Renderer::default(),
             video_mode: VideoMode::Scrub,
+            video_backend: None,
             scene: None,
             generation: 0,
             warned_revision: 0,
@@ -102,6 +104,11 @@ impl Source {
     pub fn set_video_mode(&mut self, mode: VideoMode) {
         self.video_mode = mode;
     }
+
+    pub fn set_video_backend(&mut self, backend: VideoBackend) {
+        self.renderer.set_video_backend(backend.clone());
+        self.video_backend = Some(backend);
+    }
     pub fn needs_update(&self) -> bool {
         let state = self.runtime.snapshot();
         state.generation != self.generation || self.renderer.video_changed()
@@ -123,7 +130,11 @@ impl Source {
         }
         if self.file != item.file {
             let wake = self.waker.clone();
+            let video_backend = self.video_backend.clone();
             *self = Self::with_viewport(item, self.viewport.clone())?;
+            if let Some(backend) = video_backend {
+                self.set_video_backend(backend);
+            }
             self.set_waker(wake);
         }
         let viewport = ebi_core::Viewport {
@@ -304,6 +315,10 @@ pub struct RecordedVisual {
 impl RecordedVisual {
     pub fn new(recording: Arc<Recording>) -> Self {
         Self { recording }
+    }
+
+    pub fn video_frames(&self) -> Vec<&VideoFrame> {
+        self.recording.video_frames()
     }
 }
 impl crate::generated::GeneratedVisual for RecordedVisual {

@@ -95,6 +95,7 @@ struct Cursor {
     pending: Option<Request>,
     result: Option<Result<Sample, String>>,
     running: bool,
+    seen: u64,
 }
 
 #[derive(Default)]
@@ -103,6 +104,7 @@ struct Work {
     order: VecDeque<(Arc<str>, String)>,
     wake: Option<Wake>,
     stopped: bool,
+    epoch: u64,
 }
 
 type Shared = (Mutex<Work>, Condvar);
@@ -131,6 +133,44 @@ impl Decoder {
         self.shared.0.lock().expect("Ika video work").wake = wake;
     }
 
+    pub fn pending(&self) -> bool {
+        self.shared
+            .0
+            .lock()
+            .expect("Ika video work")
+            .cursors
+            .values()
+            .any(|slot| slot.running || slot.pending.is_some())
+    }
+
+    pub fn begin_frame(&self) {
+        let mut work = self.shared.0.lock().expect("Ika video work");
+        work.epoch = work
+            .epoch
+            .checked_add(1)
+            .expect("Ika video epoch exhausted");
+    }
+
+    pub fn end_frame(&self) {
+        let (lock, changed) = &*self.shared;
+        let mut work = lock.lock().expect("Ika video work");
+        let epoch = work.epoch;
+        if epoch == 0 {
+            return;
+        }
+        let Work { cursors, order, .. } = &mut *work;
+        cursors.retain(|_, cursor| {
+            if cursor.seen != epoch {
+                cursor.generation.fetch_add(1, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        order.retain(|key| cursors.contains_key(key));
+        changed.notify_all();
+    }
+
     /// Preview returns the latest available sample, if any. Export waits for the
     /// specific target and reports errors instead of presenting a stale sample.
     pub fn sample(
@@ -144,21 +184,36 @@ impl Decoder {
         let mut work = lock.lock().expect("Ika video work");
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
-        if work.cursors.get(&key).and_then(|slot| slot.requested) != Some(target) {
-            work.order.retain(|candidate| candidate != &key);
-            while work.order.len() >= MAX_SESSIONS {
-                let expired = work.order.pop_front().expect("full video queue");
-                if let Some(cursor) = work.cursors.remove(&expired) {
-                    cursor.generation.fetch_add(1, Ordering::Release);
-                }
+        let epoch = work.epoch;
+        if !work.cursors.contains_key(&key) && work.cursors.len() >= MAX_SESSIONS {
+            let expired = work
+                .order
+                .iter()
+                .find(|candidate| {
+                    epoch == 0
+                        || work
+                            .cursors
+                            .get(*candidate)
+                            .is_some_and(|slot| slot.seen != epoch)
+                })
+                .cloned()
+                .ok_or("Ika video supports up to four simultaneously visible video cursors")?;
+            if let Some(cursor) = work.cursors.remove(&expired) {
+                cursor.generation.fetch_add(1, Ordering::Release);
             }
-            work.order.push_back(key.clone());
-            let slot = work.cursors.entry(key.clone()).or_default();
+            work.order.retain(|key| key != &expired);
+        }
+        work.order.retain(|candidate| candidate != &key);
+        work.order.push_back(key.clone());
+        let slot = work.cursors.entry(key.clone()).or_default();
+        slot.seen = epoch;
+        if slot.requested != Some(target) {
             let generation = if mode != Mode::Playback
-                || slot
-                    .requested
-                    .is_none_or(|previous| previous.mode != mode || time < previous.time)
-            {
+                || slot.requested.is_none_or(|previous| {
+                    previous.mode != mode
+                        || time < previous.time
+                        || time.abs_diff(previous.time) > Time::from_seconds(1)
+                }) {
                 slot.result = slot.result.take().filter(Result::is_ok);
                 slot.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {
@@ -226,7 +281,7 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
             }
         };
         let result = sample(&mut sessions, &key, &request, &backend);
-        if result.is_err() {
+        if result.is_err() && !request.control.superseded() {
             sessions.remove(&key);
         }
         let wake = {
@@ -259,6 +314,22 @@ struct Session {
     software: bool,
 }
 
+impl Session {
+    fn open(request: &Request, backend: DecoderBackend) -> Result<Self, String> {
+        let software = matches!(backend, DecoderBackend::Software);
+        Ok(Self {
+            decoder: open(
+                &request.source.asset,
+                backend,
+                Some(request.control.clone()),
+            )?,
+            cached: None,
+            converter: None,
+            software,
+        })
+    }
+}
+
 fn open(
     asset: &AssetSnapshot,
     backend: DecoderBackend,
@@ -274,35 +345,34 @@ fn sample(
     backend: &DecoderBackend,
 ) -> Result<Sample, String> {
     if let std::collections::hash_map::Entry::Vacant(entry) = sessions.entry(key.clone()) {
-        let (decoder, software) = open(
-            &request.source.asset,
-            backend.clone(),
-            Some(request.control.clone()),
-        )
-        .map(|decoder| (decoder, matches!(backend, DecoderBackend::Software)))
-        .or_else(|error| {
+        let session = Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
             }
-            open(
-                &request.source.asset,
-                DecoderBackend::Software,
-                Some(request.control.clone()),
-            )
-            .map(|decoder| (decoder, true))
+            Session::open(request, DecoderBackend::Software)
         })?;
-        entry.insert(Session {
-            decoder,
-            cached: None,
-            converter: None,
-            software,
-        });
+        entry.insert(session);
     }
     let session = sessions.get_mut(key).expect("open video cursor");
+    match decode_sample(session, request) {
+        Err(_) if !session.software && !request.control.superseded() => {
+            *session = Session::open(request, DecoderBackend::Software)?;
+            decode_sample(session, request)
+        }
+        result => result,
+    }
+}
+
+fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, String> {
     session.decoder.update_io_control(request.control.clone());
-    let mode = match request.target.mode {
-        Mode::Scrub | Mode::Export => DecodeMode::Accurate,
-        Mode::Playback => DecodeMode::Continuous,
+    let mode = if matches!(request.target.mode, Mode::Playback | Mode::Export)
+        && session.cached.as_ref().is_some_and(|cached| {
+            request.target.time >= cached.position
+                && request.target.time.abs_diff(cached.position) <= Time::from_seconds(1)
+        }) {
+        DecodeMode::Continuous
+    } else {
+        DecodeMode::Accurate
     };
     let cached: Option<DecodedVisual> = session
         .cached
@@ -335,6 +405,20 @@ fn sample(
         let rgba = converter.convert(frame.1.native())?;
         Some(pack_rgba(&rgba, request.source.metadata.rotation)?.into())
     } else {
+        use ffmpeg_next::{format::Pixel, sys::AVHWFramesContext};
+        let native = frame.1.native();
+        if matches!(
+            native.format(),
+            Pixel::VIDEOTOOLBOX | Pixel::CUDA | Pixel::VAAPI
+        ) {
+            let context = unsafe { (*native.as_ptr()).hw_frames_ctx.as_ref() };
+            if let Some(context) = context {
+                let format = unsafe { (*context.data.cast::<AVHWFramesContext>()).sw_format };
+                if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE) {
+                    return Err("hardware video output requires a two-plane 4:2:0 surface".into());
+                }
+            }
+        }
         None
     };
     let sample = Sample {

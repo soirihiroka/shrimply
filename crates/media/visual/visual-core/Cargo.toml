@@ -60,3 +60,4 @@ shrimply-gpu-vulkan.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-gpu-metal.workspace = true
 shrimply-render-metal.workspace = true
+shrimply-visual-frame.workspace = true

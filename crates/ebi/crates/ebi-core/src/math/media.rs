@@ -78,6 +78,28 @@ pub fn fit_size(fit: crate::media::Fit, source: [f32; 2], frame: [f32; 2]) -> [f
         crate::media::Fit::Contain => [width.min(height * aspect), height.min(width / aspect)],
     }
 }
+
+pub fn orient_video(
+    rotation: i32,
+    size: panko::Vec2,
+) -> Result<(panko::Affine2, panko::Vec2), String> {
+    use panko::{Affine2, Vec2};
+
+    Ok(match rotation.rem_euclid(360) {
+        0 => (Affine2::IDENTITY, size),
+        90 => (
+            Affine2::from_cols(Vec2::Y, -Vec2::X, Vec2::ZERO),
+            Vec2::new(size.y, size.x),
+        ),
+        180 => (Affine2::from_scale(-Vec2::ONE), size),
+        270 => (
+            Affine2::from_cols(-Vec2::Y, Vec2::X, Vec2::ZERO),
+            Vec2::new(size.y, size.x),
+        ),
+        _ => return Err("video display rotation must be a right angle".into()),
+    })
+}
+
 pub fn video_time(
     elapsed: crate::Fraction,
     video: &crate::media::Video,

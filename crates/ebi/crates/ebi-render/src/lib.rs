@@ -13,11 +13,15 @@ mod pick;
 mod svg;
 mod texture;
 use ebi_core::cache::Cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ika::video::DecoderBackend as VideoBackend;
 pub use ika::video::Mode as VideoMode;
 pub use pick::Hit;
 #[cfg(target_arch = "wasm32")]
 pub use texture::TextureBake;
 pub use texture::{install_texture_drawing, install_texture_shader};
+#[cfg(not(target_arch = "wasm32"))]
+pub use video::Frame as VideoFrame;
 mod video;
 use web_time::Instant;
 
@@ -138,6 +142,26 @@ impl Recording {
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn video_frames(&self) -> Vec<&VideoFrame> {
+        fn visit<'a>(commands: &'a [draw::Command], frames: &mut Vec<&'a VideoFrame>) {
+            for command in commands {
+                match command {
+                    draw::Command::Draw(primitive) => {
+                        if let Some(draw::Image::NativeVideo(video)) = &primitive.image {
+                            frames.push(video);
+                        }
+                    }
+                    draw::Command::Layer { commands, .. } => visit(commands, frames),
+                    draw::Command::Replay(recording) => visit(&recording.commands, frames),
+                }
+            }
+        }
+        let mut frames = Vec::new();
+        visit(&self.commands, &mut frames);
+        frames
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -331,6 +355,9 @@ impl Renderer {
             .iter()
             .any(|layer| video::contains(&layer.element))
             || animation.list_views.elements().any(video::contains);
+        if !has_video {
+            self.video.clear();
+        }
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
@@ -450,8 +477,17 @@ impl Renderer {
         self.video.set_waker(wake);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_video_backend(&mut self, backend: VideoBackend) {
+        self.video.set_backend(backend);
+    }
+
     pub fn video_changed(&self) -> bool {
         self.video.changed()
+    }
+
+    pub fn video_pending(&self) -> bool {
+        self.video.pending()
     }
 
     fn record_mode(
@@ -473,7 +509,9 @@ impl Renderer {
         }
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
         self.video.begin_frame();
-        let (work, commands) = self.draw_history(scene, &state, &key, options, time, mode)?;
+        let drawn = self.draw_history(scene, &state, &key, options, time, mode);
+        self.video.end_frame();
+        let (work, commands) = drawn?;
         let recording = Arc::new(Recording::new(
             options.width,
             options.height,

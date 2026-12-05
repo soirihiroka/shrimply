@@ -119,6 +119,12 @@ pub trait Sources {
             "this source provider has no seekable video for '{path}'"
         ))
     }
+    #[cfg(target_arch = "wasm32")]
+    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+        Err(format!(
+            "this source provider has no seekable video for '{path}'"
+        ))
+    }
     /// One immutable resource revision and its content fingerprint. Event-driven
     /// hosts may retain these together until that resource is invalidated.
     /// Plain/strict providers deliberately read fresh bytes on every request.
@@ -329,9 +335,12 @@ impl Snapshot<'_> {
         self.reads[path].clone()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn track_video(&mut self, path: String, revision: String) {
-        self.reads.insert(path.clone(), Ok(Arc::default()));
+    pub fn track_video(&mut self, path: String, revision: &Result<String, String>) {
+        let (result, revision) = match revision {
+            Ok(revision) => (Ok(Arc::default()), revision.clone()),
+            Err(error) => (Err(error.clone()), format!("error:{error}")),
+        };
+        self.reads.insert(path.clone(), result);
         self.hashes.borrow_mut().insert(path, revision);
     }
     pub fn fingerprints(&self) -> BTreeMap<String, String> {
@@ -364,6 +373,12 @@ pub(crate) fn resource_snapshot(
         return provider
             .open_video(path)
             .map(|asset| (Arc::default(), asset.cache_key()));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(path) = path.strip_prefix(VIDEO_DEPENDENCY) {
+        return provider
+            .open_video(path)
+            .map(|source| (Arc::default(), source.revision().to_owned()));
     }
     provider.read_snapshot(path)
 }

@@ -11,6 +11,8 @@ const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 #[cfg(any(target_os = "linux", windows))]
 mod vulkan;
 #[cfg(any(target_os = "linux", windows))]
+pub use shrimply_gpu_vulkan::ExportedFrame;
+#[cfg(any(target_os = "linux", windows))]
 pub use vulkan::VulkanOutput;
 #[cfg(target_os = "macos")]
 mod metal;
@@ -72,10 +74,34 @@ impl Renderer {
         operations: &[VectorOperation],
         output: &wgpu::TextureView,
     ) -> Result<(), String> {
+        self.render_with_inputs(
+            visual,
+            render_size,
+            canvas_size,
+            operations,
+            output,
+            Vec::new(),
+        )
+    }
+
+    fn render_with_inputs(
+        &mut self,
+        visual: &RecordedVisual,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+        output: &wgpu::TextureView,
+        inputs: Vec<(u64, wgpu::TextureView)>,
+    ) -> Result<(), String> {
         let recording = &visual.recording;
         let size = [recording.width, recording.height];
         let mut premultiplied = self.main.view(&self.device, size);
-        self.renderer.render(recording, &premultiplied)?;
+        if inputs.is_empty() {
+            self.renderer.render(recording, &premultiplied)?;
+        } else {
+            self.renderer
+                .render_with_inputs(recording, &premultiplied, inputs)?;
+        }
         if !operations.is_empty()
             || size != generated::size(render_size)
             || render_size != canvas_size
