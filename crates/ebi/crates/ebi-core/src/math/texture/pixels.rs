@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-const MAX_TEXTURE_DIMENSION: u32 = 4096;
+pub const MAX_TEXTURE_DIMENSION: u32 = 4096;
 const CHANNELS: usize = 4;
 
 /// Immutable shared raster. Pixels are straight RGBA8, including continuous alpha.

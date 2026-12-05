@@ -12,6 +12,7 @@ media = ["dep:usvg"]
 [dependencies]
 usvg = { workspace = true, optional = true }
 ika-fonts.workspace = true
+ika = { workspace = true, features = ["image-codecs"] }
 ebi-core.workspace = true
 imbl.workspace = true
 serde.workspace = true
@@ -20,7 +21,6 @@ toml.workspace = true
 zip.workspace = true
 serde_yaml_ng.workspace = true
 num-traits.workspace = true
-image.workspace = true
 turso_core.workspace = true
 turso_parser.workspace = true
 # Turso’s branch hints need the standard-library abort implementation on nightly.
@@ -39,6 +39,9 @@ tree-sitter-cpp = "0.23.4"
 tree-sitter-toml-ng = "0.7.0"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-sequel = "0.3.13"
+
+[dev-dependencies]
+image.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 parley = { workspace = true, optional = true, features = ["system"] }

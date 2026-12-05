@@ -89,9 +89,9 @@ estimates it from browser repaint timing, with 60 FPS as the fallback.
 Desktop and browser share Turso queries and DataFrame operations, Tree-sitter
 syntax trees, and Code wrapping, scrolling, and transitions. Code uses
 the shared paragraph layout and composes ordinary Text, Box, and Line elements
-from source ranges and styles. Both render
-static PNG, JPEG, SVG paths, linear gradients, and 2D texture bakes on the
-shared WebGPU renderer. Browser playback presents directly to the canvas.
+from source ranges and styles. Both decode bitmaps with Ika, including AVIF,
+WebP and JPEG XL, and render images, SVG paths, linear gradients, and 2D
+texture bakes on the shared WebGPU renderer. Browser playback presents directly to the canvas.
 When a texture bake needs pixels for subsequent Ebi code, the browser awaits
 WebGPU readback. Desktop PNG and video export also use readback.
 

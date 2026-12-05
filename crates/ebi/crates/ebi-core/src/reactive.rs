@@ -674,7 +674,7 @@ impl ReactiveGraph {
         Ok(Sampler {
             graph: self,
             time,
-            values: vec![None; self.nodes.len()],
+            values: vec![None; self.nodes.len().div_ceil(SAMPLE_PAGE_SIZE)],
             evaluated: 0,
             native_work: 0,
             texture_bytes: self.native_byte_limit,
@@ -1302,7 +1302,7 @@ fn node_bytes(node: &Node) -> Result<usize, String> {
 pub struct Sampler<'a> {
     graph: &'a ReactiveGraph,
     time: Fraction,
-    values: Vec<Option<Value>>,
+    values: Vec<Option<Box<[Option<Value>]>>>,
     evaluated: usize,
     native_work: usize,
     texture_bytes: usize,
@@ -1311,6 +1311,8 @@ pub struct Sampler<'a> {
     pub(crate) use_shader_images: bool,
     shader_images: std::collections::BTreeMap<NodeId, std::sync::Arc<crate::media::Asset>>,
 }
+const SAMPLE_PAGE_SIZE: usize = 64;
+
 impl Sampler<'_> {
     pub fn evaluated_nodes(&self) -> usize {
         self.evaluated
@@ -1371,7 +1373,11 @@ impl Sampler<'_> {
         Ok(Some(asset))
     }
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
-        if let Some(value) = self.values.get(id).and_then(Option::as_ref) {
+        let page = id / SAMPLE_PAGE_SIZE;
+        let slot = id % SAMPLE_PAGE_SIZE;
+        if let Some(values) = self.values.get(page).and_then(Option::as_deref)
+            && let Some(Some(value)) = values.get(slot)
+        {
             return Ok(value.clone());
         }
         let graph = self.graph;
@@ -1484,7 +1490,12 @@ impl Sampler<'_> {
                 &mut self.texture_budget,
             )?;
         }
-        self.values[id] = Some(value.clone());
+        // A seek only allocates slots for the parts of the graph it visits.
+        let values = self.values[page].get_or_insert_with(|| {
+            let count = (graph.nodes.len() - page * SAMPLE_PAGE_SIZE).min(SAMPLE_PAGE_SIZE);
+            vec![None; count].into_boxed_slice()
+        });
+        values[slot] = Some(value.clone());
         self.evaluated += 1;
         Ok(value)
     }

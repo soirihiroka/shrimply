@@ -1291,18 +1291,15 @@ impl Animation {
             return Err("sample time must be finite and nonnegative".into());
         }
         let mut sampler = self.reactive.sampler(time)?;
-        self.layers
-            .iter()
-            .map(|v| {
-                if !v.visible_at(time)? {
-                    return Ok(None);
-                }
-                let mut out = v.element.clone();
-                self.sample_in_place(&mut out, time, &mut sampler, &mut native)?;
-                Ok(Some(out))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map(|elements| elements.into_iter().flatten().collect())
+        let mut elements = Vec::new();
+        for layer in &self.layers {
+            if layer.visible_at(time)? {
+                let mut element = layer.element.clone();
+                self.sample_in_place(&mut element, time, &mut sampler, &mut native)?;
+                elements.push(element);
+            }
+        }
+        Ok(elements)
     }
     pub fn sample_element(&self, element: &Element, time: Fraction) -> Result<Element, String> {
         self.sample_element_with(element, time, |_, _| Ok(()))
@@ -2004,16 +2001,14 @@ impl Track {
                 })
                 .unwrap_err()
         };
-        let count = search(time);
-        let Some(candidate) = count.checked_sub(1).map(|index| &tracks[index]) else {
+        let Some(candidate) = search(time).checked_sub(1).map(|index| &tracks[index]) else {
             return Ok(None);
         };
-        let count = if let Some(cycle) = candidate.cycle {
-            search(cycle.time(time)?)
-        } else {
-            count
-        };
-        Ok(count.checked_sub(1).map(|index| &tracks[index]))
+        if let Some(cycle) = candidate.cycle {
+            let count = search(cycle.time(time)?);
+            return Ok(count.checked_sub(1).map(|index| &tracks[index]));
+        }
+        Ok(Some(candidate))
     }
     pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
         ika::animation::Timing {

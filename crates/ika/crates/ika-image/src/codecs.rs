@@ -10,6 +10,16 @@ mod raster;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 67_108_864;
+const COLOR_WORKING_BYTES_PER_PIXEL: usize = 48;
+const MAX_SOURCE_COPIES: usize = 4;
+
+/// Conservative working-byte estimate when the caller only has encoded media and its size.
+pub fn estimated_working_bytes([width, height]: [u32; 2], source_bytes: usize) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(COLOR_WORKING_BYTES_PER_PIXEL)?
+        .checked_add(source_bytes.checked_mul(MAX_SOURCE_COPIES)?)
+}
 
 #[derive(Clone, Copy)]
 pub struct DecodeLimits {
@@ -29,6 +39,13 @@ impl Default for DecodeLimits {
 }
 
 impl DecodeLimits {
+    fn check_source(self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() > MAX_SOURCE_BYTES || bytes.len() > self.max_bytes {
+            return Err("image source exceeds its byte budget".into());
+        }
+        Ok(())
+    }
+
     fn pixel_budget(self, working_bytes_per_pixel: usize) -> usize {
         self.max_pixels
             .min(MAX_PIXELS)
@@ -40,8 +57,11 @@ impl DecodeLimits {
             return Err("image dimensions exceed the maximum side length".into());
         }
         validate_size(size, self.max_pixels)?;
-        validate_size(size, self.pixel_budget(working_bytes_per_pixel))
-            .map_err(|_| "decoded image exceeds its byte budget".into())
+        let [width, height] = size.map(|side| side as usize);
+        if width * height > self.max_bytes / working_bytes_per_pixel {
+            return Err("decoded image exceeds the host byte budget".into());
+        }
+        Ok(())
     }
 
     fn reserve_source(self, bytes: &[u8], copies: usize) -> Result<Self, String> {
@@ -80,9 +100,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Option<Raster>, String>
 
 /// Decode a still image or the default frame of a supported image sequence.
 pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<Raster>, String> {
-    if bytes.len() > MAX_SOURCE_BYTES || bytes.len() > limits.max_bytes {
-        return Err("image source exceeds its byte budget".into());
-    }
+    limits.check_source(bytes)?;
     if jxl::recognizes(bytes) {
         return jxl::JpegXl::open(bytes, limits.reserve_source(bytes, 1)?)?
             .frame(0)
@@ -98,6 +116,15 @@ pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<R
         return heif::decode(bytes, limits.reserve_source(bytes, 2)?).map(Some);
     }
     Ok(None)
+}
+
+/// Read raster dimensions for layout without allocating decoded pixel buffers.
+/// Returns None if the source needs a full decode or is unrecognized.
+pub fn probe_dimensions(bytes: &[u8], limits: DecodeLimits) -> Result<Option<[u32; 2]>, String> {
+    limits.check_source(bytes)?;
+    raster::format(bytes)
+        .map(|format| raster::dimensions(bytes, format, limits))
+        .transpose()
 }
 
 /// Encode tightly packed RGBA as JPEG, preserving RGB channels regardless of alpha.

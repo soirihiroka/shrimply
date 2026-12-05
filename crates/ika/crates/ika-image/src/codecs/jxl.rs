@@ -1,5 +1,8 @@
 //! JPEG XL codestreams and containers share the same color-managed Rust decoder.
-use super::animation::{Animation, Decoder};
+use super::{
+    COLOR_WORKING_BYTES_PER_PIXEL, DecodeLimits,
+    animation::{Animation, Decoder},
+};
 use crate::{PixelData, Raster, RgbProfile};
 use jxl_oxide::{
     AllocTracker, EnumColourEncoding, FrameBufferSample, ImageStream, InitializeResult, JxlImage,
@@ -14,22 +17,25 @@ pub(super) fn recognizes(bytes: &[u8]) -> bool {
 pub(super) struct JpegXl(JxlImage);
 
 impl JpegXl {
-    pub(super) fn open(bytes: &[u8], max_pixels: usize) -> Result<Self, String> {
-        let (mut decoder, remaining) = Self::header(bytes, max_pixels)?;
+    pub(super) fn open(bytes: &[u8], limits: DecodeLimits) -> Result<Self, String> {
+        let (mut decoder, remaining) = Self::header(bytes, limits)?;
         decoder.load(remaining)?;
         Ok(decoder)
     }
 
-    fn header(bytes: &[u8], max_pixels: usize) -> Result<(Self, &[u8]), String> {
+    fn header(bytes: &[u8], limits: DecodeLimits) -> Result<(Self, &[u8]), String> {
         if bytes.len() > super::MAX_SOURCE_BYTES {
             return Err("JPEG XL exceeds the image source byte budget".into());
         }
         // Allow working planes for decoding and color conversion; cap retained animation
         // references as well as a single frame's dimensions.
-        const WORKING_BYTES_PER_PIXEL: usize = 8 * size_of::<f32>();
-        let budget = max_pixels.min(super::MAX_PIXELS) * WORKING_BYTES_PER_PIXEL;
-        let tracker = AllocTracker::with_limit(budget.max(super::MAX_SOURCE_BYTES));
-        let mut state = JxlImage::builder().alloc_tracker(tracker).build_uninit();
+        let budget = limits.max_pixels.min(super::MAX_PIXELS) * COLOR_WORKING_BYTES_PER_PIXEL;
+        let tracker =
+            AllocTracker::with_limit(budget.max(super::MAX_SOURCE_BYTES).min(limits.max_bytes));
+        let builder = JxlImage::builder().alloc_tracker(tracker);
+        #[cfg(target_arch = "wasm32")]
+        let builder = builder.pool(jxl_oxide::JxlThreadPool::none());
+        let mut state = builder.build_uninit();
         let mut offset = 0;
         // Stop after the header when probing a still image for animation.
         const HEADER_CHUNK: usize = 4096;
@@ -41,7 +47,10 @@ impl JpegXl {
             match state.try_init().map_err(|e| format!("Open JPEG XL: {e}"))? {
                 InitializeResult::NeedMoreData(next) => state = next,
                 InitializeResult::Initialized(mut image) => {
-                    super::validate_size([image.width(), image.height()], max_pixels)?;
+                    limits.check_size(
+                        [image.width(), image.height()],
+                        COLOR_WORKING_BYTES_PER_PIXEL,
+                    )?;
                     // Moxcms converts embedded ICC profiles before quantization.
                     image.request_color_encoding(EnumColourEncoding::srgb(
                         RenderingIntent::Relative,
@@ -75,7 +84,7 @@ impl JpegXl {
     }
 
     pub(super) fn probe_animation(bytes: &[u8]) -> Result<Option<Animation>, String> {
-        let (mut image, remaining) = Self::header(bytes, super::MAX_PIXELS)?;
+        let (mut image, remaining) = Self::header(bytes, DecodeLimits::default())?;
         let Some(timing) = &image.0.image_header().metadata.animation else {
             return Ok(None);
         };

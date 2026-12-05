@@ -1,6 +1,7 @@
 //! Rust raster codecs preserve orientation, color profiles, and source precision.
+use super::{COLOR_WORKING_BYTES_PER_PIXEL, DecodeLimits, MAX_SOURCE_COPIES};
 use crate::{PixelData, Raster, RgbProfile};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use std::io::Cursor;
 
 pub(super) fn format(bytes: &[u8]) -> Option<ImageFormat> {
@@ -10,48 +11,145 @@ pub(super) fn format(bytes: &[u8]) -> Option<ImageFormat> {
     if matches!(bytes.get(..4), Some(b"II+\0" | b"MM\0+")) {
         return Some(ImageFormat::Tiff);
     }
-    image::guess_format(bytes).ok().filter(|format| {
-        matches!(
-            format,
-            ImageFormat::Png
-                | ImageFormat::Jpeg
-                | ImageFormat::Ico
-                | ImageFormat::Bmp
-                | ImageFormat::Tiff
-                | ImageFormat::WebP
-                | ImageFormat::Hdr
-                | ImageFormat::OpenExr
-        )
+    match image::guess_format(bytes) {
+        Ok(
+            format @ (ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Ico
+            | ImageFormat::Bmp
+            | ImageFormat::Dds
+            | ImageFormat::Farbfeld
+            | ImageFormat::Pnm
+            | ImageFormat::Tiff
+            | ImageFormat::WebP
+            | ImageFormat::Hdr
+            | ImageFormat::OpenExr),
+        ) => Some(format),
+        Err(_) if tga_header(bytes) => Some(ImageFormat::Tga),
+        _ => None,
+    }
+}
+
+fn tga_header(bytes: &[u8]) -> bool {
+    if bytes.ends_with(b"TRUEVISION-XFILE.\0") {
+        return true;
+    }
+    // Legacy TGA has no signature. Check the header structure before using the decoder.
+    let Some(header) = bytes.first_chunk::<18>() else {
+        return false;
+    };
+    let pixel_depth = header[16];
+    let map_entries = u16::from_le_bytes([header[5], header[6]]);
+    bytes.len() > header.len() + usize::from(header[0])
+        && header[12..14] != [0, 0]
+        && header[14..16] != [0, 0]
+        && header[17] & 0xc0 == 0
+        && match (header[1], header[2], pixel_depth) {
+            (1, 1 | 9, 8 | 16) => map_entries != 0 && matches!(header[7], 15 | 16 | 24 | 32),
+            (0, 2 | 10, 15 | 16 | 24 | 32) | (0, 3 | 11, 8 | 16) => map_entries == 0,
+            _ => false,
+        }
+}
+
+pub(super) fn dimensions(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: DecodeLimits,
+) -> Result<[u32; 2], String> {
+    let mut decoder = open(bytes, format, limits, 4)?.decoder;
+    let (width, height) = decoder.dimensions();
+    let orientation = decoder
+        .orientation()
+        .map_err(|e| format!("Decode {format:?} orientation: {e}"))?;
+    Ok(match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => [height, width],
+        _ => [width, height],
+    })
+}
+
+struct Opened<'a> {
+    decoder: Box<dyn ImageDecoder + 'a>,
+    limits: DecodeLimits,
+    metadata_budget: usize,
+}
+
+fn open(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: DecodeLimits,
+    working_bytes_per_pixel: usize,
+) -> Result<Opened<'_>, String> {
+    let error = |e: image::ImageError| format!("Open {format:?} image: {e}");
+    // JPEG copies its encoded stream while opening the decoder.
+    let copies = if format == ImageFormat::Jpeg {
+        MAX_SOURCE_COPIES
+    } else {
+        1
+    };
+    let limits = limits.reserve_source(bytes, copies)?;
+    let mut decoder_limits = image::Limits::default();
+    const PNG_IHDR: std::ops::Range<usize> = 12..24;
+    let png_metadata_budget = if format == ImageFormat::Png {
+        let header = bytes.get(PNG_IHDR).ok_or("Incomplete PNG header")?;
+        if &header[..4] != b"IHDR" {
+            return Err("PNG has no initial IHDR chunk".into());
+        }
+        let width = u32::from_be_bytes(header[4..8].try_into().expect("IHDR width"));
+        let height = u32::from_be_bytes(header[8..12].try_into().expect("IHDR height"));
+        limits.check_size([width, height], working_bytes_per_pixel)?;
+        limits.max_bytes - width as usize * height as usize * working_bytes_per_pixel
+    } else {
+        limits.max_bytes
+    };
+    decoder_limits.max_alloc = decoder_limits
+        .max_alloc
+        .map(|default| default.min(png_metadata_budget as u64));
+    let reader = Cursor::new(bytes);
+    // Old RGBE uses an alternate signature for the same Radiance pixel format.
+    let decoder: Box<dyn ImageDecoder + '_> =
+        if format == ImageFormat::Hdr && bytes.starts_with(b"#?RGBE") {
+            Box::new(image::codecs::hdr::HdrDecoder::new_nonstrict(reader).map_err(error)?)
+        } else {
+            let mut reader = ImageReader::with_format(reader, format);
+            reader.limits(decoder_limits);
+            Box::new(reader.into_decoder().map_err(error)?)
+        };
+    let (width, height) = decoder.dimensions();
+    limits.check_size([width, height], working_bytes_per_pixel)?;
+    Ok(Opened {
+        decoder,
+        limits,
+        metadata_budget: png_metadata_budget,
     })
 }
 
 pub(super) fn decode(
     bytes: &[u8],
     format: ImageFormat,
-    max_pixels: usize,
+    limits: DecodeLimits,
 ) -> Result<Raster, String> {
     let error = |e: image::ImageError| format!("Decode {format:?} image: {e}");
-    let reader = Cursor::new(bytes);
-    // Old RGBE uses an alternate signature for the same Radiance pixel format.
-    let mut decoder: Box<dyn ImageDecoder + '_> =
-        if format == ImageFormat::Hdr && bytes.starts_with(b"#?RGBE") {
-            Box::new(image::codecs::hdr::HdrDecoder::new_nonstrict(reader).map_err(error)?)
-        } else {
-            Box::new(
-                ImageReader::with_format(reader, format)
-                    .into_decoder()
-                    .map_err(error)?,
-            )
-        };
+    const BASIC_WORKING_BYTES: usize = 16;
+    let Opened {
+        mut decoder,
+        limits,
+        metadata_budget,
+    } = open(bytes, format, limits, BASIC_WORKING_BYTES)?;
     let (width, height) = decoder.dimensions();
-    super::validate_size([width, height], max_pixels)?;
     let mut narrow_depth = None;
     let color_space = if format == ImageFormat::Png {
         // image-rs stops at the decoded frame. Validate chunk framing and CRCs
         // through IEND; png's finish discards the compressed payload without decoding it.
         let mut options = png::DecodeOptions::default();
         options.set_skip_ancillary_crc_failures(false);
-        let mut png = png::Decoder::new_with_options(Cursor::new(bytes), options)
+        let mut decoder = png::Decoder::new_with_options(Cursor::new(bytes), options);
+        decoder.set_limits(png::Limits {
+            bytes: png::Limits::default().bytes.min(metadata_budget),
+        });
+        let mut png = decoder
             .read_info()
             .map_err(|e| format!("Read PNG header: {e}"))?;
         let info = png.info();
@@ -91,6 +189,10 @@ pub(super) fn decode(
             .as_deref()
             .and_then(RgbProfile::from_icc)
     };
+    let source_color = decoder.color_type();
+    if color_space.is_some() || source_color.bytes_per_pixel() > source_color.channel_count() {
+        limits.check_size([width, height], COLOR_WORKING_BYTES_PER_PIXEL)?;
+    }
     let orientation = decoder.orientation().map_err(error)?;
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(error)?;
     decoded.apply_orientation(orientation);
