@@ -68,6 +68,22 @@ jobs:
           SHRIMPLY_DEV_BUILD: "1"
         run: make windows-package
 
+      - name: Verify the packaged Windows UI at 125% scale
+        shell: powershell
+        run: .github/scripts/verify-qt-ui.ps1
+
+      - name: Upload UI smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-qt-ui-smoke
+          path: |
+            dist/shrimply-launcher.png
+            dist/shrimply-settings.png
+            dist/shrimply-qt-ui.stdout
+            dist/shrimply-qt-ui.stderr
+          if-no-files-found: ignore
+
       - name: Verify the packaged Dev version
         shell: powershell
         run: |
