@@ -1,4 +1,4 @@
-use super::{Metadata, Mode};
+use super::{MAX_ACTIVE_CURSORS, Metadata, Mode};
 use crate::{
     DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, RgbFrameConverter,
     VideoDecoderSession,
@@ -14,7 +14,6 @@ use std::{
     thread,
 };
 
-const MAX_SESSIONS: usize = 4;
 const MAX_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PIXELS: i64 = 4096 * 2160;
 
@@ -185,7 +184,7 @@ impl Decoder {
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
         let epoch = work.epoch;
-        if !work.cursors.contains_key(&key) && work.cursors.len() >= MAX_SESSIONS {
+        if !work.cursors.contains_key(&key) && work.cursors.len() >= MAX_ACTIVE_CURSORS {
             let expired = work
                 .order
                 .iter()
@@ -434,7 +433,7 @@ fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>
     let width = frame.width() as usize;
     let height = frame.height() as usize;
     let length = width * height * 4;
-    if length as u64 > MAX_RETAINED_BYTES / MAX_SESSIONS as u64 {
+    if length as u64 > MAX_RETAINED_BYTES / MAX_ACTIVE_CURSORS as u64 {
         return Err("video frame exceeds Ika's per-session upload budget".into());
     }
     let stride = frame.stride(0);

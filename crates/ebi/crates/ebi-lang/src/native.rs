@@ -679,7 +679,8 @@ pub(crate) fn make_element_with_geometry(
             .get("effects")
             .map(ebi_core::effect::list)
             .transpose()?
-            .unwrap_or_default(),
+            .filter(|effects| !effects.is_empty())
+            .map(Arc::new),
         justify,
         align,
         wrap: args

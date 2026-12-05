@@ -3,7 +3,7 @@ import ika_types;
 import material_support;
 import material_noise;
 import material_gaussian;
-#include "geometry.slang"
+import scene_geometry;
 #include "surface_parameters.slang"
 
 // Draw the original controls over an accent-tinted Gaussian halo.

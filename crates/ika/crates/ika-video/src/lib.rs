@@ -2,6 +2,8 @@
 //! on the calling thread.
 use panko_core::Time;
 
+const MAX_ACTIVE_CURSORS: usize = 4;
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
