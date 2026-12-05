@@ -122,29 +122,20 @@ struct PaintReveal {
 }
 
 impl GeneratedVisual for PreparedPaint {
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        PreparedPaint::rasterize(self, render_size, canvas_size, operations)
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
+        let canvas = generated::ika_canvas(render_size, canvas_size);
+        let shaky = crate::vector_effects::shaky_paths(operations);
+        generated::draw_ika_operations(&canvas, operations, &mut || self.draw_on(&canvas, &shaky))?;
+        Ok(canvas)
     }
 }
 
 impl PreparedPaint {
-    pub fn rasterize(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        let shaky = crate::vector_effects::shaky_paths(operations);
-        generated::draw_ika_operations(&canvas, operations, &mut || self.draw_on(&canvas, &shaky))?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
-    }
-
     fn draw_on(&self, canvas: &IkaCanvas, effects: &[ResolvedShakyPath]) -> Result<(), String> {
         shrimply_paint_render::draw(
             &mut self.cache.borrow_mut(),

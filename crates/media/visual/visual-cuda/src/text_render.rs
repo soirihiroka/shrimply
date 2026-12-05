@@ -81,16 +81,14 @@ impl VisualData for DeferredTextFrame {
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
         let mut operations = operations.to_vec();
         let masks = shrimply_visual_core::text::take_masks(&mut operations);
-        compositor
-            .render_generated_visual(
-                self.0.surface_size,
-                self.0.canvas_size,
-                &shrimply_visual_core::text::MaskedTextFrame {
-                    frame: &self.0,
-                    masks: &masks,
-                },
-                &operations,
-            )
-            .map(Rc::new)
+        compositor.render_generated_visual(
+            self.0.surface_size,
+            self.0.canvas_size,
+            &shrimply_visual_core::text::MaskedTextFrame {
+                frame: &self.0,
+                masks: &masks,
+            },
+            &operations,
+        )
     }
 }

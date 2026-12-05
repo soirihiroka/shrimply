@@ -433,13 +433,7 @@ impl Compositor {
                     }
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => {
-                    if let Some(visual) = frame.visual.ebi() {
-                        self.render_ebi(frame, visual)?
-                    } else {
-                        self.renderer.upload(&frame.rasterize()?)?
-                    }
-                }
+                Source::Generated(frame) => self.render_generated(frame)?,
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;
                     submissions.push(submission);

@@ -20,30 +20,33 @@ pub fn sampling(
 }
 
 pub trait GeneratedVisual {
-    fn ebi(&self) -> Option<&crate::ebi::RecordedVisual> {
-        None
-    }
-
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String>;
+    ) -> Result<ika::gpu::canvas::Canvas, String>;
+
+    fn text_key(
+        &self,
+        _render_size: CanvasSize,
+        _canvas_size: CanvasSize,
+        _operations: &[VectorOperation],
+    ) -> Option<crate::text::RasterKey> {
+        None
+    }
+}
+
+pub enum Source {
+    Canvas(Box<dyn GeneratedVisual>),
+    Ebi(crate::ebi::RecordedVisual),
 }
 
 pub struct GeneratedFrame {
-    pub visual: Box<dyn GeneratedVisual>,
+    pub visual: Source,
     pub operations: Vec<VectorOperation>,
     pub render_size: CanvasSize,
     pub canvas_size: CanvasSize,
-}
-
-impl GeneratedFrame {
-    pub fn rasterize(&self) -> Result<Vec<u8>, String> {
-        self.visual
-            .rasterize(self.render_size, self.canvas_size, &self.operations)
-    }
 }
 
 #[derive(Clone, PartialEq)]

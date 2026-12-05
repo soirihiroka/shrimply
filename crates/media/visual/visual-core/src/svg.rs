@@ -20,21 +20,21 @@ impl PreparedSvg {
         Ok(Self { source })
     }
 
-    pub fn rasterize(
+    pub fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         root_size: CanvasSize,
         transition: Option<GeneratedTransition>,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         let root = bounds(root_size);
         let effects = effects::shaky_paths(operations);
         generated::draw_ika_operations(&canvas, operations, &mut || {
             self.draw(&canvas, root, transition, &effects)
         })?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
+        Ok(canvas)
     }
 
     pub fn morph_scene(

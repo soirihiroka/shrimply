@@ -129,25 +129,78 @@ pub struct PreparedText {
     transition: Option<GeneratedTransition>,
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct RasterKey {
+    layout: u64,
+    size: [[u32; 2]; 2],
+    transform: [u32; 9],
+    geometry: [u32; 10],
+    colors: [u32; 4],
+}
+
 impl GeneratedVisual for PreparedText {
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        self.rasterize_with_masks(render_size, canvas_size, operations, &[])
+    ) -> Result<Canvas, String> {
+        self.record_with_masks(render_size, canvas_size, operations, &[])
     }
 }
 
 impl PreparedText {
-    pub fn rasterize_with_masks(
+    fn raster_key(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
         masks: &[TextMaskOperation],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Option<RasterKey> {
+        use ika::gpu::canvas::Operation;
+        if self.transition.is_some() || !masks.is_empty() {
+            return None;
+        }
+        let transform = match operations {
+            [] => panko::Mat3::IDENTITY,
+            [VectorOperation::Canvas(Operation::Transform(matrix))] => *matrix,
+            _ => return None,
+        };
+        let draw = &self.draw;
+        Some(RasterKey {
+            layout: draw.layout.revision,
+            size: [generated::size(render_size), generated::size(canvas_size)],
+            transform: transform.to_cols_array().map(f32::to_bits),
+            geometry: [
+                draw.outline_width,
+                draw.shadow_width,
+                draw.shadow_blur,
+                draw.shadow_offset.x,
+                draw.shadow_offset.y,
+                draw.background_roundness,
+                draw.padding.x,
+                draw.padding.y,
+                self.content_offset.x,
+                self.content_offset.y,
+            ]
+            .map(f32::to_bits),
+            colors: [
+                draw.fill_color,
+                draw.background_color,
+                draw.outline_color,
+                draw.shadow_color,
+            ]
+            .map(|color| color.to_rgba_u32()),
+        })
+    }
+
+    pub fn record_with_masks(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+        masks: &[TextMaskOperation],
+    ) -> Result<Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         let effects = effects::shaky_paths(operations);
         let mut work = 1_048_576;
@@ -165,24 +218,41 @@ impl PreparedText {
             canvas.restore();
             result
         })?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
+        Ok(canvas)
     }
 }
 
-pub struct MaskedTextFrame<'a> {
-    pub frame: &'a PreparedText,
-    pub masks: &'a [TextMaskOperation],
+pub struct MaskedTextFrame<T, M> {
+    pub frame: T,
+    pub masks: M,
 }
 
-impl GeneratedVisual for MaskedTextFrame<'_> {
-    fn rasterize(
+impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> GeneratedVisual
+    for MaskedTextFrame<T, M>
+{
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Canvas, String> {
+        self.frame.borrow().record_with_masks(
+            render_size,
+            canvas_size,
+            operations,
+            self.masks.as_ref(),
+        )
+    }
+
+    fn text_key(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Option<RasterKey> {
         self.frame
-            .rasterize_with_masks(render_size, canvas_size, operations, self.masks)
+            .borrow()
+            .raster_key(render_size, canvas_size, operations, self.masks.as_ref())
     }
 }
 

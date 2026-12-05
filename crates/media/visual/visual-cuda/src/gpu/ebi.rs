@@ -23,27 +23,12 @@ impl CudaVideoCompositor {
         visual: &RecordedVisual,
         operations: &[VectorOperation],
     ) -> Result<VisualFrame, String> {
-        self.fail_if_superseded()?;
-        let frame = self.allocate_rgba_layer(render_size.width, render_size.height)?;
-        let context = self.context.clone();
-        let stream = self.stream.clone();
-        if self.ebi_gpu.is_none() {
-            let uuid = context
-                .device_uuid()
-                .map_err(|error| format!("Ebi CUDA device: {error:?}"))?;
-            self.ebi_gpu = Some(Output {
-                renderer: VulkanOutput::new(uuid)?,
-                image: None,
-            });
-        }
-        let mut output = self.ebi_gpu.take().expect("initialized Ebi GPU output");
-        let result = (|| {
-            if let Some(image) = &output.image {
-                image.synchronize()?;
-            }
+        self.render_gpu_output(render_size, |compositor, renderer| {
+            let context = compositor.context.clone();
+            let stream = compositor.stream.clone();
             let mut video = Vec::new();
             for input in visual.video_frames() {
-                video.push(output.renderer.import_video(
+                video.push(renderer.import_video(
                     input,
                     |export| import_image(context.clone(), stream.clone(), export),
                     |image, semaphore| {
@@ -66,20 +51,53 @@ impl CudaVideoCompositor {
                                 },
                             },
                         );
-                        let rgba = self.render_layer_to_rgba(size, &layer)?;
+                        let rgba = compositor.render_layer_to_rgba(size, &layer)?;
                         image.copy_rgba_from(&stream, semaphore, linear_rgba(&rgba)?)?;
                         image.synchronize()
                     },
                 )?);
             }
-            let (semaphore, export) =
-                output
-                    .renderer
-                    .render(visual, render_size, canvas_size, operations, video)?;
+            renderer.render(visual, render_size, canvas_size, operations, video)
+        })
+    }
+
+    pub(super) fn render_gpu_output(
+        &mut self,
+        size: CanvasSize,
+        draw: impl FnOnce(
+            &mut Self,
+            &mut VulkanOutput<ImportedImage>,
+        ) -> Result<
+            (u64, Option<shrimply_visual_core::ebi::gpu::ExportedFrame>),
+            String,
+        >,
+    ) -> Result<VisualFrame, String> {
+        self.fail_if_superseded()?;
+        let frame = self.allocate_rgba_layer(size.width.max(1), size.height.max(1))?;
+        let context = self.context.clone();
+        let stream = self.stream.clone();
+        if self.ebi_gpu.is_none() {
+            let uuid = context
+                .device_uuid()
+                .map_err(|error| format!("CUDA device: {error:?}"))?;
+            self.ebi_gpu = Some(Output {
+                renderer: VulkanOutput::new(uuid)?,
+                image: None,
+            });
+        }
+        let mut output = self.ebi_gpu.take().expect("initialized GPU output");
+        let result = (|| {
+            if let Some(image) = &output.image {
+                image.synchronize()?;
+            }
+            let (semaphore, export) = draw(self, &mut output.renderer)?;
             if let Some(export) = export {
                 output.image = Some(import_image(context, stream.clone(), export)?);
             }
-            let image = output.image.as_ref().ok_or("missing Ebi CUDA image")?;
+            let image = output
+                .image
+                .as_ref()
+                .ok_or("missing CUDA compositor image")?;
             image.copy_rgba_to(&stream, semaphore, linear_rgba(&frame)?)
         })();
         result?;

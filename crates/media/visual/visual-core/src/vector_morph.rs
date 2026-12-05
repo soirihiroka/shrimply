@@ -139,23 +139,12 @@ impl PreparedVectorMorph {
 }
 
 impl GeneratedVisual for MorphFrame {
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        MorphFrame::rasterize(self, render_size, canvas_size, operations)
-    }
-}
-
-impl MorphFrame {
-    pub fn rasterize(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         generated::draw_ika_operations(&canvas, operations, &mut || {
             for (source, opacity, effect) in [
@@ -170,9 +159,11 @@ impl MorphFrame {
             }
             Ok(())
         })?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
+        Ok(canvas)
     }
+}
 
+impl MorphFrame {
     fn draw_side(&self, canvas: &IkaCanvas, source: bool) {
         let (scene, unmatched, toward, collapse) = if source {
             (

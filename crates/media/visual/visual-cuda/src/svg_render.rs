@@ -70,13 +70,13 @@ pub(crate) fn svg_vector_visual(
 }
 
 impl GeneratedVisual for DeferredSvgFrame {
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[crate::layer::VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        self.prepared_svg.rasterize(
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
+        self.prepared_svg.record(
             render_size,
             canvas_size,
             CanvasSize {
@@ -162,7 +162,7 @@ impl VisualData for DeferredSvgFrame {
         compositor: &mut CudaVideoCompositor,
         operations: &[crate::layer::VectorOperation],
     ) -> Result<Rc<crate::gpu::VisualFrame>, String> {
-        let frame = Rc::new(compositor.render_generated_visual(
+        compositor.render_generated_visual(
             CanvasSize {
                 width: self.surface_width,
                 height: self.surface_height,
@@ -170,8 +170,7 @@ impl VisualData for DeferredSvgFrame {
             self.canvas_size,
             self,
             operations,
-        )?);
-        Ok(frame)
+        )
     }
 }
 

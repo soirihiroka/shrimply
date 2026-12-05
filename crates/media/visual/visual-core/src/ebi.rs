@@ -338,38 +338,6 @@ impl RecordedVisual {
         self.recording.video_frames()
     }
 }
-impl crate::generated::GeneratedVisual for RecordedVisual {
-    fn ebi(&self) -> Option<&RecordedVisual> {
-        Some(self)
-    }
-
-    fn rasterize(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[crate::generated::VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        use crate::generated;
-        use ika::gpu::canvas::Bitmap;
-
-        let size = generated::size(render_size);
-        let frame = self.recording.rasterize(false)?;
-        let frame_size = [frame.width, frame.height];
-        if operations.is_empty() && frame_size == size && render_size == canvas_size {
-            return Ok(frame.rgba);
-        }
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        let bitmap = Bitmap::new(frame_size, frame.rgba)?;
-        let [width, height] = frame_size.map(|side| side as f32);
-        let bounds = ika::draw::rect([0., 0., width, height]);
-        generated::draw_ika_operations(&canvas, operations, &mut || {
-            canvas.image(bounds, &bitmap, 1.);
-            Ok(())
-        })?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
-    }
-}
-
 /// Preview and inspection must use exactly the same source clock.
 fn sample_time(
     item: &VideoItem,

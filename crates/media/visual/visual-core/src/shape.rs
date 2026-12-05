@@ -106,23 +106,12 @@ pub struct PreparedShape {
 }
 
 impl GeneratedVisual for PreparedShape {
-    fn rasterize(
+    fn record(
         &self,
         render_size: CanvasSize,
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
-        PreparedShape::rasterize(self, render_size, canvas_size, operations)
-    }
-}
-
-impl PreparedShape {
-    fn rasterize(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         let mut work = 1_048_576;
         let path = draw::shake(&self.path, &effects::shaky_paths(operations), &mut work)?;
@@ -145,9 +134,11 @@ impl PreparedShape {
             canvas.restore();
             result
         })?;
-        canvas.read_straight_rgba(panko::Color::TRANSPARENT)
+        Ok(canvas)
     }
+}
 
+impl PreparedShape {
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let shape = &self.shape;
         let mut path =

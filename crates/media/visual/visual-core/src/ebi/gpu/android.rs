@@ -1,5 +1,6 @@
-use super::{RecordedVisual, Renderer, generated};
+use super::{Renderer, generated, wgpu};
 use crate::generated::GeneratedFrame;
+use crate::generated::Source;
 use shrimply_gpu_vulkan::{HardwareOutput, device_for_uuid};
 
 pub struct AndroidOutput {
@@ -16,11 +17,7 @@ impl AndroidOutput {
         })
     }
 
-    pub fn render(
-        &mut self,
-        frame: &GeneratedFrame,
-        visual: &RecordedVisual,
-    ) -> Result<&HardwareOutput, String> {
+    pub fn render(&mut self, frame: &GeneratedFrame) -> Result<&HardwareOutput, String> {
         let size = generated::size(frame.render_size);
         let renderer = &mut self.renderer;
         if self
@@ -32,13 +29,24 @@ impl AndroidOutput {
         }
         let target = self.target.as_mut().expect("Android Ebi render target");
         target.transfer(&renderer.device, &renderer.queue, true)?;
-        renderer.render(
-            visual,
-            frame.render_size,
-            frame.canvas_size,
-            &frame.operations,
-            &target.texture.create_view(&Default::default()),
-        )?;
+        let view = target
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        match &frame.visual {
+            Source::Ebi(visual) => renderer.render(
+                visual,
+                frame.render_size,
+                frame.canvas_size,
+                &frame.operations,
+                &view,
+            )?,
+            Source::Canvas(visual) => {
+                let canvas =
+                    visual.record(frame.render_size, frame.canvas_size, &frame.operations)?;
+                let pixels = renderer.record_canvas(&canvas)?;
+                renderer.convert(&pixels, &view)?;
+            }
+        }
         target.transfer(&renderer.device, &renderer.queue, false)?;
         Ok(target)
     }
