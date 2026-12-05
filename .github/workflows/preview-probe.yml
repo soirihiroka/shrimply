@@ -30,7 +30,7 @@ jobs:
           ika-slang-preview-verify:
           	CARGO_FEATURE_PREVIEW=1 $(CARGO) run -p shrimply-slang-build --example ika_preview_shader_probe
           	spirv-val --target-env vulkan1.1 --scalar-block-layout "$(RUNNER_TEMP)/ika-shaders/present.spv"
-          	spirv-dis "$(RUNNER_TEMP)/ika-shaders/present.spv" | rg 'OpEntryPoint|OpMemberDecorate'
+          	spirv-dis "$(RUNNER_TEMP)/ika-shaders/present.spv" | sed -n '/OpEntryPoint\|OpMemberDecorate/p'
           	cat "$(RUNNER_TEMP)/ika-shaders/video_mips_bindings.rs"
           MAKE
       - uses: actions/upload-artifact@v7

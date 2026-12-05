@@ -74,27 +74,30 @@ impl Composition {
         if self.output.as_ref().is_none_or(|image| image.size != size) {
             self.output = Some(SharedImage::new(&self.device, size)?);
         }
-        let output = self.output.as_ref().expect("initialized preview surface");
-        output
-            .webgpu
-            .acquire_for_rendering(&self.device, &self.queue)?;
-        let recording = Canvas::new(size);
-        draw(
-            &recording,
-            video.and(self.video.as_ref()).map(|image| &image.view),
-        );
-        recording.render(
-            &mut self.canvas,
-            &output.webgpu.output.create_view(&Default::default()),
-            Color::TRANSPARENT,
-        )?;
-        let ready = output
-            .webgpu
-            .release_after_rendering(&self.device, &self.queue)?;
-        let pixels = self.native.copy_external(&output.native, ready)?;
-        let (texture, submission) = self.native.export_display_texture(&pixels, size)?;
-        submission.wait()?;
-        Ok(texture)
+        let result = (|| {
+            let output = self.output.as_ref().expect("initialized preview surface");
+            output
+                .webgpu
+                .acquire_for_rendering(&self.device, &self.queue)?;
+            let recording = Canvas::new(size);
+            draw(
+                &recording,
+                video.and(self.video.as_ref()).map(|image| &image.view),
+            );
+            recording.render(
+                &mut self.canvas,
+                &output.webgpu.output.create_view(&Default::default()),
+                Color::TRANSPARENT,
+            )?;
+            let ready = output
+                .webgpu
+                .release_after_rendering(&self.device, &self.queue)?;
+            self.native.copy_external_to_display(&output.native, ready)
+        })();
+        if result.is_err() {
+            self.output = None;
+        }
+        result
     }
 
     fn update_video(&mut self, buffer: &Buffer, size: [u32; 2]) -> Result<(), String> {

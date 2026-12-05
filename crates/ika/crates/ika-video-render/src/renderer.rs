@@ -1081,15 +1081,6 @@ impl Renderer {
         Ok((texture, submission))
     }
 
-    #[cfg(all(any(target_os = "linux", windows), feature = "preview"))]
-    pub(crate) fn export_display_texture(
-        &self,
-        source: &Buffer,
-        size: [u32; 2],
-    ) -> Result<(Texture, Submission), String> {
-        self.upload_texture(source, (size[0], size[1]), TextureKind::Shared)
-    }
-
     pub fn readback(&self, source: &Buffer) -> Result<Vec<u8>, String> {
         let output = Buffer::new(self.device.clone(), source.len(), true, false)?;
         let command = self.command()?;
