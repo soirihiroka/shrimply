@@ -91,6 +91,11 @@ pub struct Compositor {
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     #[cfg(target_os = "linux")]
+    ebi_gpu: Option<(
+        shrimply_visual_core::ebi::gpu::VulkanOutput,
+        Option<gpu::ExternalImage>,
+    )>,
+    #[cfg(target_os = "linux")]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
     #[cfg(target_os = "linux")]
     manim_slots: HashMap<uuid::Uuid, manim::Slot>,
@@ -102,6 +107,39 @@ pub struct Compositor {
 }
 
 impl Compositor {
+    #[cfg(target_os = "linux")]
+    fn render_ebi(
+        &mut self,
+        frame: &shrimply_visual_core::generated::GeneratedFrame,
+        visual: &shrimply_visual_core::ebi::RecordedVisual,
+    ) -> Result<Buffer, String> {
+        if self.ebi_gpu.is_none() {
+            self.ebi_gpu = Some((
+                shrimply_visual_core::ebi::gpu::VulkanOutput::new(self.renderer.device_uuid())?,
+                None,
+            ));
+        }
+        let (gpu, image) = self.ebi_gpu.as_mut().expect("initialized Ebi GPU output");
+        let result = (|| {
+            let (semaphore, exported) = gpu.render(
+                visual,
+                frame.render_size,
+                frame.canvas_size,
+                &frame.operations,
+                true,
+            )?;
+            if let Some(exported) = exported {
+                *image = Some(gpu::ExternalImage::new(exported)?);
+            }
+            self.renderer
+                .copy_external(image.as_ref().ok_or("missing Ebi Vulkan image")?, semaphore)
+        })();
+        if result.is_err() {
+            self.ebi_gpu = None;
+        }
+        result
+    }
+
     pub fn new() -> Result<Self, String> {
         let renderer = Renderer::new()?;
         Ok(Self {
@@ -119,6 +157,8 @@ impl Compositor {
             used_layered_sources: HashSet::new(),
             sam2_proxy: None,
             sam2_target: None,
+            #[cfg(target_os = "linux")]
+            ebi_gpu: None,
             #[cfg(target_os = "linux")]
             manim: None,
             #[cfg(target_os = "linux")]
@@ -430,7 +470,16 @@ impl Compositor {
                     }
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => self.renderer.upload(&frame.rasterize()?)?,
+                Source::Generated(frame) => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(visual) = frame.visual.ebi() {
+                        self.render_ebi(frame, visual)?
+                    } else {
+                        self.renderer.upload(&frame.rasterize()?)?
+                    }
+                    #[cfg(target_os = "android")]
+                    self.renderer.upload(&frame.rasterize()?)?
+                }
                 Source::Background(uniforms) => {
                     let (buffer, submission) = self.renderer.background(uniforms)?;
                     submissions.push(submission);

@@ -814,22 +814,11 @@ Color sample_nv12_layer(Nv12LayerParams p, float x, float y) {
   return from_bt709_ycbcr(sum.x, sum.y, sum.z, sum.w);
 }
 
-uint blend_noise(uint seed, uint index) {
-  uint value = seed ^ index * 0x9e3779b9u;
-  value ^= value >> 16;
-  value *= 0x7feb352du;
-  value ^= value >> 15;
-  value *= 0x846ca68bu;
-  return value ^ (value >> 16);
-}
 uint blend_pixel(uint source_value, uint destination_value, LayerBlendMode mode,
                  float opacity, uint seed, uint index) {
   Color source = color_from_rgba(source_value),
         destination = color_from_rgba(destination_value);
-  float alpha = source.a * clamp(opacity, 0.0f, 1.0f);
-  if (mode == LayerBlendMode::Dissolve)
-    alpha =
-        float(blend_noise(seed, index)) <= alpha * 4294967295.0f ? 1.0f : 0.0f;
+  float alpha = layer_opacity(source.a, opacity, mode, seed, index);
   return color_to_rgba(blend_over(source, destination, mode, alpha, false));
 }
 void composite_layer_pixel(uint i, LayerCompositeParams params, uint *output,

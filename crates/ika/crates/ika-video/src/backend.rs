@@ -4,6 +4,7 @@ use ffmpeg_next::{self as ffmpeg, sys};
 
 #[derive(Clone)]
 pub enum DecoderBackend {
+    Software,
     Hardware(HardwareDevice),
     #[cfg(target_os = "android")]
     Android {
@@ -167,8 +168,21 @@ impl DecoderBackend {
         &self,
         parameters: &ffmpeg::codec::Parameters,
         time_base: ffmpeg::Rational,
+        max_pixels: Option<i64>,
     ) -> Result<ffmpeg::decoder::Video, String> {
+        let mut context = ffmpeg::codec::Context::from_parameters(parameters.clone())
+            .map_err(|error| error.to_string())?
+            .decoder();
+        context.set_packet_time_base(time_base);
+        if let Some(max_pixels) = max_pixels {
+            unsafe { (*context.as_mut_ptr()).max_pixels = max_pixels };
+        }
         let device = match self {
+            Self::Software => {
+                return context
+                    .video()
+                    .map_err(|error| format!("open software video decoder: {error}"));
+            }
             Self::Hardware(device) => device,
             #[cfg(target_os = "android")]
             Self::Android { device, pool } => {
@@ -183,10 +197,6 @@ impl DecoderBackend {
                 parameters.id()
             )
         })?;
-        let mut context = ffmpeg::codec::Context::from_parameters(parameters.clone())
-            .map_err(|error| error.to_string())?
-            .decoder();
-        context.set_packet_time_base(time_base);
         {
             let reference = unsafe { sys::av_buffer_ref(device.0.0) };
             if reference.is_null() {

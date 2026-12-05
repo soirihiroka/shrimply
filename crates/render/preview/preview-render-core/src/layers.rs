@@ -375,6 +375,12 @@ impl Scene {
                         entry.insert(source);
                     }
                     let source = self.ebi.get_mut(&item.id).expect("initialized Ebi source");
+                    use shrimply_visual_core::ebi::VideoMode;
+                    source.set_video_mode(if self.requested_accuracy.continuous_playback() {
+                        VideoMode::Playback
+                    } else {
+                        VideoMode::Scrub
+                    });
                     let status = source.poll(
                         item,
                         time,

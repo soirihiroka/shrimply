@@ -1,29 +1,14 @@
 #![cfg(any(target_os = "linux", windows))]
 use hashbrown::HashMap;
-use shrimply_gpu_cuda::{CudaContext, sys};
+use shrimply_gpu_cuda::{CudaContext, external::ImageDestination, sys};
 use shrimply_manim_wgpu::vulkan;
 use shrimply_visual_frame::cuda::VisualFrame;
-use std::{
-    ptr,
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
 };
 static IMPORTED_VULKAN_FRAMES: AtomicU64 = AtomicU64::new(0);
 static IMPORTED_VULKAN_BYTES: AtomicU64 = AtomicU64::new(0);
-fn bind_context(context: &CudaContext, operation: &str) -> Result<(), String> {
-    context
-        .bind_to_thread()
-        .map_err(|e| format!("{operation}: {e:?}"))
-}
-fn cuda_check(result: sys::CUresult, operation: &str) -> Result<(), String> {
-    if result == sys::cudaError_enum_CUDA_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("{operation}: CUDA error {result}"))
-    }
-}
 pub struct Renderer {
     sources: HashMap<usize, CachedManimSource>,
     renderer: vulkan::Renderer,
@@ -155,7 +140,6 @@ impl Renderer {
             .expect("Manim source was imported");
         let _copy = shrimply_profiling::measure("Manim WGPU to CUDA copy");
         copy_manim_source(
-            context,
             stream,
             &source.source,
             rendered.semaphore_value,
@@ -214,7 +198,6 @@ fn import_manim_source(
 }
 
 fn copy_manim_source(
-    context: Arc<CudaContext>,
     stream: Arc<shrimply_gpu_cuda::CudaStream>,
     source: &ManimCudaSource,
     semaphore_value: u64,
@@ -224,34 +207,20 @@ fn copy_manim_source(
     let destination = destination
         .plane(0)
         .ok_or_else(|| "Manim CUDA output has no RGBA plane".to_string())?;
-    bind_context(&context, "bind CUDA context for Manim WGPU copy")?;
-    source.image.wait(&stream, semaphore_value)?;
-    let copy = sys::CUDA_MEMCPY2D {
-        srcXInBytes: 0,
-        srcY: 0,
-        srcMemoryType: sys::CUmemorytype_enum_CU_MEMORYTYPE_ARRAY,
-        srcHost: ptr::null(),
-        srcDevice: 0,
-        srcArray: source.image.array(),
-        srcPitch: 0,
-        dstXInBytes: 0,
-        dstY: 0,
-        dstMemoryType: match destination_memory {
-            Some(shrimply_gpu_cuda_memory::MemoryKind::Managed) => {
-                sys::CUmemorytype_enum_CU_MEMORYTYPE_UNIFIED
-            }
-            _ => sys::CUmemorytype_enum_CU_MEMORYTYPE_DEVICE,
-        },
-        dstHost: ptr::null_mut(),
-        dstDevice: destination.device_ptr,
-        dstArray: ptr::null_mut(),
-        dstPitch: destination.pitch_bytes,
-        WidthInBytes: source.descriptor.width as usize * 4,
-        Height: source.descriptor.height as usize,
+    let memory_type = match destination_memory {
+        Some(shrimply_gpu_cuda_memory::MemoryKind::Managed) => {
+            sys::CUmemorytype_enum_CU_MEMORYTYPE_UNIFIED
+        }
+        _ => sys::CUmemorytype_enum_CU_MEMORYTYPE_DEVICE,
     };
-    cuda_check(
-        unsafe { sys::cuMemcpy2DAsync_v2(&copy, stream.cu_stream()) },
-        "copy Manim WGPU image to CUDA frame",
+    source.image.copy_rgba_to(
+        &stream,
+        semaphore_value,
+        ImageDestination {
+            address: destination.device_ptr,
+            pitch_bytes: destination.pitch_bytes,
+            memory_type,
+        },
     )
 }
 

@@ -1,0 +1,379 @@
+use super::{Metadata, Mode};
+use crate::{
+    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, RgbFrameConverter,
+    VideoDecoderSession,
+};
+use panko_core::Time;
+use shrimply_asset::{Asset, AssetSnapshot};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+};
+
+const MAX_SESSIONS: usize = 4;
+const MAX_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PIXELS: i64 = 4096 * 2160;
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    asset: AssetSnapshot,
+    key: Arc<str>,
+    metadata: Metadata,
+}
+
+impl Source {
+    pub fn open(asset: &Asset) -> Result<Self, String> {
+        Self::open_snapshot(asset.snapshot()?)
+    }
+
+    pub fn open_snapshot(asset: AssetSnapshot) -> Result<Self, String> {
+        let key = Arc::from(asset.cache_key());
+        let session = open(&asset, DecoderBackend::Software, None)?;
+        let (width, height) = session.dimensions();
+        if width == 0 || height == 0 || i64::from(width) * i64::from(height) > MAX_PIXELS {
+            return Err("video dimensions exceed Ika's decode budget".into());
+        }
+        let metadata = Metadata {
+            coded_size: [width, height],
+            rotation: session.rotation_degrees(),
+            duration: session
+                .duration()
+                .filter(|duration| *duration > Time::ZERO)
+                .ok_or("video must have a finite positive duration")?,
+        };
+        Ok(Self {
+            asset,
+            key,
+            metadata,
+        })
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.key
+    }
+
+    pub fn metadata(&self) -> Metadata {
+        self.metadata
+    }
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+#[derive(Clone)]
+pub struct Sample {
+    pub position: Time,
+    pub frame: Arc<shrimply_visual_frame::VideoFrame>,
+    pub rgba: Option<Arc<[u8]>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Target {
+    time: Time,
+    mode: Mode,
+}
+
+struct Request {
+    source: Source,
+    target: Target,
+    control: DecodeControl,
+}
+
+#[derive(Default)]
+struct Cursor {
+    generation: Arc<AtomicU64>,
+    requested: Option<Target>,
+    pending: Option<Request>,
+    result: Option<Result<Sample, String>>,
+    running: bool,
+}
+
+#[derive(Default)]
+struct Work {
+    cursors: HashMap<(Arc<str>, String), Cursor>,
+    order: VecDeque<(Arc<str>, String)>,
+    wake: Option<Wake>,
+    stopped: bool,
+}
+
+type Shared = (Mutex<Work>, Condvar);
+
+/// One worker and a bounded set of warm source cursors for a render host.
+pub struct Decoder {
+    shared: Arc<Shared>,
+}
+
+impl Decoder {
+    pub fn software() -> Result<Self, String> {
+        Self::new(DecoderBackend::Software)
+    }
+
+    pub fn new(backend: DecoderBackend) -> Result<Self, String> {
+        let shared = Arc::new(Shared::default());
+        let worker = shared.clone();
+        thread::Builder::new()
+            .name("ika-video".into())
+            .spawn(move || decode(worker, backend))
+            .map_err(|error| format!("start Ika video worker: {error}"))?;
+        Ok(Self { shared })
+    }
+
+    pub fn set_waker(&self, wake: Option<Wake>) {
+        self.shared.0.lock().expect("Ika video work").wake = wake;
+    }
+
+    /// Preview returns the latest available sample, if any. Export waits for the
+    /// specific target and reports errors instead of presenting a stale sample.
+    pub fn sample(
+        &self,
+        source: &Source,
+        cursor: &str,
+        time: Time,
+        mode: Mode,
+    ) -> Result<Option<Sample>, String> {
+        let (lock, changed) = &*self.shared;
+        let mut work = lock.lock().expect("Ika video work");
+        let key = (source.key.clone(), cursor.to_owned());
+        let target = Target { time, mode };
+        if work.cursors.get(&key).and_then(|slot| slot.requested) != Some(target) {
+            work.order.retain(|candidate| candidate != &key);
+            while work.order.len() >= MAX_SESSIONS {
+                let expired = work.order.pop_front().expect("full video queue");
+                if let Some(cursor) = work.cursors.remove(&expired) {
+                    cursor.generation.fetch_add(1, Ordering::Release);
+                }
+            }
+            work.order.push_back(key.clone());
+            let slot = work.cursors.entry(key.clone()).or_default();
+            let generation = if mode != Mode::Playback
+                || slot
+                    .requested
+                    .is_none_or(|previous| previous.mode != mode || time < previous.time)
+            {
+                slot.result = slot.result.take().filter(Result::is_ok);
+                slot.generation.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                slot.generation.load(Ordering::Acquire)
+            };
+            slot.requested = Some(target);
+            slot.pending = Some(Request {
+                source: source.clone(),
+                target,
+                control: DecodeControl::new(generation, slot.generation.clone()),
+            });
+            changed.notify_one();
+        }
+        loop {
+            let slot = work
+                .cursors
+                .get(&key)
+                .ok_or("video request was superseded")?;
+            if mode != Mode::Export || !slot.running && slot.pending.is_none() {
+                return slot.result.clone().transpose();
+            }
+            work = changed.wait(work).expect("Ika video completion");
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let (lock, changed) = &*self.shared;
+        let mut work = lock.lock().expect("Ika video work");
+        work.stopped = true;
+        for slot in work.cursors.values() {
+            slot.generation.fetch_add(1, Ordering::Release);
+        }
+        changed.notify_all();
+    }
+}
+
+fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
+    let (lock, changed) = &*shared;
+    let mut sessions = HashMap::new();
+    loop {
+        let (key, request) = {
+            let mut work = lock.lock().expect("Ika video work");
+            loop {
+                if work.stopped {
+                    return;
+                }
+                sessions.retain(|key, _| work.cursors.contains_key(key));
+                let key = work
+                    .order
+                    .iter()
+                    .find(|key| {
+                        work.cursors
+                            .get(*key)
+                            .is_some_and(|slot| slot.pending.is_some())
+                    })
+                    .cloned();
+                if let Some(key) = key {
+                    let slot = work.cursors.get_mut(&key).expect("queued video cursor");
+                    slot.running = true;
+                    break (key, slot.pending.take().expect("queued video sample"));
+                }
+                work = changed.wait(work).expect("Ika video request");
+            }
+        };
+        let result = sample(&mut sessions, &key, &request, &backend);
+        if result.is_err() {
+            sessions.remove(&key);
+        }
+        let wake = {
+            let mut work = lock.lock().expect("Ika video work");
+            if request.control.superseded() {
+                if let Some(slot) = work.cursors.get_mut(&key) {
+                    slot.running = false;
+                }
+                changed.notify_all();
+                continue;
+            }
+            let Some(slot) = work.cursors.get_mut(&key) else {
+                continue;
+            };
+            slot.running = false;
+            slot.result = Some(result);
+            changed.notify_all();
+            work.wake.clone()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+struct Session {
+    decoder: VideoDecoderSession,
+    cached: Option<Sample>,
+    converter: Option<RgbFrameConverter>,
+    software: bool,
+}
+
+fn open(
+    asset: &AssetSnapshot,
+    backend: DecoderBackend,
+    control: Option<DecodeControl>,
+) -> Result<VideoDecoderSession, String> {
+    VideoDecoderSession::open_with_pixel_limit(asset, 0, |_| Ok(backend), control, Some(MAX_PIXELS))
+}
+
+fn sample(
+    sessions: &mut HashMap<(Arc<str>, String), Session>,
+    key: &(Arc<str>, String),
+    request: &Request,
+    backend: &DecoderBackend,
+) -> Result<Sample, String> {
+    if let std::collections::hash_map::Entry::Vacant(entry) = sessions.entry(key.clone()) {
+        let (decoder, software) = open(
+            &request.source.asset,
+            backend.clone(),
+            Some(request.control.clone()),
+        )
+        .map(|decoder| (decoder, matches!(backend, DecoderBackend::Software)))
+        .or_else(|error| {
+            if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
+                return Err(error);
+            }
+            open(
+                &request.source.asset,
+                DecoderBackend::Software,
+                Some(request.control.clone()),
+            )
+            .map(|decoder| (decoder, true))
+        })?;
+        entry.insert(Session {
+            decoder,
+            cached: None,
+            converter: None,
+            software,
+        });
+    }
+    let session = sessions.get_mut(key).expect("open video cursor");
+    session.decoder.update_io_control(request.control.clone());
+    let mode = match request.target.mode {
+        Mode::Scrub | Mode::Export => DecodeMode::Accurate,
+        Mode::Playback => DecodeMode::Continuous,
+    };
+    let cached: Option<DecodedVisual> = session
+        .cached
+        .as_ref()
+        .map(|sample| (sample.position, sample.frame.clone()));
+    let outcome = session.decoder.frame(
+        request.target.time,
+        cached,
+        [Some(&request.control), None],
+        mode,
+    )?;
+    let DecodeOutcome::Frame(Some(frame)) = outcome else {
+        return Err("video decode was superseded or produced no frame".into());
+    };
+    if [frame.1.native().width(), frame.1.native().height()] != request.source.metadata.coded_size {
+        return Err("video changed coded dimensions during playback".into());
+    }
+    if let Some(cached) = session
+        .cached
+        .as_ref()
+        .filter(|cached| cached.frame.id() == frame.1.id())
+    {
+        return Ok(cached.clone());
+    }
+    let rgba = if session.software {
+        if session.converter.is_none() {
+            session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
+        }
+        let converter = session.converter.as_mut().expect("open video converter");
+        let rgba = converter.convert(frame.1.native())?;
+        Some(pack_rgba(&rgba, request.source.metadata.rotation)?.into())
+    } else {
+        None
+    };
+    let sample = Sample {
+        position: frame.0,
+        frame: frame.1,
+        rgba,
+    };
+    session.cached = Some(sample.clone());
+    Ok(sample)
+}
+
+fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>, String> {
+    let width = frame.width() as usize;
+    let height = frame.height() as usize;
+    let length = width * height * 4;
+    if length as u64 > MAX_RETAINED_BYTES / MAX_SESSIONS as u64 {
+        return Err("video frame exceeds Ika's per-session upload budget".into());
+    }
+    let stride = frame.stride(0);
+    let rows = frame.data(0).chunks_exact(stride).take(height);
+    let mut output = Vec::with_capacity(length);
+    let rotation = rotation.rem_euclid(360);
+    if rotation == 0 {
+        for row in rows {
+            output.extend_from_slice(&row[..width * 4]);
+        }
+        return Ok(output);
+    }
+    output.resize(length, 0);
+    for (y, row) in rows.enumerate() {
+        for x in 0..width {
+            let pixel = match rotation {
+                90 => x * height + height - 1 - y,
+                180 => (height - 1 - y) * width + width - 1 - x,
+                270 => (width - 1 - x) * height + y,
+                _ => return Err("video display rotation must be a right angle".into()),
+            };
+            output[pixel * 4..][..4].copy_from_slice(&row[x * 4..][..4]);
+        }
+    }
+    Ok(output)
+}

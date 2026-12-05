@@ -233,7 +233,15 @@ impl Prepared {
     ) -> Result<(), Diagnostic> {
         let total = self.dependencies.len() as u64;
         for (index, (path, expected)) in self.dependencies.iter().enumerate() {
-            let current=sources.read_snapshot(path).map(|(_,fingerprint)|fingerprint).map_err(|error|Diagnostic::new("S203",format!("dependency '{path}' changed or disappeared: {error}; refresh the source before using this revision"),&self.source,Span::default()))?;
+            let current =
+                source::resource_snapshot(sources, path).map(|(_, fingerprint)| fingerprint);
+            let path = source::dependency_path(path);
+            let current = current.map_err(|error| Diagnostic::new(
+                "S203",
+                format!("dependency '{path}' changed or disappeared: {error}; refresh the source before using this revision"),
+                &self.source,
+                Span::default(),
+            ))?;
             if &current != expected {
                 return Err(Diagnostic::new(
                     "S203",

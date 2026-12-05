@@ -122,6 +122,7 @@ pub(super) struct Compositor {
     pub(super) scene: Scene,
     manim_updates: Vec<shrimply_manim_state::Update>,
     compute: Option<shrimply_render_metal::Renderer>,
+    ebi_gpu: Option<shrimply_visual_core::ebi::gpu::MetalOutput>,
     pending: Option<Pending>,
     queued: Option<(u64, FramePlan)>,
     presented: Option<Presented>,
@@ -456,7 +457,20 @@ impl Compositor {
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
                     let compute = self.compute.as_mut().expect("initialized Metal compositor");
-                    (compute.upload(&frame.rasterize()?)?, None)
+                    if frame.visual.ebi().is_some() {
+                        if self.ebi_gpu.is_none() {
+                            self.ebi_gpu =
+                                Some(shrimply_visual_core::ebi::gpu::MetalOutput::new(compute)?);
+                        }
+                        let (buffer, pitch) = self
+                            .ebi_gpu
+                            .as_mut()
+                            .expect("Ebi Metal renderer")
+                            .render(compute, frame)?;
+                        (buffer, Some(pitch))
+                    } else {
+                        (compute.upload(&frame.rasterize()?)?, None)
+                    }
                 }
                 Source::Group(children) => {
                     let Some(children) = self.render_layers(

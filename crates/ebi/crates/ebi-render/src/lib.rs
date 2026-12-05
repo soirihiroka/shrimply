@@ -13,10 +13,12 @@ mod pick;
 mod svg;
 mod texture;
 use ebi_core::cache::Cache;
+pub use ika::video::Mode as VideoMode;
 pub use pick::Hit;
 #[cfg(target_arch = "wasm32")]
 pub use texture::TextureBake;
 pub use texture::{install_texture_drawing, install_texture_shader};
+mod video;
 use web_time::Instant;
 
 #[derive(Clone, Debug)]
@@ -63,6 +65,7 @@ pub struct Scene {
     times: SampleTimes,
     layer_times: Vec<SampleTimes>,
     shader_images: bool,
+    has_video: bool,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
@@ -217,6 +220,7 @@ pub struct Renderer {
     pub geometry_key_hits: u64,
     geometry_cache: Cache<String, geometry::PreparedPath, Rc<geometry::PreparedPath>>,
     geometry_hints: BTreeMap<geometry::GeometryIdentity, geometry::GeometryHint>,
+    video: video::Playback,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -242,6 +246,7 @@ impl Renderer {
             renderer: self,
             work: options.max_work,
             commands: Vec::new(),
+            video: None,
         };
         for element in elements {
             drawing.element(&context, element, Reveal::default())?;
@@ -276,6 +281,7 @@ impl Renderer {
                 geometry::MAX_GEOMETRY_CACHE_ENTRIES,
             ),
             geometry_hints: BTreeMap::new(),
+            video: video::Playback::default(),
         }
     }
     /// Preserve immutable path geometry across source, style, timing and viewport edits.
@@ -320,6 +326,11 @@ impl Renderer {
             });
         }
         let animation = Arc::new(animation);
+        let has_video = animation
+            .layers
+            .iter()
+            .any(|layer| video::contains(&layer.element))
+            || animation.list_views.elements().any(video::contains);
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
@@ -327,6 +338,7 @@ impl Renderer {
             key,
             times,
             layer_times,
+            has_video,
         })
     }
     /// Force every current/future path for full CLI validation. Interactive scene
@@ -372,6 +384,7 @@ impl Renderer {
         self.geometry_cache.clear();
         self.geometry_hints.clear();
         self.previous = None;
+        self.video.clear();
     }
     pub fn frame_state(
         &mut self,
@@ -410,7 +423,7 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
-        self.record_mode(scene, time, options, false)
+        self.record_mode(scene, time, options, false, VideoMode::Export)
     }
 
     /// Sample directly displayed shaders as GPU work for a WebGPU renderer.
@@ -420,7 +433,25 @@ impl Renderer {
         time: Fraction,
         options: &Options,
     ) -> Result<Arc<Recording>, String> {
-        self.record_mode(scene, time, options, true)
+        self.record_gpu_video(scene, time, options, VideoMode::Export)
+    }
+
+    pub fn record_gpu_video(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+        mode: VideoMode,
+    ) -> Result<Arc<Recording>, String> {
+        self.record_mode(scene, time, options, true, mode)
+    }
+
+    pub fn set_video_waker(&mut self, wake: Option<video::Wake>) {
+        self.video.set_waker(wake);
+    }
+
+    pub fn video_changed(&self) -> bool {
+        self.video.changed()
     }
 
     fn record_mode(
@@ -429,16 +460,20 @@ impl Renderer {
         time: Fraction,
         options: &Options,
         shader_images: bool,
+        mode: VideoMode,
     ) -> Result<Arc<Recording>, String> {
         let started = Instant::now();
         options.validate_pixels()?;
         let key = record_key(scene, time, options, shader_images)?;
-        if let Some(recording) = self.recordings.get(&key) {
+        if !scene.has_video
+            && let Some(recording) = self.recordings.get(&key)
+        {
             self.cache_hits += 1;
             return Ok(recording);
         }
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
-        let (work, commands) = self.draw_history(scene, &state, &key, options)?;
+        self.video.begin_frame();
+        let (work, commands) = self.draw_history(scene, &state, &key, options, time, mode)?;
         let recording = Arc::new(Recording::new(
             options.width,
             options.height,
@@ -446,8 +481,10 @@ impl Renderer {
             work,
             commands,
         ));
-        let bytes = recording.bytes();
-        self.recordings.insert(key, recording.clone(), bytes);
+        if !scene.has_video {
+            let bytes = recording.bytes();
+            self.recordings.insert(key, recording.clone(), bytes);
+        }
         Ok(recording)
     }
     #[cfg(not(target_arch = "wasm32"))]

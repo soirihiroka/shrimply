@@ -9,6 +9,87 @@ enum ResourceKind<'a> {
 }
 
 impl Runtime<'_, '_> {
+    pub(super) fn read_video_resource(
+        &mut self,
+        args: &imbl::OrdMap<String, Value>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = args;
+            Err(self.error("S306", "this host has no seekable video provider", span))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let result = (|| {
+                let path = args.get("src").ok_or("Video requires src")?.string()?;
+                let path = if path.contains("://") {
+                    source::canonical_url(path)?
+                } else {
+                    source::resolve(&self.module, path)?
+                };
+                let read = self.snapshot.provider.open_video(&path)?;
+                let version = read.cache_key();
+                let dependency = format!("{}{path}", source::VIDEO_DEPENDENCY);
+                self.snapshot
+                    .track_video(dependency.clone(), version.clone());
+                self.used_resources
+                    .entry(dependency)
+                    .or_insert((version.clone(), self.root_statement));
+                let offset = args
+                    .get("offset")
+                    .map(Value::number)
+                    .transpose()?
+                    .map_or(Fraction::from(0), |value| value.value);
+                let rate = args
+                    .get("rate")
+                    .map(Value::number)
+                    .transpose()?
+                    .map_or(Fraction::from(1), |value| value.value);
+                let repeat = matches!(args.get("loop"), Some(Value::Bool(true)));
+                if [offset, rate]
+                    .into_iter()
+                    .any(|value| !ebi_core::math::finite(&value) || value < Fraction::from(0))
+                {
+                    return Err("Video offset and rate must be finite and nonnegative".into());
+                }
+                let key = digest(
+                    &serde_json::to_vec(&(
+                        SEMANTICS_VERSION,
+                        &path,
+                        &version,
+                        offset,
+                        rate,
+                        repeat,
+                    ))
+                    .map_err(|error| error.to_string())?,
+                );
+                if let Some(value) = self.assets.get(&key) {
+                    self.statistics.reused_assets += 1;
+                    return Ok(value);
+                }
+                let source = ika::video::Source::open_snapshot(read)?;
+                let metadata = source.metadata();
+                let asset = ebi_core::media::Asset::from_video(
+                    ebi_core::media::Video {
+                        revision: version,
+                        duration: metadata.duration.seconds,
+                        offset,
+                        rate,
+                        repeat,
+                        source: Some(source),
+                    },
+                    metadata.display_size(),
+                )?;
+                let value = crate::media::resource(&path, Arc::new(asset))?;
+                self.assets.insert(key, value.clone());
+                self.statistics.decoded_assets += 1;
+                Ok(value)
+            })();
+            result.map_err(|error: String| self.error("S306", error, span))
+        }
+    }
+
     pub(super) fn read_resource(
         &mut self,
         path: &str,
