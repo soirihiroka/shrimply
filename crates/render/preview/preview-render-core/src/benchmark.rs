@@ -5,10 +5,10 @@ use crate::{
         PlaybackRenderEvent, PlaybackRenderObserver, VideoCommand, VideoCommandSender, VideoEvent,
     },
 };
-use panko_core::{Fraction, frame_rate_from_duration, percentile, time_from_frame};
+use panko_core::{Fraction, Time, frame_rate_from_duration, percentile, time_from_frame};
+use serde::Serialize;
 use shrimply_project_document::Project;
 use std::{
-    collections::VecDeque,
     fmt::Write,
     sync::{
         Arc,
@@ -18,14 +18,44 @@ use std::{
 };
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(180);
+const DEFAULT_FRAMES: u64 = 120;
 
 pub struct Report<F> {
     pub text: String,
-    pub frame: F,
+    pub passes: Vec<Pass>,
+    pub frame: Option<F>,
+}
+
+#[derive(Serialize)]
+pub struct Pass {
+    pub pass: &'static str,
+    pub frames: u64,
+    pub cleared_frames: u64,
+    pub elapsed_ns: u128,
+    pub fps: String,
+    pub steady_fps: String,
+    pub first_frame_ns: u128,
+    pub p50_ns: u128,
+    pub p95_ns: u128,
+    pub max_ns: u128,
+    pub profile: serde_json::Value,
+}
+
+pub fn frame_count(project: &Project, requested: Option<u64>) -> Result<u64, String> {
+    let available = panko_core::frame_count(project.duration(), project.fps)
+        .ok_or("Invalid project duration or frame rate")?;
+    let count = requested.unwrap_or(available.min(DEFAULT_FRAMES));
+    if count < 2 {
+        return Err("Benchmark needs at least two frames".into());
+    }
+    if count > available {
+        return Err("Benchmark exceeds project duration".into());
+    }
+    Ok(count)
 }
 
 enum Event<F> {
-    Submitted(panko_core::Time),
+    Submitted(Time),
     Render(VideoEvent<F>),
 }
 
@@ -104,16 +134,9 @@ pub fn run<F: Send + 'static>(
     project: Project,
     count: u64,
     spawn: impl FnOnce(Project, PlaybackRenderObserver) -> (VideoCommandSender, Receiver<VideoEvent<F>>),
-    complete: impl Fn(&F) -> Result<(), String>,
 ) -> Result<Report<F>, String> {
-    if count < 2 {
-        return Err("Benchmark needs at least two frames".into());
-    }
+    frame_count(&project, Some(count))?;
     let fps = project.fps;
-    let last = time_from_frame(count - 1, fps).ok_or("Invalid frame position")?;
-    if last >= project.duration() {
-        return Err("Benchmark exceeds project duration".into());
-    }
     let (sender, events) = mpsc::channel();
     let submitted_tx = sender.clone();
     let observer = Arc::new(move |event| {
@@ -131,13 +154,15 @@ pub fn run<F: Send + 'static>(
     });
     let result = (|| {
         let mut report = String::new();
+        let mut passes = Vec::new();
         let mut completed_frame = None;
-        let mut submitted = VecDeque::new();
         for pass in ["Cold", "Warm"] {
             shrimply_profiling::clear();
             let started = Instant::now();
             let mut samples = Vec::new();
             let mut first_frame = Duration::ZERO;
+            let mut cleared_frames = 0;
+            let mut submitted = None;
             let send_frame = |index| {
                 let position = time_from_frame(index, fps).ok_or("Invalid frame position")?;
                 commands
@@ -151,58 +176,48 @@ pub fn run<F: Send + 'static>(
             send_frame(0)?;
             for index in 0..count {
                 let position = time_from_frame(index, fps).ok_or("Invalid frame position")?;
+                let deadline = frame_started + WORKER_TIMEOUT;
+                let mut next_started = None;
+                let mut notification = submitted.take();
                 loop {
-                    let position_submitted = if let Some(position) = submitted.pop_front() {
-                        position
+                    let event = if let Some(position) = notification.take() {
+                        Event::Submitted(position)
                     } else {
-                        match events
-                            .recv_timeout(WORKER_TIMEOUT)
-                            .map_err(|error| format!("{pass} frame {index} submission: {error}"))?
-                        {
-                            Event::Submitted(position) => position,
-                            Event::Render(VideoEvent::Error(error)) => return Err(error),
-                            Event::Render(VideoEvent::Clear { .. }) => {
-                                return Err("No visible benchmark frame".into());
-                            }
-                            _ => continue,
-                        }
-                    };
-                    if position_submitted == position {
-                        break;
-                    }
-                }
-                // One queued successor overlaps source/CPU preparation with the current GPU frame.
-                let next_started = Instant::now();
-                if index + 1 < count {
-                    send_frame(index + 1)?;
-                }
-                loop {
-                    let event = match events
-                        .recv_timeout(WORKER_TIMEOUT)
-                        .map_err(|e| format!("{pass} frame {index}: {e}"))?
-                    {
-                        Event::Submitted(position) => {
-                            submitted.push_back(position);
-                            continue;
-                        }
-                        Event::Render(event) => event,
+                        let timeout = deadline
+                            .checked_duration_since(Instant::now())
+                            .ok_or_else(|| format!("{pass} frame {index} timed out"))?;
+                        events
+                            .recv_timeout(timeout)
+                            .map_err(|error| format!("{pass} frame {index}: {error}"))?
                     };
                     match event {
-                        VideoEvent::Error(error) => return Err(error),
-                        VideoEvent::Frame {
+                        Event::Submitted(rendered) if rendered == position => {
+                            // Keep one successor in flight without superseding the current render.
+                            if index + 1 < count && next_started.is_none() {
+                                next_started = Some(Instant::now());
+                                send_frame(index + 1)?;
+                            }
+                        }
+                        Event::Submitted(rendered)
+                            if rendered > position && next_started.is_some() =>
+                        {
+                            submitted = Some(rendered);
+                        }
+                        Event::Render(VideoEvent::Error(error)) => return Err(error),
+                        Event::Render(VideoEvent::Frame {
                             position: rendered,
                             frame,
                             settled: true,
                             ..
-                        } if rendered == position => {
-                            complete(&frame)?;
+                        }) if rendered == position => {
                             completed_frame = Some(frame);
                             break;
                         }
-                        VideoEvent::Clear {
+                        Event::Render(VideoEvent::Clear {
                             position: rendered, ..
-                        } if rendered == position => {
-                            return Err(format!("No visible frame at {}", position.as_label()));
+                        }) if rendered == position => {
+                            cleared_frames += 1;
+                            break;
                         }
                         _ => {}
                     }
@@ -212,7 +227,15 @@ pub fn run<F: Send + 'static>(
                 } else {
                     samples.push(frame_started.elapsed().as_nanos());
                 }
-                frame_started = next_started;
+                if index + 1 < count {
+                    frame_started = if let Some(started) = next_started {
+                        started
+                    } else {
+                        let started = Instant::now();
+                        send_frame(index + 1)?;
+                        started
+                    };
+                }
             }
             let elapsed = started.elapsed();
             let steady = elapsed.saturating_sub(first_frame);
@@ -221,27 +244,42 @@ pub fn run<F: Send + 'static>(
                 * Fraction::from(count);
             let steady_rate = frame_rate_from_duration(steady).ok_or("Empty steady duration")?
                 * Fraction::from(count - 1);
-            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} max_ns={}",
-                elapsed.as_nanos(), first_frame.as_nanos(), percentile(&samples, 50), percentile(&samples, 95), samples.last().expect("frame samples")).expect("write benchmark report");
-            writeln!(
-                report,
-                "profile pass={pass} {}",
-                shrimply_profiling::report_json()
-            )
-            .expect("write profile");
+            let profile = shrimply_profiling::report_json();
+            let measurement = Pass {
+                pass,
+                frames: count,
+                cleared_frames,
+                elapsed_ns: elapsed.as_nanos(),
+                fps: rate.to_string(),
+                steady_fps: steady_rate.to_string(),
+                first_frame_ns: first_frame.as_nanos(),
+                p50_ns: percentile(&samples, 50),
+                p95_ns: percentile(&samples, 95),
+                max_ns: *samples.last().expect("frame samples"),
+                profile: serde_json::from_str(&profile).expect("serialized profiling report"),
+            };
+            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} max_ns={} cleared_frames={cleared_frames}",
+                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.max_ns).expect("write benchmark report");
+            writeln!(report, "profile pass={pass} {profile}").expect("write profile");
+            passes.push(measurement);
         }
         Ok(Report {
             text: report,
-            frame: completed_frame.expect("completed benchmark frame"),
+            passes,
+            frame: completed_frame,
         })
     })();
     // Stop on errors as well; never leave a benchmark renderer running in the app.
     let _ = commands.send(VideoCommand::Stop);
     drop(commands);
-    let mut result = result;
+    let result = result?;
+    let deadline = Instant::now() + WORKER_TIMEOUT;
     loop {
-        match events.recv_timeout(WORKER_TIMEOUT) {
-            Ok(Event::Render(VideoEvent::Error(error))) => result = Err(error),
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("GPU worker shutdown timed out")?;
+        match events.recv_timeout(timeout) {
+            Ok(Event::Render(VideoEvent::Error(error))) => return Err(error),
             Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(error) => return Err(format!("GPU worker shutdown: {error}")),
@@ -250,5 +288,5 @@ pub fn run<F: Send + 'static>(
     forwarding
         .join()
         .expect("benchmark event forwarding panicked");
-    result
+    Ok(result)
 }

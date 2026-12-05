@@ -194,7 +194,7 @@ mod tests {
         let nested = crate::List::typed(
             crate::Type::Dict,
             vec![Value::Dict(
-                [("nested".to_string(), serde_json::json!({"x": [1]}).into())]
+                [("nested".to_string(), Arc::new(serde_json::json!({"x": [1]})))]
                     .into_iter()
                     .collect(),
             )],

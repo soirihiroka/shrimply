@@ -262,6 +262,13 @@ pub struct GetEditorStateRequest {}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PlayerBenchmarkRequest {
+    /// Frames per pass from the start of the project. Defaults to 120 or the project length.
+    pub frames: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GetVersionRequest {}
 
 pub const EDITING_PROTOCOL: u32 = 2;

@@ -435,6 +435,13 @@ pub static COMMANDS: &[Command] = &[
         GetEditorStateRequest,
         true
     ),
+    command!(
+        "player_benchmark",
+        "player benchmark",
+        "Measure playback performance and GPU frame completion on a saved project",
+        PlayerBenchmarkRequest,
+        true
+    ),
 ];
 
 pub fn get(name: &str) -> Result<&'static Command, String> {
