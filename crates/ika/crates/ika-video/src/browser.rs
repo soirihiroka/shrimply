@@ -367,9 +367,10 @@ impl BrowserDecoder {
             if let Some((previous, _)) = &slot.current {
                 set(&sample, "previous", &JsValue::from_f64(*previous))?;
             }
+            let pending = worker.send(next_id(), &sample)?;
             slot.target = Some((time, mode));
             slot.last_error = None;
-            slot.queued = Some(worker.send(next_id(), &sample)?);
+            slot.queued = Some(pending);
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
