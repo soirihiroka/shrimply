@@ -242,7 +242,10 @@ impl Player {
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
         for _ in 0..1800 {
-            if self.draw_with_bakes(milliseconds, VideoMode::Export).await? {
+            if self
+                .draw_with_bakes(milliseconds, VideoMode::Export)
+                .await?
+            {
                 return Ok(());
             }
             let wait = js_sys::Promise::new(&mut |accept, _| {
@@ -263,7 +266,11 @@ impl Player {
         Err(JsError::new("timed out presenting an exact Ebi frame"))
     }
 
-    async fn draw_with_bakes(&mut self, milliseconds: f64, mode: VideoMode) -> Result<bool, JsError> {
+    async fn draw_with_bakes(
+        &mut self,
+        milliseconds: f64,
+        mode: VideoMode,
+    ) -> Result<bool, JsError> {
         self.graphics.playback.wait_for_slot().await?;
         for _ in 0..128 {
             let (result, bake) = TextureBake::capture(|| self.draw_mode(milliseconds, mode));
