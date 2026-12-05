@@ -19,13 +19,35 @@ sdk=(org.gnome.Sdk//51 -C "$source")
 
 fetch_sdk() {
     local url=$1 sha256=$2 archive=$3
+    [[ "$sha256" =~ ^[[:xdigit:]]{64}$ ]]
+    local encrypted=
+    if [[ -n "${SDK_ENCRYPTED_CACHE_DIR:-}" ]]; then
+        : "${SDK_CACHE_KEY:?Missing SDK cache key}"
+        install -d -m700 "$SDK_ENCRYPTED_CACHE_DIR" "$scratch/gnupg"
+        encrypted="$SDK_ENCRYPTED_CACHE_DIR/$sha256.gpg"
+        if [[ ! -f "$archive" && -f "$encrypted" ]] &&
+            gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
+                --no-symkey-cache --passphrase-fd 0 --output "$scratch/decrypted" \
+                --decrypt "$encrypted" <<< "$SDK_CACHE_KEY" &&
+            printf '%s  %s\n' "$sha256" "$scratch/decrypted" | sha256sum --check --status; then
+            mv -- "$scratch/decrypted" "$archive"
+            echo "Restored verified SDK archive from encrypted cache"
+        fi
+    fi
     if [[ ! -f "$archive" ]]; then
+        echo "Downloading SDK archive"
         curl --fail --show-error --silent --location --retry 3 --proto '=https' --proto-redir '=https' \
             "$url" --output "$scratch/download"
         printf '%s  %s\n' "$sha256" "$scratch/download" | sha256sum --check --status
         mv -- "$scratch/download" "$archive"
     fi
     printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status
+    if [[ -n "$encrypted" && ! -f "$encrypted" ]]; then
+        gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
+            --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --compress-algo none \
+            --output "$scratch/encrypted" --symmetric "$archive" <<< "$SDK_CACHE_KEY"
+        install -m600 "$scratch/encrypted" "$encrypted"
+    fi
 }
 
 package() {
@@ -64,7 +86,7 @@ PY
 
 if [[ -n "${RED_EULA:-}" ]]; then
     red_archive="$cache/R3DSDKv9_2_1.zip"
-    fetch_sdk https://downloads.reddigitalcinema.com/software/sdk/R3D/9.2/R3DSDKv9_2_1.zip \
+    fetch_sdk "${RED_SDK_URL:-https://downloads.reddigitalcinema.com/software/sdk/R3D/9.2/R3DSDKv9_2_1.zip}" \
         4da91e3394718afbeec701ccc547bc03644e4a2a1c8d7819a7664c8338cbc3df "$red_archive"
     unzip -q "$red_archive" -d "$scratch/red-sdk"
     red_sdk="$scratch/red-sdk/R3DSDKv9_2_1"

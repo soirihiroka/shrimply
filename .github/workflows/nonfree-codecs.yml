@@ -11,14 +11,18 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: nonfree-codecs
   queue: max
 
 jobs:
   release:
-    if: github.repository == 'soirihiroka/shrimply' && github.ref == 'refs/heads/main' && vars.NONFREE_CODEC_RUNNER != ''
-    runs-on: [self-hosted, linux, x64, '${{ vars.NONFREE_CODEC_RUNNER }}']
+    if: github.repository == 'soirihiroka/shrimply' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
@@ -29,15 +33,69 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install GNOME SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --assumeyes --noninteractive flathub org.gnome.Sdk//51
+
+      - name: Identify SDK cache key
+        id: sdk-cache-key
+        env:
+          SDK_CACHE_KEY: ${{ secrets.NONFREE_SDK_CACHE_KEY }}
+        run: |
+          : "${SDK_CACHE_KEY:?Missing NONFREE_SDK_CACHE_KEY secret}"
+          fingerprint="$(printf '%s' "$SDK_CACHE_KEY" | sha256sum | cut -c1-16)"
+          echo "id=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Cache encrypted SDK archives
+        uses: ./.github/actions/release-cache
+        with:
+          scope: nonfree-sdk-encrypted
+          key: v1-red-9.2.1-${{ steps.sdk-cache-key.outputs.id }}-${{ vars.BRAW_SDK_SHA256 }}
+          restore-prefix: v1-red-9.2.1-${{ steps.sdk-cache-key.outputs.id }}-
+          root: ${{ runner.temp }}/vendor-sdk-encrypted
+          paths: '*.gpg'
+
       - name: Build against vendor SDKs
         env:
+          RED_SDK_URL: ${{ secrets.RED_SDK_URL }}
           BRAW_SDK_URL: ${{ secrets.BRAW_SDK_URL }}
+          SDK_CACHE_KEY: ${{ secrets.NONFREE_SDK_CACHE_KEY }}
+          BRAW_SDK_SHA256: ${{ vars.BRAW_SDK_SHA256 }}
+          BRAW_HEADERS: ${{ vars.BRAW_SDK_HEADERS }}
+          BRAW_REDISTRIBUTABLES: ${{ vars.BRAW_SDK_REDISTRIBUTABLES }}
+          RED_CODEC_EULA: ${{ secrets.RED_CODEC_EULA }}
+          BRAW_CODEC_EULA: ${{ secrets.BRAW_CODEC_EULA }}
         run: |
-          output="$RUNNER_TEMP/shrimply-codecs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          umask 077
+          : "${RED_SDK_URL:?Missing RED_SDK_URL secret}"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/vendor-sdk-local"
+          export SDK_ENCRYPTED_CACHE_DIR="$RUNNER_TEMP/vendor-sdk-encrypted"
+          export RED_EULA="$RUNNER_TEMP/red-codec-agreement.txt"
+          printf '%s\n' "${RED_CODEC_EULA:-Internal build verification only.}" > "$RED_EULA"
+          if [[ -n "$BRAW_SDK_URL" ]]; then
+            export BRAW_EULA="$RUNNER_TEMP/braw-codec-agreement.txt"
+            printf '%s\n' "${BRAW_CODEC_EULA:-Internal build verification only.}" > "$BRAW_EULA"
+          fi
+          output="$RUNNER_TEMP/shrimply-codecs"
           bash vendor/nonfree-codec/build-release.sh "$output"
-          echo "CODEC_OUTPUT=$output" >> "$GITHUB_ENV"
+          publish="$RUNNER_TEMP/shrimply-codecs-publish"
+          if [[ -n "$RED_CODEC_EULA" ]]; then
+            mkdir -p "$publish"
+            cp "$output"/r3d.json "$output"/r3d-*.zip "$publish/"
+          fi
+          if [[ -n "${BRAW_EULA:-}" && -n "$BRAW_CODEC_EULA" ]]; then
+            mkdir -p "$publish"
+            cp "$output"/braw.json "$output"/braw-*.zip "$publish/"
+          fi
+          if [[ -d "$publish" ]]; then
+            echo "CODEC_OUTPUT=$publish" >> "$GITHUB_ENV"
+          fi
 
       - name: Publish codec binaries and agreements
+        if: env.CODEC_OUTPUT != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
