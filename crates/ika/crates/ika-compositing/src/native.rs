@@ -1,12 +1,9 @@
 //! Reflected host inputs and layer selection for the native compositor.
 
 use crate::{Region, VideoSampleMethod};
-use panko::{Mat3, Vec2};
+use panko::{LayerBlendMode, Mat3, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
-
-#[cfg(all(feature = "cuda", windows))]
-unsafe impl shrimply_gpu_cuda::DeviceCopy for ConvolutionTerm {}
 
 /// A normal layer with no addressing, motion sampling, or crop effects.
 pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
@@ -17,14 +14,11 @@ pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
         && p.address_mode == TextureAddressMode::Transparent
         && matches!(
             p.blend_mode,
-            panko::LayerBlendMode::Normal | panko::LayerBlendMode::PassThrough
+            LayerBlendMode::Normal | LayerBlendMode::PassThrough
         )
 }
 
-pub fn place_canvas_region(
-    p: &mut Nv12LayerParams,
-    region: Region,
-) {
+pub fn place_canvas_region(p: &mut Nv12LayerParams, region: Region) {
     let Region { origin, size } = region;
     if origin == [0; 2] && size == [p.source_width, p.source_height] {
         return;
@@ -35,22 +29,12 @@ pub fn place_canvas_region(
 }
 
 /// The composited rectangle of a normal one-texel-per-pixel layer.
-pub fn aligned_rgba_region(
-    p: &Nv12LayerParams,
-    target: [u32; 2],
-) -> Option<Region> {
-    if !matches!(
-        p.kind,
-        LayerKind::Rgba | LayerKind::RgbaOpaque
-    ) || !normal_texel_layer(p)
+pub fn aligned_rgba_region(p: &Nv12LayerParams, target: [u32; 2]) -> Option<Region> {
+    if !matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
+        || !normal_texel_layer(p)
         || !p.sample_method.samples_texel_centers_exactly()
     {
         return None;
     }
-    Region::from_inverse_translation(
-        p.inverse,
-        [p.source_width, p.source_height],
-        target,
-    )
+    Region::from_inverse_translation(p.inverse, [p.source_width, p.source_height], target)
 }
-
