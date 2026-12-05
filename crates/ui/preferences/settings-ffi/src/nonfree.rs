@@ -12,6 +12,7 @@ use std::{
 
 const MAX_METADATA_BYTES: u64 = 64 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
 struct Offer {
     codec: Codec,
@@ -209,8 +210,11 @@ fn install(base: &str, offer: Offer) -> Result<(), String> {
         &format!("{base}/{}-{}.zip", offer.codec.extension(), offer.checksum),
         offer.size,
     )?;
-    if bytes.len() as u64 != offer.size || format!("{:x}", Sha256::digest(&bytes)) != offer.checksum
-    {
+    let checksum: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if bytes.len() as u64 != offer.size || checksum != offer.checksum {
         return Err("The codec download checksum did not match".into());
     }
     let codec = offer.codec;
@@ -224,6 +228,7 @@ fn install(base: &str, offer: Offer) -> Result<(), String> {
     let stage = tempfile::tempdir_in(parent).map_err(|error| error.to_string())?;
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut remaining = MAX_UNPACKED_BYTES;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         let path = stage
@@ -232,15 +237,16 @@ fn install(base: &str, offer: Offer) -> Result<(), String> {
         if entry.is_dir() {
             fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         } else {
+            remaining = remaining
+                .checked_sub(entry.size())
+                .ok_or("Codec archive exceeded its expected unpacked size")?;
             let parent = path.parent().ok_or("Invalid codec archive path")?;
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             let mut file = fs::File::create_new(path).map_err(|error| error.to_string())?;
             io::copy(&mut entry, &mut file).map_err(|error| error.to_string())?;
         }
     }
-    let provider =
-        shrimply_codec_ipc::provider_library(codec.extension()).ok_or("Unknown vendor codec")?;
-    if !stage.path().join(provider).is_file() || !stage.path().join(codec.runtime().1).is_dir() {
+    if !codec.has_runtime(stage.path()) {
         return Err("The archive is missing the codec adapter or runtime".into());
     }
     let agreement = fs::read_to_string(stage.path().join("END-USER-LICENSE.txt"))

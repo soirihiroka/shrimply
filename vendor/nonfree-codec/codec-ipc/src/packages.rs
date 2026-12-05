@@ -1,4 +1,7 @@
-use std::{env, fs, io, path::PathBuf};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Codec {
@@ -45,10 +48,20 @@ impl Codec {
     }
 
     pub fn installed(self) -> bool {
-        self.directory().is_some_and(|dir| {
-            dir.join(super::provider_library(self.extension()).expect("known codec"))
-                .is_file()
-        })
+        self.directory().is_some_and(|dir| self.has_runtime(&dir))
+    }
+
+    pub fn has_runtime(self, directory: &Path) -> bool {
+        let adapter = super::provider_library(self.extension()).expect("known codec");
+        let runtime_libraries = match self {
+            Self::Blackmagic => &["libBlackmagicRawAPI.so"][..],
+            Self::Red => &["REDR3D-x64.so", "REDDecoder-x64.so"][..],
+        };
+        let runtime = directory.join(self.runtime().1);
+        directory.join(adapter).is_file()
+            && runtime_libraries
+                .iter()
+                .all(|library| runtime.join(library).is_file())
     }
 
     pub fn enabled(self) -> bool {

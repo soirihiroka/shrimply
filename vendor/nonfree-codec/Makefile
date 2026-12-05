@@ -78,6 +78,7 @@ package-braw: braw
 	trap 'rm -rf "$$stage"' EXIT; \
 	install -m755 "$(BUILD)/shrimply-codec-worker" "$(BUILD)/libshrimply-braw.so" "$$stage/"; \
 	install -m644 LICENSE README.md "$$stage/"; \
+	install -m644 "$(BRAW_LICENSE)" "$$stage/Blackmagic-RAW-LICENSE"; \
 	$(MAKE) install-braw-runtime BRAW_DEST="$$stage"; \
 	trap - EXIT; \
 	printf 'Codec package: %s\n' "$$stage"
@@ -85,9 +86,7 @@ package-braw: braw
 install-braw-runtime:
 	test -n "$(BRAW_DEST)"
 	test -f "$(BRAW_REDISTRIBUTABLES)/libBlackmagicRawAPI.so"
-	test -f "$(BRAW_LICENSE)"
 	mkdir -p "$(BRAW_DEST)/BlackmagicRawAPI"
-	install -m644 "$(BRAW_LICENSE)" "$(BRAW_DEST)/Blackmagic-RAW-LICENSE"
 	find "$(BRAW_REDISTRIBUTABLES)" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
 		-exec cp -L -t "$(BRAW_DEST)/BlackmagicRawAPI" -- {} +
 	test -f "$(BRAW_DEST)/BlackmagicRawAPI/libBlackmagicRawAPI.so"

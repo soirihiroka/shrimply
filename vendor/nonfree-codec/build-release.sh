@@ -14,7 +14,8 @@ install -d -m700 "$output" "$cache"
 scratch=$(mktemp -d "$cache/build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 build=(flatpak run --arch=x86_64 --unshare=network --command=make
-    --filesystem="$scratch" --filesystem="$source:ro" org.gnome.Sdk//51 -C "$source")
+    --filesystem="$scratch" --filesystem="$source:ro")
+sdk=(org.gnome.Sdk//51 -C "$source")
 
 fetch_sdk() {
     local url=$1 sha256=$2 archive=$3
@@ -53,11 +54,11 @@ with archive.open("rb") as data:
 size = archive.stat().st_size
 if size > 128 * 1024 * 1024:
     raise ValueError("Codec archive exceeds the client download limit")
+metadata = (json.dumps({"agreement": agreement, "sha256": sha256, "size": size}, ensure_ascii=False) + "\n").encode()
+if len(metadata) > 64 * 1024:
+    raise ValueError("Codec metadata exceeds the client download limit")
 shutil.copyfile(archive, output / f"{codec}-{sha256}.zip")
-(output / f"{codec}.json").write_text(
-    json.dumps({"agreement": agreement, "sha256": sha256, "size": size}, ensure_ascii=False) + "\n",
-    encoding="utf-8",
-)
+(output / f"{codec}.json").write_bytes(metadata)
 PY
 }
 
@@ -69,7 +70,7 @@ if [[ -n "${RED_EULA:-}" ]]; then
     red_sdk="$scratch/red-sdk/R3DSDKv9_2_1"
     stage="$scratch/r3d"
     install -d "$stage/RED"
-    "${build[@]}" red-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
+    "${build[@]}" "${sdk[@]}" red-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
     for library in REDR3D-x64.so REDDecoder-x64.so REDCuda-x64.so REDOpenCL-x64.so; do
         install -m755 "$red_sdk/Redistributable/linux/$library" "$stage/RED/$library"
     done
@@ -98,11 +99,10 @@ if [[ -n "${BRAW_EULA:-}" ]]; then
     runtime=$(cd "$braw_sdk" 2>/dev/null && realpath -e "${BRAW_REDISTRIBUTABLES:?}" || realpath -e "${BRAW_REDISTRIBUTABLES:?}")
     stage="$scratch/braw"
     # The headers are inside the SDK cache when downloaded, or in a local SDK directory.
-    flatpak run --arch=x86_64 --unshare=network --command=make --filesystem="$scratch" \
-        --filesystem="$source:ro" --filesystem="$headers:ro" org.gnome.Sdk//51 -C "$source" \
+    "${build[@]}" --filesystem="$headers:ro" "${sdk[@]}" \
         braw-adapter "BUILD=$stage" "BRAW_HEADERS=$headers"
     make -C "$source" install-braw-runtime "BRAW_DEST=$stage" \
-        "BRAW_LICENSE=$BRAW_EULA" "BRAW_REDISTRIBUTABLES=$runtime"
+        "BRAW_REDISTRIBUTABLES=$runtime"
     install -m644 "$source/LICENSE" "$stage/LICENSE"
     package braw "$stage" "$BRAW_EULA"
 fi

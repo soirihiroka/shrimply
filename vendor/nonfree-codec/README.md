@@ -40,9 +40,9 @@ Keep the RED SDK ZIP, headers, static libraries, documentation, and sample sourc
 
 ### Downloadable codec binaries
 
-The Flatpak ships the worker. Settings → Integrations → Nonfree Codecs offers separate Blackmagic RAW and RED R3D downloads. Accept the agreement displayed for each codec to install it. Use its switch to enable or disable decoding for new clips. The downloaded archives contain the adapter and the vendor runtime it needs.
+The Linux x86-64 Flatpak ships the worker. Settings → Integrations → Nonfree Codecs offers separate Blackmagic RAW and RED R3D downloads. Accept the agreement displayed for each codec to install it. Use its switch to enable or disable decoding for new clips. The downloaded archives contain the adapter and the vendor runtime it needs.
 
-The [Nonfree codec binaries workflow](../../.github/workflows/nonfree-codecs.yml) runs on changes to this package. Set the `NONFREE_CODEC_RUNNER` repository variable to a controlled Linux x86-64 runner label. The runner needs GNOME SDK 51, GNU Make, curl, unzip, Python 3, and `gh`. Set `RED_EULA` and/or `BRAW_EULA` on the runner to paths to the approved plain-text end-user terms for the binary packages being published. The workflow publishes the compiled packages to the `nonfree-codecs-v1` release.
+The [Nonfree codec binaries workflow](../../.github/workflows/nonfree-codecs.yml) runs on changes to this package. Set the `NONFREE_CODEC_RUNNER` repository variable to a controlled Linux x86-64 runner label. The runner needs GNOME SDK 51, GNU Make, curl, unzip, Python 3.11 or later, and `gh`. Set `RED_EULA` and/or `BRAW_EULA` on the runner to paths to the approved plain-text end-user terms for the binary packages being published. The workflow publishes the compiled packages to the `nonfree-codecs-v1` release.
 
 The RED build downloads and checks SDK 9.2.1 from RED's official URL. The Blackmagic build can download an authorized SDK archive using the `BRAW_SDK_URL` secret and its `BRAW_SDK_SHA256` checksum. Set `BRAW_HEADERS` and `BRAW_REDISTRIBUTABLES` to directories in that archive or to absolute paths in a local SDK. The private SDK cache is `${XDG_CACHE_HOME:-$HOME/.cache}/shrimply/vendor-sdk`. Keep that directory on the runner.
 
