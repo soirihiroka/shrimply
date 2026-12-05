@@ -2,6 +2,10 @@ name: Ebi HTTP read verification
 
 on:
   workflow_dispatch:
+    inputs:
+      native_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,11 +25,13 @@ jobs:
         with:
           persist-credentials: false
       - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
       - name: Check snapshots, restarts and texture reads
         run: |
           printf 'include Makefile\nhttp-probe:\n\t$(CARGO) test --locked -p ebi-lang --no-default-features --test http_probe --test hot_reload_io --test hot_reload_data --test texture_operations\n\t$(CARGO) check --locked -p ebi-runtime\n' > "$RUNNER_TEMP/http-probe.mk"
           make -C crates/ebi -f "$RUNNER_TEMP/http-probe.mk" http-probe
   browser:
+    if: "!inputs.native_only"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
