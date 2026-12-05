@@ -86,3 +86,5 @@ project-includes = [
     "**/*.py*",
     "**/*.ipynb",
 ]
+
+# Build scope fixture
