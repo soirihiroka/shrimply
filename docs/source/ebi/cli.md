@@ -1,7 +1,8 @@
 # Ebi CLI
 
-Use `shrimply ebi` with the [editor's terminal command](../editor/cli.md),
-or run the standalone `ebi` binary.
+The [desktop CLI installer](../editor/cli.md) adds both `ebi` and
+`shrimply`. Run Ebi tools directly with `ebi` or through `shrimply ebi`.
+The standalone `ebi` binary also supports these tools.
 
 ```console
 $ shrimply ebi check scene.ebi
@@ -58,9 +59,10 @@ under `shrimply ebi`.
 * `profile`: measures preparation and cold/warm frame passes without
   rasterizing or encoding PNGs.
 
-`shrimply ebi video` sends GPU frames to the platform's H.264 encoder.
-The standalone `ebi video` command accepts `--ffmpeg PATH` and streams
-RGBA to the selected FFmpeg executable.
+The desktop installation sends GPU frames to the platform's H.264 encoder
+with either `ebi video` or `shrimply ebi video`. The separately built
+standalone executable accepts `--ffmpeg PATH` and streams RGBA to the
+selected FFmpeg executable.
 
 ## Reflected input overrides
 

@@ -8,7 +8,7 @@ pub fn status() -> Result<Option<String>, String> {
     Ok((!path.is_empty()).then_some(path))
 }
 
-/// Install the running distribution as the user's terminal command.
+/// Install the running distribution's Shrimply and Ebi terminal commands.
 pub fn install() -> Result<String, String> {
     run("install")
 }
@@ -95,7 +95,7 @@ fn flatpak_launcher(scope: &str, reference: &str) -> String {
     // Resolve the installed reference on every invocation, including after an update.
     // A deployment path, commit, process ID or runtime socket must never be installed here.
     format!(
-        "shrimply_cli_filesystem=\"$PWD:rw\"\n[ \"$PWD\" != / ] || shrimply_cli_filesystem=host\nexec flatpak run {} --command=shrimply --cwd=\"$PWD\" --filesystem=/tmp --filesystem=\"$shrimply_cli_filesystem\" {} \"$@\"",
+        "case \"${{0##*/}}\" in ebi) cli=ebi ;; *) cli=shrimply ;; esac\nshrimply_cli_filesystem=\"$PWD:rw\"\n[ \"$PWD\" != / ] || shrimply_cli_filesystem=host\nexec flatpak run {} --command=\"$cli\" --cwd=\"$PWD\" --filesystem=/tmp --filesystem=\"$shrimply_cli_filesystem\" {} \"$@\"",
         quote(scope),
         quote(reference),
     )
@@ -176,7 +176,7 @@ fn launcher_command() -> Result<(String, String), String> {
         ));
     }
     let path = launcher.to_str().ok_or("Shrimply path is not UTF-8")?;
-    Ok((format!("exec {} \"$@\"", quote(path)), path.to_owned()))
+    Ok((String::new(), path.to_owned()))
 }
 
 #[cfg(all(test, unix))]

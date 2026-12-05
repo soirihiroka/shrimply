@@ -169,6 +169,7 @@ rustPlatform.buildRustPackage {
 
   preFixup = ''
     gappsWrapperArgs+=(
+      --inherit-argv0
       --prefix PATH : ${
         lib.makeBinPath [
           ffmpeg

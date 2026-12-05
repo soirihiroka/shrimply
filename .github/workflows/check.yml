@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      installer_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ env:
 
 jobs:
   check:
+    if: ${{ !inputs.installer_only }}
     name: ${{ matrix.platform }}
     concurrency:
       group: ci-checks-${{ github.ref }}-${{ matrix.platform }}
@@ -126,6 +131,13 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Invoke both names of the built launcher
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          printf 'include Makefile\nverify-cli-link: appkit-ffmpeg\n\t$(APPKIT_BUILD_ENV) $(CARGO) build -p $(APPKIT_LAUNCHER_PACKAGE) --bin shrimply\n\t$(APPKIT_BUILD_ENV) python3 .github/ebi-link-unix.py "$(CURDIR)/$(CARGO_TARGET_DIR)/debug/shrimply"\n' > "$RUNNER_TEMP/cli-link.mk"
+          make -f "$RUNNER_TEMP/cli-link.mk" verify-cli-link
+
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7
@@ -143,3 +155,21 @@ jobs:
           name: android-lint
           path: android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
+  ebi-link:
+    name: Ebi installer on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2022]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os != 'Windows'
+        run: python3 .github/ebi-link-unix.py
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: .github/ebi-link-windows.ps1

@@ -194,8 +194,9 @@ fn send_parameters(
 fn uv_executable() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
-        let executable =
-            std::env::current_exe().map_err(|error| format!("locate bundled uv: {error}"))?;
+        let executable = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|error| format!("locate bundled uv: {error}"))?;
         if let Some(macos) = executable.parent()
             && macos.file_name().is_some_and(|name| name == "MacOS")
             && let Some(contents) = macos.parent()

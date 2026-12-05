@@ -60,7 +60,7 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
                     .cloned(),
             )
             .collect();
-        return ebi_cli::run_with_video_export(arguments, Some(crate::render::export_ebi));
+        return crate::run_ebi(arguments);
     }
     match execute(&path, leaf, &matches) {
         Ok(value) => {

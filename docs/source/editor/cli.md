@@ -1,7 +1,9 @@
 # CLI
 
 On desktop, choose **Install** under **Settings → Integrations → Command Line**
-to add `shrimply` to your PATH. Reopen your terminal to pick up the change.
+to add `shrimply` and `ebi` to your PATH. Choose **Overwrite** to update an
+existing CLI installation, then reopen your terminal. The `ebi` link runs
+the [Ebi CLI](../ebi/cli.md) through the same Shrimply executable.
 
 ## Find a command
 
