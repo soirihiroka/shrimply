@@ -35,24 +35,26 @@ struct Clip {
 [[vk::binding(0, 1)]] Texture2D<float4> image;
 [[vk::binding(1, 1)]] SamplerState image_sampler;
 
+struct GeometryVertexInput {
+    [[vk::location(0)]] float3 position : POSITION0;
+    [[vk::location(1)]] float2 local : TEXCOORD1;
+    [[vk::location(2)]] float2 uv : TEXCOORD2;
+    [[vk::location(3)]] uint draw : TEXCOORD3;
+    [[vk::location(4)]] float4 normal : TEXCOORD4;
+};
+
 [shader("vertex")]
-Vertex vertex(
-    [[vk::location(0)]] float3 position : POSITION,
-    [[vk::location(1)]] float2 local : TEXCOORD0,
-    [[vk::location(2)]] float2 uv : TEXCOORD1,
-    [[vk::location(3)]] uint draw : TEXCOORD2,
-    [[vk::location(4)]] float4 normal : TEXCOORD3
-) {
-    let paint = draws[draw];
-    let depth = clamp(dot(paint.depth.xyz, float3(local, 1.0)), 0.0, 1.0);
-    float4 clip_position = float4(position.xy, depth, 1.0);
+Vertex vertex(GeometryVertexInput input) {
+    let paint = draws[input.draw];
+    let depth = clamp(dot(paint.depth.xyz, float3(input.local, 1.0)), 0.0, 1.0);
+    float4 clip_position = float4(input.position.xy, depth, 1.0);
     if (paint.projection[3].w != 0.0) {
-        let pos = float4(position, 1.0);
+        let pos = float4(input.position, 1.0);
         let w = dot(paint.projection[3], pos);
         let z = clamp(dot(paint.projection[2], pos), 0.0, w);
         clip_position = float4(dot(paint.projection[0], pos), dot(paint.projection[1], pos), z, w);
     }
-    Vertex result = {clip_position, local, uv, draw, normal.xyz};
+    Vertex result = {clip_position, input.local, input.uv, input.draw, input.normal.xyz};
     return result;
 }
 
