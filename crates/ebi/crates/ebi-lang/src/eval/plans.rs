@@ -6,6 +6,33 @@ pub(super) struct Plan {
     pub element_identity: bool,
     pub iteration_limit: bool,
 }
+
+pub(super) fn cheap_numeric_expression(expr: &Expr, env: &Env) -> bool {
+    let ExprKind::Binary(op, left, right) = &expr.kind else {
+        return false;
+    };
+    // Preserve memoization of constants and expensive operations. A primitive
+    // operation on local values costs less than serializing its dependencies.
+    if !matches!(
+        op.as_str(),
+        "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
+    ) || matches!(
+        (&left.kind, &right.kind),
+        (ExprKind::Number(_), ExprKind::Number(_))
+    ) {
+        return false;
+    }
+    let numeric = |expr: &Expr| match &expr.kind {
+        ExprKind::Number(_) => true,
+        ExprKind::Name(name) => matches!(
+            env.get(name),
+            Some(Binding::Value(Value::Number(_) | Value::Fraction(_)))
+        ),
+        _ => false,
+    };
+    numeric(left) && numeric(right)
+}
+
 impl Runtime<'_, '_> {
     pub(super) fn expression_plan(&mut self, expr: &Expr) -> Result<Arc<Plan>, Diagnostic> {
         let key = expr.cache_id;
