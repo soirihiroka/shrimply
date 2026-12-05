@@ -17,7 +17,7 @@ DesktopWindow {
 
     width: 1800
     height: 1100
-    minimumWidth: Math.max(backend.previewMinimumWidth(), windowsChrome ? 420 : 0)
+    minimumWidth: Math.max(backend.previewMinimumWidth(), integratedChrome ? 420 : 0)
     minimumHeight: 640
     visible: true
     title: backend.projectTitle

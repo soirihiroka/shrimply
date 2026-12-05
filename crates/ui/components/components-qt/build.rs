@@ -39,7 +39,6 @@ fn main() {
             "qml/Selector.qml",
             "qml/SingleLineTextInput.qml",
             "qml/SplitButton.qml",
-            "qml/SurfaceCard.qml",
             "qml/SwitchRow.qml",
             "qml/Tabs.qml",
             "qml/TextContextMenu.qml",

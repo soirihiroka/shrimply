@@ -12,13 +12,22 @@ ApplicationWindow {
     property bool immersive: false
     property alias headerControls: controls.data
     readonly property bool windowsChrome: Qt.platform.os === "windows" && !immersive
-    readonly property real headerWidth: row.width
+    readonly property bool clientChrome: Qt.platform.os === "linux" && !immersive
+    readonly property bool integratedChrome: windowsChrome || clientChrome
+    readonly property real headerWidth: row.width - (clientChrome ? captionButtons.width : 0)
 
     flags: (dialogWindow ? Qt.Dialog : Qt.Window) | (windowsChrome
         ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
           | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
           | (dialogWindow ? 0 : Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint)
-        : immersive ? Qt.FramelessWindowHint : 0)
+        : clientChrome || immersive ? Qt.FramelessWindowHint : 0)
+
+    function toggleMaximized() {
+        if (visibility === Window.Maximized)
+            showNormal()
+        else
+            showMaximized()
+    }
 
     header: Rectangle {
         id: bar
@@ -28,7 +37,7 @@ ApplicationWindow {
         readonly property real captionHeight: root.windowsChrome ? Math.max(32, SafeArea.margins.top) : 0
         readonly property real captionWidth: Math.ceil(captionHeight * 1.5) * (root.dialogWindow ? 1 : 3)
 
-        visible: !root.immersive && (root.windowsChrome || root.showHeader)
+        visible: !root.immersive && (root.integratedChrome || root.showHeader)
         implicitHeight: Math.max(captionHeight, row.implicitHeight + 4)
         color: root.palette.window
 
@@ -45,19 +54,99 @@ ApplicationWindow {
                 spacing: 4
             }
 
-            Label {
-                visible: root.windowsChrome
+            Item {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.minimumWidth: 0
-                elide: Text.ElideRight
-                text: root.title
-                textFormat: Text.PlainText
+                implicitHeight: titleLabel.implicitHeight
+
+                Label {
+                    id: titleLabel
+                    anchors.fill: parent
+                    visible: root.integratedChrome
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    text: root.title
+                    textFormat: Text.PlainText
+                }
+                DragHandler {
+                    enabled: root.clientChrome
+                    target: null
+                    onActiveChanged: if (active) root.startSystemMove()
+                }
+                TapHandler {
+                    enabled: root.clientChrome && !root.dialogWindow
+                    gesturePolicy: TapHandler.DragThreshold
+                    onDoubleTapped: root.toggleMaximized()
+                }
             }
 
-            Item {
-                visible: !root.windowsChrome
-                Layout.fillWidth: true
+            RowLayout {
+                id: captionButtons
+                visible: root.clientChrome
+                spacing: 0
+
+                CaptionButton {
+                    visible: !root.dialogWindow
+                    iconName: "window-minimize"
+                    text: ComponentTranslations.text("Minimize")
+                    onClicked: root.showMinimized()
+                }
+                CaptionButton {
+                    visible: !root.dialogWindow
+                    iconName: root.visibility === Window.Maximized ? "window-restore" : "window-maximize"
+                    text: ComponentTranslations.text(root.visibility === Window.Maximized ? "Restore" : "Maximize")
+                    onClicked: root.toggleMaximized()
+                }
+                CaptionButton {
+                    iconName: "window-close"
+                    text: ComponentTranslations.text("Close")
+                    onClicked: root.close()
+                }
             }
         }
+    }
+
+    component CaptionButton: ToolButton {
+        required property string iconName
+        display: AbstractButton.IconOnly
+        icon.source: "qrc:/shrimply/icons/" + iconName + "-symbolic.svg"
+        icon.width: 16
+        icon.height: 16
+        ToolTip.visible: hovered
+        ToolTip.text: text
+    }
+
+    MouseArea {
+        id: resizeHandle
+        parent: bar.parent
+        anchors.fill: parent
+        z: 2
+        enabled: root.clientChrome && root.visibility === Window.Windowed
+        hoverEnabled: enabled
+        readonly property int edgeWidth: 5
+        readonly property int edges: edgesAt(mouseX, mouseY)
+
+        function edgesAt(x, y) {
+            const horizontal = x < edgeWidth ? Qt.LeftEdge : x >= width - edgeWidth ? Qt.RightEdge : 0
+            const vertical = y < edgeWidth ? Qt.TopEdge : y >= height - edgeWidth ? Qt.BottomEdge : 0
+            return horizontal | vertical
+        }
+
+        containmentMask: QtObject {
+            function contains(point: point): bool {
+                return resizeHandle.edgesAt(point.x, point.y) !== 0
+            }
+        }
+        cursorShape: {
+            switch (edges) {
+            case Qt.TopEdge: case Qt.BottomEdge: return Qt.SizeVerCursor
+            case Qt.LeftEdge: case Qt.RightEdge: return Qt.SizeHorCursor
+            case Qt.TopEdge | Qt.LeftEdge: case Qt.BottomEdge | Qt.RightEdge: return Qt.SizeFDiagCursor
+            case Qt.TopEdge | Qt.RightEdge: case Qt.BottomEdge | Qt.LeftEdge: return Qt.SizeBDiagCursor
+            default: return Qt.ArrowCursor
+            }
+        }
+        onPressed: mouse => root.startSystemResize(edgesAt(mouse.x, mouse.y))
     }
 }
