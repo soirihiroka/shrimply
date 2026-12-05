@@ -101,4 +101,4 @@ color.to_oklch(): {lightness: Number, chroma: Number, hue: Angle, alpha: Number}
 ```
 
 Color operations accept signals; see [Signals](signals.md). Texture palettes use the
-same mixing rules ([Images and textures](images-and-textures.md)).
+same mixing rules. [Textures](images-and-textures.md)

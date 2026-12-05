@@ -21,14 +21,12 @@ let right = ax.streamline(lorenz, seed=[10, 10, 10.001], dt=0.02, steps=1000, st
 mut heading = -45deg
 sig camera = Camera3D(azimuth=heading, elevation=19deg)
 
-bg(Color("dark5"))
-<Scene3D camera={camera} position={[0pt, 10pt]}>
+<Scene3D camera={camera}>
     {ax.frame(fill=Color("dark2"), stroke_width=0.8pt)}
     {left}{right}
     {Scatter3D([point_on_path3d(left, 1)], radius=2.4pt, fill=blue)}
     {Scatter3D([point_on_path3d(right, 1)], radius=2.4pt, fill=gold)}
 </Scene3D>
-<Text position={[0%, -43%]} font_size={20pt} fill="light1">Lorenz attractor</Text>
 animate(heading, to=315deg, duration=12s, ease="linear")
 ```
 
