@@ -217,6 +217,17 @@ pub fn project_access_label(project: &ProjectEntry) -> Option<String> {
     ))
 }
 
+pub fn project_subtitle(project: &ProjectEntry) -> String {
+    [
+        project_access_label(project),
+        project.remote.as_ref().map(|remote| remote.server.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
 pub fn project_details(project: &ProjectEntry) -> String {
     let mut details = match &project.remote {
         Some(link) => link.server.clone(),

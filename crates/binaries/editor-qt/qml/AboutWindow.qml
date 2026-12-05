@@ -3,8 +3,9 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import dev.shrimply.components
 
-ApplicationWindow {
+DesktopWindow {
     id: root
 
     required property var backend
@@ -13,7 +14,7 @@ ApplicationWindow {
     title: backend.translate("About Shrimply")
     transientParent: owner
     modality: Qt.WindowModal
-    flags: Qt.Dialog
+    dialogWindow: true
     width: 700
     height: 560
     minimumWidth: 600

@@ -7,7 +7,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import dev.shrimply.launcher
 
-ApplicationWindow {
+DesktopWindow {
     id: window
 
     width: 760
@@ -17,8 +17,8 @@ ApplicationWindow {
     visible: true
     title: backend.text("Shrimply")
 
-    readonly property int sidebarWidth: 212
-    readonly property int pageMargin: 12
+    readonly property int sidebarWidth: 172
+    readonly property int pageMargin: 16
 
     LauncherBackend {
         id: backend
@@ -59,25 +59,38 @@ ApplicationWindow {
         spacing: 0
 
         ColumnLayout {
+            Layout.minimumWidth: window.sidebarWidth
             Layout.preferredWidth: window.sidebarWidth
+            Layout.maximumWidth: window.sidebarWidth
             Layout.fillHeight: true
             Layout.margins: window.pageMargin
+            spacing: 12
+
             RowLayout {
-                spacing: 8
+                Layout.fillWidth: true
+                spacing: 10
                 Image {
-                    Layout.preferredWidth: 56
-                    Layout.preferredHeight: 56
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
                     source: "qrc:/shrimply/icons/dev.shrimply.Shrimply.svg"
                 }
                 ColumnLayout {
-                    spacing: 3
+                    Layout.fillWidth: true
+                    spacing: 2
                     Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         text: window.title
                         font.bold: true
                     }
                     Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         text: backend.version()
-                        opacity: 0.75
+                        opacity: 0.7
+                        ToolTip.text: text
+                        ToolTip.visible: truncated && versionHover.hovered
+                        HoverHandler { id: versionHover }
                     }
                 }
             }
@@ -94,7 +107,8 @@ ApplicationWindow {
                     icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                     icon.width: 16
                     icon.height: 16
-                    icon.color: highlighted ? palette.highlightedText : palette.buttonText
+                    spacing: 10
+                    leftPadding: 12
                     highlighted: backend.selectedSource === modelData.url
                     ToolTip.visible: hovered && modelData.url.startsWith("http")
                     ToolTip.text: modelData.url
@@ -110,108 +124,97 @@ ApplicationWindow {
                 onClicked: preferencesWindow.openPreferences()
             }
         }
-        Pane {
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            padding: 0
-            ColumnLayout {
-                anchors.fill: parent
+            Layout.topMargin: window.pageMargin
+            Layout.rightMargin: window.pageMargin
+            Layout.bottomMargin: window.pageMargin
+            spacing: 10
+
+            Label {
+                text: backend.text("Projects")
+                font.pixelSize: 24
+                font.weight: Font.DemiBold
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                TextField {
+                    id: search
+                    Layout.fillWidth: true
+                    leftPadding: 8
+                    rightPadding: 8
+                    placeholderText: backend.text("Search Projects")
+                    selectByMouse: true
+                    onTextChanged: backend.setSearch(text)
+                }
+                ToolButton {
+                    text: backend.text("Create Project")
+                    display: AbstractButton.IconOnly
+                    icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
+                    ToolTip.visible: hovered
+                    ToolTip.text: text
+                    onClicked: createDialog.open()
+                }
+                ToolButton {
+                    text: backend.text("Open Project")
+                    display: AbstractButton.IconOnly
+                    icon.source: "qrc:/shrimply/icons/document-open-symbolic.svg"
+                    ToolTip.visible: hovered
+                    ToolTip.text: text
+                    onClicked: backend.chooseProject()
+                }
+            }
+            ListView {
+                id: projects
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: backend.projects
+                spacing: 6
+                onModelChanged: positionViewAtBeginning()
+                ScrollBar.vertical: ScrollBar { id: projectScrollBar }
+
+                delegate: ItemDelegate {
+                    id: project
+                    required property var modelData
+                    width: projects.width - (projects.contentHeight > projects.height ? projectScrollBar.width : 0)
+                    leftPadding: 12
+                    rightPadding: options.width + 16
+                    verticalPadding: 10
+                    spacing: 12
+                    text: modelData.subtitle ? modelData.name + "\n" + modelData.subtitle : modelData.name
+                    icon.source: modelData.remote ? "qrc:/shrimply/icons/folder-remote-symbolic.svg"
+                                                  : "qrc:/shrimply/icons/folder-symbolic.svg"
+                    icon.width: 16
+                    icon.height: 16
+                    background: SurfaceCard { emphasized: project.hovered || project.visualFocus }
+                    onClicked: backend.openListedProject(modelData.key)
+
+                    ToolButton {
+                        id: options
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: backend.text("Project options")
+                        display: AbstractButton.IconOnly
+                        icon.source: "qrc:/shrimply/icons/view-more-symbolic.svg"
+                        ToolTip.visible: hovered
+                        ToolTip.text: text
+                        MenuInput { id: rowMenuInput }
+                        onClicked: {
+                            projectMenu.project = project.modelData
+                            projectMenu.pointerOffsetY = height
+                            projectMenu.presentForInput(options, rowMenuInput.takeTouch())
+                        }
+                    }
+                }
                 Label {
-                    Layout.topMargin: window.pageMargin
-                    Layout.leftMargin: window.pageMargin
-                    text: backend.text("Projects")
-                    font.bold: true
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: window.pageMargin
-                    Layout.rightMargin: window.pageMargin
-                    TextField {
-                        id: search
-                        Layout.fillWidth: true
-                        placeholderText: backend.text("Search Projects")
-                        selectByMouse: true
-                        onTextChanged: backend.setSearch(text)
-                    }
-                    ToolButton {
-                        text: backend.text("Create Project")
-                        display: AbstractButton.IconOnly
-                        icon.source: "qrc:/shrimply/icons/list-add-symbolic.svg"
-                        ToolTip.visible: hovered
-                        ToolTip.text: text
-                        onClicked: createDialog.open()
-                    }
-                    ToolButton {
-                        text: backend.text("Open Project")
-                        display: AbstractButton.IconOnly
-                        icon.source: "qrc:/shrimply/icons/document-open-symbolic.svg"
-                        ToolTip.visible: hovered
-                        ToolTip.text: text
-                        onClicked: backend.chooseProject()
-                    }
-                }
-                Item {
-                    id: projectViewport
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    ListView {
-                        id: projects
-                        anchors.fill: parent
-                        anchors.rightMargin: projectScrollBar.visible ? projectScrollBar.width + 6 : 0
-                        clip: true
-                        model: backend.projects
-                        bottomMargin: window.pageMargin
-                        spacing: 8
-                        onModelChanged: positionViewAtBeginning()
-                        delegate: Rectangle {
-                            required property var modelData
-                            x: window.pageMargin
-                            width: projects.width - 2 * window.pageMargin
-                            height: card.implicitHeight + 8
-                            radius: 8
-                            color: window.palette.alternateBase
-                            RowLayout {
-                                id: card
-                                anchors.fill: parent
-                                anchors.margins: 4
-                                spacing: 0
-                                ItemDelegate {
-                                    Layout.fillWidth: true
-                                    text: [modelData.name, modelData.access, modelData.remote].filter(value => value).join("\n")
-                                    icon.source: modelData.remote
-                                        ? "qrc:/shrimply/icons/folder-remote-symbolic.svg"
-                                        : "qrc:/shrimply/icons/folder-open-symbolic.svg"
-                                    icon.width: 16
-                                    icon.height: 16
-                                    onClicked: backend.openListedProject(modelData.key)
-                                }
-                                ToolButton {
-                                    id: projectMenuButton
-                                    text: backend.text("Project options")
-                                    display: AbstractButton.IconOnly
-                                    icon.source: "qrc:/shrimply/icons/view-more-symbolic.svg"
-                                    MenuInput { id: rowMenuInput }
-                                    onClicked: {
-                                        projectMenu.project = modelData
-                                        projectMenu.presentForInput(projectMenuButton, rowMenuInput.takeTouch())
-                                    }
-                                }
-                            }
-                        }
-                        ScrollBar.vertical: ScrollBar {
-                            id: projectScrollBar
-                            parent: projectViewport
-                            anchors.top: projects.top
-                            anchors.bottom: projects.bottom
-                            anchors.right: parent.right
-                            policy: ScrollBar.AsNeeded
-                        }
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: projects.count === 0
-                        text: backend.text(search.text.trim().length ? "No Matching Projects" : "No Projects")
-                    }
+                    parent: projects
+                    anchors.centerIn: parent
+                    visible: projects.count === 0
+                    text: backend.text(search.text.trim().length ? "No Matching Projects" : "No Projects")
                 }
             }
         }

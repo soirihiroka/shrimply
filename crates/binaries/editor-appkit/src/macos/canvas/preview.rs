@@ -11,9 +11,7 @@ pub struct State {
     pub presenter: shrimply_preview_render_metal::Presenter,
     presentation_view: Option<ika::gpu::wgpu::TextureView>,
     startup: shrimply_preview_render_metal::Startup,
-    displayed_position: Option<panko_core::Time>,
     presented_revision: Option<u64>,
-    render_loading: bool,
     pub surface: Surface,
     pub guides_visible: bool,
     pub fullscreen: bool,
@@ -22,7 +20,6 @@ pub struct State {
     pub loading_done: Option<Retained<objc2_app_kit::NSButton>>,
     pub loading_spinner: Option<Retained<objc2_app_kit::NSProgressIndicator>>,
     pub frame_rate_label: Option<Retained<objc2_app_kit::NSTextField>>,
-    pub loading_indicator: shrimply_preview_provider_nori::playback::LoadingIndicator,
     pub cursor_hidden: bool,
     pub last_sample: Option<shrimply_preview_provider_nori::PointerSample>,
     pub modifiers: shrimply_preview_provider_nori::Modifiers,
@@ -55,9 +52,7 @@ impl State {
             presenter: Default::default(),
             presentation_view: None,
             startup: startup.expect("Metal preview worker spawned"),
-            displayed_position: None,
             presented_revision: None,
-            render_loading: false,
             surface: Surface::default(),
             guides_visible: false,
             fullscreen: false,
@@ -66,7 +61,6 @@ impl State {
             loading_done: Some(loading_done),
             loading_spinner: Some(loading_spinner),
             frame_rate_label: Some(frame_rate_label),
-            loading_indicator: Default::default(),
             cursor_hidden: false,
             last_sample: None,
             modifiers: shrimply_preview_provider_nori::Modifiers::NONE,
@@ -90,33 +84,18 @@ impl State {
     }
 
     pub fn sync_loading(
-        &mut self,
-        render_elapsed: Option<std::time::Duration>,
-        playing: bool,
-        position: panko_core::Time,
-        tolerance: panko_core::Time,
+        &self,
+        toolbar: shrimply_preview_render_core::playback::toolbar::Presentation,
     ) {
-        if let Some(label) = render_elapsed
-            .and_then(shrimply_preview_provider_nori::playback::rendered_frame_rate_label)
-        {
-            let field = self
-                .frame_rate_label
-                .as_ref()
-                .expect("preview frame-rate label installed");
-            let label = objc2_foundation::NSString::from_str(&label);
-            if field.stringValue() != label {
-                field.setStringValue(&label);
-            }
+        let field = self
+            .frame_rate_label
+            .as_ref()
+            .expect("preview frame-rate label installed");
+        let label = objc2_foundation::NSString::from_str(&toolbar.frame_rate);
+        if field.stringValue() != label {
+            field.setStringValue(&label);
         }
-        let lagging = shrimply_preview_provider_nori::playback::playback_lagging(
-            playing,
-            position,
-            self.displayed_position,
-            tolerance,
-        );
-        let visible = self
-            .loading_indicator
-            .update(self.render_loading || lagging);
+        let visible = toolbar.loading;
         let spinner = self
             .loading_spinner
             .as_ref()
@@ -223,47 +202,28 @@ impl CanvasView {
                 apply(&mut preview.surface);
             }
         });
-        let session = &self.ivars().session;
-        let player = shrimply_editor_state::player_state::snapshot(&session.player_state);
-        let tolerance = shrimply_project_document::project::scaled_time_delta(
-            session.project.borrow().frame_step(),
-            player.playback_speed,
-        );
         if let Content::Preview(preview) = &mut *self.ivars().content.borrow_mut() {
-            if let Some(loading) = update.render_loading {
-                preview.render_loading = loading;
-            }
             match update.visual {
                 Some(VideoEvent::Frame {
-                    frame,
-                    position,
-                    revision,
-                    ..
+                    frame, revision, ..
                 }) => {
                     preview.presenter.set_frame(frame);
                     preview.presentation_view = None;
-                    preview.displayed_position = Some(position);
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);
                 }
-                Some(VideoEvent::Clear {
-                    position, revision, ..
-                }) => {
+                Some(VideoEvent::Clear { revision, .. }) => {
                     preview.presenter.clear();
                     preview.presentation_view = None;
-                    preview.displayed_position = Some(position);
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);
                 }
                 Some(_) => unreachable!(),
                 None => {}
             }
-            preview.sync_loading(
-                update.render_elapsed,
-                player.playing,
-                player.position,
-                tolerance,
-            );
+            if update.toolbar_changed {
+                preview.sync_loading(media.toolbar());
+            }
         }
         if let Some(error) = update.errors.into_iter().next_back() {
             return Err(error);
@@ -342,7 +302,7 @@ impl CanvasView {
             return Ok(StartupStatus::CompilingShaders);
         }
         if preview.presenter.has_frame()
-            && !preview.render_loading
+            && !preview.media.render_loading()
             && preview
                 .presented_revision
                 .is_some_and(|revision| preview.media.accepts_revision(revision))

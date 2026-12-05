@@ -1,10 +1,10 @@
 #include "file_dialog.h"
 
 #include <QApplication>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QIcon>
-#include <QPalette>
 #include <QQuickStyle>
 #include <QResource>
 #include <QWindow>
@@ -23,6 +23,29 @@ bool register_rcc_resource(const uint8_t *rcc_data)
   return QResource::registerResource(reinterpret_cast<const uchar *>(rcc_data));
 }
 
+#ifdef Q_OS_WIN
+class WindowBorder final : public QObject {
+public:
+  explicit WindowBorder(QGuiApplication &application) : QObject(&application)
+  {
+    application.installEventFilter(this);
+  }
+
+  bool eventFilter(QObject *object, QEvent *event) override
+  {
+    if (event->type() == QEvent::Show) {
+      auto *window = qobject_cast<QWindow *>(object);
+      if (window && window->flags().testFlag(Qt::ExpandedClientAreaHint)) {
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        const COLORREF color = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, sizeof(color));
+      }
+    }
+    return false;
+  }
+};
+#endif
+
 std::unique_ptr<QGuiApplication> new_widget_application()
 {
   QVector<QByteArray> arguments{ QByteArrayLiteral("shrimply") };
@@ -34,62 +57,13 @@ std::unique_ptr<QGuiApplication> new_widget_application()
   const auto quick_style = qEnvironmentVariable("QT_QUICK_CONTROLS_STYLE");
 #ifdef Q_OS_WIN
   QQuickStyle::setStyle(quick_style.isEmpty() ? QStringLiteral("FluentWinUI3") : quick_style);
+  new WindowBorder(*application);
 #else
   QQuickStyle::setStyle(quick_style.isEmpty() ? QStringLiteral("Fusion") : quick_style);
 #endif
   QApplication::setWindowIcon(QIcon(QStringLiteral(
     ":/shrimply/icons/dev.shrimply.Shrimply-symbolic.svg")));
   return application;
-}
-
-void apply_windows_system_backdrop()
-{
-#ifdef Q_OS_WIN
-  const auto apply_backdrop = [](QWindow *window) {
-    if (!window) {
-      return;
-    }
-    const auto hwnd = reinterpret_cast<HWND>(window->winId());
-    if (!hwnd) {
-      return;
-    }
-
-    const BOOL dark_mode =
-      QGuiApplication::palette().color(QPalette::Window).lightnessF() < 0.5;
-    DwmSetWindowAttribute(hwnd,
-                          DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &dark_mode,
-                          sizeof(dark_mode));
-
-    const auto palette = QGuiApplication::palette();
-    const auto window_color = palette.color(QPalette::Window);
-    const COLORREF caption_color =
-      RGB(window_color.red(), window_color.green(), window_color.blue());
-    DwmSetWindowAttribute(hwnd,
-                          DWMWA_CAPTION_COLOR,
-                          &caption_color,
-                          sizeof(caption_color));
-
-    const auto text_color = palette.color(QPalette::WindowText);
-    const COLORREF caption_text_color =
-      RGB(text_color.red(), text_color.green(), text_color.blue());
-    DwmSetWindowAttribute(hwnd,
-                          DWMWA_TEXT_COLOR,
-                          &caption_text_color,
-                          sizeof(caption_text_color));
-
-    const DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_MAINWINDOW;
-    DwmSetWindowAttribute(hwnd,
-                          DWMWA_SYSTEMBACKDROP_TYPE,
-                          &backdrop,
-                          sizeof(backdrop));
-  };
-
-  const auto windows = QGuiApplication::topLevelWindows();
-  for (auto *window : windows) {
-    apply_backdrop(window);
-  }
-#endif
 }
 
 static void prepare_dialog(QFileDialog &dialog,

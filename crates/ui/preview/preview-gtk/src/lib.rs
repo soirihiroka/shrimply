@@ -44,7 +44,7 @@ use crate::player_state::SharedPlayerState;
 use crate::preferences::store as preferences_store;
 use crate::preview_focus::SharedPreviewFocus;
 use crate::preview_surface::PreviewController;
-use crate::project::{Project, Time, scaled_time_delta};
+use crate::project::{Project, Time};
 use crate::selection_state::SharedSelectionState;
 use crate::timeline::renderer::vec2;
 use crate::video::compositor::VideoEvent;
@@ -54,9 +54,7 @@ use gtk::{gdk, gio, glib};
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
 
-use shrimply_preview_provider_nori::playback::{
-    LoadingIndicator, STEP_REPEAT_TICK, playback_lagging,
-};
+use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 const LOADING_SPINNER_SIZE: i32 = 16;
 const PREVIEW_FULLSCREEN_ICON: &str = "arrows-pointing-outward-symbolic";
 const PREVIEW_TOOLBAR_ICON_SIZE: i32 = 20;
@@ -225,7 +223,7 @@ fn player(
     loading_spinner.set_can_target(false);
     loading_spinner.set_halign(gtk::Align::Center);
     loading_spinner.set_valign(gtk::Align::Center);
-    let loading_done_icon = gtk::Image::from_icon_name("check-plain-symbolic");
+    let loading_done_icon = gtk::Image::from_icon_name(preview_toolbar::READY_ICON);
     loading_done_icon.set_size_request(LOADING_SPINNER_SIZE, LOADING_SPINNER_SIZE);
     loading_done_icon.set_pixel_size(LOADING_SPINNER_SIZE);
     loading_done_icon.set_halign(gtk::Align::Center);
@@ -326,7 +324,6 @@ fn player(
             frame_rate_label: frame_rate_label.clone(),
             playbar_seek: playbar_seek.clone(),
         },
-        project.clone(),
         player_state.clone(),
     );
 
@@ -405,11 +402,7 @@ struct PreviewFramePumpWidgets {
     playbar_seek: Rc<transport::PlaybarSeek>,
 }
 
-fn attach_frame_pump(
-    widgets: PreviewFramePumpWidgets,
-    project: Rc<RefCell<Project>>,
-    player_state: SharedPlayerState,
-) {
+fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlayerState) {
     let PreviewFramePumpWidgets {
         preview_area,
         video_surface,
@@ -418,22 +411,21 @@ fn attach_frame_pump(
         frame_rate_label,
         playbar_seek,
     } = widgets;
-    let displayed_position = Cell::new(None);
-    let render_loading = Cell::new(false);
-    let loading = LoadingIndicator::default();
     preview_area.add_tick_callback(move |_, _| {
         playbar_seek.flush(&player_state);
         let update = video_surface.poll_media();
         if !update.running {
             return glib::ControlFlow::Break;
         }
-        if let Some(loading) = update.render_loading {
-            render_loading.set(loading);
-        }
-
-        let snapshot = player_state::snapshot(&player_state);
-        if let Some(label) = update.render_elapsed.and_then(rendered_frame_rate_label) {
-            frame_rate_label.set_label(&label);
+        if update.toolbar_changed {
+            let toolbar = video_surface.toolbar();
+            frame_rate_label.set_label(&toolbar.frame_rate);
+            loading_spinner.set_visible(toolbar.loading);
+            loading_indicator.set_visible_child_name(if toolbar.loading {
+                "loading"
+            } else {
+                "done"
+            });
         }
 
         if let Some(event) = update.visual {
@@ -445,11 +437,9 @@ fn attach_frame_pump(
                     settled,
                     ..
                 } => {
-                    displayed_position.set(Some(position));
                     video_surface.set_frame(frame, position, revision, settled);
                 }
-                VideoEvent::Clear { position, .. } => {
-                    displayed_position.set(Some(position));
+                VideoEvent::Clear { .. } => {
                     video_surface.clear_frame();
                 }
                 VideoEvent::Loading { .. } | VideoEvent::Manim(_) | VideoEvent::Error(_) => {
@@ -458,19 +448,6 @@ fn attach_frame_pump(
             }
         }
 
-        let frame_step = project.borrow().frame_step();
-        let playback_frame_step = scaled_time_delta(frame_step, snapshot.playback_speed);
-        let show_loading = loading.update(
-            render_loading.get()
-                || playback_lagging(
-                    snapshot.playing,
-                    snapshot.position,
-                    displayed_position.get(),
-                    playback_frame_step,
-                ),
-        );
-        loading_spinner.set_visible(show_loading);
-        loading_indicator.set_visible_child_name(if show_loading { "loading" } else { "done" });
         glib::ControlFlow::Continue
     });
 }

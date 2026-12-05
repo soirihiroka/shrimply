@@ -17,6 +17,7 @@ mod media;
 pub mod renderer;
 
 pub use media::{PreviewMedia, PreviewMediaUpdate};
+pub use shrimply_preview_render_core::playback::toolbar;
 
 pub mod preferences {
     pub use shrimply_editor_state::preferences as store;

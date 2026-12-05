@@ -17,8 +17,6 @@ mod ffi {
         #[namespace = "shrimply"]
         fn new_widget_application() -> UniquePtr<QGuiApplication>;
         #[namespace = "shrimply"]
-        fn apply_windows_system_backdrop();
-        #[namespace = "shrimply"]
         fn open_file_dialog(initial_url: &QUrl, title: &QString, filter: &QString) -> QUrl;
         #[namespace = "shrimply"]
         fn save_file_dialog(
@@ -35,4 +33,4 @@ pub fn new_widget_application() -> cxx::UniquePtr<cxx_qt_lib::QGuiApplication> {
     ffi::new_widget_application()
 }
 
-pub use ffi::{apply_windows_system_backdrop, open_file_dialog, save_file_dialog};
+pub use ffi::{open_file_dialog, save_file_dialog};

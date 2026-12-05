@@ -251,65 +251,6 @@ impl<F: 'static> PreviewMedia<F> {
         &self,
         mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
     ) -> PreviewMediaUpdate<F> {
-        let (mut update, render_loading, render_elapsed) = self.poll();
-        if let Some(event) = &update.visual {
-            let mut accepted = false;
-            with_surface(&mut |surface| {
-                accepted = match event {
-                    VideoEvent::Frame {
-                        audio_analysis,
-                        position,
-                        revision,
-                        excluded_item_id,
-                        ..
-                    }
-                    | VideoEvent::Clear {
-                        audio_analysis,
-                        position,
-                        revision,
-                        excluded_item_id,
-                        ..
-                    } => {
-                        let accepted =
-                            surface.presented(*revision, *position, *excluded_item_id, audio_analysis);
-                        if accepted {
-                            self.inner.displayed_position.set(Some(*position));
-                        }
-                        accepted
-                    }
-                    _ => false,
-                };
-            });
-            if !accepted {
-                update.visual = None;
-            }
-        }
-        self.flush_live_base(with_surface);
-        let player = player_state::snapshot(&self.inner.player_state);
-        let lagging = player.playing
-            && playback_lagging(
-                true,
-                player.position,
-                self.inner.displayed_position.get(),
-                scaled_time_delta(self.inner.project.borrow().frame_step(), player.playback_speed),
-            );
-        update.toolbar_changed = self.inner.toolbar.borrow_mut().update(
-            render_loading,
-            render_elapsed,
-            lagging,
-        );
-        update
-    }
-
-    pub fn toolbar(&self, speed: panko_core::Fraction) -> toolbar::Presentation {
-        self.inner.toolbar.borrow().presentation(speed)
-    }
-
-    pub fn render_loading(&self) -> bool {
-        self.inner.toolbar.borrow().render_loading
-    }
-
-    fn poll(&self) -> (PreviewMediaUpdate<F>, Option<bool>, Option<Duration>) {
         self.poll_deferred_renders();
         let mut update = PreviewMediaUpdate {
             visual: None,
@@ -405,7 +346,69 @@ impl<F: 'static> PreviewMedia<F> {
                 _ => {}
             }
         }
-        (update, render_loading, elapsed)
+        if let Some(event) = &update.visual {
+            let mut accepted = false;
+            with_surface(&mut |surface| {
+                accepted = match event {
+                    VideoEvent::Frame {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    }
+                    | VideoEvent::Clear {
+                        audio_analysis,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        ..
+                    } => {
+                        let accepted = surface.presented(
+                            *revision,
+                            *position,
+                            *excluded_item_id,
+                            audio_analysis,
+                        );
+                        if accepted {
+                            self.inner.displayed_position.set(Some(*position));
+                        }
+                        accepted
+                    }
+                    _ => false,
+                };
+            });
+            if !accepted {
+                update.visual = None;
+            }
+        }
+        self.flush_live_base(with_surface);
+        let player = player_state::snapshot(&self.inner.player_state);
+        let lagging = player.playing
+            && playback_lagging(
+                true,
+                player.position,
+                self.inner.displayed_position.get(),
+                scaled_time_delta(
+                    self.inner.project.borrow().frame_step(),
+                    player.playback_speed,
+                ),
+            );
+        update.toolbar_changed =
+            self.inner
+                .toolbar
+                .borrow_mut()
+                .update(render_loading, elapsed, lagging);
+        update
+    }
+
+    pub fn toolbar(&self) -> toolbar::Presentation {
+        let speed = player_state::snapshot(&self.inner.player_state).playback_speed;
+        self.inner.toolbar.borrow().presentation(speed)
+    }
+
+    pub fn render_loading(&self) -> bool {
+        self.inner.toolbar.borrow().render_loading
     }
 
     pub fn stop(&self) {

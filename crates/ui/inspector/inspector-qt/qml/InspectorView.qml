@@ -9,6 +9,8 @@ import dev.shrimply.inspector
 Item {
     id: root
     implicitWidth: backend.minimumWidth()
+    required property Item categoryBarParent
+    property bool compactCategories: false
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
     signal error(string body)
@@ -53,40 +55,41 @@ Item {
         opacity: 0.65
     }
 
+    RowLayout {
+        parent: root.categoryBarParent
+        visible: backend.ready
+        spacing: 2
+
+        ButtonGroup { id: categories }
+        Repeater {
+            model: {
+                const revision = backend.documentRevision
+                return revision >= 0 ? backend.categoryKeys() : []
+            }
+            ToolButton {
+                required property int index
+                readonly property string categoryIconName: root.refreshed(
+                    backend.categoryIcon(index))
+                checkable: true
+                ButtonGroup.group: categories
+                checked: index === backend.activeCategory
+                text: root.refreshed(backend.categoryLabel(index))
+                icon.source: root.iconUrl(categoryIconName)
+                display: root.compactCategories ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                icon.width: 16
+                icon.height: 16
+                spacing: 6
+                ToolTip.visible: hovered && root.compactCategories
+                ToolTip.text: text
+                onClicked: backend.activateCategory(index)
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         visible: backend.ready
         spacing: 0
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.topMargin: 12
-            Layout.bottomMargin: 8
-            spacing: 0
-
-            ButtonGroup { id: categories }
-            Repeater {
-                model: {
-                    const revision = backend.documentRevision
-                    return revision >= 0 ? backend.categoryKeys() : []
-                }
-                Button {
-                    required property int index
-                    readonly property string categoryIconName: root.refreshed(
-                        backend.categoryIcon(index))
-                    Layout.fillWidth: true
-                    checkable: true
-                    ButtonGroup.group: categories
-                    checked: index === backend.activeCategory
-                    text: root.refreshed(backend.categoryLabel(index))
-                    icon.source: root.iconUrl(categoryIconName)
-                    display: AbstractButton.TextBesideIcon
-                    onClicked: backend.activateCategory(index)
-                }
-            }
-        }
 
         ScrollView {
             id: inspectorScroll

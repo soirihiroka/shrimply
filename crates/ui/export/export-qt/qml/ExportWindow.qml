@@ -44,13 +44,13 @@ Item {
         onTriggered: exportBackend.poll()
     }
 
-    ApplicationWindow {
+    DesktopWindow {
         id: exportSettingsWindow
         readonly property var form: exportBackend.exportForm.length ? JSON.parse(exportBackend.exportForm) : null
         title: form ? form.title : ""
         transientParent: root.owner
         modality: Qt.WindowModal
-        flags: Qt.Dialog
+        dialogWindow: true
         palette: root.owner.palette
         width: 760
         height: 820

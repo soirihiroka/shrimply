@@ -340,6 +340,10 @@ impl PreviewController {
         media.poll_with_surface(|apply| apply(&mut self.surface.state.borrow_mut().surface))
     }
 
+    pub fn toolbar(&self) -> super::preview_toolbar::Presentation {
+        self.surface.state.borrow().media.toolbar()
+    }
+
     pub fn set_frame(
         &self,
         frame: CompositedVideoFrame,

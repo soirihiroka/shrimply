@@ -9,6 +9,7 @@ use shrimply_editor_state::player_state;
 use shrimply_preview_render_core::playback::toolbar as preview_toolbar;
 use shrimply_project_document::project::{self, CanvasSize};
 use shrimply_settings_ffi::Preferences;
+use shrimply_timeline_nori::{TimelineTool, TimelineTools, ToolState};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -49,11 +50,23 @@ pub mod qobject {
         #[qproperty(i64, position_frame, cxx_name = "positionFrame")]
         #[qproperty(i64, duration_frame, cxx_name = "durationFrame")]
         #[qproperty(QString, time_label, cxx_name = "timeLabel")]
+        #[qproperty(bool, preview_loading, cxx_name = "previewLoading")]
+        #[qproperty(QString, preview_status, cxx_name = "previewStatus")]
         #[qproperty(QString, frame_rate_label, cxx_name = "frameRateLabel")]
         #[qproperty(QString, playback_speed_label, cxx_name = "playbackSpeedLabel")]
         #[qproperty(QString, fixed_font_family, cxx_name = "fixedFontFamily")]
+        #[qproperty(u32, timeline_tool_mask, cxx_name = "timelineToolMask")]
         type EditorBackend = super::EditorBackendRust;
 
+        #[qinvokable]
+        #[cxx_name = "previewReadyIcon"]
+        fn preview_ready_icon(self: &EditorBackend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "timelineTools"]
+        fn timeline_tools(self: &EditorBackend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "activateTimelineTool"]
+        fn activate_timeline_tool(self: Pin<&mut EditorBackend>, index: u32);
         #[qinvokable]
         #[cxx_name = "toggleInspector"]
         fn toggle_inspector(self: Pin<&mut EditorBackend>);
@@ -279,9 +292,12 @@ pub struct EditorBackendRust {
     position_frame: i64,
     duration_frame: i64,
     time_label: QString,
+    preview_loading: bool,
+    preview_status: QString,
     frame_rate_label: QString,
     playback_speed_label: QString,
     fixed_font_family: QString,
+    timeline_tool_mask: u32,
     trust_requests: Receiver<shrimply_trust_core::Request>,
     pending_trust: Option<shrimply_trust_core::Request>,
     trust_open: bool,
@@ -301,6 +317,7 @@ impl cxx_qt::Initialize for qobject::EditorBackend {
 impl Default for EditorBackendRust {
     fn default() -> Self {
         let layout = shrimply_editor_state::preferences::EditorLayout::default();
+        let toolbar = preview_toolbar::Presentation::default();
         Self {
             ready: false,
             loading_text: QString::from(if cfg!(windows) {
@@ -318,9 +335,12 @@ impl Default for EditorBackendRust {
             position_frame: 0,
             duration_frame: 0,
             time_label: QString::default(),
-            frame_rate_label: QString::from("--"),
-            playback_speed_label: QString::from("x1"),
+            preview_loading: toolbar.loading,
+            preview_status: QString::from(toolbar.status),
+            frame_rate_label: QString::from(toolbar.frame_rate),
+            playback_speed_label: QString::from(toolbar.speed),
             fixed_font_family: qobject::fixed_font_family(),
+            timeline_tool_mask: 0,
             trust_requests: shrimply_trust_core::interactive_requests(),
             pending_trust: None,
             trust_open: false,
@@ -335,6 +355,35 @@ impl Default for EditorBackendRust {
 }
 
 impl qobject::EditorBackend {
+    pub fn preview_ready_icon(&self) -> QString {
+        QString::from(preview_toolbar::READY_ICON)
+    }
+
+    pub fn timeline_tools(&self) -> QString {
+        let tools: Vec<_> = TimelineTool::ALL
+            .into_iter()
+            .map(|tool| {
+                let description = tool.description();
+                serde_json::json!({
+                    "icon": description.icon,
+                    "label": shrimply_i18n_qt::text(description.label).to_string(),
+                    "section": description.section,
+                })
+            })
+            .collect();
+        QString::from(serde_json::Value::Array(tools).to_string().as_str())
+    }
+
+    pub fn activate_timeline_tool(self: Pin<&mut Self>, index: u32) {
+        if let (Some(tool), Some(session)) = (
+            TimelineTool::ALL.get(index as usize),
+            self.rust().session.as_deref(),
+        ) {
+            tool.activate(&TimelineTools::new(session.preferences.clone()));
+        }
+        self.update_player_properties();
+    }
+
     pub fn begin(self: Pin<&mut Self>) {
         assert!(
             self.loader.is_none(),
@@ -1019,10 +1068,14 @@ impl qobject::EditorBackend {
             snapshot.position,
             snapshot.duration,
         ));
-        let frame_rate_label = QString::from(shrimply_preview_qt::preview_frame_rate_label());
-        let playback_speed_label = QString::from(
-            shrimply_preview_runtime_cuda::playback_speed_label(snapshot.playback_speed),
-        );
+        let toolbar = shrimply_preview_qt::preview_toolbar();
+        let tools = ToolState::from_preferences(&preferences);
+        let timeline_tool_mask = TimelineTool::ALL
+            .into_iter()
+            .enumerate()
+            .fold(0, |mask, (index, tool)| {
+                mask | (u32::from(tool.active(tools)) << index)
+            });
         self.as_mut().set_playing(playing);
         self.as_mut()
             .set_preview_controls_visible(preview_controls_visible);
@@ -1035,8 +1088,14 @@ impl qobject::EditorBackend {
         self.as_mut().set_position_frame(position_frame);
         self.as_mut().set_duration_frame(duration_frame);
         self.as_mut().set_time_label(time_label);
-        self.as_mut().set_frame_rate_label(frame_rate_label);
-        self.as_mut().set_playback_speed_label(playback_speed_label);
+        self.as_mut().set_preview_loading(toolbar.loading);
+        self.as_mut()
+            .set_preview_status(QString::from(toolbar.status));
+        self.as_mut()
+            .set_frame_rate_label(QString::from(toolbar.frame_rate));
+        self.as_mut()
+            .set_playback_speed_label(QString::from(toolbar.speed));
+        self.as_mut().set_timeline_tool_mask(timeline_tool_mask);
     }
 
     fn emit_error(mut self: Pin<&mut Self>, heading: &str, body: &str) {
