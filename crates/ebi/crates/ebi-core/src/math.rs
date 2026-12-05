@@ -1,6 +1,7 @@
 use fraction::{Fraction, Sign};
 use num_traits::{CheckedMul, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 pub mod cast;
 pub mod chart;
 pub mod color;
@@ -62,6 +63,10 @@ impl Unit {
             (Self::Duration, Self::Number) | (Self::Number, Self::Duration)
         )
     }
+
+    fn comparable(self, other: Self) -> bool {
+        self == other || self.mixes_seconds(other)
+    }
 }
 
 // Parsing aliases and canonical display spellings share one unit definition.
@@ -97,6 +102,9 @@ impl Number {
             .map_or((false, text), |text| (true, text));
         // Fraction spellings are used by serialized values and inspector controls.
         if unsigned.contains('/') {
+            return Self::parse_single(text);
+        }
+        if !unsigned.is_empty() && component_len(unsigned) == unsigned.len() {
             return Self::parse_single(text);
         }
         let mut remaining = unsigned;
@@ -148,14 +156,18 @@ impl Number {
             .iter()
             .find(|(name, ..)| *name == suffix)
             .ok_or_else(|| format!("unknown numeric unit '{suffix}'"))?;
-        let scale = Fraction::new(numerator, denominator);
         let value = if let Some((numerator, denominator)) = digits.split_once('/') {
             arithmetic("/", decimal(numerator)?, decimal(denominator)?)?
         } else {
             decimal(digits)?
-        }
-        .checked_mul(&scale)
-        .ok_or("numeric overflow")?;
+        };
+        let value = if numerator == denominator {
+            value
+        } else {
+            value
+                .checked_mul(&Fraction::new(numerator, denominator))
+                .ok_or("numeric overflow")?
+        };
         Ok(Self { value, unit })
     }
     /// Exact visible magnitude and suffix, shared by serialization and editor controls.
@@ -172,29 +184,28 @@ impl Number {
             suffix,
         ))
     }
-    pub fn binary(self, op: &str, rhs: Self) -> Result<Self, String> {
-        let unit = match op {
-            "+" | "-" | "%" if self.unit == rhs.unit => self.unit,
-            "**" if self.unit == Unit::Number && rhs.unit == Unit::Number => Unit::Number,
-            "*" if self.unit == Unit::Number => rhs.unit,
-            "*" if rhs.unit == Unit::Number => self.unit,
-            "/" if rhs.unit == Unit::Number => self.unit,
-            "/" if self.unit == rhs.unit => Unit::Number,
-            "+" | "-" | "%" | "**" | "/" if self.unit.mixes_seconds(rhs.unit) => Unit::Number,
+    fn binary_unit(op: &str, left: Unit, right: Unit) -> Result<Unit, String> {
+        Ok(match op {
+            "+" | "-" | "%" if left == right => left,
+            "**" if left == Unit::Number && right == Unit::Number => Unit::Number,
+            "*" if left == Unit::Number => right,
+            "*" | "/" if right == Unit::Number => left,
+            "/" if left == right => Unit::Number,
+            "+" | "-" | "%" | "**" | "/" if left.mixes_seconds(right) => Unit::Number,
             "*" if matches!(
-                (self.unit, rhs.unit),
+                (left, right),
                 (Unit::Duration, Unit::Rate) | (Unit::Rate, Unit::Duration)
             ) =>
             {
                 Unit::Number
             }
             _ => {
-                return Err(format!(
-                    "incompatible units {:?} {op} {:?}",
-                    self.unit, rhs.unit
-                ));
+                return Err(format!("incompatible units {left:?} {op} {right:?}"));
             }
-        };
+        })
+    }
+    pub fn binary(self, op: &str, rhs: Self) -> Result<Self, String> {
+        let unit = Self::binary_unit(op, self.unit, rhs.unit)?;
         let value = if op == "**" {
             functions::power(self.value, rhs.value)?
         } else {
@@ -261,12 +272,20 @@ pub fn number_literal_len(text: &str) -> usize {
 }
 
 pub fn decimal(text: &str) -> Result<Fraction, String> {
-    let text = text.replace('_', "");
+    let text = if text.contains('_') {
+        Cow::Owned(text.replace('_', ""))
+    } else {
+        Cow::Borrowed(text)
+    };
     let (sign, text) = if let Some(v) = text.strip_prefix('-') {
         (Sign::Minus, v)
     } else {
-        (Sign::Plus, text.as_str())
+        (Sign::Plus, text.as_ref())
     };
+    if !text.contains('.') && !text.is_empty() {
+        let digits = text.parse().map_err(|_| "numeric literal out of range")?;
+        return Ok(Fraction::new_raw_signed(sign, digits, 1));
+    }
     let mut parts = text.split('.');
     let whole = parts.next().unwrap_or("");
     let fraction = parts.next().unwrap_or("");

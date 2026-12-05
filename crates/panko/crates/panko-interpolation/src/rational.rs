@@ -10,6 +10,23 @@ pub fn arithmetic(op: &str, a: Fraction, b: Fraction) -> Result<Fraction, String
     if matches!(op, "/" | "%") && b.is_zero() {
         return Err("division by zero".into());
     }
+    if let (Fraction::Rational(Sign::Plus, a), Fraction::Rational(Sign::Plus, b)) = (a, b)
+        && *a.denom() == 1
+        && *b.denom() == 1
+    {
+        let (a, b) = (*a.numer(), *b.numer());
+        let integer = match op {
+            "+" => a.checked_add(b),
+            "-" if a >= b => Some(a - b),
+            "-" => return Ok(Fraction::new_raw_signed(Sign::Minus, b - a, 1)),
+            "*" => a.checked_mul(b),
+            "%" => Some(a % b),
+            _ => None,
+        };
+        if let Some(value) = integer {
+            return Ok(Fraction::new_raw(value, 1));
+        }
+    }
     let value = match op {
         "+" => a.checked_add(&b),
         "-" => a.checked_sub(&b),
@@ -54,7 +71,14 @@ pub fn finite(value: &Fraction) -> bool {
     matches!(value, Fraction::Rational(..))
 }
 
+#[inline]
 pub fn to_f64(value: Fraction) -> Result<f64, String> {
+    if let Fraction::Rational(sign, ratio) = value
+        && *ratio.denom() == 1
+    {
+        let value = *ratio.numer() as f64;
+        return Ok(if sign == Sign::Minus { -value } else { value });
+    }
     value
         .to_f64()
         .filter(|v| v.is_finite())
@@ -83,15 +107,16 @@ pub fn from_f64(value: f64) -> Result<Fraction, String> {
             .ok_or_else(bad)?;
         1
     };
-    Fraction::new_generic(
+    // The power-of-two denominator has already been reduced above.
+    Ok(Fraction::new_raw_signed(
         if sign < 0 { Sign::Minus } else { Sign::Plus },
         numerator,
         denominator,
-    )
-    .ok_or_else(bad)
+    ))
 }
 
 /// Floating geometry and linear algebra reject non-finite inputs and results.
+#[inline]
 pub fn float_arithmetic(op: &str, a: f64, b: f64) -> Result<f64, String> {
     if !a.is_finite() || !b.is_finite() {
         return Err("non-finite vector or matrix component".into());
