@@ -12,7 +12,7 @@ struct SurfaceInput {
 };
 
 struct SurfaceUniforms {
-    IKA_SURFACE_ABI float4 parameters[6];
+    float4 parameters[6];
     float4 bounds;
     float4 viewport;
 };

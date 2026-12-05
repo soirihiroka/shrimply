@@ -58,6 +58,10 @@ struct Uniforms {
 
 const _: () = {
     assert!(bindings::SURFACE_GROUP == 1);
+    assert!(bindings::IMAGE_GROUP == bindings::SURFACE_GROUP);
+    assert!(bindings::IMAGE_SAMPLER_GROUP == bindings::SURFACE_GROUP);
+    assert!(bindings::IKA_SURFACE_LAYER_GROUP == bindings::SURFACE_GROUP);
+    assert!(bindings::LAYER_VALUES_GROUP == bindings::SURFACE_GROUP);
     assert!(bindings::SURFACE_SIZE == UNIFORM_BYTES);
     assert!(bindings::SURFACE_PARAMETERS_OFFSET == std::mem::offset_of!(Uniforms, inputs));
     assert!(bindings::SURFACE_BOUNDS_OFFSET == std::mem::offset_of!(Uniforms, bounds));
@@ -861,7 +865,7 @@ impl<'a> FlatFrame<'a> {
                         b: opacity,
                         a: opacity,
                     });
-                    composite.set_bind_group(1, &**texture, &[]);
+                    composite.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     composite.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
                 DrawKind::Geometry { .. } | DrawKind::Stroke { .. } => {

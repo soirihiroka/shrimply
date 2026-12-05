@@ -127,7 +127,7 @@ fn cached_artifacts(
     let source = if source.is_file() {
         source
     } else {
-        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(filename)
+        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(&filename)
     };
     let mut inputs = vec![
         source,

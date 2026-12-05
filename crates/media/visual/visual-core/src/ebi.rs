@@ -7,7 +7,7 @@ use ebi_runtime::{
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, RepeatStrategy, Time, VideoItem, VideoItemContent,
+    CanvasSize, EbiItem, RepeatStrategy, Time, VideoItem, VideoItemContent,
     generated_source_time_with_extent, generated_time_viewport,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -36,7 +36,7 @@ pub struct Source {
     published: bool,
     event_publication: Arc<events::Publication>,
     viewport: ebi_core::Viewport,
-    time_extent: ebi_core::Fraction,
+    time_extent: Option<ebi_core::Fraction>,
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
     video_mode: VideoMode,
@@ -57,10 +57,10 @@ impl Source {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
+        let (viewport, time_extent) = source_viewport(item, settings, viewport);
         let runtime =
             Runtime::with_viewport(item.file.path(), viewport.clone(), Default::default())?;
-        let time_extent = generated_time_viewport(item).seconds;
-        runtime.set_time_extent(Some(time_extent))?;
+        runtime.set_time_extent(time_extent)?;
         if !settings.parameters.is_empty() {
             runtime.set_inputs(settings.parameters.clone())?;
         }
@@ -137,26 +137,29 @@ impl Source {
             }
             self.set_waker(wake);
         }
-        let viewport = ebi_core::Viewport {
-            width: canvas.width,
-            height: canvas.height,
-            rate,
-            ..ebi_core::Viewport::default()
+        let VideoItemContent::Ebi(settings) = &item.content else {
+            return Err("Ebi source received another clip type".into());
         };
+        let (viewport, time_extent) = source_viewport(
+            item,
+            settings,
+            ebi_core::Viewport {
+                width: canvas.width,
+                height: canvas.height,
+                rate,
+                ..ebi_core::Viewport::default()
+            },
+        );
         if self.viewport != viewport {
             self.export = None;
             self.runtime.set_viewport(viewport.clone())?;
             self.viewport = viewport;
         }
-        let time_extent = generated_time_viewport(item).seconds;
         if self.time_extent != time_extent {
             self.export = None;
-            self.runtime.set_time_extent(Some(time_extent))?;
+            self.runtime.set_time_extent(time_extent)?;
             self.time_extent = time_extent;
         }
-        let VideoItemContent::Ebi(settings) = &item.content else {
-            return Err("Ebi source received another clip type".into());
-        };
         if self.parameters != settings.parameters {
             self.export = None;
             self.runtime.set_inputs(settings.parameters.clone())?;
@@ -305,6 +308,25 @@ impl Source {
             recording: recording.clone(),
         });
         Ok(recording)
+    }
+}
+
+fn source_viewport(
+    item: &VideoItem,
+    settings: &EbiItem,
+    viewport: Viewport,
+) -> (Viewport, Option<ebi_core::Fraction>) {
+    match settings.export_viewport {
+        Some(export) => (
+            Viewport {
+                width: export.size.width,
+                height: export.size.height,
+                rate: export.rate,
+                dpi: export.dpi,
+            },
+            export.duration.map(|duration| duration.seconds),
+        ),
+        None => (viewport, Some(generated_time_viewport(item).seconds)),
     }
 }
 

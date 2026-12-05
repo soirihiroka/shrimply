@@ -428,6 +428,7 @@ impl Command {
 pub(crate) struct Context {
     pub(crate) transform: Affine2,
     depth: Option<[f32; 3]>,
+    in_depth_group: bool,
     normal: Option<[f32; 3]>,
     clips: Arc<Vec<Clip>>,
     ancestors: Vec<String>,
@@ -453,6 +454,7 @@ impl Context {
         Ok(Self {
             transform,
             depth: None,
+            in_depth_group: false,
             normal: None,
             clips: Arc::default(),
             ancestors: Vec::new(),
@@ -1271,6 +1273,11 @@ impl Drawing<'_> {
         element: &Element,
         inherited: Reveal,
     ) -> Result<(), String> {
+        if context.in_depth_group && !element.layout.effects.is_empty() {
+            return Err(
+                "Apply pixel effects to the whole 3D scene to preserve depth ordering".into(),
+            );
+        }
         let start = self.commands.len();
         self.element_body(context, element, inherited)?;
         for &effect in element.layout.effects.iter() {
@@ -1382,6 +1389,7 @@ impl Drawing<'_> {
                         element.layout.plot.as_deref(),
                         Some(math::projection::Plot::Scene(_))
                     );
+                    content.in_depth_group |= spatial;
                     drawing.group(&content, 1., spatial, |drawing| {
                         for child in children {
                             drawing.element(&content, child, reveal)?;

@@ -60,6 +60,17 @@ pub struct ManimItem {
 pub struct EbiItem {
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Viewport and time extent supplied by an in-memory Ebi export.
+    #[serde(skip)]
+    pub export_viewport: Option<EbiExportViewport>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EbiExportViewport {
+    pub size: CanvasSize,
+    pub rate: panko_core::Fraction,
+    pub dpi: u32,
+    pub duration: Option<Time>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

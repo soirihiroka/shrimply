@@ -12,7 +12,7 @@ float4 material(SurfaceInput input) {
         return color;
     }
     let local = (input.local - input.bounds.xy) / (92.0 * clamp(settings.y, 0.01, 100.0));
-    const axis = float2(cos(0.55), sin(0.55));
+    let axis = float2(cos(0.55), sin(0.55));
     let point = float2(dot(local, axis), dot(local, float2(-axis.y, axis.x)));
     let pixel = max(length(ddx(point)), length(ddy(point)));
 
