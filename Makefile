@@ -332,13 +332,13 @@ project-server-release:
 	$(PROJECT_SERVER_ENV) $(CARGO) build $(PROJECT_SERVER_LOCK) --release -p shrimply-project-server
 
 project-server-check:
-	$(PROJECT_SERVER_ENV) $(CARGO) clippy --locked -p shrimply-project-server --all-targets -- -D warnings
+	$(PROJECT_SERVER_ENV) $(CARGO) clippy --locked -p shrimply-project-server --all-targets $(ARGS) -- -D warnings
 
 project-server-smoke:
 	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_LOCK) -p shrimply-project-server --test grpc_smoke $(ARGS)
 
 compute-server-check:
-	uv run --directory compute-server --locked pyrefly check
+	$(MAKE) -C compute-server check
 
 manim:
 	uv run --directory crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)

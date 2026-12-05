@@ -3,7 +3,8 @@ name: Publish documentation
 on:
   push:
     branches: [main]
-    paths:
+    # The browser runtime inputs also feed docs/ebi-runtime-key.ts.
+    paths: &inputs
       - ".cargo/config.toml"
       - ".github/actions/release-cache/**"
       - ".github/workflows/docs.yml"
@@ -12,24 +13,57 @@ on:
       - "Makefile"
       - "rust-toolchain.toml"
       - "assets/icons/**"
-      - "crates/ebi/**"
-      - "crates/gpu/slang/slang-build/**"
-      - "crates/ika/**"
-      - "crates/panko/**"
-      - "crates/nori/**"
-      - "crates/resource-pipeline/**"
-      - "vendor/libcodec/shrimply-prores/**"
-      - "vendor/libcodec/shrimply-video-codec/**"
+      - "crates/ebi/Cargo.toml"
+      - "crates/ebi/Cargo.lock"
+      - "crates/ebi/Makefile"
+      - "crates/ebi/web/**"
       - "docs/**"
       - "external/adwaita-icon-theme"
+      - "external/ffmpeg"
       - "external/icon-development-kit"
+      - "vendor/libcodec/shrimply-video-codec/src/web.c"
+      - "crates/ebi/crates/ebi-core/**"
+      - "crates/ebi/crates/ebi-data/**"
+      - "crates/ebi/crates/ebi-editor/**"
+      - "crates/ebi/crates/ebi-lang/**"
+      - "crates/ebi/crates/ebi-render/**"
+      - "crates/ebi/crates/ebi-runtime/**"
+      - "crates/ebi/crates/ebi-web/**"
+      - "crates/gpu/slang/slang-build/**"
+      - "crates/ika/Cargo.toml"
+      - "crates/ika/src/**"
+      - "crates/ika/build.rs"
+      - "crates/ika/crates/ika-2d/**"
+      - "crates/ika/crates/ika-animation/**"
+      - "crates/ika/crates/ika-compositing/**"
+      - "crates/ika/crates/ika-fonts/**"
+      - "crates/ika/crates/ika-icons/**"
+      - "crates/ika/crates/ika-image/**"
+      - "crates/ika/crates/ika-layout/**"
+      - "crates/ika/crates/ika-video/Cargo.toml"
+      - "crates/ika/crates/ika-video/Makefile"
+      - "crates/ika/crates/ika-video/src/browser.rs"
+      - "crates/ika/crates/ika-video/src/lib.rs"
+      - "crates/ika/crates/ika-video/web/**"
+      - "crates/ika/crates/ika-wgpu/**"
+      - "crates/nori/**"
+      - "crates/panko/Cargo.toml"
+      - "crates/panko/src/**"
+      - "crates/panko/build.rs"
+      - "crates/panko/crates/panko-core/**"
+      - "crates/panko/crates/panko-interpolation/**"
+      - "crates/resource-pipeline/**"
+      - "vendor/libcodec/shrimply-prores/**"
+  pull_request:
+    branches: [main]
+    paths: *inputs
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-documentation
+  group: documentation-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -37,13 +71,14 @@ env:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && github.repository == 'soirihiroka/shrimply'
+    if: github.repository == 'soirihiroka/shrimply' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
     env:
       CC_wasm32_unknown_unknown: clang-18
+      EMSDK_VERSION: "4.0.23"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,6 +102,7 @@ jobs:
         uses: ./.github/actions/release-cache
         with:
           scope: docs-ebi-wasm
+          mode: ${{ github.event_name == 'pull_request' && 'restore' || 'cache' }}
           root: crates/ebi/target/docs-web/pkg
           paths: |
             runtime-key
@@ -88,7 +124,7 @@ jobs:
       - uses: emscripten-core/setup-emsdk@v15
         if: steps.wasm.outputs.cache-hit != 'true'
         with:
-          version: '4.0.23'
+          version: ${{ env.EMSDK_VERSION }}
 
       - name: Prerender documentation
         run: make docs
@@ -101,6 +137,7 @@ jobs:
           retention-days: 1
 
   deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

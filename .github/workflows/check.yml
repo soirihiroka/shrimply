@@ -3,8 +3,31 @@ name: CI checks
 on:
   push:
     branches: [main]
+    paths-ignore: &outside-editor
+      - "crates/ebi/crates/ebi-presenter/**"
+      - "crates/ika/crates/ika-video/src/browser.rs"
+      - "crates/ebi/crates/ebi-web/**"
+      - "crates/ebi/editors/**"
+      - "crates/ebi/web/**"
+      - "crates/ika/crates/ika-video/web/**"
+      - "crates/ika/crates/ika-video/Makefile"
+      - "crates/integrations/project-server/**"
+      - "vendor/libcodec/shrimply-prores/**"
+      - "vendor/libcodec/shrimply-video-codec/src/web.c"
+      - "docs/**"
+      - "compute-server/**"
+      - "Dockerfile.project-server"
+      - ".github/workflows/compute-server.yml"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/ebi-presenter.yml"
+      - ".github/workflows/ebi-extensions.yml"
+      - ".github/workflows/project-server.yml"
+      - "**/*.md"
+      - "**/*.rst"
+      - "**/docs/**"
   pull_request:
     branches: [main]
+    paths-ignore: *outside-editor
   workflow_dispatch:
 
 permissions:
@@ -28,8 +51,7 @@ jobs:
             runner: ubuntu-24.04
             timeout: 240
             command: >-
-              CC_wasm32_unknown_unknown=clang-18
-              nix develop .#gtk --accept-flake-config --command make check
+              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
           - platform: macos
             runner: macos-26
             command: make check
@@ -104,16 +126,6 @@ jobs:
           key: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-${{ github.sha }}
           restore-prefix: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-
 
-      - if: matrix.platform == 'linux'
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: docs/package.json
-
-      - if: matrix.platform == 'linux'
-        uses: emscripten-core/setup-emsdk@v15
-        with:
-          version: '4.0.23'
-
       - name: Enable software Vulkan for Ebi tests
         if: matrix.platform == 'linux'
         run: |
@@ -125,11 +137,6 @@ jobs:
 
       - name: Check
         run: ${{ matrix.command }}
-
-      - name: Remove temporary WebAssembly build outputs before caching
-        if: matrix.platform == 'linux'
-        run: |
-          rm -rf -- "${CARGO_TARGET_DIR:?}/wasm32-unknown-unknown" target/ika-video-wasm crates/ebi/target/docs-web
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'

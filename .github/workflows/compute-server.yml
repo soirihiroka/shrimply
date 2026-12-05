@@ -4,12 +4,15 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &inputs
       - ".github/workflows/compute-server.yml"
       - "compute-server/**"
       - "!**/*.md"
       - "!**/*.rst"
       - "!**/docs/**"
+  pull_request:
+    branches: [main]
+    paths: *inputs
   workflow_dispatch:
     inputs:
       verify-cache:
@@ -21,14 +24,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-prerelease-${{ inputs.verify-cache && 'cache-check' || 'publish' }}
+  group: server-prerelease-${{ github.event_name == 'pull_request' && github.ref || inputs.verify-cache && 'cache-check' || 'publish' }}
   cancel-in-progress: true
 
 env:
   SERVER_IMAGE: ghcr.io/soirihiroka/shrimply-compute
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check compute server
+        run: |
+          container=$(docker create ghcr.io/astral-sh/uv:0.13.5)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/uv" "$RUNNER_TEMP/uv"
+          PATH="$RUNNER_TEMP:$PATH" make -C compute-server check
+
   build-and-release:
+    needs: check
     if: github.ref == 'refs/heads/main' || inputs.verify-cache
     runs-on: ubuntu-24.04
     permissions:

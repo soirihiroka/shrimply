@@ -42,6 +42,7 @@ manifest.write_text(
 PY
 export SHRIMPLY_FFMPEG_PREFIX=/usr RUSTFLAGS="-C target-feature=-crt-static"
 make project-server-release PROJECT_SERVER_LOCK=
+make project-server-check ARGS=--release
 make project-server-smoke ARGS="--release --no-run --message-format=json" > /tmp/smoke-build.jsonl
 python3 - <<'PY'
 import json
