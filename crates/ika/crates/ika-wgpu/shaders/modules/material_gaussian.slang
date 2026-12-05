@@ -24,7 +24,7 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
     // bounded pair of passes. Ordinary radii sample every covered pixel.
     let step = max(radius / 24.0, 1.0);
     let taps = int(ceil(radius / step));
-    float total = float4(0.0);
+    float4 total = float4(0.0);
     float weight_sum = 0.0;
     for (int i = -taps; i <= taps; i++) {
         let offset = float(i) * step;

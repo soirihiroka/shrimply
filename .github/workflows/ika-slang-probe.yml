@@ -21,7 +21,7 @@ jobs:
             echo "::group::$base"
             "$slang" "$source" -I "$shaders/modules" -I "$shared/modules" -DSHRIMPLY_WEBGPU=1 -target wgsl -O3 -reflection-json "$RUNNER_TEMP/$base.json" -o "$RUNNER_TEMP/$base.wgsl" || status=1
             if [ "$base" = custom_surface ] && [ -e "$RUNNER_TEMP/$base.wgsl" ]; then
-              rg -n 'fn.*(material|noise|backdrop|param|shade_surface|periodic)' "$RUNNER_TEMP/$base.wgsl"
+              grep -En 'fn.*(material|noise|backdrop|param|shade_surface|periodic)' "$RUNNER_TEMP/$base.wgsl"
             fi
             echo "::endgroup::"
           done
