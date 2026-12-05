@@ -5,7 +5,7 @@
 - [3D scenes](scene-3d.md) composes meshes, solids, and a camera in one layer.
 - [Charts](charts.md) draws animated plots from typed lists.
 - [Text wrapping](text-wrapping.md) styles and wraps text.
-- [Images and textures](images-and-textures.md) displays files and generates images.
+- [Textures](images-and-textures.md) covers image loading, filters, and compositing.
 - [Animation](layout-and-animation.md) sequences or combines motion.
 - [Curves](curves.md) sets keyframes and follows paths.
 - [Colors](colors.md) builds palettes and blends colors.

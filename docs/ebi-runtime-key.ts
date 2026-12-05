@@ -8,7 +8,7 @@ export async function ebiRuntimeKey() {
     ...["core", "data", "editor", "lang", "render", "runtime", "web"]
       .map((name) => "crates/ebi/crates/ebi-" + name),
     "crates/ika",
-    ...["2d", "animation", "compositing", "fonts", "icons", "image", "layout", "video", "wgpu"]
+    ...["2d", "animation", "compositing", "fonts", "icons", "image", "layout", "wgpu"]
       .map((name) => "crates/ika/crates/ika-" + name),
     "crates/gpu/slang/slang-build",
     "crates/nori",
@@ -17,7 +17,6 @@ export async function ebiRuntimeKey() {
     "crates/panko/crates/panko-interpolation",
     "crates/resource-pipeline",
     "vendor/libcodec/shrimply-prores",
-    "vendor/libcodec/shrimply-video-codec",
   ];
   const files = [
     ".cargo/config.toml",
@@ -28,8 +27,12 @@ export async function ebiRuntimeKey() {
     "crates/ebi/Makefile",
     "crates/ebi/web/grammar-builtins.h",
     "crates/ebi/web/wasm-cc",
+    "crates/ika/crates/ika-video/Cargo.toml",
     "crates/ika/crates/ika-video/Makefile",
+    "crates/ika/crates/ika-video/src/browser.rs",
+    "crates/ika/crates/ika-video/src/lib.rs",
     "crates/ika/crates/ika-video/web/worker.ts",
+    "vendor/libcodec/shrimply-video-codec/src/web.c",
     "docs/ebi-runtime-key.ts",
     "docs/ebi-web.ts",
     ...[
@@ -50,7 +53,7 @@ export async function ebiRuntimeKey() {
     Bun.version, process.platform, process.arch,
     Bun.env.RUSTUP_TOOLCHAIN, Bun.env.RUSTFLAGS, Bun.env.CARGO_ENCODED_RUSTFLAGS,
     Bun.env.CC_wasm32_unknown_unknown, Bun.env.CFLAGS_wasm32_unknown_unknown,
-    Bun.env.WEB_PROFILE,
+    Bun.env.EMSDK_VERSION, Bun.env.WEB_PROFILE,
   ]));
   const ffmpeg = Bun.spawnSync(["git", "rev-parse", "HEAD:external/ffmpeg"], { cwd: repository });
   if (!ffmpeg.success) throw new Error("Could not read the FFmpeg dependency revision");
