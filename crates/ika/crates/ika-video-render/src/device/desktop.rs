@@ -135,16 +135,20 @@ impl Device {
                     vk::Device::from_raw(native.act_dev as u64),
                 )
             };
+            let properties =
+                unsafe { instance.get_physical_device_queue_family_properties(physical) };
+            let required = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+            // FFmpeg records its assigned roles, which can omit other supported queue operations.
             let family = native.qf[..native.nb_qf as usize]
                 .iter()
-                .find(|family| {
-                    family.num > 0
-                        && family.flags
-                            & (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
-                            == (vk::QueueFlags::COMPUTE | vk::QueueFlags::GRAPHICS).as_raw()
+                .filter(|family| family.num > 0)
+                .map(|family| family.idx as u32)
+                .find(|&index| {
+                    properties
+                        .get(index as usize)
+                        .is_some_and(|family| family.queue_flags.contains(required))
                 })
                 .ok_or("Vulkan device has no graphics/compute queue")?;
-            let family = family.idx as u32;
             #[cfg(ffmpeg_vulkan_queue_flags)]
             let flags = vk::DeviceQueueCreateFlags::from_raw(native.queue_flags);
             #[cfg(not(ffmpeg_vulkan_queue_flags))]

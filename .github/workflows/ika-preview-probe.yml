@@ -3,7 +3,7 @@ on:
   push:
     branches: ['verify/ika-desktop-*']
 permissions:
-  contents: read
+  contents: write
 jobs:
   fixture:
     runs-on: ubuntu-24.04
