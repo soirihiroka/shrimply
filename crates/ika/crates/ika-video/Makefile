@@ -8,6 +8,7 @@ ZLIB_FLAGS := -sUSE_ZLIB=1
 FFMPEG_INPUTS := $(FFMPEG)/configure $(FFMPEG)/RELEASE
 ARCHIVES := libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a
 
+.DELETE_ON_ERROR:
 .PHONY: web
 web: $(OUTPUT)/ika-video-worker.js $(OUTPUT)/ika-ffmpeg.js
 

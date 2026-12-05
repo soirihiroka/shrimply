@@ -1103,6 +1103,7 @@ pub fn documentation(name: &str) -> Option<&'static str> {
 pub fn protected(name: &str) -> bool {
     types().contains_key(name)
         || builtin(name).is_some()
+        || qualified_builtins(name).next().is_some()
         || values().contains_key(name)
         || crate::parser::Keyword::from_name(name).is_some()
 }
