@@ -1,3 +1,5 @@
+import raster;
+
 struct Placement {
     float4 rect;
     float2 viewport;
@@ -31,5 +33,5 @@ Vertex vertex(uint index : SV_VertexID) {
 [shader("fragment")]
 float4 fragment(Vertex input) : SV_Target0 {
     float4 pixel = picture.Sample(picture_sampler, input.uv);
-    return placement.premultiplied != 0u ? pixel : float4(pixel.rgb * pixel.a, pixel.a);
+    return placement.premultiplied != 0u ? pixel : premultiply_rgba(pixel);
 }

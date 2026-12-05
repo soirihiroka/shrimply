@@ -65,7 +65,7 @@ impl VideoRenderer {
                     };
                     canvas.save();
                     canvas.clip_rect(appearance.clip_rect, Default::default());
-                    canvas.image_view(appearance.content_rect, texture, 1., sampling);
+                    canvas.image_view_premultiplied(appearance.content_rect, texture, 1., sampling);
                     canvas.restore();
                 }
                 draw_overlay(canvas);

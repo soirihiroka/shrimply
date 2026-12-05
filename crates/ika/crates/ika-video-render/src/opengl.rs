@@ -19,7 +19,7 @@ const DEVICE_UUID_EXT: u32 = 0x9597;
 const DRIVER_UUID_EXT: u32 = 0x9598;
 
 struct ImportedTexture {
-    pub source: Texture,
+    _source: Texture,
     memory: u32,
     semaphore: u32,
     pub texture: glow::NativeTexture,
@@ -129,7 +129,7 @@ impl ImportedTexture {
         let (memory, allocation_size, semaphore) = source.export()?;
         let texture = unsafe { gl.create_texture() }?;
         let mut imported = Self {
-            source: source.clone(),
+            _source: source.clone(),
             memory: 0,
             semaphore: 0,
             texture,
