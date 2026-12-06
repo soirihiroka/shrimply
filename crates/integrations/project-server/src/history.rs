@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -29,45 +29,60 @@ enum Node {
 #[derive(Default)]
 pub(super) struct Objects(BTreeMap<Digest, Vec<u8>>);
 
+#[derive(Clone, Copy)]
+pub(super) struct Reader<'a> {
+    pub db: &'a Connection,
+    pub project: &'a str,
+}
+
+struct Encoder<'a> {
+    objects: Objects,
+    reader: Option<Reader<'a>>,
+}
+
 impl Objects {
-    pub(super) fn pack(document: &Document) -> Result<(Digest, Self), Failure> {
-        let mut objects = Self::default();
+    pub(super) fn pack(
+        document: &Document,
+        previous: Option<(Reader<'_>, &Document, Digest)>,
+    ) -> Result<(Digest, Self), Failure> {
+        let mut encoder = Encoder {
+            objects: Self::default(),
+            reader: previous.map(|(reader, _, _)| reader),
+        };
+        let mut old_fields = match previous {
+            Some((reader, _, root)) => reader.map(root)?,
+            None => BTreeMap::new(),
+        };
         let mut fields = Vec::with_capacity(document.len());
         for (key, value) in document {
-            let part = match value {
-                Value::Map(files) if key == "text_files" => {
-                    let files = files
-                        .iter()
-                        .map(|(path, text)| {
-                            objects
-                                .add(Node::Value(text.clone()))
-                                .map(|digest| (path.clone(), Part::Object(digest)))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Part::Object(objects.pages(files, Node::Map)?)
-                }
-                _ => objects.part(value)?,
-            };
-            fields.push((Value::String(key.clone()), part));
+            let stored_key = Value::String(key.clone());
+            let old_part = old_fields.remove(&stored_key);
+            let old = previous
+                .and_then(|(_, document, _)| document.get(key))
+                .zip(old_part);
+            let part = encoder.part(value, old, key == "text_files")?;
+            fields.push((stored_key, part));
         }
-        let root = objects.pages(fields, Node::Map)?;
-        Ok((root, objects))
+        let root = encoder.pages(fields, Node::Map)?;
+        Ok((root, encoder.objects))
     }
 
+    pub(super) fn write(self, db: &Connection, project: &str) -> Result<(), Failure> {
+        let mut insert =
+            db.prepare_cached("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")?;
+        for (digest, bytes) in self.0 {
+            insert.execute(params![project, &digest[..], bytes])?;
+        }
+        Ok(())
+    }
+}
+
+impl Encoder<'_> {
     fn add(&mut self, node: Node) -> Result<Digest, Failure> {
         let bytes = shrimply_rpc::encode(&node).map_err(storage)?;
         let digest = digest_bytes(&bytes);
-        self.0.entry(digest).or_insert(bytes);
+        self.objects.0.entry(digest).or_insert(bytes);
         Ok(digest)
-    }
-
-    fn map<'a>(
-        &mut self,
-        fields: impl Iterator<Item = (Value, &'a Value)>,
-    ) -> Result<Digest, Failure> {
-        let fields = fields.map(|(key, value)| self.part(value).map(|part| (key, part)));
-        let fields = fields.collect::<Result<Vec<_>, _>>()?;
-        self.pages(fields, Node::Map)
     }
 
     fn pages<T>(
@@ -86,17 +101,51 @@ impl Objects {
         self.add(Node::Pages(pages))
     }
 
-    fn part(&mut self, value: &Value) -> Result<Part, Failure> {
+    fn part(
+        &mut self,
+        value: &Value,
+        old: Option<(&Value, Part)>,
+        text_files: bool,
+    ) -> Result<Part, Failure> {
+        let old = match old {
+            Some((prior, part)) if prior == value => return Ok(part),
+            old => old,
+        };
         let digest = match value {
             Value::Map(fields) => {
-                self.map(fields.iter().map(|(key, value)| (key.clone(), value)))?
+                let mut prior = match (self.reader, old) {
+                    (Some(reader), Some((Value::Map(values), Part::Object(digest)))) => reader
+                        .map(digest)?
+                        .into_iter()
+                        .filter_map(|(key, part)| {
+                            values.get(&key).map(|value| (key, (value, part)))
+                        })
+                        .collect(),
+                    _ => BTreeMap::new(),
+                };
+                let mut entries = Vec::with_capacity(fields.len());
+                for (key, value) in fields {
+                    let old = prior.remove(key);
+                    let part = if text_files {
+                        match old {
+                            Some((previous, part)) if previous == value => part,
+                            _ => Part::Object(self.add(Node::Value(value.clone()))?),
+                        }
+                    } else {
+                        self.part(value, old, false)?
+                    };
+                    entries.push((key.clone(), part));
+                }
+                self.pages(entries, Node::Map)?
             }
             Value::Seq(values) => {
-                let entries = values
-                    .iter()
-                    .map(|value| self.part(value))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.pages(entries, Node::Sequence)?
+                let prior = match (self.reader, old) {
+                    (Some(reader), Some((Value::Seq(values), Part::Object(digest)))) => {
+                        Some((values.as_slice(), reader.sequence(digest)?))
+                    }
+                    _ => None,
+                };
+                self.sequence(values, prior)?
             }
             Value::String(text) if text.len() > INLINE_BYTES => {
                 self.add(Node::Value(value.clone()))?
@@ -109,22 +158,119 @@ impl Objects {
         Ok(Part::Object(digest))
     }
 
-    pub(super) fn write(
-        self,
-        db: &Connection,
-        project: &str,
-        known: &HashSet<Digest>,
-    ) -> Result<HashSet<Digest>, Failure> {
-        let mut insert =
-            db.prepare_cached("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")?;
-        let mut hashes = HashSet::with_capacity(self.0.len());
-        for (digest, bytes) in self.0 {
-            hashes.insert(digest);
-            if !known.contains(&digest) {
-                insert.execute(params![project, &digest[..], bytes])?;
+    fn sequence(
+        &mut self,
+        values: &[Value],
+        prior: Option<(&[Value], Vec<Part>)>,
+    ) -> Result<Digest, Failure> {
+        let mut entries = Vec::with_capacity(values.len());
+        let id_key = Value::String("id".into());
+        if let Some((old_values, old_parts)) = prior {
+            if old_values
+                .iter()
+                .all(|value| item_id(value, &id_key).is_some())
+                && values.iter().all(|value| item_id(value, &id_key).is_some())
+            {
+                let mut old_by_id: BTreeMap<_, _> = old_values
+                    .iter()
+                    .zip(old_parts)
+                    .map(|(value, part)| (item_id(value, &id_key), (value, part)))
+                    .collect();
+                for value in values {
+                    entries.push(self.part(
+                        value,
+                        old_by_id.remove(&item_id(value, &id_key)),
+                        false,
+                    )?);
+                }
+            } else {
+                let mut prior = old_values.iter().zip(old_parts);
+                for value in values {
+                    entries.push(self.part(value, prior.next(), false)?);
+                }
+            }
+        } else {
+            for value in values {
+                entries.push(self.part(value, None, false)?);
             }
         }
-        Ok(hashes)
+        self.pages(entries, Node::Sequence)
+    }
+}
+
+fn item_id<'a>(value: &'a Value, key: &Value) -> Option<&'a str> {
+    let Value::Map(fields) = value else {
+        return None;
+    };
+    match fields.get(key)? {
+        Value::String(id) => Some(id),
+        _ => None,
+    }
+}
+
+impl Reader<'_> {
+    fn node(self, digest: Digest) -> Result<Node, Failure> {
+        let bytes: Vec<u8> = self
+            .db
+            .prepare_cached(
+                "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
+            )?
+            .query_row(params![self.project, &digest[..]], |row| row.get(0))?;
+        if digest_bytes(&bytes) != digest {
+            return Err(storage("project history object checksum mismatch"));
+        }
+        match shrimply_rpc::decode(&bytes).map_err(storage)? {
+            Node::Pages(pages) => {
+                let mut pages = pages.into_iter();
+                let first = pages
+                    .next()
+                    .ok_or_else(|| storage("empty project history pages"))?;
+                let mut node = self.node(first)?;
+                for page in pages {
+                    match (&mut node, self.node(page)?) {
+                        (Node::Map(entries), Node::Map(page)) => entries.extend(page),
+                        (Node::Sequence(entries), Node::Sequence(page)) => entries.extend(page),
+                        _ => return Err(storage("inconsistent project history pages")),
+                    }
+                }
+                Ok(node)
+            }
+            node => Ok(node),
+        }
+    }
+
+    fn map(self, digest: Digest) -> Result<BTreeMap<Value, Part>, Failure> {
+        match self.node(digest)? {
+            Node::Map(entries) => Ok(entries.into_iter().collect()),
+            _ => Err(storage("expected a project history map")),
+        }
+    }
+
+    fn sequence(self, digest: Digest) -> Result<Vec<Part>, Failure> {
+        match self.node(digest)? {
+            Node::Sequence(entries) => Ok(entries),
+            _ => Err(storage("expected a project history sequence")),
+        }
+    }
+
+    fn unpack(self, digest: Digest) -> Result<Value, Failure> {
+        let part = |part| match part {
+            Part::Inline(value) => Ok(value),
+            Part::Object(digest) => self.unpack(digest),
+        };
+        Ok(match self.node(digest)? {
+            Node::Value(value) => value,
+            Node::Map(entries) => Value::Map(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| part(value).map(|value| (key, value)))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Node::Sequence(entries) => {
+                Value::Seq(entries.into_iter().map(part).collect::<Result<_, _>>()?)
+            }
+            Node::Pages(_) => unreachable!("reader expands page references"),
+        })
     }
 }
 
@@ -161,8 +307,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), Failure> {
                 let id: String = row.get(0)?;
                 let revision: i64 = row.get(1)?;
                 let bytes: Vec<u8> = row.get(2)?;
-                let (root, objects) = Objects::pack(&decode_document(&bytes)?)?;
-                objects.write(&db, &id, &HashSet::new())?;
+                let (root, objects) = Objects::pack(&decode_document(&bytes)?, None)?;
+                objects.write(&db, &id)?;
                 db.execute(
                     "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
                     params![id, revision, &root[..]],
@@ -194,7 +340,7 @@ pub(super) fn load(
     db: &Connection,
     project: &str,
     revision: i64,
-) -> Result<(Document, HashSet<Digest>, Digest), Failure> {
+) -> Result<(Document, Digest), Failure> {
     let root: Digest = db
         .query_row(
             "SELECT root FROM project_revisions WHERE project = ?1 AND revision = ?2",
@@ -203,8 +349,7 @@ pub(super) fn load(
         )
         .optional()?
         .ok_or(Failure::Missing)?;
-    let mut hashes = HashSet::new();
-    let value = unpack(db, project, root, &mut hashes)?;
+    let value = Reader { db, project }.unpack(root)?;
     let Value::Map(fields) = value else {
         return Err(storage("invalid history root"));
     };
@@ -215,56 +360,7 @@ pub(super) fn load(
             _ => Err(storage("invalid project history field")),
         })
         .collect::<Result<_, _>>()?;
-    Ok((document, hashes, root))
-}
-
-fn unpack(
-    db: &Connection,
-    project: &str,
-    digest: Digest,
-    hashes: &mut HashSet<Digest>,
-) -> Result<Value, Failure> {
-    let bytes: Vec<u8> = db
-        .prepare_cached("SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2")?
-        .query_row(params![project, &digest[..]], |row| row.get(0))?;
-    if digest_bytes(&bytes) != digest {
-        return Err(storage("project history object checksum mismatch"));
-    }
-    hashes.insert(digest);
-    let part = |part, hashes: &mut HashSet<Digest>| match part {
-        Part::Inline(value) => Ok(value),
-        Part::Object(digest) => unpack(db, project, digest, hashes),
-    };
-    Ok(match shrimply_rpc::decode(&bytes).map_err(storage)? {
-        Node::Value(value) => value,
-        Node::Map(entries) => Value::Map(
-            entries
-                .into_iter()
-                .map(|(key, value)| part(value, hashes).map(|value| (key, value)))
-                .collect::<Result<_, _>>()?,
-        ),
-        Node::Sequence(entries) => Value::Seq(
-            entries
-                .into_iter()
-                .map(|value| part(value, hashes))
-                .collect::<Result<_, _>>()?,
-        ),
-        Node::Pages(pages) => {
-            let mut pages = pages.into_iter();
-            let first = pages
-                .next()
-                .ok_or_else(|| storage("empty project history pages"))?;
-            let mut value = unpack(db, project, first, hashes)?;
-            for page in pages {
-                match (&mut value, unpack(db, project, page, hashes)?) {
-                    (Value::Map(entries), Value::Map(page)) => entries.extend(page),
-                    (Value::Seq(entries), Value::Seq(page)) => entries.extend(page),
-                    _ => return Err(storage("inconsistent project history pages")),
-                }
-            }
-            value
-        }
-    })
+    Ok((document, root))
 }
 
 pub(super) fn list(
@@ -355,7 +451,16 @@ mod tests {
                 Value::Seq(
                     (0..PAGE_ENTRIES * 2 + 1)
                         .map(|item| {
-                            Value::String(format!("{item}{}", "clip data ".repeat(INLINE_BYTES)))
+                            Value::Map(BTreeMap::from([
+                                (Value::String("id".into()), Value::String(item.to_string())),
+                                (
+                                    Value::String("data".into()),
+                                    Value::String(format!(
+                                        "{item}{}",
+                                        "clip data ".repeat(INLINE_BYTES)
+                                    )),
+                                ),
+                            ]))
                         })
                         .collect(),
                 ),
@@ -373,7 +478,7 @@ mod tests {
             list(&db, "test", None, 1).unwrap().revisions[0].revision,
             19
         );
-        let (migrated, hashes, _) = load(&db, "test", 19).unwrap();
+        let (migrated, prior_root) = load(&db, "test", 19).unwrap();
         assert_eq!(migrated, document);
         let bytes = |db: &Connection| {
             db.query_row(
@@ -385,12 +490,49 @@ mod tests {
         };
         let before = bytes(&db);
         document.insert("source".into(), Value::String("wait(2s)".into()));
-        let (root, next) = Objects::pack(&document).unwrap();
-        next.write(&db, "test", &hashes).unwrap();
+        let previous = (
+            Reader {
+                db: &db,
+                project: "test",
+            },
+            &migrated,
+            prior_root,
+        );
+        let (root, next) = Objects::pack(&document, Some(previous)).unwrap();
+        assert_eq!(Objects::pack(&document, None).unwrap().0, root);
+        next.write(&db, "test").unwrap();
         record(&db, "test", 20, root, "Edit source").unwrap();
         assert_eq!(load(&db, "test", 19).unwrap().0, migrated);
         assert_eq!(load(&db, "test", 20).unwrap().0, document);
         assert!(bytes(&db) - before < before / 100);
+
+        let prior = document.clone();
+        let Some(Value::Seq(items)) = document.get_mut("visual_tracks") else {
+            panic!("clip sequence")
+        };
+        items.rotate_left(1);
+        let Value::Map(clip) = &mut items[0] else {
+            panic!("clip fields")
+        };
+        clip.insert(
+            Value::String("label".into()),
+            Value::String("edited clip".into()),
+        );
+        let previous = (
+            Reader {
+                db: &db,
+                project: "test",
+            },
+            &prior,
+            root,
+        );
+        let (root, objects) = Objects::pack(&document, Some(previous)).unwrap();
+        assert_eq!(Objects::pack(&document, None).unwrap().0, root);
+        let before = bytes(&db);
+        objects.write(&db, "test").unwrap();
+        record(&db, "test", 21, root, "Edit timeline").unwrap();
+        assert_eq!(load(&db, "test", 21).unwrap().0, document);
+        assert!(bytes(&db) - before < before / 10);
         db.execute("DELETE FROM projects WHERE id = 'test'", [])
             .unwrap();
         let count: i64 = db

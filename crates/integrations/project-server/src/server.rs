@@ -413,7 +413,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
         validate_payload_size(&request.document)?;
-        let prepared = blocking(move || PreparedDocument::parse(&request.document)).await?;
+        let prepared = blocking(move || PreparedDocument::parse(&request.document, None)).await?;
         let version = self
             .store(move |store| store.create(project, prepared))
             .await?;
@@ -499,11 +499,26 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             return Err(Status::invalid_argument("invalid project edit label"));
         }
         let document = request.document;
+        let (previous, root) = self
+            .store(move |store| store.publication_base(project))
+            .await?;
+        let path = self.0.database.clone();
+        let next = blocking(move || {
+            let mut db = history_connection(&path)?;
+            let read = db.transaction()?;
+            let id = project.to_string();
+            let reader = history::Reader {
+                db: &read,
+                project: &id,
+            };
+            PreparedDocument::parse(&document, Some((reader, &previous, root)))
+        })
+        .await?;
         let publication = PublishRequest {
             operation_id,
             operation_digest: request.operation_digest,
             base_revision: request.base_revision,
-            project: blocking(move || PreparedDocument::parse(&document)).await?,
+            project: next,
             media: request.media,
             label: if label.is_empty() {
                 "Edit project".into()

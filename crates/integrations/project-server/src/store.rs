@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,7 +17,7 @@ use shrimply_rpc::decode;
 use uuid::Uuid;
 
 use crate::{
-    history::{self, Digest, Objects},
+    history::{self, Digest, Objects, Reader},
     media::BlobStore,
 };
 
@@ -62,17 +62,15 @@ struct Session {
     revision: u64,
     document: Arc<Document>,
     root: Digest,
-    hashes: HashSet<Digest>,
     participants: BTreeMap<Uuid, (Instant, Presence)>,
 }
 
 impl Session {
-    fn new(revision: u64, project: Document, root: Digest, hashes: HashSet<Digest>) -> Self {
+    fn new(revision: u64, project: Document, root: Digest) -> Self {
         Self {
             revision,
             document: Arc::new(project),
             root,
-            hashes,
             participants: BTreeMap::new(),
         }
     }
@@ -151,37 +149,38 @@ impl Session {
 pub(super) struct PreparedDocument {
     pub(super) document: Document,
     root: Digest,
-    contents: Contents,
-}
-
-enum Contents {
-    Publication(Objects),
-    Existing(HashSet<Digest>),
+    objects: Option<Objects>,
+    reused_root: Option<Digest>,
 }
 
 impl PreparedDocument {
-    pub(super) fn parse(payload: &[u8]) -> Result<Self, Failure> {
+    pub(super) fn parse(
+        payload: &[u8],
+        previous: Option<(Reader<'_>, &Document, Digest)>,
+    ) -> Result<Self, Failure> {
         let document = read_document(payload)?;
         if document.contains_key("format_version") || document.contains_key("text_files") {
             let typed: shrimply_project_document::project::Project =
                 decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
             typed.validate_text_files().map_err(Failure::BadRequest)?;
         }
-        let (root, objects) = Objects::pack(&document)?;
+        let (root, objects) = Objects::pack(&document, previous)?;
         Ok(Self {
             document,
             root,
-            contents: Contents::Publication(objects),
+            objects: Some(objects),
+            reused_root: previous.map(|(_, _, root)| root),
         })
     }
 
     pub(super) fn history(db: &Connection, id: Uuid, revision: u64) -> Result<Self, Failure> {
-        let (document, hashes, root) =
+        let (document, root) =
             history::load(db, &id.to_string(), history::sql_revision(revision)?)?;
         Ok(Self {
             document,
             root,
-            contents: Contents::Existing(hashes),
+            objects: None,
+            reused_root: None,
         })
     }
 }
@@ -323,7 +322,8 @@ impl Store {
         let PreparedDocument {
             document,
             root,
-            contents: Contents::Publication(objects),
+            objects: Some(objects),
+            ..
         } = prepared
         else {
             return Err(Failure::BadRequest("new projects need a document".into()));
@@ -337,10 +337,10 @@ impl Store {
             transaction.rollback()?;
             return Err(Failure::Conflict(self.session(id)?.revision));
         }
-        let hashes = objects.write(&transaction, &key, &HashSet::new())?;
+        objects.write(&transaction, &key)?;
         history::record(&transaction, &key, 0, root, "Create project")?;
         transaction.commit()?;
-        let session = Session::new(0, document, root, hashes);
+        let session = Session::new(0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
         Ok(version)
@@ -358,6 +358,14 @@ impl Store {
 
     pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
         Ok(self.session(id)?.version())
+    }
+
+    pub(super) fn publication_base(
+        &mut self,
+        id: Uuid,
+    ) -> Result<(Arc<Document>, Digest), Failure> {
+        let session = self.session(id)?;
+        Ok((session.document.clone(), session.root))
     }
 
     fn record_access(&self, id: Uuid) -> Result<(), Failure> {
@@ -439,7 +447,12 @@ impl Store {
         self.session(id)?;
         let session = self.sessions.get_mut(&id).expect("session was opened");
         let current_revision = session.revision;
-        if request.base_revision != current_revision {
+        if request.base_revision != current_revision
+            || request
+                .project
+                .reused_root
+                .is_some_and(|root| root != session.root)
+        {
             return Err(Failure::Conflict(current_revision));
         }
         for digest in &request.media {
@@ -452,7 +465,8 @@ impl Store {
         let PreparedDocument {
             document,
             root,
-            contents,
+            objects,
+            ..
         } = request.project;
         let key = id.to_string();
         let operation = request.operation_id.to_string();
@@ -475,18 +489,12 @@ impl Store {
             self.sessions.remove(&id);
             return Err(Failure::Conflict(self.session(id)?.revision));
         }
-        let hashes = if revision == previous_revision {
-            None
-        } else {
-            let hashes = match contents {
-                Contents::Publication(objects) => {
-                    objects.write(&transaction, &key, &session.hashes)?
-                }
-                Contents::Existing(hashes) => hashes,
-            };
+        if revision != previous_revision {
+            if let Some(objects) = objects {
+                objects.write(&transaction, &key)?;
+            }
             history::record(&transaction, &key, revision, root, &request.label)?;
-            Some(hashes)
-        };
+        }
         transaction.execute(
             "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
             params![
@@ -498,10 +506,9 @@ impl Store {
         )?;
         transaction.commit()?;
         let revision = from_disk_revision(revision)?;
-        if let Some(hashes) = hashes {
+        if revision != current_revision {
             session.document = Arc::new(document);
             session.root = root;
-            session.hashes = hashes;
             session.revision = revision;
         }
         Ok(revision)
@@ -530,14 +537,8 @@ impl Store {
                     )
                     .optional()?
                     .ok_or(Failure::Missing)?;
-                let (project, hashes, root) =
-                    history::load(&self.connection, &id.to_string(), revision)?;
-                Ok(entry.insert(Session::new(
-                    from_disk_revision(revision)?,
-                    project,
-                    root,
-                    hashes,
-                )))
+                let (project, root) = history::load(&self.connection, &id.to_string(), revision)?;
+                Ok(entry.insert(Session::new(from_disk_revision(revision)?, project, root)))
             }
         }
     }
