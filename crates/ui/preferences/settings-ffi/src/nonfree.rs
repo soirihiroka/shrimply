@@ -25,7 +25,6 @@ struct Offer {
 pub(super) struct Settings {
     task: Option<Receiver<Result<Option<Offer>, String>>>,
     offer: Option<Offer>,
-    error: Option<String>,
 }
 
 impl Settings {
@@ -58,7 +57,13 @@ impl Settings {
                     self.offer = Some(offer);
                 }
                 Ok(None) => {}
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    document["async_dialog"] = json!({
+                        "title": text("Codec installation"),
+                        "body": error,
+                        "close_label": text("Close")
+                    });
+                }
             }
         }
         let Some(groups) = document["controls"]
@@ -84,10 +89,8 @@ impl Settings {
             } else {
                 json!({
                     "widget": "button",
-                    "label": match codec {
-                        Codec::Blackmagic => text("Install Blackmagic RAW…"),
-                        Codec::Red => text("Install RED R3D…")
-                    },
+                    "label": text("Install"),
+                    "subtitle": codec.title(),
                     "enabled": enabled,
                     "command": {"action": "desktop_codec_install", "codec": codec.extension()}
                 })
@@ -96,11 +99,6 @@ impl Settings {
         let mut controls = controls.to_vec();
         if self.task.is_some() {
             controls.push(json!({"widget": "loading", "label": text("Preparing codec…")}));
-        }
-        if let Some(error) = &self.error {
-            controls.push(
-                json!({"widget": "text", "label": text("Codec installation"), "display": error}),
-            );
         }
         let mut group =
             json!({"widget": "group", "label": text("Nonfree Codecs"), "controls": controls});
@@ -147,7 +145,6 @@ impl Settings {
     }
 
     fn start(&mut self, work: impl FnOnce() -> Result<Option<Offer>, String> + Send + 'static) {
-        self.error = None;
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(work());
