@@ -83,8 +83,12 @@ fn pack_rgba(frame: &ffmpeg_next::frame::Video, rotation: i32) -> Result<Vec<u8>
     let mut output = Vec::with_capacity(length);
     let rotation = rotation.rem_euclid(360);
     if rotation == 0 {
-        for row in rows {
-            output.extend_from_slice(row);
+        if stride > 0 && stride as usize == row_bytes {
+            output.extend_from_slice(unsafe { std::slice::from_raw_parts(first_row, length) });
+        } else {
+            for row in rows {
+                output.extend_from_slice(row);
+            }
         }
         return Ok(output);
     }

@@ -1,397 +1,162 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! CPU entropy decoding (Huffman VLC + fixed-point dequantization) for BRAW tiles.
+//! GPU entropy lookup table and tile descriptor preparation for BRAW frames.
 
 use crate::packet::{CodingMode, FrameHeader};
-use std::sync::OnceLock;
+use bytemuck::{Pod, Zeroable};
 
-/// Decoded transform coefficients and deblocking flags for a single BRAW frame.
-pub struct DecodedCoefficients {
-    pub width: u32,
-    pub height: u32,
-    pub mode: CodingMode,
-    pub mb_cols: usize,
-    pub mb_rows: usize,
-    pub deblock_weights: [[i8; 2]; 4],
-    /// Two luma blocks per macroblock (`mb_count * 2 * luma_block_len`).
-    pub luma: Vec<i16>,
-    /// One C1 block per macroblock (`mb_count * chroma_block_len`).
-    pub chroma1: Vec<i16>,
-    /// One C2 block per macroblock (`mb_count * chroma_block_len`).
-    pub chroma2: Vec<i16>,
-    /// One deblocking flag byte per macroblock (`mb_count`).
-    pub deblock_flags: Vec<u8>,
+pub const FRAME_TABLES_LEN: usize = 144 + 72;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct DecodeUniforms {
+    /// `[mb_cols, tile_count, num_streams, 0]`
+    pub grid: [u32; 4],
+    /// `[luma_len, chroma_len, 0, 0]`
+    pub sizes: [u32; 4],
 }
 
-#[derive(Clone, Copy)]
-struct DcEntry {
-    category: u8,
-    bits: u8,
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct TileDesc {
+    pub mb_x0: u32,
+    pub mb_y0: u32,
+    pub mb_w: u32,
+    pub mb_h: u32,
+    pub s0_start: u32,
+    pub s0_end: u32,
+    pub s1_start: u32,
+    pub s1_end: u32,
+    pub s2_start: u32,
+    pub s2_end: u32,
+    pub s3_start: u32,
+    pub s3_end: u32,
 }
 
-#[derive(Clone, Copy)]
-struct AcEntry {
-    /// Positive (1..=12): direct symbol bit length. Zero: indirect lookup via `sub_index`.
-    bits: u8,
-    /// Run of zero AC coefficients before this coefficient, or -1 for EOB.
-    run: i8,
-    /// Number of extra amplitude bits (0..=12), or sub-table index when `bits == 0`.
-    extra_or_sub: u16,
-}
+/// Build the packed static VLC lookup buffer (`dc[4096]`, `ac_root[1024]`, `ac_sub[...]`)
+/// uploaded once to the WebGPU device. A compact 10-bit AC root table (4 KB) keeps hot
+/// AC lookups resident in GPU L1 cache, with 8-bit sub-tables for 11..=18-bit codes.
+pub fn build_gpu_vlc_tables() -> Vec<u32> {
+    let mut out = vec![0_u32; 4096 + 1024];
 
-struct VlcTables {
-    dc: [DcEntry; 4096],
-    ac_root: [AcEntry; 4096],
-    ac_sub: Vec<AcEntry>,
-}
-
-static TABLES: OnceLock<VlcTables> = OnceLock::new();
-
-fn vlc_tables() -> &'static VlcTables {
-    TABLES.get_or_init(build_vlc_tables)
-}
-
-fn build_vlc_tables() -> VlcTables {
-    let mut dc = [DcEntry {
-        category: 0,
-        bits: 0,
-    }; 4096];
     for &(bits, code, category) in DC_CODES {
         let shift = 12 - bits;
         let start = (code as usize) << shift;
         let end = start + (1_usize << shift);
-        for entry in &mut dc[start..end] {
-            *entry = DcEntry { category, bits };
+        let packed = u32::from(bits) | (u32::from(category) << 8);
+        for slot in &mut out[start..end] {
+            *slot = packed;
         }
     }
 
-    let mut ac_root = [AcEntry {
-        bits: 0,
-        run: -1,
-        extra_or_sub: u16::MAX,
-    }; 4096];
-    let mut ac_sub: Vec<AcEntry> = Vec::new();
-    let mut sub_map = [u16::MAX; 4096];
+    // Default invalid AC root entry: bits=0, run=0xff, sub=0xffff.
+    for slot in &mut out[4096..4096 + 1024] {
+        *slot = (0xff_u32 << 8) | (0xffff_u32 << 16);
+    }
+
+    let mut sub_map = [u16::MAX; 1024];
+    let mut sub_count = 0_u16;
 
     for &(bits, code, run, extra) in AC_CODES {
-        if bits <= 12 {
-            let shift = 12 - bits;
-            let start = (code as usize) << shift;
+        let run_u8 = if run < 0 { 0xff_u8 } else { run as u8 };
+        if bits <= 10 {
+            let shift = 10 - bits;
+            let start = 4096 + ((code as usize) << shift);
             let end = start + (1_usize << shift);
-            for entry in &mut ac_root[start..end] {
-                *entry = AcEntry {
-                    bits,
-                    run,
-                    extra_or_sub: u16::from(extra),
-                };
+            let packed = u32::from(bits) | (u32::from(run_u8) << 8) | (u32::from(extra) << 16);
+            for slot in &mut out[start..end] {
+                *slot = packed;
             }
         } else {
-            let rem = bits - 12;
+            let rem = bits - 10;
             let prefix = (code >> rem) as usize;
             let sub_idx = if sub_map[prefix] == u16::MAX {
-                let idx = (ac_sub.len() / 64) as u16;
+                let idx = sub_count;
+                sub_count += 1;
                 sub_map[prefix] = idx;
-                ac_sub.resize(
-                    ac_sub.len() + 64,
-                    AcEntry {
-                        bits: 0,
-                        run: -1,
-                        extra_or_sub: 0,
-                    },
-                );
-                ac_root[prefix] = AcEntry {
-                    bits: 0,
-                    run: 0,
-                    extra_or_sub: idx,
-                };
+                out.resize(out.len() + 256, 0);
+                out[4096 + prefix] = u32::from(idx) << 16;
                 idx
             } else {
                 sub_map[prefix]
             };
             let suffix = (code & ((1_u32 << rem) - 1)) as usize;
-            let shift = 6 - rem;
-            let base = (sub_idx as usize) * 64 + (suffix << shift);
+            let shift = 8 - rem;
+            let base = 4096 + 1024 + (sub_idx as usize) * 256 + (suffix << shift);
             let count = 1_usize << shift;
-            for entry in &mut ac_sub[base..base + count] {
-                *entry = AcEntry {
-                    bits,
-                    run,
-                    extra_or_sub: u16::from(extra),
-                };
+            let packed = u32::from(bits) | (u32::from(run_u8) << 8) | (u32::from(extra) << 16);
+            for slot in &mut out[base..base + count] {
+                *slot = packed;
             }
         }
     }
 
-    VlcTables {
-        dc,
-        ac_root,
-        ac_sub,
-    }
+    out
 }
 
-struct BitReader<'a> {
-    data: &'a [u8],
-    bit_pos: usize,
-    bit_end: usize,
-}
-
-impl<'a> BitReader<'a> {
-    #[inline]
-    fn new(data: &'a [u8], byte_start: usize, byte_end: usize) -> Self {
-        let start = byte_start.min(data.len());
-        let end = byte_end.min(data.len()).max(start);
-        Self {
-            data,
-            bit_pos: start * 8,
-            bit_end: end * 8,
-        }
-    }
-
-    #[inline]
-    fn peek32(&self) -> u32 {
-        let byte_idx = self.bit_pos >> 3;
-        let bit_off = self.bit_pos & 7;
-        let mut raw = 0_u64;
-        if byte_idx + 8 <= self.data.len() {
-            raw = u64::from_be_bytes([
-                self.data[byte_idx],
-                self.data[byte_idx + 1],
-                self.data[byte_idx + 2],
-                self.data[byte_idx + 3],
-                self.data[byte_idx + 4],
-                self.data[byte_idx + 5],
-                self.data[byte_idx + 6],
-                self.data[byte_idx + 7],
-            ]);
-        } else {
-            for i in 0..8 {
-                let b = self.data.get(byte_idx + i).copied().unwrap_or(0);
-                raw = (raw << 8) | u64::from(b);
-            }
-        }
-        ((raw << bit_off) >> 32) as u32
-    }
-
-    #[inline]
-    fn skip(&mut self, n: usize) {
-        self.bit_pos = self.bit_pos.saturating_add(n);
-    }
-
-    #[inline]
-    fn read_bits(&mut self, n: usize) -> u32 {
-        if n == 0 {
-            return 0;
-        }
-        let v = self.peek32() >> (32 - n);
-        self.bit_pos += n;
-        v
-    }
-
-    #[inline]
-    fn has_bits(&self) -> bool {
-        self.bit_pos < self.bit_end
-    }
-}
-
-#[inline]
-fn extend(v: u32, n: u8) -> i32 {
-    if n == 0 {
-        return 0;
-    }
-    let half = 1_u32 << (n - 1);
-    if v < half {
-        v as i32 - ((1_i32 << n) - 1)
-    } else {
-        v as i32
-    }
-}
-
-#[inline]
-fn dequant(level: i32, q: i32) -> i16 {
-    (((level as i64 * q as i64) + 0x8000) >> 16).clamp(i16::MIN as i64, i16::MAX as i64) as i16
-}
-
-#[inline]
-fn decode_dc(
-    br: &mut BitReader<'_>,
-    tables: &VlcTables,
-    prev_dc: i32,
-) -> Result<i32, &'static str> {
-    let bits = br.peek32();
-    let entry = tables.dc[(bits >> 20) as usize];
-    if entry.bits == 0 {
-        return Err("Invalid BRAW DC Huffman code");
-    }
-    br.skip(usize::from(entry.bits));
-    let diff = extend(br.read_bits(usize::from(entry.category)), entry.category);
-    Ok(prev_dc.wrapping_add(diff))
-}
-
-#[inline]
-fn decode_ac_symbol(br: &mut BitReader<'_>, tables: &VlcTables) -> Result<(i8, i32), &'static str> {
-    let bits = br.peek32();
-    let root = tables.ac_root[(bits >> 20) as usize];
-    let (code_bits, run, extra) = if root.bits > 0 {
-        (root.bits, root.run, root.extra_or_sub as u8)
-    } else {
-        if root.extra_or_sub == u16::MAX {
-            return Err("Invalid BRAW AC Huffman code");
-        }
-        let sub_idx = usize::from(root.extra_or_sub) * 64 + (((bits >> 14) & 0x3f) as usize);
-        let sub = tables.ac_sub[sub_idx];
-        if sub.bits == 0 {
-            return Err("Invalid BRAW extended AC Huffman code");
-        }
-        (sub.bits, sub.run, sub.extra_or_sub as u8)
-    };
-    br.skip(usize::from(code_bits));
-    if run < 0 {
-        return Ok((-1, 0));
-    }
-    let level = extend(br.read_bits(usize::from(extra)), extra);
-    Ok((run, level))
-}
-
-fn decode_block_single(
-    br: &mut BitReader<'_>,
-    tables: &VlcTables,
-    scan: &[u8],
-    qtab: &[i32],
-    prev_dc: i32,
-    out: &mut [i16],
-) -> Result<i32, &'static str> {
-    out.fill(0);
-    let dc = decode_dc(br, tables, prev_dc)?;
-    out[0] = dequant(dc, qtab[0]);
-
-    let max_pos = scan.len() - 1;
-    let mut pos = 0_usize;
-    while br.has_bits() {
-        let (run, level) = decode_ac_symbol(br, tables)?;
-        if run < 0 {
-            break;
-        }
-        pos += run as usize + 1;
-        if pos > max_pos {
-            break;
-        }
-        if level != 0 {
-            let idx = usize::from(scan[pos]);
-            out[idx] = dequant(level, qtab[idx]);
-        }
-    }
-    Ok(dc)
-}
-
-fn decode_block_multi(
-    streams: &mut [BitReader<'_>],
-    tables: &VlcTables,
-    scan: &[u8],
-    switch: &[u8],
-    qtab: &[i32],
-    prev_dc: i32,
-    out: &mut [i16],
-) -> Result<i32, &'static str> {
-    out.fill(0);
-    let dc = decode_dc(&mut streams[0], tables, prev_dc)?;
-    out[0] = dequant(dc, qtab[0]);
-
-    let max_pos = scan.len() - 1;
-    let mut pos = 0_usize;
-    let max_stream = streams.len() - 1;
-    loop {
-        let stream_idx = usize::from(switch[pos.min(max_pos)]).min(max_stream);
-        if !streams[stream_idx].has_bits() {
-            break;
-        }
-        let (run, level) = decode_ac_symbol(&mut streams[stream_idx], tables)?;
-        if run < 0 {
-            break;
-        }
-        pos += run as usize + 1;
-        if pos > max_pos {
-            break;
-        }
-        if level != 0 {
-            let idx = usize::from(scan[pos]);
-            out[idx] = dequant(level, qtab[idx]);
-        }
-    }
-    Ok(dc)
-}
-
-struct TileJob {
-    mb_x0: usize,
-    mb_y0: usize,
-    mb_w: usize,
-    mb_h: usize,
-    stream_ranges: [(usize, usize); 4],
-    num_streams: usize,
-}
-
-/// Entropy-decode all tiles of a BRAW frame into macroblock coefficient buffers.
-pub fn decode_frame_coefficients(
-    payload: &[u8],
+/// Prepare tile descriptors, flat per-frame scan+quant tables, and decode uniforms.
+pub fn prepare_tile_dispatch(
     header: &FrameHeader,
-) -> Result<DecodedCoefficients, &'static str> {
-    let tables = vlc_tables();
+    tiles: &mut Vec<TileDesc>,
+) -> (DecodeUniforms, [[u32; 2]; FRAME_TABLES_LEN]) {
     let (mb_px_w, mb_px_h) = header.mode.mb_size();
-    let mb_cols = header.mb_cols();
-    let mb_rows = header.mb_rows();
-    let mb_count = mb_cols * mb_rows;
+    let mb_cols = header.mb_cols() as u32;
     let luma_len = header.mode.luma_block_len();
     let chroma_len = header.mode.chroma_block_len();
 
-    let mut x_starts = Vec::with_capacity(header.tiles_x);
+    tiles.clear();
+    tiles.reserve(header.tiles_x * header.tiles_y);
     let mut x_acc = 0_u32;
-    for &tw in &header.tile_widths {
-        x_starts.push(x_acc);
-        x_acc += tw;
-    }
-
-    let mut jobs = Vec::with_capacity(header.tiles_x * header.tiles_y);
     for cx in 0..header.tiles_x {
         let tw = header.tile_widths[cx];
-        let mb_x0 = (x_starts[cx] / mb_px_w) as usize;
-        let mb_w = (tw / mb_px_w) as usize;
+        let mb_x0 = x_acc / mb_px_w;
+        let mb_w = tw / mb_px_w;
+        x_acc += tw;
         for cy in 0..header.tiles_y {
             let y0 = (cy as u32) * header.tile_height;
             let th = header.tile_height.min(header.height.saturating_sub(y0));
             if th == 0 {
                 continue;
             }
-            let mb_y0 = (y0 / mb_px_h) as usize;
-            let mb_h = (th / mb_px_h) as usize;
+            let mb_y0 = y0 / mb_px_h;
+            let mb_h = th / mb_px_h;
 
-            let mut stream_ranges = [(0_usize, 0_usize); 4];
+            let mut ranges = [(0_u32, 0_u32); 4];
             if header.mode == CodingMode::BayerSingle {
                 let ti = cx * header.tiles_y + cy;
-                let start = header.tile_offsets[ti] as usize;
+                let start = header.tile_offsets[ti];
                 let end = header
                     .tile_offsets
                     .get(ti + 1)
-                    .map(|&o| o as usize)
-                    .unwrap_or(header.payload_size);
-                stream_ranges[0] = (start, end.max(start));
+                    .copied()
+                    .unwrap_or(header.payload_size as u32);
+                ranges[0] = (start, end.max(start));
             } else {
                 let base = (cx * header.tiles_y + cy) * 4;
-                for s in 0..header.num_streams {
-                    let start = header.tile_offsets[base + s] as usize;
+                for (s, slot) in ranges.iter_mut().enumerate().take(header.num_streams) {
+                    let start = header.tile_offsets[base + s];
                     let end = header
                         .tile_offsets
                         .get(base + s + 1)
-                        .map(|&o| o as usize)
-                        .unwrap_or(header.payload_size);
-                    stream_ranges[s] = (start, end.max(start));
+                        .copied()
+                        .unwrap_or(header.payload_size as u32);
+                    *slot = (start, end.max(start));
                 }
             }
-            jobs.push(TileJob {
+
+            tiles.push(TileDesc {
                 mb_x0,
                 mb_y0,
                 mb_w,
                 mb_h,
-                stream_ranges,
-                num_streams: header.num_streams,
+                s0_start: ranges[0].0,
+                s0_end: ranges[0].1,
+                s1_start: ranges[1].0,
+                s1_end: ranges[1].1,
+                s2_start: ranges[2].0,
+                s2_end: ranges[2].1,
+                s3_start: ranges[3].0,
+                s3_end: ranges[3].1,
             });
         }
     }
@@ -404,232 +169,27 @@ pub fn decode_frame_coefficients(
         }
     };
 
-    let ctx = TileContext {
-        payload,
-        mode: header.mode,
-        tables,
-        scan_y,
-        scan_c,
-        sw_y,
-        sw_c,
-        q_luma: &header.q_luma,
-        q_chroma: &header.q_chroma,
-        luma_len,
-        chroma_len,
+    let uniforms = DecodeUniforms {
+        grid: [mb_cols, tiles.len() as u32, header.num_streams as u32, 0],
+        sizes: [luma_len as u32, chroma_len as u32, 0, 0],
     };
-    let tile_results = decode_tiles(&ctx, &jobs)?;
-
-    let mut luma = vec![0_i16; mb_count * 2 * luma_len];
-    let mut chroma1 = vec![0_i16; mb_count * chroma_len];
-    let mut chroma2 = vec![0_i16; mb_count * chroma_len];
-    let mut deblock_flags = vec![0_u8; mb_count];
-
-    for (job, out) in jobs.iter().zip(tile_results) {
-        for ly in 0..job.mb_h {
-            let row_src = ly * job.mb_w;
-            let row_dst = (job.mb_y0 + ly) * mb_cols + job.mb_x0;
-            let luma_stride = 2 * luma_len;
-            luma[row_dst * luma_stride..(row_dst + job.mb_w) * luma_stride].copy_from_slice(
-                &out.luma[row_src * luma_stride..(row_src + job.mb_w) * luma_stride],
-            );
-            chroma1[row_dst * chroma_len..(row_dst + job.mb_w) * chroma_len].copy_from_slice(
-                &out.chroma1[row_src * chroma_len..(row_src + job.mb_w) * chroma_len],
-            );
-            chroma2[row_dst * chroma_len..(row_dst + job.mb_w) * chroma_len].copy_from_slice(
-                &out.chroma2[row_src * chroma_len..(row_src + job.mb_w) * chroma_len],
-            );
-            deblock_flags[row_dst..row_dst + job.mb_w]
-                .copy_from_slice(&out.flags[row_src..row_src + job.mb_w]);
-        }
+    let mut tables = [[0_u32; 2]; FRAME_TABLES_LEN];
+    for pos in 0..luma_len {
+        let idx = usize::from(scan_y[pos]);
+        tables[pos] = [
+            header.q_luma[idx] as u32,
+            u32::from(scan_y[pos]) | (u32::from(sw_y[pos]) << 8),
+        ];
+    }
+    for pos in 0..chroma_len {
+        let idx = usize::from(scan_c[pos]);
+        tables[144 + pos] = [
+            header.q_chroma[idx] as u32,
+            u32::from(scan_c[pos]) | (u32::from(sw_c[pos]) << 8),
+        ];
     }
 
-    Ok(DecodedCoefficients {
-        width: header.width,
-        height: header.height,
-        mode: header.mode,
-        mb_cols,
-        mb_rows,
-        deblock_weights: header.deblock_weights,
-        luma,
-        chroma1,
-        chroma2,
-        deblock_flags,
-    })
-}
-
-struct TileOutput {
-    luma: Vec<i16>,
-    chroma1: Vec<i16>,
-    chroma2: Vec<i16>,
-    flags: Vec<u8>,
-}
-
-struct TileContext<'a> {
-    payload: &'a [u8],
-    mode: CodingMode,
-    tables: &'a VlcTables,
-    scan_y: &'a [u8],
-    scan_c: &'a [u8],
-    sw_y: &'a [u8],
-    sw_c: &'a [u8],
-    q_luma: &'a [i32],
-    q_chroma: &'a [i32],
-    luma_len: usize,
-    chroma_len: usize,
-}
-
-fn decode_one_tile(ctx: &TileContext<'_>, job: &TileJob) -> Result<TileOutput, &'static str> {
-    let mb_total = job.mb_w * job.mb_h;
-    let luma_len = ctx.luma_len;
-    let chroma_len = ctx.chroma_len;
-    let mut luma = vec![0_i16; mb_total * 2 * luma_len];
-    let mut chroma1 = vec![0_i16; mb_total * chroma_len];
-    let mut chroma2 = vec![0_i16; mb_total * chroma_len];
-    let mut flags = vec![0_u8; mb_total];
-
-    let mut py = 0_i32;
-    let mut pc1 = 0_i32;
-    let mut pc2 = 0_i32;
-
-    if ctx.mode == CodingMode::BayerSingle {
-        let (start, end) = job.stream_ranges[0];
-        let mut br = BitReader::new(ctx.payload, start, end);
-        for (idx, flag) in flags.iter_mut().enumerate() {
-            let l0 = idx * 2 * luma_len;
-            py = decode_block_single(
-                &mut br,
-                ctx.tables,
-                ctx.scan_y,
-                ctx.q_luma,
-                py,
-                &mut luma[l0..l0 + luma_len],
-            )?;
-            py = decode_block_single(
-                &mut br,
-                ctx.tables,
-                ctx.scan_y,
-                ctx.q_luma,
-                py,
-                &mut luma[l0 + luma_len..l0 + 2 * luma_len],
-            )?;
-            let c0 = idx * chroma_len;
-            pc1 = decode_block_single(
-                &mut br,
-                ctx.tables,
-                ctx.scan_c,
-                ctx.q_chroma,
-                pc1,
-                &mut chroma1[c0..c0 + chroma_len],
-            )?;
-            pc2 = decode_block_single(
-                &mut br,
-                ctx.tables,
-                ctx.scan_c,
-                ctx.q_chroma,
-                pc2,
-                &mut chroma2[c0..c0 + chroma_len],
-            )?;
-            *flag = br.read_bits(8) as u8;
-        }
-    } else {
-        let mut readers: Vec<BitReader<'_>> = (0..job.num_streams)
-            .map(|s| BitReader::new(ctx.payload, job.stream_ranges[s].0, job.stream_ranges[s].1))
-            .collect();
-        for (idx, flag) in flags.iter_mut().enumerate() {
-            let l0 = idx * 2 * luma_len;
-            py = decode_block_multi(
-                &mut readers,
-                ctx.tables,
-                ctx.scan_y,
-                ctx.sw_y,
-                ctx.q_luma,
-                py,
-                &mut luma[l0..l0 + luma_len],
-            )?;
-            py = decode_block_multi(
-                &mut readers,
-                ctx.tables,
-                ctx.scan_y,
-                ctx.sw_y,
-                ctx.q_luma,
-                py,
-                &mut luma[l0 + luma_len..l0 + 2 * luma_len],
-            )?;
-            let c0 = idx * chroma_len;
-            pc1 = decode_block_multi(
-                &mut readers,
-                ctx.tables,
-                ctx.scan_c,
-                ctx.sw_c,
-                ctx.q_chroma,
-                pc1,
-                &mut chroma1[c0..c0 + chroma_len],
-            )?;
-            pc2 = decode_block_multi(
-                &mut readers,
-                ctx.tables,
-                ctx.scan_c,
-                ctx.sw_c,
-                ctx.q_chroma,
-                pc2,
-                &mut chroma2[c0..c0 + chroma_len],
-            )?;
-            *flag = readers[0].read_bits(8) as u8;
-        }
-    }
-
-    Ok(TileOutput {
-        luma,
-        chroma1,
-        chroma2,
-        flags,
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn decode_tiles(ctx: &TileContext<'_>, jobs: &[TileJob]) -> Result<Vec<TileOutput>, &'static str> {
-    jobs.iter().map(|job| decode_one_tile(ctx, job)).collect()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_tiles(ctx: &TileContext<'_>, jobs: &[TileJob]) -> Result<Vec<TileOutput>, &'static str> {
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(jobs.len().max(1));
-    if workers <= 1 || jobs.len() <= 2 {
-        return jobs.iter().map(|job| decode_one_tile(ctx, job)).collect();
-    }
-
-    let chunk_size = jobs.len().div_ceil(workers);
-    let mut chunk_results: Vec<Result<Vec<TileOutput>, &'static str>> = Vec::with_capacity(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|job| decode_one_tile(ctx, job))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-            })
-            .collect();
-        for handle in handles {
-            chunk_results.push(
-                handle
-                    .join()
-                    .map_err(|_| "BRAW tile decoder thread panicked")?,
-            );
-        }
-        Ok::<(), &'static str>(())
-    })?;
-
-    let mut out = Vec::with_capacity(jobs.len());
-    for batch in chunk_results {
-        out.extend(batch?);
-    }
-    Ok(out)
+    (uniforms, tables)
 }
 
 const DC_CODES: &[(u8, u16, u8)] = &[

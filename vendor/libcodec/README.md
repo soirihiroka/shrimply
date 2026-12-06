@@ -23,6 +23,6 @@ Ika calls `shrimply-video-codec` directly for native FFmpeg decoder and encoder 
 
 The entropy tables and scan order reference SMPTE RDD 36 and FFmpeg's ProRes decoder. See the notices in the shader.
 
-## Hybrid CPU + WebGPU Blackmagic RAW
+## WebGPU Blackmagic RAW
 
-`shrimply-braw` decodes Blackmagic RAW (`.braw`) containers and packets with multithreaded CPU tile entropy decoding and WebGPU compute passes for inverse DCT, edge deblocking, luma-guided chroma upsampling, 12-bit linearization, highlight recovery, white balance, color transforms, tone curves, and optional `.cube` 1D/3D LUTs. It outputs WebGPU RGBA8 textures for browser compositing and 16-bit `RGB48LE` frames for native playback and export.
+`shrimply-braw` decodes Blackmagic RAW (`.braw`) containers and packets with WebGPU compute passes for tile Huffman entropy decoding, dequantization, inverse DCT, edge deblocking, luma-guided chroma upsampling, 12-bit linearization, highlight recovery, white balance, color transforms, tone curves, and optional `.cube` 1D/3D LUTs. It outputs WebGPU RGBA8 textures for browser compositing as well as tightly packed `RGBA8` and 16-bit `RGB48LE` frames for native playback and export.

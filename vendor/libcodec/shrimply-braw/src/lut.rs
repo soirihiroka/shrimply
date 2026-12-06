@@ -162,11 +162,6 @@ impl CubeLut {
         })
     }
 
-    /// Pack the LUT into 16-byte-aligned RGBA32F texels for GPU storage buffers.
-    pub fn pack_rgba32f(&self) -> Vec<[f32; 4]> {
-        self.table.iter().map(|&[r, g, b]| [r, g, b, 1.0]).collect()
-    }
-
     /// Pack the LUT directly into native-endian RGBA32F bytes for GPU buffer uploads.
     pub fn pack_rgba32f_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.table.len() * 16);

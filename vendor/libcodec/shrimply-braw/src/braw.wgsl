@@ -50,6 +50,7 @@ struct Params {
 @group(0) @binding(9) var<storage, read> lut_3d: array<vec4<f32>>;
 @group(0) @binding(10) var out_rgba8: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(11) var<storage, read_write> out_rgb48: array<u32>;
+@group(0) @binding(12) var<storage, read_write> out_rgba8_buf: array<u32>;
 
 const PI: f32 = 3.141592653589793;
 const INV_SQRT8: f32 = 0.3535533906;
@@ -102,8 +103,7 @@ fn load_c2(x: i32, y: i32) -> f32 {
 }
 
 fn load_flag_byte(mb_idx: u32) -> u32 {
-    let word = deblock_flags[mb_idx >> 2u];
-    return (word >> ((mb_idx & 3u) * 8u)) & 0xffu;
+    return deblock_flags[mb_idx] & 0xffu;
 }
 
 fn deblock_weight(level: u32) -> vec2<i32> {
@@ -734,7 +734,7 @@ fn develop_pixel(px: i32, py: i32) -> vec3<f32> {
     return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 8, 1)
 fn develop_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     let out_w = params.crop_rect.z;
     let out_h = params.crop_rect.w;
@@ -747,9 +747,25 @@ fn develop_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(out_rgba8, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(rgb, 1.0));
 }
 
+@compute @workgroup_size(16, 8, 1)
+fn develop_rgba8_buf(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let out_w = params.crop_rect.z;
+    let out_h = params.crop_rect.w;
+    if gid.x >= out_w || gid.y >= out_h {
+        return;
+    }
+    let sx = i32(gid.x + params.crop_rect.x);
+    let sy = i32(gid.y + params.crop_rect.y);
+    let rgb = develop_pixel(sx, sy);
+    let r = u32(round(rgb.x * 255.0));
+    let g = u32(round(rgb.y * 255.0));
+    let b = u32(round(rgb.z * 255.0));
+    out_rgba8_buf[gid.y * out_w + gid.x] = r | (g << 8u) | (b << 16u) | 0xff000000u;
+}
+
 // Each thread develops two horizontally adjacent pixels and packs them directly as 3 u32s
 // matching native little-endian RGB48LE memory layout (6 u16 channels = 12 bytes).
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 8, 1)
 fn develop_rgb48(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pair_x = gid.x;
     let py = gid.y;

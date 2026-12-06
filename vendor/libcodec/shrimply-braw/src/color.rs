@@ -269,11 +269,46 @@ pub struct GpuParams {
     pub lut_domain_inv_span: [f32; 4],
 }
 
-/// Prepared color state for GPU upload.
-pub struct PreparedColor {
-    pub params: GpuParams,
-    pub curve_lut: Vec<f32>,
-    pub lut_3d: Vec<[f32; 4]>,
+/// Cache key identifying the 1D transfer + tone curve LUT parameters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CurveCacheKey {
+    transfer: TransferCurve,
+    contrast: u32,
+    midpoint: u32,
+    highlights: u32,
+    shadows: u32,
+    video_black_level: bool,
+}
+
+impl CurveCacheKey {
+    pub(crate) fn from_options(options: &DevelopOptions) -> Self {
+        Self {
+            transfer: options.transfer,
+            contrast: options.contrast.to_bits(),
+            midpoint: options.midpoint.to_bits(),
+            highlights: options.highlights.to_bits(),
+            shadows: options.shadows.to_bits(),
+            video_black_level: options.video_black_level,
+        }
+    }
+}
+
+/// Build the quartic-spaced 1D transfer + tone curve LUT covering `[0, CURVE_MAX_LINEAR]`.
+pub(crate) fn build_curve_lut(options: &DevelopOptions) -> Vec<f32> {
+    let mut curve_lut = Vec::with_capacity(CURVE_LUT_LEN);
+    for i in 0..CURVE_LUT_LEN {
+        let t = i as f32 / (CURVE_LUT_LEN - 1) as f32;
+        let t2 = t * t;
+        let linear = CURVE_MAX_LINEAR * t2 * t2;
+        let v = if options.transfer == TransferCurve::BmdCustom {
+            apply_custom_tone_curve(linear, options)
+        } else {
+            let base = apply_transfer_curve(linear, options.transfer);
+            apply_tone_curve(base, options)
+        };
+        curve_lut.push(v);
+    }
+    curve_lut
 }
 
 /// Dual-illuminant DNG camera calibration profile (2856K Illuminant A & 6500K D65).
@@ -316,206 +351,177 @@ fn default_camera_profile() -> CameraProfile {
     }
 }
 
-impl PreparedColor {
-    #[allow(clippy::too_many_arguments)]
-    pub fn build(
-        width: u32,
-        height: u32,
-        mb_cols: u32,
-        mb_rows: u32,
-        crop_origin: [u32; 2],
-        out_size: [u32; 2],
-        deblock_weights: [[i8; 2]; 4],
-        frame_meta: FrameMetadata,
-        options: &DevelopOptions,
-    ) -> Self {
-        let profile = default_camera_profile();
+/// Build per-frame GPU uniform parameters without recomputing 1D or 3D LUT payloads.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_gpu_params(
+    width: u32,
+    height: u32,
+    mb_cols: u32,
+    mb_rows: u32,
+    crop_origin: [u32; 2],
+    out_size: [u32; 2],
+    deblock_weights: [[i8; 2]; 4],
+    frame_meta: FrameMetadata,
+    options: &DevelopOptions,
+) -> GpuParams {
+    let profile = default_camera_profile();
 
-        // C1-continuous piecewise linear-quadratic 12-bit linearization:
-        // Above knee: q(v) = (v - s)^2 - black_sq = v^2 - 2*s*v + (s^2 - black_sq).
-        // Below knee: linear tangent matching q(knee) and q'(knee).
-        let knee = profile.lin_knee;
-        let shift = profile.lin_v_shift;
-        let black_sq = profile.lin_black_sq;
-        let quad_a = 1.0_f32;
-        let quad_b = -2.0 * shift;
-        let quad_c = shift * shift - black_sq;
-        let lin_slope = 2.0 * (knee - shift);
-        let q_at_knee = (knee - shift) * (knee - shift) - black_sq;
-        let lin_offset = q_at_knee - lin_slope * knee;
-        let max_linear = (4095.0 - shift) * (4095.0 - shift) - black_sq;
-        let inv_range = 1.0 / max_linear;
+    // C1-continuous piecewise linear-quadratic 12-bit linearization:
+    // Above knee: q(v) = (v - s)^2 - black_sq = v^2 - 2*s*v + (s^2 - black_sq).
+    // Below knee: linear tangent matching q(knee) and q'(knee).
+    let knee = profile.lin_knee;
+    let shift = profile.lin_v_shift;
+    let black_sq = profile.lin_black_sq;
+    let quad_a = 1.0_f32;
+    let quad_b = -2.0 * shift;
+    let quad_c = shift * shift - black_sq;
+    let lin_slope = 2.0 * (knee - shift);
+    let q_at_knee = (knee - shift) * (knee - shift) - black_sq;
+    let lin_offset = q_at_knee - lin_slope * knee;
+    let max_linear = (4095.0 - shift) * (4095.0 - shift) - black_sq;
+    let inv_range = 1.0 / max_linear;
 
-        // Effective white balance & ISO / exposure.
-        let kelvin = options
-            .kelvin
-            .or(frame_meta.white_balance_kelvin)
-            .unwrap_or(5600.0)
-            .clamp(2000.0, 15000.0);
-        let tint = options
-            .tint
-            .or(frame_meta.white_balance_tint)
-            .unwrap_or(0.0)
-            .clamp(-100.0, 100.0);
-        let iso = options
-            .iso
-            .or(frame_meta.iso)
-            .unwrap_or(profile.base_iso as u32)
-            .clamp(100, 25600);
-        let exposure_ev = options.exposure + frame_meta.exposure.unwrap_or(0.0);
-        let exposure_gain =
-            profile.radiance_scale * (iso as f32 / profile.base_iso) * 2.0_f32.powf(exposure_ev);
+    // Effective white balance & ISO / exposure.
+    let kelvin = options
+        .kelvin
+        .or(frame_meta.white_balance_kelvin)
+        .unwrap_or(5600.0)
+        .clamp(2000.0, 15000.0);
+    let tint = options
+        .tint
+        .or(frame_meta.white_balance_tint)
+        .unwrap_or(0.0)
+        .clamp(-100.0, 100.0);
+    let iso = options
+        .iso
+        .or(frame_meta.iso)
+        .unwrap_or(profile.base_iso as u32)
+        .clamp(100, 25600);
+    let exposure_ev = options.exposure + frame_meta.exposure.unwrap_or(0.0);
+    let exposure_gain =
+        profile.radiance_scale * (iso as f32 / profile.base_iso) * 2.0_f32.powf(exposure_ev);
 
-        let (wb, forward_matrix) = eval_dng_colorimetry(&profile, kelvin, tint);
+    let (wb, forward_matrix) = eval_dng_colorimetry(&profile, kelvin, tint);
 
-        // Determine reference (minimum-gain) channel and highlight recovery ratios.
-        let ref_ch = if wb[1] <= wb[0] && wb[1] <= wb[2] {
-            1_usize
-        } else if wb[0] <= wb[2] {
-            0_usize
-        } else {
-            2_usize
-        };
-        let others: [usize; 2] = match ref_ch {
-            0 => [1, 2],
-            1 => [0, 2],
-            _ => [0, 1],
-        };
-        let clip_lo = 0.85_f32;
-        let clip_hi = 0.99_f32;
-        let clip_scale = 1.0 / (clip_hi - clip_lo);
-        let clip_offset = -clip_lo * clip_scale;
-        let hr_strength = if options.highlight_recovery {
-            options.highlight_recovery_strength.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let pair0 = [
-            others[0] as f32,
-            others[1] as f32,
-            wb[ref_ch] / wb[others[0]].max(1e-4),
-            wb[others[1]] / wb[others[0]].max(1e-4),
-        ];
-        let pair1 = [
-            others[1] as f32,
-            others[0] as f32,
-            wb[ref_ch] / wb[others[1]].max(1e-4),
-            wb[others[0]] / wb[others[1]].max(1e-4),
-        ];
+    // Determine reference (minimum-gain) channel and highlight recovery ratios.
+    let ref_ch = if wb[1] <= wb[0] && wb[1] <= wb[2] {
+        1_usize
+    } else if wb[0] <= wb[2] {
+        0_usize
+    } else {
+        2_usize
+    };
+    let others: [usize; 2] = match ref_ch {
+        0 => [1, 2],
+        1 => [0, 2],
+        _ => [0, 1],
+    };
+    let clip_lo = 0.85_f32;
+    let clip_hi = 0.99_f32;
+    let clip_scale = 1.0 / (clip_hi - clip_lo);
+    let clip_offset = -clip_lo * clip_scale;
+    let hr_strength = if options.highlight_recovery {
+        options.highlight_recovery_strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pair0 = [
+        others[0] as f32,
+        others[1] as f32,
+        wb[ref_ch] / wb[others[0]].max(1e-4),
+        wb[others[1]] / wb[others[0]].max(1e-4),
+    ];
+    let pair1 = [
+        others[1] as f32,
+        others[0] as f32,
+        wb[ref_ch] / wb[others[1]].max(1e-4),
+        wb[others[0]] / wb[others[1]].max(1e-4),
+    ];
 
-        // Compose CameraWB -> XYZ_D65 -> Target Gamut 3x3 matrix.
-        let xyz_to_gamut = options.gamut.xyz_to_rgb_matrix();
-        let cam_to_gamut = mul_3x3_f32(xyz_to_gamut, forward_matrix);
-        let mat_row0 = [
-            cam_to_gamut[0][0],
-            cam_to_gamut[0][1],
-            cam_to_gamut[0][2],
-            0.0,
-        ];
-        let mat_row1 = [
-            cam_to_gamut[1][0],
-            cam_to_gamut[1][1],
-            cam_to_gamut[1][2],
-            0.0,
-        ];
-        let mat_row2 = [
-            cam_to_gamut[2][0],
-            cam_to_gamut[2][1],
-            cam_to_gamut[2][2],
-            0.0,
-        ];
+    // Compose CameraWB -> XYZ_D65 -> Target Gamut 3x3 matrix.
+    let xyz_to_gamut = options.gamut.xyz_to_rgb_matrix();
+    let cam_to_gamut = mul_3x3_f32(xyz_to_gamut, forward_matrix);
+    let mat_row0 = [
+        cam_to_gamut[0][0],
+        cam_to_gamut[0][1],
+        cam_to_gamut[0][2],
+        0.0,
+    ];
+    let mat_row1 = [
+        cam_to_gamut[1][0],
+        cam_to_gamut[1][1],
+        cam_to_gamut[1][2],
+        0.0,
+    ];
+    let mat_row2 = [
+        cam_to_gamut[2][0],
+        cam_to_gamut[2][1],
+        cam_to_gamut[2][2],
+        0.0,
+    ];
 
-        // Quartic-spaced 1D transfer + tone curve LUT covering [0, CURVE_MAX_LINEAR].
-        let mut curve_lut = Vec::with_capacity(CURVE_LUT_LEN);
-        for i in 0..CURVE_LUT_LEN {
-            let t = i as f32 / (CURVE_LUT_LEN - 1) as f32;
-            let t2 = t * t;
-            let linear = CURVE_MAX_LINEAR * t2 * t2;
-            let v = if options.transfer == TransferCurve::BmdCustom {
-                apply_custom_tone_curve(linear, options)
-            } else {
-                let base = apply_transfer_curve(linear, options.transfer);
-                apply_tone_curve(base, options)
-            };
-            curve_lut.push(v);
+    let (lut_flags_bits, lut_domain_min, lut_domain_inv_span) = if let Some(lut) = &options.lut {
+        let mut inv_span = [1.0_f32; 3];
+        for c in 0..3 {
+            inv_span[c] = 1.0 / (lut.domain_max[c] - lut.domain_min[c]).max(1e-6);
         }
-
-        let (lut_flags_bits, lut_domain_min, lut_domain_inv_span, lut_3d) =
-            if let Some(lut) = &options.lut {
-                let mut inv_span = [1.0_f32; 3];
-                for c in 0..3 {
-                    inv_span[c] = 1.0 / (lut.domain_max[c] - lut.domain_min[c]).max(1e-6);
-                }
-                let flag = if lut.is_3d { 1_u32 } else { 2_u32 };
-                (
-                    flag,
-                    [
-                        lut.domain_min[0],
-                        lut.domain_min[1],
-                        lut.domain_min[2],
-                        lut.size as f32,
-                    ],
-                    [inv_span[0], inv_span[1], inv_span[2], 0.0],
-                    lut.pack_rgba32f(),
-                )
-            } else {
-                (
-                    0_u32,
-                    [0.0, 0.0, 0.0, 0.0],
-                    [1.0, 1.0, 1.0, 0.0],
-                    vec![[0.0, 0.0, 0.0, 1.0]],
-                )
-            };
-        let mut flags_bits = lut_flags_bits;
-        if options.video_black_level && options.transfer != TransferCurve::BmdCustom {
-            flags_bits |= 4;
-        }
-        if options.transfer == TransferCurve::Linear {
-            flags_bits |= 8;
-        }
-
-        let params = GpuParams {
-            width,
-            height,
-            mb_cols,
-            mb_rows,
-            crop_rect: [crop_origin[0], crop_origin[1], out_size[0], out_size[1]],
-            deblock_w0: [
-                i32::from(deblock_weights[0][0]),
-                i32::from(deblock_weights[0][1]),
-                i32::from(deblock_weights[1][0]),
-                i32::from(deblock_weights[1][1]),
+        let flag = if lut.is_3d { 1_u32 } else { 2_u32 };
+        (
+            flag,
+            [
+                lut.domain_min[0],
+                lut.domain_min[1],
+                lut.domain_min[2],
+                lut.size as f32,
             ],
-            deblock_w1: [
-                i32::from(deblock_weights[2][0]),
-                i32::from(deblock_weights[2][1]),
-                i32::from(deblock_weights[3][0]),
-                i32::from(deblock_weights[3][1]),
-            ],
-            lin_linear: [knee, lin_slope, lin_offset, inv_range],
-            lin_quad: [quad_a, quad_b, quad_c, max_linear],
-            wb_gains: [wb[0], wb[1], wb[2], exposure_gain],
-            hr_params: [hr_strength, clip_scale, clip_offset, ref_ch as f32],
-            hr_pair0: pair0,
-            hr_pair1: pair1,
-            mat_row0,
-            mat_row1,
-            mat_row2,
-            grade: [
-                options.saturation.clamp(0.0, 3.0),
-                CURVE_MAX_LINEAR,
-                options.lut_intensity.clamp(0.0, 1.0),
-                flags_bits as f32,
-            ],
-            lut_domain_min,
-            lut_domain_inv_span,
-        };
+            [inv_span[0], inv_span[1], inv_span[2], 0.0],
+        )
+    } else {
+        (0_u32, [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0])
+    };
+    let mut flags_bits = lut_flags_bits;
+    if options.video_black_level && options.transfer != TransferCurve::BmdCustom {
+        flags_bits |= 4;
+    }
+    if options.transfer == TransferCurve::Linear {
+        flags_bits |= 8;
+    }
 
-        Self {
-            params,
-            curve_lut,
-            lut_3d,
-        }
+    GpuParams {
+        width,
+        height,
+        mb_cols,
+        mb_rows,
+        crop_rect: [crop_origin[0], crop_origin[1], out_size[0], out_size[1]],
+        deblock_w0: [
+            i32::from(deblock_weights[0][0]),
+            i32::from(deblock_weights[0][1]),
+            i32::from(deblock_weights[1][0]),
+            i32::from(deblock_weights[1][1]),
+        ],
+        deblock_w1: [
+            i32::from(deblock_weights[2][0]),
+            i32::from(deblock_weights[2][1]),
+            i32::from(deblock_weights[3][0]),
+            i32::from(deblock_weights[3][1]),
+        ],
+        lin_linear: [knee, lin_slope, lin_offset, inv_range],
+        lin_quad: [quad_a, quad_b, quad_c, max_linear],
+        wb_gains: [wb[0], wb[1], wb[2], exposure_gain],
+        hr_params: [hr_strength, clip_scale, clip_offset, ref_ch as f32],
+        hr_pair0: pair0,
+        hr_pair1: pair1,
+        mat_row0,
+        mat_row1,
+        mat_row2,
+        grade: [
+            options.saturation.clamp(0.0, 3.0),
+            CURVE_MAX_LINEAR,
+            options.lut_intensity.clamp(0.0, 1.0),
+            flags_bits as f32,
+        ],
+        lut_domain_min,
+        lut_domain_inv_span,
     }
 }
 

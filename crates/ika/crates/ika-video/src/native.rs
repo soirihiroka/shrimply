@@ -422,7 +422,9 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
     let rgba = if session.software
         || matches!(
             native.format(),
-            ffmpeg_next::format::Pixel::RGB48LE | ffmpeg_next::format::Pixel::RGB48BE
+            ffmpeg_next::format::Pixel::RGBA
+                | ffmpeg_next::format::Pixel::RGB48LE
+                | ffmpeg_next::format::Pixel::RGB48BE
         ) {
         if session.converter.is_none() {
             session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
