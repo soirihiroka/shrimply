@@ -69,6 +69,8 @@ pub struct Scene {
     layer_times: Vec<SampleTimes>,
     shader_images: bool,
     has_video: bool,
+    #[cfg(target_arch = "wasm32")]
+    video_entries: Vec<video::Entry>,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
@@ -372,6 +374,8 @@ impl Renderer {
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
+            #[cfg(target_arch = "wasm32")]
+            video_entries: video::Entry::collect(&animation),
             animation,
             key,
             times,
@@ -512,6 +516,14 @@ impl Renderer {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn prepare_video_start(&mut self, scene: &Scene) -> Result<bool, String> {
+        self.video.begin_frame();
+        let ready = self.video.prewarm(scene, Fraction::from(0));
+        self.video.end_frame();
+        ready
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn video_missing_frame(&self) -> bool {
         self.video.missing_frame()
     }
@@ -536,7 +548,15 @@ impl Renderer {
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
         self.video.begin_frame();
         let drawn = self.draw_history(scene, &state, &key, options, time, mode);
+        #[cfg(target_arch = "wasm32")]
+        let warmed = if drawn.is_ok() && scene.has_video && mode == VideoMode::Playback {
+            self.video.prewarm(scene, time).map(|_| ())
+        } else {
+            Ok(())
+        };
         self.video.end_frame();
+        #[cfg(target_arch = "wasm32")]
+        warmed?;
         let (work, commands) = drawn?;
         let recording = Arc::new(Recording::new(
             options.width,
