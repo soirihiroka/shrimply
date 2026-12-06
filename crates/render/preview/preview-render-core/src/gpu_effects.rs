@@ -751,7 +751,8 @@ fn apply_color_grading(
     }
     let mut resources = vec![input, output.clone()];
     resources.extend(lut_buf);
-    submissions.push(unsafe { renderer.dispatch(arguments, resources, [size.0, size.1, 1]) }?);
+    let extent = [size.0 as usize, size.1 as usize, 1];
+    submissions.push(unsafe { renderer.dispatch(arguments, resources, extent) }?);
     Ok((state, output))
 }
 
