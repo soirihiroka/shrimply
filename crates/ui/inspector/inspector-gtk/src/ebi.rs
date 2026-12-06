@@ -77,8 +77,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
             let target = target.clone();
             let controller = controller.clone();
             let draft = draft.clone();
-            move || {
-                let text = draft.editor.borrow().source().to_owned();
+            move |text: String| {
                 let result =
                     controller.save_ebi_source(&target, &source, &draft.original.borrow(), &text);
                 if result.is_ok() {
@@ -95,40 +94,37 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
                 *draft.error.borrow_mut() = error;
             }
         });
-        let pending = Rc::new(Cell::new(None::<glib::SourceId>));
+        let pending = Rc::new(Cell::new(None::<(glib::SourceId, String)>));
         let cancel_pending = {
             let pending = pending.clone();
             move || {
-                if let Some(timer) = pending.take() {
+                pending.take().map(|(timer, text)| {
                     timer.remove();
-                    true
-                } else {
-                    false
-                }
+                    text
+                })
             }
         };
         let flush: Rc<dyn Fn()> = Rc::new({
             let save = save.clone();
             let cancel_pending = cancel_pending.clone();
             move || {
-                if cancel_pending() {
-                    save();
+                if let Some(text) = cancel_pending() {
+                    save(text);
                 }
             }
         });
         let changed = Rc::new({
             let cancel_pending = cancel_pending.clone();
-            move |_| {
-                cancel_pending();
+            move |text| {
+                drop(cancel_pending());
                 let timer_pending = pending.clone();
                 let save = save.clone();
-                pending.set(Some(glib::timeout_add_local_once(
-                    AUTOSAVE_DELAY,
-                    move || {
-                        timer_pending.take();
-                        save();
-                    },
-                )));
+                let timer = glib::timeout_add_local_once(AUTOSAVE_DELAY, move || {
+                    if let Some((_, text)) = timer_pending.take() {
+                        save(text);
+                    }
+                });
+                pending.set(Some((timer, text)));
             }
         });
         let surface = code_editor_surface(draft.editor.clone(), changed, flush.clone(), 400, None);
@@ -168,7 +164,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
             #[strong]
             source,
             move |discard| {
-                cancel_pending();
+                drop(cancel_pending());
                 match controller.read_ebi_source(&source) {
                     Ok(text) => {
                         let mut editor = draft.editor.borrow_mut();
