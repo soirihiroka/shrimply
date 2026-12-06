@@ -118,7 +118,7 @@ pub struct Node {
 }
 
 impl Node {
-    pub(super) fn from_prepared(prepared: &Prepared) -> Arc<Self> {
+    pub(crate) fn from_prepared(prepared: &Prepared) -> Arc<Self> {
         Self::animation(&prepared.plan)
     }
 
