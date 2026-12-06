@@ -455,11 +455,14 @@ impl BrowserDecoder {
                 .ok_or("video time overflow")?
                 / seconds.1;
             let micros = micros as f64;
-            if mode == Mode::Playback
+            if mode != Mode::Export
                 && slot.last_error.is_none()
                 && let Some((start, frame)) = &slot.current
                 && (*start..slot.next_timestamp).contains(&micros)
             {
+                if slot.queued.take().is_some() {
+                    cancel(&worker, &cursor, false);
+                }
                 slot.target = Some((time, mode));
                 return Ok(Some(frame.clone()));
             }

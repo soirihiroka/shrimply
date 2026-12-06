@@ -15,7 +15,6 @@ type Source = {
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
-type ReadBlock = { offset: number; bytes: Uint8Array };
 type Session = {
   source: number;
   context: number;
@@ -25,7 +24,6 @@ type Session = {
   failure?: string;
   target: number;
   eof: boolean;
-  lastBlock?: ReadBlock;
   bitmapContext?: OffscreenCanvasRenderingContext2D;
   decodeReady?: () => void;
   discardedTimestamp?: number;
@@ -40,9 +38,10 @@ type Request =
 const context: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
 const sources = new Map<number, Source>();
 const sessions = new Map<string, Session>();
-const smallFiles = new Map<number, Uint8Array>();
+const blocks = new Map<string, Uint8Array>();
 const queued = new Map<string, number>();
 const readAhead = 2 * 1024 * 1024;
+const maxCachedBytes = 64 * 1024 * 1024;
 const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
@@ -50,7 +49,8 @@ const decodeBatch = 4;
 const decodeTimeout = 2_000;
 const decodeTasks = new MessageChannel();
 let loaded: Promise<Module> | undefined;
-let active: { cursor?: string; session?: Session; lastBlock?: ReadBlock; controller: AbortController } | undefined;
+let active: { cursor?: string; controller: AbortController } | undefined;
+let cachedBytes = 0;
 let queue = Promise.resolve();
 
 function module() {
@@ -100,26 +100,43 @@ async function range(input: string, start: number, end: number, source?: Source)
   return { buffer, validator, total };
 }
 
+function cacheBlock(key: string, bytes: Uint8Array) {
+  cachedBytes += bytes.byteLength;
+  while (cachedBytes > maxCachedBytes) {
+    const [oldest, block] = blocks.entries().next().value!;
+    blocks.delete(oldest);
+    cachedBytes -= block.byteLength;
+  }
+  blocks.set(key, bytes);
+}
+
+function dropSource(id: number) {
+  sources.delete(id);
+  for (const [key, block] of blocks) {
+    if (!key.startsWith(`${id}:`)) continue;
+    blocks.delete(key);
+    cachedBytes -= block.byteLength;
+  }
+}
+
 async function read(id: number, offset: number, length: number) {
   const source = sources.get(id);
   if (!source) throw new Error("Video source was released");
-  const smallFile = smallFiles.get(id);
-  if (smallFile) return smallFile.subarray(offset, offset + length);
   const start = Math.floor(offset / readAhead) * readAhead;
   const end = Math.min(start + readAhead, source.length);
   if (offset + length > end) length = end - offset;
-  const reader = active?.session ?? active;
-  let cached = reader?.lastBlock;
-  if (cached?.offset !== start) {
-    cached = {
-      offset: start,
-      bytes: source.input instanceof Blob
-        ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
-        : (await range(source.input, start, end - 1, source)).buffer,
-    };
-    if (reader) reader.lastBlock = cached;
+  const key = `${id}:${start}`;
+  let bytes = blocks.get(key);
+  if (bytes) {
+    blocks.delete(key);
+    blocks.set(key, bytes);
+  } else {
+    bytes = source.input instanceof Blob
+      ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
+      : (await range(source.input, start, end - 1, source)).buffer;
+    cacheBlock(key, bytes);
   }
-  return cached.bytes.subarray(offset - start, offset - start + length);
+  return bytes.subarray(offset - start, offset - start + length);
 }
 
 function call(ffmpeg: Module, name: string, ...args: number[]): number {
@@ -242,7 +259,7 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
   const length = typeof input === "string" ? remote!.total : input.size;
   if (!length) throw new Error("Video source is empty");
   const source: Source = { input, length, validator: remote?.validator };
-  if (remote && active) active.lastBlock = { offset: 0, bytes: remote.buffer };
+  if (remote) cacheBlock(`${id}:0`, remote.buffer);
   sources.set(id, source);
   try {
     const ref = await openVideo(ffmpeg, id, length);
@@ -256,14 +273,9 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
     };
     source.metadata = metadata;
     call(ffmpeg, "ika_video_close", ref);
-    // Reuse complete small clips across decoder sessions with a worker-wide limit.
-    if (remote && length <= readAhead) {
-      if (smallFiles.size === maximumSessions) smallFiles.delete(smallFiles.keys().next().value!);
-      smallFiles.set(id, remote.buffer);
-    }
     return metadata;
   } catch (error) {
-    sources.delete(id);
+    dropSource(id);
     throw error;
   }
 }
@@ -417,13 +429,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       prores,
       target: -Infinity,
       eof: false,
-      lastBlock: active?.lastBlock,
     };
     sessions.set(request.cursor, session);
-  }
-  if (active) {
-    active.session = session;
-    active.lastBlock = undefined;
   }
   const modeChanged = session.prores !== prores;
   session.prores = prores;
@@ -511,8 +518,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
         if (session) close(ffmpeg, session);
         sessions.delete(request.cursor);
       } else if (request.type === "drop") {
-        sources.delete(request.source);
-        smallFiles.delete(request.source);
+        dropSource(request.source);
         for (const [key, session] of sessions) {
           if (session.source !== request.source) continue;
           close(ffmpeg, session);

@@ -88,7 +88,7 @@ float geometry_opacity(float2 position, uint draw_index) {
         }
         let radius = clip.x_axis.w;
         if (radius > 0.0) {
-            let edge = max(box_edge(local, clip.bounds, radius, clip.y_axis.w > 0.5), -radius);
+            let edge = box_edge(local, clip.bounds, radius, clip.y_axis.w > 0.5);
             let local_per_pixel = max(length(clip.x_axis.xy), length(clip.y_axis.xy));
             opacity *= clamp(0.5 - edge / local_per_pixel, 0.0, 1.0);
             if (opacity <= 0.0) {
