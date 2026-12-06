@@ -63,10 +63,14 @@ jobs:
           fi
           echo "RED_EULA=$terms" >> "$GITHUB_ENV"
 
-      - name: Install GNOME SDK
+      - name: Install CUDA compiler and GNOME SDK
         run: |
+          curl --fail --silent --show-error --location \
+            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb \
+            --output "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends flatpak
+          sudo apt-get install --yes --no-install-recommends cuda-nvcc-12-9 flatpak
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --assumeyes --noninteractive flathub org.gnome.Sdk//51
 
@@ -92,6 +96,7 @@ jobs:
       - name: Build the RED decoder
         id: build
         env:
+          NVCC: /usr/local/cuda-12.9/bin/nvcc
           RED_SDK_URL: ${{ secrets.RED_SDK_URL }}
           SDK_CACHE_KEY: ${{ secrets.NONFREE_SDK_CACHE_KEY }}
         run: |
@@ -105,6 +110,7 @@ jobs:
           }
           before_cache="$(cache_digest)"
           bash vendor/nonfree-codec/build-release.sh "$RUNNER_TEMP/shrimply-codecs"
+          unzip -Z1 "$RUNNER_TEMP/shrimply-codecs"/r3d-*.zip libshrimply-red-cuda.so
           if [[ "$(cache_digest)" != "$before_cache" ]]; then
             echo "cache-updated=true" >> "$GITHUB_OUTPUT"
           fi
