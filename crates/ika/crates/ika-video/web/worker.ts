@@ -13,6 +13,7 @@ type Source = {
   validator?: string;
   metadata?: Metadata;
   decoderConfig?: VideoDecoderConfig | null;
+  prefetch?: { start: number; abort: AbortController; ready: Promise<void> };
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
@@ -51,7 +52,7 @@ const decodeBatch = 4;
 const decodeTimeout = 2_000;
 const decodeTasks = new MessageChannel();
 let loaded: Promise<Module> | undefined;
-let active: { cursor?: string; controller: AbortController } | undefined;
+let active: { cursor?: string; playback?: boolean; controller: AbortController } | undefined;
 let cachedBytes = 0;
 let queue = Promise.resolve();
 
@@ -63,12 +64,13 @@ function module() {
   })();
 }
 
-async function range(input: string, start: number, end: number, source?: Source) {
+async function range(input: string, start: number, end: number, source?: Source, cancel = active?.controller.signal) {
   const headers = new Headers({ Range: `bytes=${start}-${end}` });
   if (source?.validator && new URL(input, context.location.href).origin === context.location.origin) {
     headers.set("If-Range", source.validator);
   }
-  const signal = active ? AbortSignal.any([active.controller.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
+  const timeout = AbortSignal.timeout(10_000);
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
   // Our block cache stores verified ranges. The browser cache may revalidate
   // a partial entry and return the entire file for a later range.
   const response = await fetch(input, { headers, signal, cache: "no-store" });
@@ -107,6 +109,11 @@ async function range(input: string, start: number, end: number, source?: Source)
 }
 
 function cacheBlock(key: string, bytes: Uint8Array) {
+  const previous = blocks.get(key);
+  if (previous) {
+    blocks.delete(key);
+    cachedBytes -= previous.byteLength;
+  }
   cachedBytes += bytes.byteLength;
   while (cachedBytes > maxCachedBytes) {
     const [oldest, block] = blocks.entries().next().value!;
@@ -117,6 +124,7 @@ function cacheBlock(key: string, bytes: Uint8Array) {
 }
 
 function dropSource(id: number) {
+  sources.get(id)?.prefetch?.abort.abort();
   sources.delete(id);
   for (const [key, block] of blocks) {
     if (!key.startsWith(`${id}:`)) continue;
@@ -137,10 +145,38 @@ async function read(id: number, offset: number, length: number) {
     blocks.delete(key);
     blocks.set(key, bytes);
   } else {
-    bytes = source.input instanceof Blob
-      ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
-      : (await range(source.input, start, end - 1, source)).buffer;
-    cacheBlock(key, bytes);
+    const prefetch = source.prefetch;
+    if (prefetch?.start === start) {
+      abortIfSuperseded();
+      const signal = active?.controller.signal;
+      const cancel = () => prefetch.abort.abort();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        await prefetch.ready;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+      bytes = blocks.get(key);
+      if (source.prefetch === prefetch) source.prefetch = undefined;
+    }
+    abortIfSuperseded();
+    if (!bytes) {
+      bytes = source.input instanceof Blob
+        ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
+        : (await range(source.input, start, end - 1, source)).buffer;
+      cacheBlock(key, bytes);
+    }
+  }
+  const nextKey = `${id}:${end}`;
+  if (active?.playback && typeof source.input === "string" && end < source.length &&
+      offset + length >= start + readAhead / 2 && !blocks.has(nextKey) && source.prefetch?.start !== end) {
+    source.prefetch?.abort.abort();
+    const abort = new AbortController();
+    const last = Math.min(end + readAhead, source.length) - 1;
+    const ready = range(source.input, end, last, source, abort.signal).then(({ buffer }) => {
+      if (!abort.signal.aborted) cacheBlock(nextKey, buffer);
+    }, () => {});
+    source.prefetch = { start: end, abort, ready };
   }
   return bytes.subarray(offset - start, offset - start + length);
 }
@@ -220,7 +256,6 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
     codedWidth: metadata.width,
     codedHeight: metadata.height,
     hardwareAcceleration: "prefer-hardware",
-    optimizeForLatency: true,
     ...(name === "h264" && { description }),
   };
   try {
@@ -234,7 +269,7 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
   return info;
 }
 
-function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null) {
+function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, lowLatency: boolean) {
   if (!info) return;
   const decoder = new VideoDecoder({
     output(frame) {
@@ -251,7 +286,8 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
     },
   });
   try {
-    decoder.configure(info);
+    // Sequential playback can benefit from the browser's frame threading.
+    decoder.configure({ ...info, optimizeForLatency: lowLatency });
     session.failure = undefined;
     session.codec = decoder;
   } catch {
@@ -457,7 +493,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       if (source.decoderConfig === undefined) {
         source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata);
       }
-      configure(ffmpeg, session, source.decoderConfig);
+      configure(ffmpeg, session, source.decoderConfig, request.mode !== "playback");
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
     if (seek) {
@@ -553,7 +589,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
       } else {
         if (queued.get(request.cursor) !== request.request) throw new Error("Video request superseded");
         queued.delete(request.cursor);
-        active = { cursor: request.cursor, controller: new AbortController() };
+        active = { cursor: request.cursor, playback: request.mode === "playback", controller: new AbortController() };
         await sample(ffmpeg, request);
       }
     } catch (error) {
