@@ -23,7 +23,7 @@ struct GradingControl<'a> {
     minimum: f64,
     maximum: f64,
     drag_step: f64,
-    digits: u32,
+    digits: i32,
     unit: &'static str,
 }
 

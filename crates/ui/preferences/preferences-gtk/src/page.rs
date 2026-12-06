@@ -128,7 +128,9 @@ impl Bridge {
                 .prefer_wide_layout(true)
                 .extra_child(&text)
                 .build();
-            dialog.update_relation(&[gtk::accessible::Relation::DescribedBy(&[text.upcast_ref()])]);
+            dialog
+                .upcast_ref::<gtk::Widget>()
+                .update_relation(&[gtk::accessible::Relation::DescribedBy(&[text.upcast_ref()])]);
             dialog
         } else {
             builder.body(body).build()
