@@ -46,20 +46,31 @@ fn cache_slot<K: Clone + Eq + std::hash::Hash, T>(
     slot
 }
 
-fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> (bool, Duration) {
-    let policy = headers
-        .get(header::CACHE_CONTROL)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let directives = || policy.split(',').map(str::trim);
+struct CachePolicy {
+    no_store: bool,
+    max_age: Duration,
+    expires: Instant,
+}
+
+fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> CachePolicy {
+    let policies = headers.get_all(header::CACHE_CONTROL);
+    let directives = || {
+        policies
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(',').map(str::trim))
+    };
     let no_store = directives().any(|part| part.eq_ignore_ascii_case("no-store"));
     let max_age = if no_store || directives().any(|part| part.eq_ignore_ascii_case("no-cache")) {
         Duration::ZERO
     } else {
         directives()
             .find_map(|part| {
-                part.strip_prefix("max-age=")
-                    .and_then(|age| age.trim_matches('"').parse::<u64>().ok())
+                let (name, age) = part.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case("max-age")
+                    .then(|| age.trim().trim_matches('"').parse::<u64>().ok())
+                    .flatten()
             })
             .map_or(fallback, |seconds| {
                 Duration::from_secs(seconds.min(MAX_MAX_AGE))
@@ -70,7 +81,11 @@ fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> (bool, Durat
         .and_then(|value| value.to_str().ok())
         .and_then(|age| age.parse::<u64>().ok())
         .map_or(Duration::ZERO, Duration::from_secs);
-    (no_store, max_age.saturating_sub(age))
+    CachePolicy {
+        no_store,
+        max_age,
+        expires: Instant::now() + max_age.saturating_sub(age),
+    }
 }
 pub fn is_url(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
@@ -95,6 +110,7 @@ pub fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
 /// conditional request using the existing validators.
 pub fn invalidate(url: &str) -> Result<(), String> {
     let url = canonical_url(url)?;
+    seekable::invalidate(&url);
     let slot = cache().lock().expect("HTTP asset cache poisoned").get(&url);
     if let Some(slot) = slot
         && let Some(previous) = slot.lock().expect("HTTP asset response poisoned").as_mut()
@@ -176,8 +192,11 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     } else {
         DEFAULT_MAX_AGE
     };
-    let (no_store, max_age) = cache_policy(headers, fallback);
-    let expires = Instant::now() + max_age;
+    let CachePolicy {
+        no_store,
+        max_age,
+        expires,
+    } = cache_policy(headers, fallback);
     let content_type = value(header::CONTENT_TYPE);
     let etag = value(header::ETAG);
     let last_modified = value(header::LAST_MODIFIED);

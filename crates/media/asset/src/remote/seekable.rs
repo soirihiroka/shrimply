@@ -40,6 +40,27 @@ struct Range {
 
 type RangeCache = Cache<RangeKey, Slot<Range>>;
 
+fn cache() -> &'static Mutex<RangeCache> {
+    static CACHE: OnceLock<Mutex<RangeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+fn probe_key(url: Arc<str>) -> RangeKey {
+    RangeKey {
+        url,
+        revision: None,
+        start: 0,
+        end: 0,
+    }
+}
+
+pub(super) fn invalidate(url: &str) {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .remove(&probe_key(url.into()));
+}
+
 struct Reader {
     source: Arc<Revision>,
     position: u64,
@@ -50,22 +71,13 @@ struct Reader {
 /// ranges for a pinned revision and retain their current block while decoding.
 pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
     let url: Arc<str> = canonical_url(url)?.into();
-    let probe = range(
-        RangeKey {
-            url: url.clone(),
-            revision: None,
-            start: 0,
-            end: 0,
-        },
-        None,
-    )
-    .map_err(|error| error.to_string())?;
+    let probe = range(probe_key(url.clone()), None).map_err(|error| error.to_string())?;
     static UNVALIDATED: AtomicU64 = AtomicU64::new(0);
     let identity: Arc<str> = if let Some(validator) = &probe.validator {
         format!(
             "{}:{}",
             probe.length,
-            String::from_utf8_lossy(validator.as_bytes())
+            shrimply_resource_pipeline::fingerprint::digest(validator.as_bytes())
         )
         .into()
     } else {
@@ -93,10 +105,9 @@ pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
 }
 
 fn range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Result<Arc<Range>> {
-    static CACHE: OnceLock<Mutex<RangeCache>> = OnceLock::new();
     let size = (key.end - key.start + 1) as usize;
     let slot = cache_slot(
-        CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES))),
+        cache(),
         &key,
         size + key.url.len() + std::mem::size_of::<Range>(),
     );
@@ -135,7 +146,7 @@ fn fetch_range(
     let invalid_range =
         || io::Error::new(io::ErrorKind::InvalidData, "invalid video Content-Range");
     let headers = response.headers();
-    let (no_store, max_age) = cache_policy(headers, DEFAULT_MAX_AGE);
+    let policy = cache_policy(headers, DEFAULT_MAX_AGE);
     let content_range = headers
         .get(header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
@@ -174,9 +185,9 @@ fn fetch_range(
             bytes,
             length: total,
             validator: observed,
-            expires: Instant::now() + max_age,
+            expires: policy.expires,
         },
-        no_store,
+        policy.no_store,
     ))
 }
 
