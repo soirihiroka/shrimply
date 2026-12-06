@@ -63,7 +63,9 @@ function module() {
 
 async function range(input: string, start: number, end: number, source?: Source) {
   const headers = new Headers({ Range: `bytes=${start}-${end}` });
-  if (source?.validator) headers.set("If-Range", source.validator);
+  if (source?.validator && new URL(input, context.location.href).origin === context.location.origin) {
+    headers.set("If-Range", source.validator);
+  }
   const signal = active ? AbortSignal.any([active.controller.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
   const response = await fetch(input, { headers, signal, redirect: "follow" });
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
