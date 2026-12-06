@@ -40,6 +40,13 @@ struct Encoder<'a> {
     reader: Option<Reader<'a>>,
 }
 
+#[derive(Clone, Copy)]
+enum Packing {
+    Normal,
+    TextFiles,
+    TextFile,
+}
+
 impl Objects {
     pub(super) fn pack(
         document: &Document,
@@ -60,7 +67,12 @@ impl Objects {
             let old = previous
                 .and_then(|(_, document, _)| document.get(key))
                 .zip(old_part);
-            let part = encoder.part(value, old, key == "text_files")?;
+            let packing = if key == "text_files" {
+                Packing::TextFiles
+            } else {
+                Packing::Normal
+            };
+            let part = encoder.part(value, old, packing)?;
             fields.push((stored_key, part));
         }
         let root = encoder.pages(fields, Node::Map)?;
@@ -105,12 +117,21 @@ impl Encoder<'_> {
         &mut self,
         value: &Value,
         old: Option<(&Value, Part)>,
-        text_files: bool,
+        packing: Packing,
     ) -> Result<Part, Failure> {
         let old = match old {
             Some((prior, part)) if same_value(prior, value) => return Ok(part),
             old => old,
         };
+        let separate_value = matches!(packing, Packing::TextFile)
+            || match value {
+                Value::String(text) => text.len() > INLINE_BYTES,
+                Value::Bytes(bytes) => bytes.len() > INLINE_BYTES,
+                _ => false,
+            };
+        if separate_value {
+            return self.add(Node::Value(value.clone())).map(Part::Object);
+        }
         let digest = match value {
             Value::Map(fields) => {
                 let mut prior = match (self.reader, old) {
@@ -123,17 +144,14 @@ impl Encoder<'_> {
                         .collect(),
                     _ => BTreeMap::new(),
                 };
+                let child_packing = if matches!(packing, Packing::TextFiles) {
+                    Packing::TextFile
+                } else {
+                    Packing::Normal
+                };
                 let mut entries = Vec::with_capacity(fields.len());
                 for (key, value) in fields {
-                    let old = prior.remove(key);
-                    let part = if text_files {
-                        match old {
-                            Some((previous, part)) if same_value(previous, value) => part,
-                            _ => Part::Object(self.add(Node::Value(value.clone()))?),
-                        }
-                    } else {
-                        self.part(value, old, false)?
-                    };
+                    let part = self.part(value, prior.remove(key), child_packing)?;
                     entries.push((key.clone(), part));
                 }
                 self.pages(entries, Node::Map)?
@@ -147,12 +165,6 @@ impl Encoder<'_> {
                 };
                 self.sequence(values, prior)?
             }
-            Value::String(text) if text.len() > INLINE_BYTES => {
-                self.add(Node::Value(value.clone()))?
-            }
-            Value::Bytes(bytes) if bytes.len() > INLINE_BYTES => {
-                self.add(Node::Value(value.clone()))?
-            }
             _ => return Ok(Part::Inline(value.clone())),
         };
         Ok(Part::Object(digest))
@@ -163,36 +175,27 @@ impl Encoder<'_> {
         values: &[Value],
         prior: Option<(&[Value], Vec<Part>)>,
     ) -> Result<Digest, Failure> {
-        let mut entries = Vec::with_capacity(values.len());
+        let (old_values, old_parts) = prior.unwrap_or_default();
+        let mut previous = old_values.iter().zip(old_parts);
         let id_key = Value::String("id".into());
-        if let Some((old_values, old_parts)) = prior {
-            if old_values
+        let mut previous_by_id = (!old_values.is_empty()
+            && old_values
                 .iter()
-                .all(|value| item_id(value, &id_key).is_some())
-                && values.iter().all(|value| item_id(value, &id_key).is_some())
-            {
-                let mut old_by_id: BTreeMap<_, _> = old_values
-                    .iter()
-                    .zip(old_parts)
-                    .map(|(value, part)| (item_id(value, &id_key), (value, part)))
-                    .collect();
-                for value in values {
-                    entries.push(self.part(
-                        value,
-                        old_by_id.remove(&item_id(value, &id_key)),
-                        false,
-                    )?);
-                }
-            } else {
-                let mut prior = old_values.iter().zip(old_parts);
-                for value in values {
-                    entries.push(self.part(value, prior.next(), false)?);
-                }
-            }
-        } else {
-            for value in values {
-                entries.push(self.part(value, None, false)?);
-            }
+                .chain(values)
+                .all(|value| item_id(value, &id_key).is_some()))
+        .then(|| {
+            previous
+                .by_ref()
+                .map(|(value, part)| (item_id(value, &id_key), (value, part)))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let mut entries = Vec::with_capacity(values.len());
+        for value in values {
+            let old = match &mut previous_by_id {
+                Some(by_id) => by_id.remove(&item_id(value, &id_key)),
+                None => previous.next(),
+            };
+            entries.push(self.part(value, old, Packing::Normal)?);
         }
         self.pages(entries, Node::Sequence)
     }

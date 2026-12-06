@@ -552,14 +552,8 @@ pub struct LiveClipPlacement<'a> {
 
 impl Project {
     pub fn upgrade_recorded_controls(mut self) -> Self {
-        for track in self.video_tracks.iter_mut().chain(
-            self.folded_sequences
-                .iter_mut()
-                .flat_map(|sequence| &mut sequence.video_tracks),
-        ) {
-            for item in &mut track.items {
-                item.convert_recorded_controls(&[]);
-            }
+        for item in self.video_items_mut() {
+            item.convert_recorded_controls(&[]);
         }
         for track in self.audio_tracks.iter_mut().chain(
             self.folded_sequences

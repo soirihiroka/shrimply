@@ -411,17 +411,7 @@ impl SnapProvider2d for VisualItem {
 
 impl Project {
     pub fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
-        for item in self
-            .video_tracks
-            .iter_mut()
-            .flat_map(|track| &mut track.items)
-            .chain(
-                self.folded_sequences
-                    .iter_mut()
-                    .flat_map(|sequence| &mut sequence.video_tracks)
-                    .flat_map(|track| &mut track.items),
-            )
-        {
+        for item in self.video_items_mut() {
             if item.owns_preview_target(target) {
                 return item.preview_target_mut(target);
             }

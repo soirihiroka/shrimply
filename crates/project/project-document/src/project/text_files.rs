@@ -134,16 +134,7 @@ impl Project {
         candidate.validate()?;
         self.text_files = candidate;
         let old_input_prefix = format!("{from}::");
-        for item in self
-            .video_tracks
-            .iter_mut()
-            .chain(
-                self.folded_sequences
-                    .iter_mut()
-                    .flat_map(|sequence| &mut sequence.video_tracks),
-            )
-            .flat_map(|track| &mut track.items)
-        {
+        for item in self.video_items_mut() {
             if let VideoItemContent::Ebi(settings) = &mut item.content
                 && settings.project_file.is_some()
             {
@@ -172,19 +163,8 @@ impl Project {
 
     pub fn validate_text_files(&self) -> Result<(), String> {
         self.text_files.validate()?;
-        for item in self
-            .video_tracks
-            .iter()
-            .chain(
-                self.folded_sequences
-                    .iter()
-                    .flat_map(|sequence| &sequence.video_tracks),
-            )
-            .flat_map(|track| &track.items)
-        {
-            if let VideoItemContent::Ebi(settings) = &item.content
-                && let Some(path) = &settings.project_file
-            {
+        for item in self.video_items() {
+            if let Some(path) = item.project_text_path() {
                 if !item.file.as_os_str().is_empty() {
                     return Err(format!(
                         "Ebi clip {} has both a media path and a project file",
