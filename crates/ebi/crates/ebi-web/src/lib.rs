@@ -267,7 +267,7 @@ impl Player {
         } else {
             VideoMode::Scrub
         };
-        if wait_for_frame.unwrap_or(false) {
+        if wait_for_frame.unwrap_or(mode == VideoMode::Scrub) {
             self.draw_until_presented(milliseconds, mode).await?;
             self.graphics.playback.wait_for_pending(0).await?;
         } else {
@@ -341,7 +341,7 @@ impl Player {
         self.renderer.video_pending()
     }
 
-    /// Evaluate and present one sample at an elapsed browser-clock time.
+    /// Present a sample at browser-clock time when its video frames are ready.
     pub fn draw(&mut self, milliseconds: f64) -> Result<(), JsError> {
         self.draw_mode(milliseconds, VideoMode::Scrub).map(|_| ())
     }
@@ -380,9 +380,12 @@ impl Player {
             .record_gpu_video(scene, time, &options, mode)
             .map_err(|error| JsError::new(&error))?;
         // Keep the last complete composition while a visible video is starting.
-        if self.renderer.video_missing_frame()
-            || mode != VideoMode::Playback && self.renderer.video_pending()
-        {
+        let waiting_for_video = if mode == VideoMode::Playback {
+            self.renderer.video_missing_frame()
+        } else {
+            self.renderer.video_pending()
+        };
+        if waiting_for_video {
             return Ok(false);
         }
         if self

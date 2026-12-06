@@ -28,6 +28,7 @@ type Session = {
   lastBlock?: ReadBlock;
   bitmapContext?: OffscreenCanvasRenderingContext2D;
   decodeReady?: () => void;
+  discardedTimestamp?: number;
 };
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
@@ -46,6 +47,7 @@ const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
 const decodeBatch = 4;
+const decodeTimeout = 2_000;
 const decodeTasks = new MessageChannel();
 let loaded: Promise<Module> | undefined;
 let active: { cursor?: string; session?: Session; lastBlock?: ReadBlock; controller: AbortController } | undefined;
@@ -148,6 +150,7 @@ function reset(ffmpeg: Module, session: Session) {
   session.codec = undefined;
   session.failure = undefined;
   session.eof = false;
+  session.discardedTimestamp = undefined;
 }
 
 function close(ffmpeg: Module, session: Session) {
@@ -165,7 +168,13 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   frames.push(frame);
   frames.sort((a, b) => a.time - b.time);
   while (frames.length > 2 && frames[1].time <= session.target) release(ffmpeg, frames.shift()!);
-  while (frames.length > 4) release(ffmpeg, frames.pop()!);
+  // Keep room for submitted packets whose decoder output has yet to arrive.
+  const limit = session.codec ? 2 * decodeBatch : decodeBatch;
+  while (frames.length > limit) {
+    const discarded = frames.pop()!;
+    session.discardedTimestamp = Math.min(session.discardedTimestamp ?? Infinity, discarded.time);
+    release(ffmpeg, discarded);
+  }
 }
 
 async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
@@ -273,7 +282,12 @@ function abortIfSuperseded() {
 function waitForDecodeProgress(session: Session, decoder: VideoDecoder) {
   const signal = active?.controller.signal;
   return new Promise<void>((resolve) => {
+    const timeout = setTimeout(() => {
+      session.failure = "VideoDecoder did not process queued packets";
+      wake();
+    }, decodeTimeout);
     function wake() {
+      clearTimeout(timeout);
       session.decodeReady = undefined;
       decoder.removeEventListener("dequeue", wake);
       signal?.removeEventListener("abort", wake);
@@ -286,6 +300,19 @@ function waitForDecodeProgress(session: Session, decoder: VideoDecoder) {
   });
 }
 
+async function flushDecoder(decoder: VideoDecoder) {
+  const timeout = AbortSignal.timeout(decodeTimeout);
+  const signal = active ? AbortSignal.any([active.controller.signal, timeout]) : timeout;
+  const close = () => { if (decoder.state !== "closed") decoder.close(); };
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    if (signal.aborted) close();
+    await decoder.flush();
+  } finally {
+    signal.removeEventListener("abort", close);
+  }
+}
+
 async function fill(ffmpeg: Module, session: Session) {
   let batch = 0;
   while (!closest(session) && !session.eof) {
@@ -296,8 +323,8 @@ async function fill(ffmpeg: Module, session: Session) {
         decodeTasks.port1.onmessage = () => resolve();
         decodeTasks.port2.postMessage(null);
       });
-      abortIfSuperseded();
       batch = 0;
+      continue;
     }
     const decoder = session.codec;
     if (decoder || session.prores) {
@@ -307,7 +334,7 @@ async function fill(ffmpeg: Module, session: Session) {
         continue;
       }
       if (!check(await io(ffmpeg, "ika_video_packet", session.context), "read video packet")) {
-        if (decoder) await decoder.flush();
+        if (decoder) await flushDecoder(decoder);
         session.eof = true;
         continue;
       }
@@ -401,6 +428,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   const modeChanged = session.prores !== prores;
   session.prores = prores;
   const seek = modeChanged || request.time < session.target ||
+    request.time >= (session.discardedTimestamp ?? Infinity) ||
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
   try {
@@ -426,8 +454,11 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     abortIfSuperseded();
     const selected = closest(session);
     if (!selected) throw new Error("No video frame covers the requested time");
-    const next = session.frames.find((frame) => frame.time > selected.time)?.time ??
-      (session.eof ? Infinity : selected.time);
+    const next = Math.min(
+      session.frames.find((frame) => frame.time > selected.time)?.time ??
+        (session.eof ? Infinity : selected.time),
+      session.discardedTimestamp ?? Infinity,
+    );
     const result = { request: request.request, time: selected.time, next };
     if (request.previous === selected.time) {
       context.postMessage(result);
