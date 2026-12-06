@@ -910,10 +910,11 @@ impl GpuRenderer {
                 commands: [child],
                 opacity,
                 region: child_region,
-                effect:
-                    LayerEffect::Pixel(
-                        effect @ ika_compositing::PixelEffect::ChannelMixer { red, green, blue },
-                    ),
+                effect: LayerEffect::Pixel(ika_compositing::PixelEffect::ChannelMixer {
+                    red,
+                    green,
+                    blue,
+                }),
             } = &command
                 && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
                 // These matrices commute with multisample resolve without clamping.
@@ -930,10 +931,10 @@ impl GpuRenderer {
                 } = &child
                     && image.has_normalized_color()
                     && geometry.depth.is_none()
+                    && (0. ..=1.).contains(&geometry.opacity)
                     && quad_fits_layer(geometry, *child_region, region)
                 {
                     // A single textured quad can be cropped and graded as it is drawn.
-                    effect.validate()?;
                     mixer = Some((*red, *green, *blue, *opacity));
                     command = child;
                 }

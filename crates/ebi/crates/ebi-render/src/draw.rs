@@ -1315,11 +1315,16 @@ impl Drawing<'_> {
                 context.transform * placement,
             )
         };
-        // Leave room for sample coverage at the shader-clipped edge.
-        let inverse = transform.inverse().matrix2;
-        let padding = (inverse.x_axis.abs() + inverse.y_axis.abs()) * 0.5;
-        let Some(quad) = bounds.intersection(&visible.inflate(padding.x, padding.y)) else {
-            return Ok(());
+        let quad = if visible.contains_box(&bounds) {
+            bounds
+        } else {
+            // Leave room for sample coverage at the shader-clipped edge.
+            let inverse = transform.inverse().matrix2;
+            let padding = (inverse.x_axis.abs() + inverse.y_axis.abs()) * 0.5;
+            let Some(quad) = bounds.intersection(&visible.inflate(padding.x, padding.y)) else {
+                return Ok(());
+            };
+            quad
         };
         self.charge(6)?;
         self.commands.push(Command::Draw(Box::new(Primitive {
