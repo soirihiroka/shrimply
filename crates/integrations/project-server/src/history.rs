@@ -108,7 +108,7 @@ impl Encoder<'_> {
         text_files: bool,
     ) -> Result<Part, Failure> {
         let old = match old {
-            Some((prior, part)) if prior == value => return Ok(part),
+            Some((prior, part)) if same_value(prior, value) => return Ok(part),
             old => old,
         };
         let digest = match value {
@@ -128,7 +128,7 @@ impl Encoder<'_> {
                     let old = prior.remove(key);
                     let part = if text_files {
                         match old {
-                            Some((previous, part)) if previous == value => part,
+                            Some((previous, part)) if same_value(previous, value) => part,
                             _ => Part::Object(self.add(Node::Value(value.clone()))?),
                         }
                     } else {
@@ -205,6 +205,32 @@ fn item_id<'a>(value: &'a Value, key: &Value) -> Option<&'a str> {
     match fields.get(key)? {
         Value::String(id) => Some(id),
         _ => None,
+    }
+}
+
+// serde_value's float equality collapses signed zero and NaN bit patterns. A
+// reused reference must preserve the bytes a fresh MessagePack encoding would.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::F32(left), Value::F32(right)) => left.to_bits() == right.to_bits(),
+        (Value::F64(left), Value::F64(right)) => left.to_bits() == right.to_bits(),
+        (Value::Seq(left), Value::Seq(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_value(left, right))
+        }
+        (Value::Map(left), Value::Map(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|((a, b), (c, d))| same_value(a, c) && same_value(b, d))
+        }
+        (Value::Option(Some(left)), Value::Option(Some(right)))
+        | (Value::Newtype(left), Value::Newtype(right)) => same_value(left, right),
+        _ => left == right,
     }
 }
 
@@ -466,6 +492,7 @@ mod tests {
                 ),
             ),
             ("source".into(), Value::String("wait(1s)".into())),
+            ("zero".into(), Value::F64(0.0)),
         ]);
         db.execute(
             "INSERT INTO projects VALUES ('test', 19, ?1)",
@@ -490,6 +517,7 @@ mod tests {
         };
         let before = bytes(&db);
         document.insert("source".into(), Value::String("wait(2s)".into()));
+        document.insert("zero".into(), Value::F64(-0.0));
         let previous = (
             Reader {
                 db: &db,
@@ -504,6 +532,10 @@ mod tests {
         record(&db, "test", 20, root, "Edit source").unwrap();
         assert_eq!(load(&db, "test", 19).unwrap().0, migrated);
         assert_eq!(load(&db, "test", 20).unwrap().0, document);
+        let Value::F64(zero) = load(&db, "test", 20).unwrap().0["zero"] else {
+            panic!("float value")
+        };
+        assert_eq!(zero.to_bits(), (-0.0_f64).to_bits());
         assert!(bytes(&db) - before < before / 100);
 
         let prior = document.clone();
