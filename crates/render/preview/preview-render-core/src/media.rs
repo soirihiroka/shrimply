@@ -27,6 +27,15 @@ struct Source {
     vectorize: Option<shrimply_visual_modifiers::vectorize::VectorizeModifier>,
 }
 
+impl Source {
+    fn is_raw_video(&self) -> bool {
+        self.kind == Kind::Video
+            && self.file.path().extension().is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("r3d") || extension.eq_ignore_ascii_case("braw")
+            })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Video,
@@ -416,17 +425,11 @@ fn worker(shared: Arc<Shared>) {
             batch
         };
         let active: HashSet<_> = batch.requests.iter().map(|request| &request.id).collect();
-        // Keep the most recent RED worker warm when the playhead crosses a gap.
-        let warm_red = cache
+        // Retain one inactive RAW worker across timeline gaps.
+        let warm_raw = cache
             .iter()
             .filter(|(id, entry)| {
-                !active.contains(*id)
-                    && entry.decoder.is_some()
-                    && entry
-                        .snapshot
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("r3d"))
+                !active.contains(*id) && entry.decoder.is_some() && entry.source.is_raw_video()
             })
             .max_by_key(|(_, entry)| entry.last_used)
             .map(|(id, _)| id.clone());
@@ -434,12 +437,12 @@ fn worker(shared: Arc<Shared>) {
             if active.contains(id) {
                 return true;
             }
-            if Some(id) == warm_red.as_ref() {
+            if Some(id) == warm_raw.as_ref() {
                 entry.frame = None;
                 entry
                     .decoder
                     .as_mut()
-                    .expect("warm RED decoder")
+                    .expect("warm RAW decoder")
                     .discard_frames();
                 return true;
             }
@@ -491,20 +494,18 @@ fn worker(shared: Arc<Shared>) {
     }
 }
 
-// Only decoder contexts are evicted. Frames remain available to complete a batch
-// even when it contains more video layers than the configured session limit.
+// RAW workers do not allocate from the temporal hardware decoder pool.
 fn trim_decoders(cache: &mut HashMap<Key, Cached>, maximum: usize) {
-    let count = cache
-        .values()
-        .filter(|entry| entry.decoder.is_some())
-        .count();
-    for _ in maximum..count {
-        let oldest = cache
-            .values_mut()
-            .filter(|entry| entry.decoder.is_some())
-            .min_by_key(|entry| entry.last_used)
-            .expect("open decoder to release");
-        oldest.decoder = None;
+    let mut pooled = cache
+        .values_mut()
+        .filter(|entry| entry.decoder.is_some() && !entry.source.is_raw_video())
+        .collect::<Vec<_>>();
+    let excess = pooled.len().saturating_sub(maximum);
+    if excess > 0 {
+        pooled.sort_unstable_by_key(|entry| entry.last_used);
+        for entry in pooled.into_iter().take(excess) {
+            entry.decoder = None;
+        }
     }
 }
 
@@ -540,7 +541,7 @@ fn load(
     {
         return frame.clone();
     }
-    if source.kind == Kind::Video && entry.decoder.is_none() {
+    if source.kind == Kind::Video && !source.is_raw_video() && entry.decoder.is_none() {
         trim_decoders(cache, decoder_limit - 1);
     }
     let entry = cache.get_mut(&request.id).expect("preview cache inserted");

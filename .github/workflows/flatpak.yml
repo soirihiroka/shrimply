@@ -115,14 +115,19 @@ jobs:
           flatpak run --user --command=/app/bin/ffmpeg "$app" -hide_banner -encoders |
             awk '$2 == "libvpx" { vp8 = 1 } $2 == "libvpx-vp9" { vp9 = 1 } END { exit !(vp8 && vp9) }'
 
-      - name: Verify packaged codec worker
+      - name: Verify packaged codec workers
         run: |
           flatpak run --user --command=sh dev.shrimply.Shrimply -ec '
-            test -x "$SHRIMPLY_CODEC_WORKER"
-            status=0
-            message=$("$SHRIMPLY_CODEC_WORKER" 2>&1) || status=$?
-            test "$status" = 1
-            printf "%s\n" "$message" | grep -F "Expected channel name, codec and media path"
+            test -x "$SHRIMPLY_RED_WORKER"
+            test -x "$SHRIMPLY_BRAW_WORKER"
+            reject_codec() {
+              status=0
+              message=$("$1" test-channel "$2" test-media 2>&1) || status=$?
+              test "$status" = 1
+              printf "%s\n" "$message" | grep -F "This worker cannot decode the requested codec"
+            }
+            reject_codec "$SHRIMPLY_RED_WORKER" braw
+            reject_codec "$SHRIMPLY_BRAW_WORKER" r3d
           '
 
       - name: Verify on-demand Manim setup

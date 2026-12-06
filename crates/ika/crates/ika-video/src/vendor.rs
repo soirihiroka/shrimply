@@ -134,6 +134,17 @@ impl Worker {
     }
 }
 
+fn worker_executable(codec: &str) -> Option<PathBuf> {
+    let variable = match codec {
+        "r3d" | "r3d-cuda" => "SHRIMPLY_RED_WORKER",
+        "braw" => "SHRIMPLY_BRAW_WORKER",
+        _ => return None,
+    };
+    std::env::var_os(variable)
+        .or_else(|| std::env::var_os("SHRIMPLY_CODEC_WORKER"))
+        .map(PathBuf::from)
+}
+
 impl VendorSession {
     pub(crate) fn open(
         source: &AssetSnapshot,
@@ -163,8 +174,7 @@ impl VendorSession {
             .path()
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("r3d"))
-            && std::env::var_os("SHRIMPLY_CODEC_WORKER")
-                .map(PathBuf::from)
+            && worker_executable("r3d-cuda")
                 .and_then(|path| provider_path(&path, "r3d-cuda"))
                 .is_some_and(|path| path.is_file());
         if !has_cuda_provider {
@@ -204,9 +214,6 @@ impl VendorSession {
         cancellation: Option<&DecodeControl>,
         #[cfg(target_os = "linux")] gpu: Option<CudaFrames>,
     ) -> Result<Option<Self>, String> {
-        let Some(executable) = std::env::var_os("SHRIMPLY_CODEC_WORKER").map(PathBuf::from) else {
-            return Ok(None);
-        };
         let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
             return Ok(None);
         };
@@ -216,6 +223,9 @@ impl VendorSession {
             "r3d-cuda".into()
         } else {
             codec
+        };
+        let Some(executable) = worker_executable(&codec) else {
+            return Ok(None);
         };
         let Some(provider) = provider_path(&executable, &codec) else {
             return Ok(None);

@@ -23,7 +23,8 @@ finish-args:
   - --filesystem=/run/media
   - --filesystem=xdg-run/pipewire-0
   - --env=CUDA_MODULE_LOADING=EAGER
-  - --env=SHRIMPLY_CODEC_WORKER=/app/libexec/shrimply/codecs/shrimply-codec-worker
+  - --env=SHRIMPLY_RED_WORKER=/app/libexec/shrimply/codecs/shrimply-red-worker
+  - --env=SHRIMPLY_BRAW_WORKER=/app/libexec/shrimply/codecs/shrimply-braw-worker
   - --env=SHRIMPLY_CODEC_PACKAGES=https://github.com/soirihiroka/shrimply/releases/download/nonfree-codecs-v1
 
 cleanup:
@@ -190,7 +191,8 @@ modules:
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
         SOURCE_DATE_EPOCH=315532800 make install PREFIX=/app CARGO='cargo --locked'
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
-        install -Dm755 target/nonfree-codec/shrimply-codec-worker /app/libexec/shrimply/codecs/shrimply-codec-worker
+        install -Dm755 -t /app/libexec/shrimply/codecs \
+          target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker
         printf '%s\n' "$lockfiles" | sha256sum --check
         install -m644 assets/dev.shrimply.Shrimply.desktop /app/share/applications/dev.shrimply.Shrimply.desktop
       # ManimPango has no Linux wheel. Build it with the SDK for the runtime Python.

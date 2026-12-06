@@ -194,7 +194,10 @@ int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t
     IBlackmagicRawJob* raw = nullptr;
     const HRESULT status = clip->source->CreateJobReadFrame(index, &raw);
     SdkPtr<IBlackmagicRawJob> job(raw);
-    if (status != S_OK || !job || job->Submit() != S_OK || clip->decoder->FlushJobs() != S_OK) return -2;
+    if (status != S_OK || !job || job->Submit() != S_OK) return -2;
+    // The SDK waits for submitted jobs to be released before FlushJobs returns.
+    job.reset();
+    if (clip->decoder->FlushJobs() != S_OK) return -2;
     SdkPtr<IBlackmagicRawProcessedImage> image(clip->sink->result.exchange(nullptr));
     uint32_t width = 0, height = 0, capacity = 0;
     void* resource = nullptr;

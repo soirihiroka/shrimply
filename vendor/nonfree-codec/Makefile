@@ -15,7 +15,7 @@ MSVC_BIN := $(patsubst %/,%,$(subst \,/,$(VCToolsInstallDir)))/bin/Host$(MSVC_HO
 # Git Bash places its own link.exe ahead of the Visual Studio linker.
 BUILD_ENV := PATH="$$(cygpath -u "$(MSVC_BIN)"):$$PATH"
 WORKER_PLATFORM := $(if $(filter arm64,$(MSVC_TARGET)),aarch64,x86_64)-pc-windows-msvc
-WORKER_EXE := shrimply-codec-worker.exe
+WORKER_SUFFIX := .exe
 RED_IMPORT := $(if $(filter arm64,$(MSVC_TARGET)),winarm64/R3DSDK-2022MD.lib,win64/R3DSDK-2017MD.lib)
 RED_LINK = "$$(cygpath -m "$(RED_SDK)/Lib/$(RED_IMPORT)")"
 BRAW_LINK := oleaut32.lib
@@ -23,7 +23,6 @@ adapter = $(BUILD_ENV) MSYS2_ARG_CONV_EXCL='*' $(CXX) -nologo -std:c++17 -EHsc -
 	-I"$$(cygpath -m "$(2)")" "$(1).cpp" \
 	-Fo"$$(cygpath -m "$(BUILD)/$(1).obj")" -Fe"$$(cygpath -m "$(BUILD)/shrimply-$(1).dll")" $(3)
 else
-WORKER_EXE := shrimply-codec-worker
 ifeq ($(shell uname -s),Darwin)
 SHARED := -dynamiclib
 SUFFIX := dylib
@@ -39,7 +38,7 @@ adapter = $(CXX) -std=c++17 -O2 -fPIC $(SHARED) -I"$(2)" "$(1).cpp" \
 	-pthread $(3) -o "$(BUILD)/libshrimply-$(1).$(SUFFIX)"
 endif
 
-.PHONY: all fetch worker braw braw-adapter red red-adapter red-cuda red-cuda-adapter fdk package-braw install-braw-runtime
+.PHONY: all fetch worker red-worker braw-worker braw braw-adapter red red-adapter red-cuda red-cuda-adapter fdk package-braw install-braw-runtime
 all: worker
 
 $(BUILD):
@@ -48,23 +47,39 @@ $(BUILD):
 fetch:
 	$(CARGO) fetch --locked --manifest-path worker/Cargo.toml $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
 
-worker: | $(BUILD)
-	+$(BUILD_ENV) $(CARGO) build --locked --release --manifest-path worker/Cargo.toml --target-dir "$(WORKER_TARGET_DIR)" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
-	install -m755 "$(WORKER_TARGET_DIR)/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/$(WORKER_EXE)" "$(BUILD)/$(WORKER_EXE)"
+worker: red-worker braw-worker
 
-braw: worker braw-adapter
+red-worker braw-worker: | $(BUILD)
+	+$(BUILD_ENV) $(CARGO) build --locked --release --bin "shrimply-$@" --manifest-path worker/Cargo.toml --target-dir "$(WORKER_TARGET_DIR)" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
+	install -m755 "$(WORKER_TARGET_DIR)/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/shrimply-$@$(WORKER_SUFFIX)" "$(BUILD)/shrimply-$@$(WORKER_SUFFIX)"
 
+braw: braw-worker braw-adapter
+
+ifeq ($(OS),Windows_NT)
+braw-adapter: | $(BUILD)
+	set -eu; headers="$(BRAW_HEADERS)"; \
+	if [ ! -f "$$headers/BlackmagicRawAPI.h" ]; then \
+		test -f "$$headers/BlackmagicRawAPI.idl"; \
+		mkdir -p "$(BUILD)/braw-headers"; \
+		$(BUILD_ENV) MSYS2_ARG_CONV_EXCL='*' midl.exe /nologo /env x64 \
+			/out "$$(cygpath -m "$(BUILD)/braw-headers")" \
+			"$$(cygpath -m "$$headers/BlackmagicRawAPI.idl")"; \
+		headers="$(BUILD)/braw-headers"; \
+	fi; \
+	$(call adapter,braw,$$headers,$(BRAW_LINK))
+else
 braw-adapter: | $(BUILD)
 	test -f "$(BRAW_HEADERS)/BlackmagicRawAPI.h"
 	$(call adapter,braw,$(BRAW_HEADERS),$(BRAW_LINK))
+endif
 
-red: worker red-adapter
+red: red-worker red-adapter
 
 red-adapter: | $(BUILD)
 	test -f "$(RED_SDK)/Include/R3DSDK.h"
 	$(call adapter,red,$(RED_SDK)/Include,$(RED_LINK))
 
-red-cuda: worker red-cuda-adapter
+red-cuda: red-worker red-cuda-adapter
 
 red-cuda-adapter: | $(BUILD)
 	test -f "$(RED_SDK)/Include/R3DSDKCuda.h"
@@ -76,7 +91,7 @@ red-cuda-adapter: | $(BUILD)
 package-braw: braw
 	set -eu; stage=$$(mktemp -d "$(BUILD)/braw-package.XXXXXXXX"); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	install -m755 "$(BUILD)/shrimply-codec-worker" "$(BUILD)/libshrimply-braw.so" "$$stage/"; \
+	install -m755 "$(BUILD)/shrimply-braw-worker" "$(BUILD)/libshrimply-braw.so" "$$stage/"; \
 	install -m644 LICENSE README.md "$$stage/"; \
 	install -m644 "$(BRAW_LICENSE)" "$$stage/Blackmagic-RAW-LICENSE"; \
 	$(MAKE) install-braw-runtime BRAW_DEST="$$stage"; \

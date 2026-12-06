@@ -23,7 +23,7 @@ impl Drop for Clip<'_> {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(codecs: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let [name, codec, filename] = env::args_os()
         .skip(1)
         .collect::<Vec<_>>()
@@ -32,6 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = name.to_str().ok_or("Invalid codec channel name")?;
     let path = Path::new(&filename);
     let codec = codec.to_str().ok_or("Invalid codec name")?;
+    if !codecs.contains(&codec) {
+        return Err("This worker cannot decode the requested codec".into());
+    }
     let cuda = codec == "r3d-cuda";
     let library_path =
         provider_path(&env::current_exe()?, codec).ok_or("Vendor video codec is unavailable")?;
