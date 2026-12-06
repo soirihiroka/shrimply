@@ -91,14 +91,25 @@ impl Decoder {
         track: u32,
         cancellation: Arc<AtomicU64>,
         epoch: u64,
+        reduced_raw: bool,
     ) -> Result<Self, String> {
         let cancellation = DecodeControl::new(epoch, cancellation);
-        let session = VideoDecoderSession::open_preferred(
-            &file.snapshot()?,
-            track,
-            select_backend,
-            Some(cancellation.clone()),
-        )?;
+        let snapshot = file.snapshot()?;
+        let session = if reduced_raw {
+            VideoDecoderSession::open_preview(
+                &snapshot,
+                track,
+                select_backend,
+                Some(cancellation.clone()),
+            )
+        } else {
+            VideoDecoderSession::open_preferred(
+                &snapshot,
+                track,
+                select_backend,
+                Some(cancellation.clone()),
+            )
+        }?;
         Ok(Self {
             session,
             scaler: None,

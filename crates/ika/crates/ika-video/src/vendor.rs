@@ -30,6 +30,8 @@ pub(crate) struct VendorSession {
     process: Worker,
     transport: Transport,
     info: VideoInfo,
+    #[cfg(target_os = "linux")]
+    raw_preview: bool,
     next: u64,
     pending: Option<Pending>,
 }
@@ -151,12 +153,14 @@ impl VendorSession {
         track: u32,
         pixel_limit: Option<i64>,
         cancellation: Option<&DecodeControl>,
+        raw_preview: bool,
     ) -> Result<Option<Self>, String> {
         Self::open_with_transport(
             source,
             track,
             pixel_limit,
             cancellation,
+            raw_preview,
             #[cfg(target_os = "linux")]
             None,
         )
@@ -195,7 +199,14 @@ impl VendorSession {
         }
         let open = || {
             let gpu = CudaFrames::new(&device, self.info.width, self.info.height)?;
-            Self::open_with_transport(&self.source, 0, pixel_limit, cancellation, Some(gpu))
+            Self::open_with_transport(
+                &self.source,
+                0,
+                pixel_limit,
+                cancellation,
+                self.raw_preview,
+                Some(gpu),
+            )
         };
         match open() {
             Ok(Some(gpu)) if gpu.info == self.info => gpu,
@@ -212,6 +223,7 @@ impl VendorSession {
         track: u32,
         pixel_limit: Option<i64>,
         cancellation: Option<&DecodeControl>,
+        raw_preview: bool,
         #[cfg(target_os = "linux")] gpu: Option<CudaFrames>,
     ) -> Result<Option<Self>, String> {
         let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
@@ -236,6 +248,13 @@ impl VendorSession {
         source.verify_current()?;
         let path = std::path::absolute(source.path()).map_err(|error| error.to_string())?;
         let mut command = Command::new(executable);
+        if matches!(codec.as_str(), "r3d" | "r3d-cuda") {
+            if raw_preview {
+                command.env("SHRIMPLY_RED_PREVIEW", "1");
+            } else {
+                command.env_remove("SHRIMPLY_RED_PREVIEW");
+            }
+        }
         #[cfg(target_os = "linux")]
         if shrimply_codec_ipc::packages::remote().is_some()
             && let Some(package) = shrimply_codec_ipc::packages::Codec::for_extension(&codec)
@@ -293,6 +312,8 @@ impl VendorSession {
             process,
             transport,
             info,
+            #[cfg(target_os = "linux")]
+            raw_preview,
             next: 0,
             pending: None,
         }))
@@ -325,8 +346,13 @@ impl VendorSession {
         #[cfg(target_os = "linux")]
         if let Err(error) = &result
             && matches!(self.transport, Transport::Cuda(_))
-            && let Some(mut cpu) =
-                Self::open(&self.source, 0, None, controls.into_iter().flatten().next())?
+            && let Some(mut cpu) = Self::open(
+                &self.source,
+                0,
+                None,
+                controls.into_iter().flatten().next(),
+                self.raw_preview,
+            )?
         {
             tracing::warn!(%error, "Retrying RED frame on CPU");
             cpu.next = self.next;

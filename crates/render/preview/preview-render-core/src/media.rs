@@ -25,14 +25,25 @@ struct Source {
     height: u32,
     svg_color_overrides: Vec<shrimply_project_document::project::SvgColorOverride>,
     vectorize: Option<shrimply_visual_modifiers::vectorize::VectorizeModifier>,
+    native_pixels: bool,
 }
 
 impl Source {
+    fn is_red(&self) -> bool {
+        self.file
+            .path()
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("r3d"))
+    }
+
     fn is_raw_video(&self) -> bool {
         self.kind == Kind::Video
-            && self.file.path().extension().is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("r3d") || extension.eq_ignore_ascii_case("braw")
-            })
+            && (self.is_red()
+                || self
+                    .file
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("braw")))
     }
 }
 
@@ -115,6 +126,11 @@ impl Request {
                         shrimply_visual_core::vectorize::Plan::modifier_for_item(item).cloned()
                     })
                     .flatten(),
+                native_pixels: item.stabilize_video || item.modifiers.iter().any(|modifier| {
+                    use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, crop::CropModifier};
+                    modifier.enabled && matches!(&modifier.effect, ModifierEffect::Raster(effect) if matches!(&**effect,
+                        RasterModifierEffect::Crop(CropModifier::Pixels(_)) | RasterModifierEffect::TextureBounds(_)))
+                }),
             },
             time,
             accuracy,
@@ -139,6 +155,7 @@ pub struct LayeredImageFrame {
 pub struct ImageFrame {
     pub image: decode::DecodedImage,
     pub presentation_time: Option<Time>,
+    pub display_scale: panko::Vec2,
 }
 
 #[derive(Clone)]
@@ -151,6 +168,7 @@ struct Batch {
     epoch: u64,
     generation: u64,
     requests: Vec<Request>,
+    reduced_raw: bool,
 }
 struct Completed {
     epoch: u64,
@@ -177,6 +195,7 @@ struct Shared {
 /// One decoder worker, one replaceable request, and one replaceable completion.
 /// Scrubbing never queues an unbounded history of frames or blocks the UI on I/O.
 pub struct Media {
+    pub(super) reduced_raw: bool,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     frames: HashMap<Key, (Request, Frame)>,
@@ -195,6 +214,7 @@ impl Default for Media {
             .spawn(move || worker(worker_state))
             .expect("start preview media worker");
         Self {
+            reduced_raw: false,
             shared,
             worker: Some(worker),
             frames: HashMap::new(),
@@ -340,6 +360,7 @@ impl Media {
                 epoch,
                 generation,
                 requests,
+                reduced_raw: self.reduced_raw,
             });
             self.shared.wake.notify_one();
         }
@@ -549,12 +570,17 @@ fn load(
     let result = (|| {
         let frame = match source.kind {
             Kind::Video => {
+                let reduced_raw = batch.reduced_raw
+                    && source.is_red()
+                    && !source.native_pixels
+                    && request.id.plane == Plane::Content;
                 if entry.decoder.is_none() {
                     entry.decoder = Some(decode::Decoder::new(
                         &source.file,
                         source.track,
                         shared.epoch.clone(),
                         batch.epoch,
+                        reduced_raw,
                     )?);
                 }
                 let image = entry
@@ -575,9 +601,18 @@ fn load(
                     ),
                     None => return Err("video contains no decodable frame".into()),
                 };
+                let display_scale = if reduced_raw && source.width > 0 && source.height > 0 {
+                    panko::vec2(
+                        source.width as f32 / image.width() as f32,
+                        source.height as f32 / image.height() as f32,
+                    )
+                } else {
+                    panko::Vec2::ONE
+                };
                 Frame::Image(ImageFrame {
                     image,
                     presentation_time,
+                    display_scale,
                 })
             }
             Kind::Animation => {
@@ -594,6 +629,7 @@ fn load(
                 Frame::Image(ImageFrame {
                     image: decode::DecodedImage::Raster(image),
                     presentation_time: Some(position),
+                    display_scale: panko::Vec2::ONE,
                 })
             }
             Kind::Image => {
@@ -624,6 +660,7 @@ fn load(
                     Frame::Image(ImageFrame {
                         image: decode::DecodedImage::Raster(image),
                         presentation_time: None,
+                        display_scale: panko::Vec2::ONE,
                     })
                 }
             }
@@ -638,6 +675,7 @@ fn load(
                         rendered.rgba,
                     )?),
                     presentation_time: None,
+                    display_scale: panko::Vec2::ONE,
                 })
             }
             Kind::Svg => {

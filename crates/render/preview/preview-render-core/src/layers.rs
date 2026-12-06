@@ -650,6 +650,7 @@ impl Scene {
                     let width = image.image.width() as u32;
                     let height = image.image.height() as u32;
                     decoded_presentation_time = image.presentation_time;
+                    source_scale = image.display_scale;
                     (image.image.source(), width, height)
                 }
             };

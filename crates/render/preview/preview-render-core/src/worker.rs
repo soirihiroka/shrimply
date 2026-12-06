@@ -531,6 +531,7 @@ pub fn run_gpu_worker<C, F>(
         notification: channels.project_notification_pending.clone(),
     };
     compositor.scene().enable_live_recording();
+    compositor.scene().media.reduced_raw = true;
     compositor
         .scene()
         .set_source_waker(Some(channels.source_waker.clone()));

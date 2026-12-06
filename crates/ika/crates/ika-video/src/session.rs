@@ -78,6 +78,12 @@ struct DecodeRequestState {
 
 pub struct VideoDecoderSession(Session);
 
+enum OpenMode {
+    Strict,
+    Preferred,
+    Preview,
+}
+
 enum Session {
     Ffmpeg(Box<FfmpegSession>),
     Braw(Box<crate::braw::BrawSession>),
@@ -94,7 +100,7 @@ impl VideoDecoderSession {
     ) -> Result<Option<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(decoder) =
-            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)?
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation, false)?
         {
             return Ok(Some(Self(Session::Vendor(Box::new(decoder)))));
         }
@@ -108,7 +114,7 @@ impl VideoDecoderSession {
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
     ) -> Result<Self, String> {
-        Self::open_inner(source, track, backend, cancellation, None, false)
+        Self::open_inner(source, track, backend, cancellation, None, OpenMode::Strict)
     }
 
     pub fn open_preferred(
@@ -117,7 +123,30 @@ impl VideoDecoderSession {
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
     ) -> Result<Self, String> {
-        Self::open_inner(source, track, backend, cancellation, None, true)
+        Self::open_inner(
+            source,
+            track,
+            backend,
+            cancellation,
+            None,
+            OpenMode::Preferred,
+        )
+    }
+
+    pub fn open_preview(
+        source: &AssetSnapshot,
+        track: u32,
+        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        cancellation: Option<DecodeControl>,
+    ) -> Result<Self, String> {
+        Self::open_inner(
+            source,
+            track,
+            backend,
+            cancellation,
+            None,
+            OpenMode::Preview,
+        )
     }
 
     pub fn open_with_pixel_limit(
@@ -127,7 +156,14 @@ impl VideoDecoderSession {
         cancellation: Option<DecodeControl>,
         max_pixels: Option<i64>,
     ) -> Result<Self, String> {
-        Self::open_inner(source, track, backend, cancellation, max_pixels, false)
+        Self::open_inner(
+            source,
+            track,
+            backend,
+            cancellation,
+            max_pixels,
+            OpenMode::Strict,
+        )
     }
 
     fn open_inner(
@@ -136,12 +172,16 @@ impl VideoDecoderSession {
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
         cancellation: Option<DecodeControl>,
         max_pixels: Option<i64>,
-        allow_software: bool,
+        mode: OpenMode,
     ) -> Result<Self, String> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if let Some(decoder) =
-            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation.as_ref())?
-        {
+        if let Some(decoder) = crate::vendor::VendorSession::open(
+            source,
+            track,
+            max_pixels,
+            cancellation.as_ref(),
+            matches!(mode, OpenMode::Preview),
+        )? {
             #[cfg(target_os = "linux")]
             let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
             return Ok(Self(Session::Vendor(Box::new(decoder))));
@@ -157,7 +197,7 @@ impl VideoDecoderSession {
             backend,
             cancellation,
             max_pixels,
-            allow_software,
+            !matches!(mode, OpenMode::Strict),
         )
         .map(|decoder| Self(Session::Ffmpeg(Box::new(decoder))))
     }
