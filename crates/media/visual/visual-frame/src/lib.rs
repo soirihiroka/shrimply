@@ -132,7 +132,7 @@ fn next_frame_id() -> u64 {
         .expect("decoded frame identity overflow")
 }
 
-/// Import into a backend's own GPU representation without a CPU pixel transfer.
+/// Import into a backend's own GPU representation. Use native sharing when available.
 /// Implementations retain the source through the final GPU read and own the
 /// synchronization needed before access and before returning decoder surfaces.
 /// Context and storage remain statically typed; GPU handles are not interchangeable.

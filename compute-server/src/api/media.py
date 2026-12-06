@@ -190,16 +190,22 @@ def decode_audio(
         return output_rate, np.concatenate(chunks, axis=1)
 
 
-def load_image(source: Path | str | BinaryIO) -> Image.Image:
+def load_image(
+    source: Path | str | BinaryIO, *,
+    max_pixels: int | None = None,
+    matte: str = "white",
+) -> Image.Image:
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(source) as original:
             if original.format in NON_RASTER_FORMATS:
                 raise ValueError("Vector and layered image formats are not supported")
+            if max_pixels is not None and original.width * original.height > max_pixels:
+                raise ValueError(f"Image exceeds {max_pixels} pixels")
             original.seek(0)
             image = ImageOps.exif_transpose(original)
             if image.mode in ("RGBA", "LA") or "transparency" in image.info:
                 rgba = image.convert("RGBA")
-                background = Image.new("RGBA", rgba.size, "white")
+                background = Image.new("RGBA", rgba.size, matte)
                 return Image.alpha_composite(background, rgba).convert("RGB")
             return image.convert("RGB")

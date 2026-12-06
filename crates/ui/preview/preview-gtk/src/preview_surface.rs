@@ -35,6 +35,8 @@ use cursor::name as cursor_name;
 mod ebi_inspector;
 #[path = "preview_surface/geometry.rs"]
 mod geometry;
+#[path = "preview_surface/ocr.rs"]
+pub(crate) mod ocr;
 #[path = "preview_surface/touch.rs"]
 mod touch;
 
@@ -63,9 +65,11 @@ impl std::ops::Deref for PreviewController {
 
 struct VideoSurfaceState {
     ebi_inspector: ebi_inspector::Inspector,
+    ocr: ocr::PreviewOcr,
     presentation: Option<Presentation>,
     renderer: Option<VideoRenderer>,
     frame: Option<CompositedVideoFrame>,
+    frame_excluded: bool,
     surface: Surface,
     media: PreviewMedia,
     guides_visible: bool,
@@ -154,9 +158,11 @@ impl PreviewController {
         let preference = preferences_store::snapshot(&preferences);
         let state = Rc::new(RefCell::new(VideoSurfaceState {
             ebi_inspector: Default::default(),
+            ocr: ocr::PreviewOcr::new(preference.compute_server_url.clone()),
             presentation: None,
             renderer: None,
             frame: None,
+            frame_excluded: false,
             surface: Surface::default(),
             media,
             guides_visible: preference.preview_guides_visible,
@@ -202,13 +208,16 @@ impl PreviewController {
             area.make_current();
             let mut state = unrealize_state.borrow_mut();
             state.ebi_inspector.dismiss();
+            state.ocr.reset();
             if let Some(mut renderer) = state.renderer.take() {
                 renderer.destroy();
             }
         });
         let unmap_state = state.clone();
         area.connect_unmap(move |area| {
-            unmap_state.borrow().ebi_inspector.dismiss();
+            let mut state = unmap_state.borrow_mut();
+            state.ebi_inspector.dismiss();
+            state.ocr.reset();
             area.set_cursor_from_name(None);
         });
         let selection_area = area.clone();
@@ -252,6 +261,7 @@ impl PreviewController {
         preferences_store::connect(&preferences, move |preference| {
             let mut state = preference_state.borrow_mut();
             state.ebi_inspector.dismiss();
+            state.ocr.set_server(&preference.compute_server_url);
             state.zoom_pan_enabled = preference.preview_zoom_pan_enabled;
             if !state.zoom_pan_enabled {
                 preference_area.set_cursor_from_name(None);
@@ -282,7 +292,8 @@ impl PreviewController {
 
     pub(crate) fn can_inspect_ebi(&self) -> bool {
         let project = self.project.borrow();
-        !player_state::snapshot(&self.player_state).playing
+        !self.state.borrow().ocr.enabled
+            && !player_state::snapshot(&self.player_state).playing
             && selection_state::focused_video_address(&self.selection_state, &project)
                 .and_then(|address| project.video_item(&address))
                 .is_some_and(|item| {
@@ -291,17 +302,18 @@ impl PreviewController {
     }
 
     pub(crate) fn inspect_ebi(&self, point: GlamVec2) {
-        ebi_inspector::inspect(
-            ProviderDispatch {
-                area: &self.surface.area,
-                project: &self.project,
-                player_state: &self.player_state,
-                selection_state: &self.selection_state,
-                preview_focus: &self.preview_focus,
-                state: &self.surface.state,
-            },
-            point,
-        );
+        ebi_inspector::inspect(self.dispatch(), point);
+    }
+
+    fn dispatch(&self) -> ProviderDispatch<'_> {
+        ProviderDispatch {
+            area: &self.area,
+            project: &self.project,
+            player_state: &self.player_state,
+            selection_state: &self.selection_state,
+            preview_focus: &self.preview_focus,
+            state: &self.state,
+        }
     }
 
     pub(crate) fn preview_state<T: 'static, R>(
@@ -350,6 +362,7 @@ impl PreviewController {
         position: Time,
         revision: u64,
         settled: bool,
+        frame_excluded: bool,
     ) {
         let mut state = self.surface.state.borrow_mut();
         state.presentation = Some(Presentation {
@@ -357,6 +370,7 @@ impl PreviewController {
             revision,
             settled,
         });
+        state.frame_excluded = frame_excluded;
         if state.frame.as_ref().map(|item| item.serial) != Some(frame.serial) {
             state.frame = Some(frame);
         }
@@ -441,16 +455,12 @@ fn attach_render(
             (area.height().max(1) as f32 * surface_scale) as i32,
         );
         let project = project.borrow();
-        let player = player_state::snapshot(&player_state);
-        let clock = Clock {
-            revision: player.revision,
-            position: player.position,
-            moving: player.playing || player.scrubbing,
-        };
+        let clock = current_clock(&player_state);
         let focused_video = selection_state::focused_video_address(&selection_state, &project);
         let focused_caption = selection_state::focused_item_address(&selection_state, &project)
             .filter(|address| project.caption_item(address).is_some());
         let mut state = state.borrow_mut();
+        let focused_video = focused_video.filter(|_| !state.ocr.enabled);
         if state.renderer.is_none() {
             match VideoRenderer::new() {
                 Ok(renderer) => state.renderer = Some(renderer),
@@ -494,10 +504,12 @@ fn attach_render(
         };
         let ebi_inspector = state.ebi_inspector.clone();
         let ebi_sources = state.frame.as_ref().map(|frame| frame.ebi_sources.clone());
+        let ocr_frame = state.ocr_frame(clock);
         let VideoSurfaceState {
             renderer,
             frame,
             surface,
+            ocr,
             ..
         } = &mut *state;
         let result = renderer
@@ -517,7 +529,12 @@ fn attach_render(
                         configuration,
                         captions,
                         caption_split_hover,
-                        |canvas| ebi_inspector.draw(canvas, ebi_sources.as_deref()),
+                        |canvas| {
+                            if let Some(selection) = ocr.state.selection(ocr_frame) {
+                                selection.draw(canvas, layout.viewport);
+                            }
+                            ebi_inspector.draw(canvas, ebi_sources.as_deref());
+                        },
                     ) {
                         tracing::error!(%error, "Could not draw preview overlay");
                     }
@@ -542,12 +559,16 @@ struct ProviderDispatch<'a> {
 
 impl ProviderDispatch<'_> {
     fn clock(&self) -> Clock {
-        let player = player_state::snapshot(self.player_state);
-        Clock {
-            revision: player.revision,
-            position: player.position,
-            moving: player.playing || player.scrubbing,
-        }
+        current_clock(self.player_state)
+    }
+}
+
+fn current_clock(player_state: &SharedPlayerState) -> Clock {
+    let player = player_state::snapshot(player_state);
+    Clock {
+        revision: player.revision,
+        position: player.position,
+        moving: player.playing || player.scrubbing,
     }
 }
 
@@ -555,8 +576,9 @@ fn dispatch_pointer(surface: ProviderDispatch<'_>, event: PointerEvent<'_>) -> P
     let clock = surface.clock();
     let response = {
         let mut project = surface.project.borrow_mut();
-        let selected = selection_state::focused_video_address(surface.selection_state, &project);
         let mut state = surface.state.borrow_mut();
+        let selected = selection_state::focused_video_address(surface.selection_state, &project)
+            .filter(|_| !state.ocr.enabled);
         let config = state.configuration(surface.area);
         state.sync_focus(surface.preview_focus);
         let result = state
@@ -581,8 +603,9 @@ fn dispatch_keyboard(surface: ProviderDispatch<'_>, event: KeyboardEvent) -> Pre
     let clock = surface.clock();
     let response = {
         let mut project = surface.project.borrow_mut();
-        let selected = selection_state::focused_video_address(surface.selection_state, &project);
         let mut state = surface.state.borrow_mut();
+        let selected = selection_state::focused_video_address(surface.selection_state, &project)
+            .filter(|_| !state.ocr.enabled);
         let config = state.configuration(surface.area);
         state.sync_focus(surface.preview_focus);
         let result = state
@@ -625,6 +648,7 @@ fn attach_input(preview: &PreviewController) {
     let sequence_origin = Rc::new(Cell::new(None::<PointerSample>));
     let sequence_moved = Rc::new(Cell::new(false));
     let sequence_inspect = Rc::new(Cell::new(false));
+    let sequence_ocr = Rc::new(Cell::new(false));
     touch::attach(preview);
     let caption_hover = Cell::new(false);
 
@@ -652,6 +676,13 @@ fn attach_input(preview: &PreviewController) {
                 preview_focus: &preview_focus,
                 state: &state,
             };
+            if dispatch.ocr_pointer(position, ocr::Pointer::Hover) {
+                caption_hover.set(true);
+                if state.borrow_mut().caption_split_hover.take().is_some() {
+                    area.queue_render();
+                }
+                return;
+            }
             let split_active = caption_split_at_pointer(
                 &area,
                 &project,
@@ -726,6 +757,7 @@ fn attach_input(preview: &PreviewController) {
         let sequence_origin = sequence_origin.clone();
         let sequence_moved = sequence_moved.clone();
         let sequence_inspect = sequence_inspect.clone();
+        let sequence_ocr = sequence_ocr.clone();
         pointer.connect_down(move |source, x, y| {
             let button = source.current_button();
             if (!state.borrow().surface.is_idle() && button == 2)
@@ -740,6 +772,24 @@ fn attach_input(preview: &PreviewController) {
             sequence_origin.set(Some(input.sample));
             sequence_moved.set(false);
             sequence_inspect.set(false);
+            let dispatch = ProviderDispatch {
+                area: &area,
+                project: &project,
+                player_state: &player_state,
+                selection_state: &selection_state,
+                preview_focus: &preview_focus,
+                state: &state,
+            };
+            sequence_ocr.set(
+                button == 1
+                    && input.tool == PointerTool::Mouse
+                    && input.modifiers == Modifiers::NONE
+                    && dispatch.ocr_pointer(input.sample.position, ocr::Pointer::Begin),
+            );
+            if sequence_ocr.get() {
+                source.set_state(gtk::EventSequenceState::Claimed);
+                return;
+            }
             if button == 1
                 && split_caption_at_pointer(
                     &area,
@@ -752,19 +802,10 @@ fn attach_input(preview: &PreviewController) {
             {
                 return;
             }
-            let response = dispatch_pointer(
-                ProviderDispatch {
-                    area: &area,
-                    project: &project,
-                    player_state: &player_state,
-                    selection_state: &selection_state,
-                    preview_focus: &preview_focus,
-                    state: &state,
-                },
-                PointerEvent::Begin(input),
-            );
+            let response = dispatch_pointer(dispatch, PointerEvent::Begin(input));
             if button == 1
                 && input.modifiers == Modifiers::NONE
+                && !state.borrow().ocr.enabled
                 && !player_state::snapshot(&player_state).playing
             {
                 let project = project.borrow();
@@ -796,6 +837,7 @@ fn attach_input(preview: &PreviewController) {
         let sequence_origin = sequence_origin.clone();
         let sequence_moved = sequence_moved.clone();
         let sequence_inspect = sequence_inspect.clone();
+        let sequence_ocr = sequence_ocr.clone();
         move |source: &gtk::GestureStylus, x: f64, y: f64| {
             let input = pointer_input(
                 source,
@@ -810,6 +852,10 @@ fn attach_input(preview: &PreviewController) {
                 preview_focus: &preview_focus,
                 state: &state,
             };
+            if sequence_ocr.get() {
+                dispatch.ocr_pointer(input.sample.position, ocr::Pointer::Drag);
+                return;
+            }
             if state.borrow().surface.navigation_active() {
                 dispatch_pointer(dispatch, PointerEvent::Hover(input));
                 return;
@@ -859,12 +905,27 @@ fn attach_input(preview: &PreviewController) {
         let sequence_origin = sequence_origin.clone();
         let sequence_moved = sequence_moved.clone();
         let sequence_inspect = sequence_inspect.clone();
+        let sequence_ocr = sequence_ocr.clone();
         pointer.connect_up(move |source, x, y| {
             let input = pointer_input(
                 source,
                 GlamVec2::new(x as f32, y as f32),
                 sequence_button.get(),
             );
+            let dispatch = ProviderDispatch {
+                area: &area,
+                project: &project,
+                player_state: &player_state,
+                selection_state: &selection_state,
+                preview_focus: &preview_focus,
+                state: &state,
+            };
+            if sequence_ocr.replace(false) {
+                dispatch.ocr_pointer(input.sample.position, ocr::Pointer::End);
+                sequence_button.set(0);
+                sequence_origin.set(None);
+                return;
+            }
             let mut samples = pointer_backlog(source);
             if sequence_origin.get().is_some_and(|origin| {
                 samples
@@ -881,14 +942,6 @@ fn attach_input(preview: &PreviewController) {
             }) {
                 sequence_moved.set(true);
             }
-            let dispatch = ProviderDispatch {
-                area: &area,
-                project: &project,
-                player_state: &player_state,
-                selection_state: &selection_state,
-                preview_focus: &preview_focus,
-                state: &state,
-            };
             let was_guide = state.borrow().surface.guides_active();
             if !was_guide && !samples.is_empty() && sequence_moved.get() {
                 if samples.last().copied() != Some(input.sample) {
@@ -914,6 +967,7 @@ fn attach_input(preview: &PreviewController) {
             };
             dispatch_pointer(dispatch, PointerEvent::End(provider_input));
             if !was_guide
+                && !state.borrow().ocr.enabled
                 && sequence_button.get() == 1
                 && !sequence_moved.get()
                 && input.modifiers == Modifiers::NONE
@@ -934,17 +988,19 @@ fn attach_input(preview: &PreviewController) {
         let preview_focus = preview_focus.clone();
         let state = state.clone();
         pointer.connect_cancel(move |_, _| {
-            dispatch_pointer(
-                ProviderDispatch {
-                    area: &area,
-                    project: &project,
-                    player_state: &player_state,
-                    selection_state: &selection_state,
-                    preview_focus: &preview_focus,
-                    state: &state,
-                },
-                PointerEvent::Cancel,
-            );
+            let dispatch = ProviderDispatch {
+                area: &area,
+                project: &project,
+                player_state: &player_state,
+                selection_state: &selection_state,
+                preview_focus: &preview_focus,
+                state: &state,
+            };
+            if sequence_ocr.replace(false) {
+                dispatch.ocr_pointer(GlamVec2::ZERO, ocr::Pointer::Cancel);
+            } else {
+                dispatch_pointer(dispatch, PointerEvent::Cancel);
+            }
             sequence_button.set(0);
             sequence_origin.set(None);
             sequence_moved.set(false);
@@ -1022,17 +1078,19 @@ fn attach_input(preview: &PreviewController) {
         let preview_focus = preview_focus.clone();
         let state = state.clone();
         key.connect_key_pressed(move |_, key, _, modifiers| {
-            let response = dispatch_keyboard(
-                ProviderDispatch {
-                    area: &area,
-                    project: &project,
-                    player_state: &player_state,
-                    selection_state: &selection_state,
-                    preview_focus: &preview_focus,
-                    state: &state,
-                },
-                keyboard_event(key, KeyState::Pressed, modifiers),
-            );
+            let dispatch = ProviderDispatch {
+                area: &area,
+                project: &project,
+                player_state: &player_state,
+                selection_state: &selection_state,
+                preview_focus: &preview_focus,
+                state: &state,
+            };
+            let event = keyboard_event(key, KeyState::Pressed, modifiers);
+            if dispatch.ocr_key(event) {
+                return glib::Propagation::Stop;
+            }
+            let response = dispatch_keyboard(dispatch, event);
             if response.handled {
                 glib::Propagation::Stop
             } else {

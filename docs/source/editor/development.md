@@ -2,8 +2,7 @@
 
 ## Fedora
 
-Allow about 70 GB of free space. The GTK build requires CUDA 12.9 even
-when the editor will run on an Intel GPU.
+Allow about 70 GB of free space.
 
 ```console
 $ git submodule update --init --recursive

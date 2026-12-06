@@ -10,6 +10,11 @@ SOURCE: https://github.com/facebookresearch/sam2 and https://huggingface.co/face
 LICENSE: Apache License 2.0
 AUTHOR: Meta Platforms, Inc.
 
+COMPONENT: PP-OCRv6 Small text detection and recognition model weights
+SOURCE: https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_safetensors and https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_safetensors
+LICENSE: Apache License 2.0
+AUTHOR: PaddlePaddle
+
 COMPONENT: COLMAP Python bindings
 SOURCE: https://github.com/colmap/colmap
 LICENSE: BSD 3-Clause License

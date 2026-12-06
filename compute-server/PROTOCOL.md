@@ -19,6 +19,23 @@ The server (`compute-server/src/main.py`) exposes:
 - `POST /video-generations` — video generation.
 - `POST /sam2/analyses` — SAM2 video segmentation.
 - `POST /3dtracking/analyses` — 3D camera tracking.
+- `POST /ocr` — recognize selectable text in a preview frame.
+
+## Preview text recognition
+
+Send one PNG with `Content-Type: image/png` and `Shrimply-Job-ID`. The image
+limit is 64 MiB and 35,389,440 pixels. The response uses the managed MessagePack
+event stream with `queued`, `progress`, and a terminal `result` or `error`.
+Heartbeat and cancellation use the existing compute job endpoints.
+
+`ocr:PP-OCRv6-small` in the server capabilities identifies the OCR service.
+PP-OCRv6 Small loads on the configured compute device. PaddlePaddle lists 50
+languages for this model. Its published vocabulary omits some Vietnamese
+tone-marked characters. A result has a `lines` array. Each line
+contains a zero-based `row`, a `quad` of four normalized frame coordinates in reading orientation
+(top-left, top-right, bottom-right, bottom-left), and `tokens` containing
+`text`, `start`, and `end`. Token positions are fractions along the
+rectified line. Regions are returned in reading order.
 
 ## MessagePack audio API (Protocol 4.1)
 

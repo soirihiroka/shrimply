@@ -189,8 +189,7 @@ impl VideoBackend for Backend {
             .as_mut()
             .expect("export compositor")
             .renderer
-            .write_video(&rendered.buffer, &mut frame)?
-            .wait()?;
+            .write_video(&rendered.buffer, &mut frame)?;
         video::set_bt709_frame_metadata(&mut frame);
         Ok(RenderedFrame {
             frame,

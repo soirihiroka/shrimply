@@ -18,6 +18,7 @@ from api import (
     respond,
     respond_error,
 )
+from api.ocr import handle_request as handle_ocr_request
 from api.pneuma.catalog import models as pneuma_models
 from api.pneuma.http import handle_request as handle_pneuma_request
 from api.pneuma.protocol import ModelsResponse as PneumaModelsResponse
@@ -138,6 +139,7 @@ def create_app() -> Server:
         "/video-generations", handle_video_generation_request, methods=["POST"]
     )
     app.add_api_route("/sam2/analyses", handle_sam2_request, methods=["POST"])
+    app.add_api_route("/ocr", handle_ocr_request, methods=["POST"])
     app.add_api_route(
         "/3dtracking/analyses",
         handle_tracking_3d_request,

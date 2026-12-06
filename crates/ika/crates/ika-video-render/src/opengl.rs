@@ -1,6 +1,5 @@
-use crate::Texture;
+use crate::{Texture, preview::DisplayFrame};
 use glow::HasContext;
-pub use ika_wgpu::scene::ImageSampling;
 #[cfg(target_os = "linux")]
 use std::os::fd::IntoRawFd;
 #[cfg(windows)]
@@ -204,42 +203,33 @@ impl ImportedTexture {
     }
 }
 
-/// Display an Ika preview in the current toolkit OpenGL framebuffer.
-pub struct Preview {
+/// Blit a finished Ika texture into the current toolkit framebuffer.
+pub struct Presenter {
     gl: glow::Context,
-    composition: crate::preview::Composition,
     loader: fn(&str) -> *const std::ffi::c_void,
     read_framebuffer: glow::NativeFramebuffer,
     frame: Option<ImportedTexture>,
 }
 
-impl Preview {
+impl Presenter {
     pub fn new(
         gl: glow::Context,
         loader: fn(&str) -> *const std::ffi::c_void,
     ) -> Result<Self, String> {
-        let composition = crate::preview::Composition::new()?;
         let read_framebuffer = unsafe { gl.create_framebuffer() }?;
         Ok(Self {
             gl,
-            composition,
             loader,
             read_framebuffer,
             frame: None,
         })
     }
 
-    /// Render all layers on Vulkan and draw the completed GPU texture into the toolkit.
-    pub fn draw(
-        &mut self,
-        size: [u32; 2],
-        video: Option<(&crate::Buffer, [u32; 2])>,
-        draw_canvas: impl FnOnce(&ika_wgpu::canvas::Canvas, Option<&wgpu::TextureView>),
-    ) -> Result<(), String> {
-        let texture = self.composition.compose(size, video, draw_canvas)?;
-        let imported = ImportedTexture::new(&self.gl, &texture, self.loader)?;
+    pub fn present(&mut self, frame: &DisplayFrame) -> Result<(), String> {
+        let texture = &frame.0;
+        let imported = ImportedTexture::new(&self.gl, texture, self.loader)?;
         let gl = &self.gl;
-        let [width, height] = size.map(|value| value as i32);
+        let (width, height) = (texture.width() as i32, texture.height() as i32);
         let status = unsafe {
             let previous = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.read_framebuffer));

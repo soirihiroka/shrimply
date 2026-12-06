@@ -249,6 +249,8 @@ fn player(
     left_bar.append(&playback_speed_label);
     left_bar.append(&left_bar_divider);
     left_bar.append(&guide_button);
+    let ocr_button = preview_surface::ocr::button(&video_surface);
+    left_bar.append(&ocr_button);
     let paint_tools = paint_toolbar::new(
         project.clone(),
         player_state.clone(),
@@ -322,6 +324,7 @@ fn player(
             loading_indicator: loading_indicator.clone(),
             frame_rate_label: frame_rate_label.clone(),
             playbar_seek: playbar_seek.clone(),
+            ocr_button,
         },
         player_state.clone(),
     );
@@ -399,6 +402,7 @@ struct PreviewFramePumpWidgets {
     loading_indicator: gtk::Stack,
     frame_rate_label: gtk::Label,
     playbar_seek: Rc<transport::PlaybarSeek>,
+    ocr_button: gtk::ToggleButton,
 }
 
 fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlayerState) {
@@ -409,6 +413,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
         loading_indicator,
         frame_rate_label,
         playbar_seek,
+        ocr_button,
     } = widgets;
     preview_area.add_tick_callback(move |_, _| {
         playbar_seek.flush(&player_state);
@@ -434,9 +439,16 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
                     position,
                     revision,
                     settled,
+                    excluded_item_id,
                     ..
                 } => {
-                    video_surface.set_frame(frame, position, revision, settled);
+                    video_surface.set_frame(
+                        frame,
+                        position,
+                        revision,
+                        settled,
+                        excluded_item_id.is_some(),
+                    );
                 }
                 VideoEvent::Clear { .. } => {
                     video_surface.clear_frame();
@@ -447,6 +459,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
             }
         }
 
+        video_surface.poll_ocr(&ocr_button);
         glib::ControlFlow::Continue
     });
 }
@@ -482,6 +495,17 @@ fn attach_preview_context_menu(
             .expect("preview context source and position");
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
+        if surface.recognized_text().is_some() {
+            menu.append_i18n("Copy Text", "preview.copy-text");
+            let copy_text = gio::SimpleAction::new("copy-text", None);
+            let copy_surface = surface.clone();
+            copy_text.connect_activate(move |_, _| {
+                if let Some(text) = copy_surface.recognized_text() {
+                    copy_surface.widget().display().clipboard().set_text(&text);
+                }
+            });
+            actions.add_action(&copy_text);
+        }
         for item in preview_toolbar::context_menu(&preferences, true) {
             menu.append(
                 Some(&item.label),

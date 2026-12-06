@@ -78,13 +78,7 @@ impl VideoEncoder {
                 true,
             ),
             #[cfg(target_os = "linux")]
-            Self::H264Vaapi => (
-                H264,
-                "h264-vaapi",
-                "H.264 (Intel VA-API)",
-                "h264_vaapi",
-                true,
-            ),
+            Self::H264Vaapi => (H264, "h264-vaapi", "H.264 (VA-API)", "h264_vaapi", true),
             #[cfg(target_os = "macos")]
             Self::H264VideoToolbox => (
                 H264,
@@ -119,13 +113,7 @@ impl VideoEncoder {
                 true,
             ),
             #[cfg(target_os = "linux")]
-            Self::H265Vaapi => (
-                H265,
-                "h265-vaapi",
-                "H.265 (Intel VA-API)",
-                "hevc_vaapi",
-                true,
-            ),
+            Self::H265Vaapi => (H265, "h265-vaapi", "H.265 (VA-API)", "hevc_vaapi", true),
             #[cfg(target_os = "macos")]
             Self::H265VideoToolbox => (
                 H265,

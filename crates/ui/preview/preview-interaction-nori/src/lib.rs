@@ -4,5 +4,7 @@ pub mod fullscreen;
 pub mod geometry;
 pub mod guides;
 pub mod navigation;
+#[cfg(feature = "ocr")]
+pub mod ocr;
 pub mod provider;
 pub mod surface;

@@ -8,6 +8,7 @@ use std::{
 };
 
 mod managed;
+pub mod ocr;
 pub mod pneuma;
 
 pub use managed::{CancellationToken, ManagedJobGuard, queued_status};
@@ -472,16 +473,7 @@ pub fn analyze_sam2(
     }
     loop {
         tracing::debug!(%endpoint, "Waiting for SAM2 event header");
-        let mut header = [0; STREAM_HEADER_BYTES];
-        read_sam2_stream(&mut response, &mut header, cancellation)?;
-        let length = usize::try_from(u64::from_le_bytes(header))
-            .map_err(|_| "SAM2 server event is too large".to_string())?;
-        if length > MAXIMUM_COMPUTE_EVENT_BYTES {
-            return Err("SAM2 server event is too large".to_string());
-        }
-        let mut payload = vec![0; length];
-        tracing::debug!(%endpoint, event_bytes = payload.len(), "Reading SAM2 event payload");
-        read_sam2_stream(&mut response, &mut payload, cancellation)?;
+        let payload = read_compute_event(&mut response, cancellation, MAXIMUM_COMPUTE_EVENT_BYTES)?;
         let event = rmp_serde::from_slice::<Sam2Event>(&payload)
             .map_err(|error| format!("Invalid SAM2 server event: {error}"))?;
         let done = matches!(&event, Sam2Event::Result { .. });
@@ -503,7 +495,23 @@ pub fn analyze_sam2(
     }
 }
 
-fn read_sam2_stream(
+fn read_compute_event(
+    response: &mut reqwest::blocking::Response,
+    cancellation: &CancellationToken,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let mut header = [0; STREAM_HEADER_BYTES];
+    read_compute_stream(response, &mut header, cancellation)?;
+    let length = usize::try_from(u64::from_le_bytes(header))
+        .ok()
+        .filter(|&length| length <= limit)
+        .ok_or("Compute server event is too large")?;
+    let mut payload = vec![0; length];
+    read_compute_stream(response, &mut payload, cancellation)?;
+    Ok(payload)
+}
+
+fn read_compute_stream(
     response: &mut reqwest::blocking::Response,
     mut output: &mut [u8],
     cancellation: &CancellationToken,

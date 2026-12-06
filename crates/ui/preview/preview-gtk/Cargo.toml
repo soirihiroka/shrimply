@@ -19,7 +19,7 @@ shrimply-paint-edit-nori = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-preview-render-core = { workspace = true }
-shrimply-preview-interaction-nori = { workspace = true }
+shrimply-preview-interaction-nori = { workspace = true, features = ["ocr"] }
 shrimply-playback-performance = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-components-nori = { workspace = true }

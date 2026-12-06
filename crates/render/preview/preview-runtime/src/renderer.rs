@@ -3,7 +3,10 @@ use crate::{
     preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod},
 };
 use ika::draw::Corners;
-use ika_video_render::opengl::{ImageSampling, Preview};
+use ika_video_render::{
+    opengl::Presenter,
+    preview::{Composition, ImageSampling},
+};
 use panko::{Affine2, Color, IVec2, Vec2};
 use shrimply_preview_interaction_nori::surface::{BackgroundAppearance, draw_background};
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
@@ -18,12 +21,14 @@ pub struct Appearance {
     pub downsample_method: PreviewDownsampleMethod,
 }
 
-pub struct VideoRenderer(Option<Preview>);
+pub struct VideoRenderer(Option<(Composition, Presenter)>);
 
 impl VideoRenderer {
     pub fn new() -> Result<Self, String> {
-        Preview::new(gl_loader::context(), gl_loader::proc_address)
-            .map(|preview| Self(Some(preview)))
+        Ok(Self(Some((
+            Composition::new()?,
+            Presenter::new(gl_loader::context(), gl_loader::proc_address)?,
+        ))))
     }
 
     pub fn render(
@@ -34,7 +39,8 @@ impl VideoRenderer {
         appearance: Appearance,
         draw_overlay: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
-        self.0.as_mut().ok_or("Preview display was closed")?.draw(
+        let (composition, presenter) = self.0.as_mut().ok_or("Preview display was closed")?;
+        let texture = composition.compose(
             [surface.x.max(1) as u32, surface.y.max(1) as u32],
             frame.map(|frame| (&frame.rendered, [frame.width, frame.height])),
             |canvas, video| {
@@ -76,12 +82,13 @@ impl VideoRenderer {
                 }
                 draw_overlay(canvas);
             },
-        )
+        )?;
+        presenter.present(&texture)
     }
 
     pub fn destroy(&mut self) {
-        if let Some(preview) = self.0.take() {
-            preview.destroy();
+        if let Some((_composition, presenter)) = self.0.take() {
+            presenter.destroy();
         }
     }
 }

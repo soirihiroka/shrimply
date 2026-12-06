@@ -4,6 +4,7 @@ import torch
 from pydantic import BaseModel
 
 from api import gpu, resource
+from api.ocr import MODEL as OCR_MODEL
 from api.pneuma.catalog import models as pneuma_models
 from api.sam2.protocol import MODEL_IDS as SAM2_MODEL_IDS
 from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS
@@ -87,6 +88,7 @@ def server_status(version: str, git_hash: str) -> ServerStatus:
         capabilities=[f"stt:{model_id}" for model_id in STT_MODEL_IDS]
         + [f"tts:{model_id}" for model_id in TTS_MODEL_IDS]
         + [f"sam2:{model_id}" for model_id in SAM2_MODEL_IDS]
+        + [f"ocr:{OCR_MODEL}"]
         + [f"pneuma:{model.name}" for model in pneuma_models()]
         + [
             f"video-generation:{model_id}"

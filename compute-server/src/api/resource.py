@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from api import gpu
 
 type Service = Literal[
-    "3dtracking", "pneuma", "sam2", "stt", "tts", "video_generation"
+    "3dtracking", "ocr", "pneuma", "sam2", "stt", "tts", "video_generation"
 ]
 type WorkerState = Literal[
     "reserved", "loading", "ready", "running", "decoding", "streaming", "stopped"
