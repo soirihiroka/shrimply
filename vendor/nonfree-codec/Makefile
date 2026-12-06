@@ -62,6 +62,7 @@ braw-adapter: | $(BUILD)
 		test -f "$$headers/BlackmagicRawAPI.idl"; \
 		mkdir -p "$(BUILD)/braw-headers"; \
 		$(BUILD_ENV) MSYS2_ARG_CONV_EXCL='*' midl.exe /nologo /env x64 \
+			/h BlackmagicRawAPI.h \
 			/out "$$(cygpath -m "$(BUILD)/braw-headers")" \
 			"$$(cygpath -m "$$headers/BlackmagicRawAPI.idl")"; \
 		headers="$(BUILD)/braw-headers"; \

@@ -98,7 +98,11 @@ public:
 #ifdef _WIN32
         if (!IsEqualIID(iid, __uuidof(IUnknown)) && !IsEqualIID(iid, __uuidof(IBlackmagicRawCallback))) return E_NOINTERFACE;
 #else
+#ifdef __APPLE__
+        const REFIID unknown = CFUUIDGetUUIDBytes(IUnknownUUID);
+#else
         const REFIID unknown = IID_IUnknown;
+#endif
         const REFIID callback = IID_IBlackmagicRawCallback;
         if (std::memcmp(&iid, &unknown, sizeof(iid)) != 0 &&
             std::memcmp(&iid, &callback, sizeof(iid)) != 0) return E_NOINTERFACE;
