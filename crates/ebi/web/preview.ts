@@ -5,7 +5,7 @@ export type Player = {
   resize(width: number, height: number): void;
   show(evaluation: Evaluation): number;
   prepare_playback(): Promise<void>;
-  draw_async(milliseconds: number, playing?: boolean, waitForFrame?: boolean): Promise<void>;
+  draw_async(milliseconds: number, playing?: boolean, waitForFrame?: boolean): Promise<boolean>;
   draw_inspector(runs: string): Uint32Array;
   readonly indefinite: boolean;
   readonly needs_recovery: boolean;
@@ -84,7 +84,7 @@ export function mountPreview(
   let indefinite = false;
   let paused = false;
   let position = 0;
-  let startTime: number | undefined;
+  let nextFrameAt: number | undefined;
   let seekTime: number | undefined;
   let frame = 0;
   let drawing: Promise<void> | undefined;
@@ -107,7 +107,7 @@ export function mountPreview(
     playback.setAttribute("aria-label", action);
     playback.title = action;
     icon.setAttribute("d", paused ? playIcon : pauseIcon);
-    startTime = undefined;
+    nextFrameAt = undefined;
     schedule();
   }
 
@@ -155,7 +155,7 @@ export function mountPreview(
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
         seekTime = indefinite ? seekTime ?? position : Math.min(seekTime ?? position, duration);
-        startTime = undefined;
+        nextFrameAt = undefined;
         if (!timeline.hidden) timeline.max = String(duration / 1000);
         applied = evaluation;
       }
@@ -166,21 +166,26 @@ export function mountPreview(
         const height = Math.round(rect.height * devicePixelRatio);
         if (width > 0 && height > 0) renderer.resize(width, height);
       }
-      // Sample frame centers to avoid repeating frames at display-clock boundaries.
-      const sample = now + 500 / frameRate;
       seek = seekTime;
       seekTime = undefined;
-      if (seek !== undefined || startTime === undefined) {
-        const origin = seek === undefined && position === 0 ? now : sample;
-        startTime = origin - (seek ?? position);
+      const playing = !paused && !playback.hidden;
+      const advancing = playing && !firstFrame && seek === undefined;
+      let time = seek ?? position;
+      const step = 1000 / frameRate;
+      if (advancing) {
+        if (nextFrameAt !== undefined && now + step / 8 < nextFrameAt) return;
+        const next = Math.floor(position * frameRate / 1000) + 1;
+        const frame = indefinite ? next : next % Math.ceil(duration * frameRate / 1000);
+        const start = frame * step;
+        // Sample the center of each frame, including the final partial frame.
+        time = start + (indefinite ? step : Math.min(step, duration - start)) / 2;
       }
-      const elapsed = Math.max(0, sample - startTime);
-      const time = seek ?? (paused || playback.hidden ? position : indefinite ? elapsed : elapsed % duration);
       if (firstFrame) setRenderStage("Drawing the first frame…");
-      await renderer.draw_async(time, seek === undefined && !paused && !playback.hidden, firstFrame);
+      const painted = await renderer.draw_async(time, playing && (firstFrame || advancing), firstFrame);
       if (signal.aborted || requested !== evaluation) return;
       videoPending = renderer.video_pending;
-      if (firstFrame) startTime = undefined;
+      if (advancing && !painted) return;
+      nextFrameAt = advancing ? Math.max((nextFrameAt ?? now) + step, now) : undefined;
       position = time;
       if (firstFrame) {
         panel.setAttribute("data-preview-ready", "");
@@ -224,7 +229,7 @@ export function mountPreview(
   const visibility = new IntersectionObserver(([entry]) => {
     if (signal.aborted) return;
     onScreen = entry.isIntersecting;
-    startTime = undefined;
+    nextFrameAt = undefined;
     if (onScreen && !failed) {
       preparePlayer();
     } else if (!onScreen) {
