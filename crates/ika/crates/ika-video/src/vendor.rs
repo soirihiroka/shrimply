@@ -15,14 +15,12 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(0);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCELLATION_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -227,11 +225,6 @@ impl VendorSession {
         }
         source.verify_current()?;
         let path = std::path::absolute(source.path()).map_err(|error| error.to_string())?;
-        let name = format!(
-            "shrimply-codec-v1-{}-{}",
-            std::process::id(),
-            NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed)
-        );
         let mut command = Command::new(executable);
         #[cfg(target_os = "linux")]
         if shrimply_codec_ipc::packages::remote().is_some()
@@ -245,21 +238,26 @@ impl VendorSession {
             let node = NodeBuilder::new()
                 .create::<VideoService>()
                 .map_err(|error| error.to_string())?;
+            // Flatpak instances can share IPC storage while reusing process IDs.
+            let name = format!("shrimply-codec-v1-{}", node.id());
             let subscriber = video_channel(&node, &name)?
                 .subscriber_builder()
                 .create()
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>(Transport::Shared {
-                subscriber,
-                _node: node,
-            })
+            Ok::<_, String>((
+                Transport::Shared {
+                    subscriber,
+                    _node: node,
+                },
+                name,
+            ))
         };
         #[cfg(not(target_os = "linux"))]
-        let transport = shared()?;
+        let (transport, name) = shared()?;
         #[cfg(target_os = "linux")]
-        let transport = if let Some(gpu) = gpu {
+        let (transport, name) = if let Some(gpu) = gpu {
             command.env("SHRIMPLY_CODEC_CUDA_UUID", gpu.device_uuid()?);
-            Transport::Cuda(gpu)
+            (Transport::Cuda(gpu), "cuda".into())
         } else {
             shared()?
         };
