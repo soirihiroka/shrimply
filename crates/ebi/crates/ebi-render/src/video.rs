@@ -29,6 +29,47 @@ pub(crate) struct SampleTime {
     pub mode: VideoMode,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Entry {
+    birth: Fraction,
+    cursor: String,
+    video: Arc<media::Video>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Entry {
+    pub fn collect(animation: &ebi_core::Animation) -> Vec<Self> {
+        fn visit(element: &Element, root: usize, birth: Fraction, entries: &mut Vec<Entry>) {
+            if let Geometry::Media { asset, .. } = element.geometry.as_ref()
+                && let media::Source::Video(video) = asset.source()
+            {
+                entries.push(Entry {
+                    birth,
+                    cursor: cursor(root, &element.id),
+                    video: video.clone(),
+                });
+            }
+            if let Some(children) = element.geometry.children() {
+                for child in children {
+                    visit(child, root, birth, entries);
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        for (root, layer) in animation.layers.iter().enumerate() {
+            if layer.cycle.is_none() {
+                visit(&layer.element, root, layer.birth, &mut entries);
+            }
+        }
+        entries.sort_by_key(|entry| entry.birth);
+        entries
+    }
+}
+
+fn cursor(root: usize, element: &str) -> String {
+    format!("{root}:{element}")
+}
+
 #[derive(Default)]
 pub(crate) struct Playback {
     #[cfg(target_arch = "wasm32")]
@@ -131,6 +172,45 @@ impl Playback {
         self.decoder.missing_frame()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn prewarm(&mut self, scene: &crate::Scene, time: Fraction) -> Result<bool, String> {
+        use ebi_core::math::{arithmetic, media::video_time};
+
+        let lead = Fraction::new(1u64, 4u64);
+        let animation = scene.animation();
+        let loop_time = if animation.indefinite || animation.duration <= Fraction::from(0) {
+            None
+        } else {
+            let loop_time = arithmetic("-", time, animation.duration)?;
+            (loop_time >= -lead).then_some(loop_time)
+        };
+        let mut ready = true;
+        let mut remaining = 2;
+        for time in std::iter::once(time).chain(loop_time) {
+            let start = arithmetic("-", time, lead)?;
+            let end = arithmetic("+", time, lead)?;
+            let entries = &scene.video_entries;
+            let first = entries.partition_point(|entry| entry.birth < start);
+            for entry in entries[first..]
+                .iter()
+                .take_while(|entry| entry.birth <= end)
+            {
+                if remaining == 0 {
+                    return Ok(ready);
+                }
+                let elapsed = arithmetic("-", time, entry.birth)?.max(Fraction::from(0));
+                let target = panko_core::Time {
+                    seconds: video_time(elapsed, &entry.video)?,
+                };
+                if let Some(source) = &entry.video.source {
+                    ready &= self.decoder.prewarm(source, &entry.cursor, target)?;
+                    remaining -= 1;
+                }
+            }
+        }
+        Ok(ready)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn notification(&self) -> Wake {
         let ready = self.ready.clone();
@@ -150,7 +230,7 @@ impl Playback {
         time: SampleTime,
     ) -> Result<Option<Image>, String> {
         let target = ebi_core::math::media::video_time(time.elapsed, video)?;
-        let cursor = format!("{}:{element}", time.root);
+        let cursor = cursor(time.root, element);
         let source = video
             .source
             .as_ref()

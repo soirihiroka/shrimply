@@ -199,7 +199,7 @@ impl Player {
         self.show_animation(evaluation.animation.clone())
     }
 
-    /// Wait for first-use material pipelines before starting the browser clock.
+    /// Prepare first-use material pipelines and initial video samples.
     pub async fn prepare_playback(&mut self) -> Result<(), JsError> {
         let scene = self
             .scene
@@ -220,7 +220,18 @@ impl Player {
                 .await
                 .map_err(|_| JsError::new("Prepare Ebi WebGPU materials"))?;
         }
-        self.graphics.playback.ready()
+        for _ in 0..1800 {
+            self.graphics.playback.ready()?;
+            if self
+                .renderer
+                .prepare_video_start(scene)
+                .map_err(|error| JsError::new(&error))?
+            {
+                return Ok(());
+            }
+            wait_for_video_progress().await?;
+        }
+        Err(JsError::new("timed out preparing Ebi video"))
     }
 
     /// Paint the visible text runs of a read-only inspector onto this canvas.
@@ -261,7 +272,7 @@ impl Player {
         milliseconds: f64,
         playing: Option<bool>,
         wait_for_frame: Option<bool>,
-    ) -> Result<(), JsError> {
+    ) -> Result<bool, JsError> {
         let playing = playing.unwrap_or(false);
         let wait_for_frame = wait_for_frame.unwrap_or(!playing);
         let mode = if playing {
@@ -274,10 +285,10 @@ impl Player {
         if wait_for_frame {
             self.draw_until_presented(milliseconds, mode).await?;
             self.graphics.playback.wait_for_pending(0).await?;
+            Ok(true)
         } else {
-            self.draw_with_bakes(milliseconds, mode).await?;
+            self.draw_with_bakes(milliseconds, mode).await
         }
-        Ok(())
     }
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
@@ -294,20 +305,7 @@ impl Player {
             if self.draw_with_bakes(milliseconds, mode).await? {
                 return Ok(());
             }
-            let wait = js_sys::Promise::new(&mut |accept, _| {
-                if let Some(window) = web_sys::window() {
-                    if window
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-                let _ = accept.call0(&JsValue::UNDEFINED);
-            });
-            wasm_bindgen_futures::JsFuture::from(wait)
-                .await
-                .map_err(|_| JsError::new("video export wait failed"))?;
+            wait_for_video_progress().await?;
         }
         Err(JsError::new("timed out presenting an Ebi frame"))
     }
@@ -349,6 +347,23 @@ impl Player {
     pub fn draw(&mut self, milliseconds: f64) -> Result<(), JsError> {
         self.draw_mode(milliseconds, VideoMode::Scrub).map(|_| ())
     }
+}
+
+async fn wait_for_video_progress() -> Result<(), JsError> {
+    let wait = js_sys::Promise::new(&mut |accept, _| {
+        if let Some(window) = web_sys::window()
+            && window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
+                .is_ok()
+        {
+            return;
+        }
+        let _ = accept.call0(&JsValue::UNDEFINED);
+    });
+    wasm_bindgen_futures::JsFuture::from(wait)
+        .await
+        .map_err(|_| JsError::new("video frame wait failed"))?;
+    Ok(())
 }
 
 impl Player {
