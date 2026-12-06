@@ -101,6 +101,8 @@ pub fn run(project_path: PathBuf) -> glib::ExitCode {
         tracing::error!(%error, "Could not select GTK GPU backend");
         return glib::ExitCode::FAILURE;
     }
+    #[cfg(target_os = "linux")]
+    ika_video_render::device::warm_up_adapters();
     glib::log_set_writer_func(glib::rust_log_writer);
     glib::set_print_handler(|message| {
         tracing::info!("glib print: {}", message.trim_end());

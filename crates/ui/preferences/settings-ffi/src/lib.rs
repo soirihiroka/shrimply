@@ -37,8 +37,11 @@ pub struct Preferences {
 
 impl Preferences {
     #[cfg(target_os = "linux")]
-    pub fn set_acceleration_devices(&mut self, devices: Result<Vec<(String, String)>, String>) {
-        self.desktop.acceleration = Some(devices);
+    pub fn load_acceleration_devices(
+        &mut self,
+        cached_devices: fn() -> Option<desktop::AccelerationDevices>,
+    ) {
+        self.desktop.acceleration = Some(desktop::Acceleration::Loading(cached_devices));
     }
 
     pub fn has_pending_changes(&self) -> bool {
