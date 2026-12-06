@@ -1188,33 +1188,7 @@ impl GpuRenderer {
             return Ok(binding);
         }
         let size = [frame.width(), frame.height()];
-        self.check_dimensions(size)?;
-        let texture = texture_2d(
-            &self.device,
-            "Ika WebCodecs video",
-            size,
-            RGBA,
-            1,
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        self.queue.copy_external_image_to_texture(
-            &wgpu::CopyExternalImageSourceInfo {
-                source: frame.clone(),
-                origin: wgpu::Origin2d::ZERO,
-                flip_y: false,
-            },
-            wgpu::CopyExternalImageDestInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-                color_space: wgpu::PredefinedColorSpace::Srgb,
-                premultiplied_alpha: false,
-            },
-            texture.size(),
-        );
+        let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
         let view = texture.create_view(&Default::default());
         let binding = Arc::new(bind_image(
             &self.device,

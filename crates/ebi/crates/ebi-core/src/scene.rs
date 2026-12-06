@@ -464,6 +464,7 @@ pub enum Property {
     TextCursors,
     Material,
     CornerStyle,
+    Effects,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -722,6 +723,9 @@ impl Element {
                 .transpose()?
                 .unwrap_or(Value::None),
             Property::CornerStyle => Value::String(self.layout.corner_style.name().into()),
+            Property::Effects => crate::effect::list_value(
+                self.layout.effects.as_deref().map_or(&[], Vec::as_slice),
+            )?,
             Property::TextCursors => Value::List(crate::List::typed(
                 crate::text::Cursor::ty(),
                 self.layout
@@ -885,6 +889,7 @@ impl Element {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
         match property {
+            Property::Effects => self.layout.effects = crate::effect::list(&value)?,
             Property::Material | Property::CornerStyle => {
                 if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
                     return Err(format!("{} is not a Box", self.id));
