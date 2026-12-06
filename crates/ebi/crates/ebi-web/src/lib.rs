@@ -1,7 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use ebi_core::code::{Document, Highlight, Language, normalize_highlights};
-use ebi_core::{Animation, math::to_f64};
+use ebi_core::{Animation, Fraction, math::to_f64};
 use ebi_lang::editing::parse_source;
 use ebi_render::{GpuRenderer, Options, Recording, Renderer, Scene, TextureBake, VideoMode, wgpu};
 use panko_core::{Time, nonnegative_frame_index};
@@ -199,8 +199,8 @@ impl Player {
         self.show_animation(evaluation.animation.clone())
     }
 
-    /// Wait for first-use material pipelines before starting the browser clock.
-    pub async fn prepare_playback(&mut self) -> Result<(), JsError> {
+    /// Prepare first-use material pipelines and initial video samples.
+    pub async fn prepare_playback(&mut self, milliseconds: Option<f64>) -> Result<(), JsError> {
         let scene = self
             .scene
             .as_ref()
@@ -220,7 +220,18 @@ impl Player {
                 .await
                 .map_err(|_| JsError::new("Prepare Ebi WebGPU materials"))?;
         }
-        self.graphics.playback.ready()
+        let Some(milliseconds) = milliseconds else {
+            return Ok(());
+        };
+        let time = playback_time(scene.animation(), milliseconds)?;
+        for _ in 0..1800 {
+            self.graphics.playback.ready()?;
+            if self.renderer.prepare_video_start(scene, time) {
+                return Ok(());
+            }
+            wait_for_video_progress().await?;
+        }
+        Err(JsError::new("timed out preparing Ebi video"))
     }
 
     /// Paint the visible text runs of a read-only inspector onto this canvas.
@@ -261,7 +272,7 @@ impl Player {
         milliseconds: f64,
         playing: Option<bool>,
         wait_for_frame: Option<bool>,
-    ) -> Result<(), JsError> {
+    ) -> Result<bool, JsError> {
         let playing = playing.unwrap_or(false);
         let wait_for_frame = wait_for_frame.unwrap_or(!playing);
         let mode = if playing {
@@ -274,10 +285,10 @@ impl Player {
         if wait_for_frame {
             self.draw_until_presented(milliseconds, mode).await?;
             self.graphics.playback.wait_for_pending(0).await?;
+            Ok(true)
         } else {
-            self.draw_with_bakes(milliseconds, mode).await?;
+            self.draw_with_bakes(milliseconds, mode).await
         }
-        Ok(())
     }
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
@@ -294,20 +305,7 @@ impl Player {
             if self.draw_with_bakes(milliseconds, mode).await? {
                 return Ok(());
             }
-            let wait = js_sys::Promise::new(&mut |accept, _| {
-                if let Some(window) = web_sys::window() {
-                    if window
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-                let _ = accept.call0(&JsValue::UNDEFINED);
-            });
-            wasm_bindgen_futures::JsFuture::from(wait)
-                .await
-                .map_err(|_| JsError::new("video export wait failed"))?;
+            wait_for_video_progress().await?;
         }
         Err(JsError::new("timed out presenting an Ebi frame"))
     }
@@ -351,29 +349,32 @@ impl Player {
     }
 }
 
+async fn wait_for_video_progress() -> Result<(), JsError> {
+    let wait = js_sys::Promise::new(&mut |accept, _| {
+        if let Some(window) = web_sys::window()
+            && window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&accept, 16)
+                .is_ok()
+        {
+            return;
+        }
+        let _ = accept.call0(&JsValue::UNDEFINED);
+    });
+    wasm_bindgen_futures::JsFuture::from(wait)
+        .await
+        .map_err(|_| JsError::new("video frame wait failed"))?;
+    Ok(())
+}
+
 impl Player {
     fn draw_mode(&mut self, milliseconds: f64, mode: VideoMode) -> Result<bool, JsError> {
         self.graphics.playback.ready()?;
-        if !milliseconds.is_finite() || milliseconds < 0. {
-            return Err(JsError::new("Playback time must be nonnegative and finite"));
-        }
         let scene = self
             .scene
             .as_ref()
             .ok_or_else(|| JsError::new("Load an Ebi module before drawing"))?;
         let animation = scene.animation();
-        let elapsed = Duration::try_from_secs_f64(milliseconds / 1_000.)
-            .map_err(|_| JsError::new("Playback time is out of range"))?;
-        let elapsed = Time::from_duration(elapsed);
-        let time = if !animation.indefinite && elapsed.seconds >= animation.duration {
-            animation.duration
-        } else {
-            let frame = nonnegative_frame_index(elapsed, animation.rate)
-                .ok_or_else(|| JsError::new("Playback frame index is out of range"))?;
-            animation
-                .frame_time(frame)
-                .map_err(|error| JsError::new(&error))?
-        };
+        let time = playback_time(animation, milliseconds)?;
         let options = Options {
             width: self.configuration.width,
             height: self.configuration.height,
@@ -424,6 +425,23 @@ impl Player {
         );
         Ok(duration)
     }
+}
+
+fn playback_time(animation: &Animation, milliseconds: f64) -> Result<Fraction, JsError> {
+    if !milliseconds.is_finite() || milliseconds < 0. {
+        return Err(JsError::new("Playback time must be nonnegative and finite"));
+    }
+    let elapsed = Duration::try_from_secs_f64(milliseconds / 1_000.)
+        .map_err(|_| JsError::new("Playback time is out of range"))?;
+    let elapsed = Time::from_duration(elapsed);
+    if !animation.indefinite && elapsed.seconds >= animation.duration {
+        return Ok(animation.duration);
+    }
+    let frame = nonnegative_frame_index(elapsed, animation.rate)
+        .ok_or_else(|| JsError::new("Playback frame index is out of range"))?;
+    animation
+        .frame_time(frame)
+        .map_err(|error| JsError::new(&error))
 }
 
 fn browser_instance() -> wgpu::Instance {
