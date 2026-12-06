@@ -25,6 +25,7 @@ pub(crate) struct Bridge {
     settings: RefCell<Preferences>,
     store: SharedPreferences,
     dialog: glib::WeakRef<adw::Dialog>,
+    closed: Cell<bool>,
     copilot: copilot::Login,
 }
 
@@ -33,8 +34,16 @@ impl Bridge {
         self.dialog.upgrade()
     }
 
-    pub(crate) fn snapshot(&self) -> Value {
-        self.settings.borrow_mut().snapshot(&self.store)
+    pub(crate) fn snapshot(self: &Rc<Self>) -> Value {
+        let document = self.settings.borrow_mut().snapshot(&self.store);
+        self.present_async_dialog(&document);
+        document
+    }
+
+    fn present_async_dialog(self: &Rc<Self>, document: &Value) {
+        if !self.closed.get() && document["async_dialog"].is_object() {
+            self.notice(&document["async_dialog"]);
+        }
     }
 
     pub(crate) fn apply(self: &Rc<Self>, command: &Value) -> Result<Value, String> {
@@ -58,9 +67,7 @@ impl Bridge {
             if document["dialog"].is_object() {
                 self.notice(&document["dialog"]);
             }
-            if document["async_dialog"].is_object() {
-                self.notice(&document["async_dialog"]);
-            }
+            self.present_async_dialog(&document);
             if let Some(path) = reveal {
                 desktop_open::show_path_in_folder(dialog.upcast_ref(), path)?;
             }
@@ -207,6 +214,7 @@ pub fn show_settings(
         settings: RefCell::new(state),
         store: preferences,
         dialog: settings.downgrade(),
+        closed: Cell::new(false),
         copilot: Default::default(),
     });
     let categories = gtk::ListBox::builder()
@@ -302,13 +310,11 @@ pub fn show_settings(
     settings.add_breakpoint(narrow);
     settings.set_child(Some(&split));
 
-    let closed = Rc::new(Cell::new(false));
     settings.connect_closed({
         let bridge = Rc::downgrade(&bridge);
-        let closed = closed.clone();
         move |_| {
-            closed.set(true);
             if let Some(bridge) = bridge.upgrade() {
+                bridge.closed.set(true);
                 let _ = bridge
                     .settings
                     .borrow_mut()
@@ -317,11 +323,8 @@ pub fn show_settings(
         }
     });
     glib::timeout_add_local(REFRESH_INTERVAL, move || {
-        if let Some(dialog) = bridge.dialog().filter(|_| !closed.get()) {
+        if let Some(dialog) = bridge.dialog().filter(|_| !bridge.closed.get()) {
             let next = bridge.snapshot();
-            if next["async_dialog"].is_object() {
-                bridge.notice(&next["async_dialog"]);
-            }
             bridge
                 .copilot
                 .refresh(&dialog, &bridge, &next["copilot_login"]);
