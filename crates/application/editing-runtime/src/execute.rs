@@ -35,6 +35,20 @@ pub(super) async fn call(
     {
         return Err("revision conflict: project changed; inspect it and retry".into());
     }
+    if matches!(
+        call.name.as_str(),
+        "list_project_versions"
+            | "show_project_version"
+            | "diff_project_versions"
+            | "name_project_version"
+            | "restore_project_version"
+    ) {
+        if remote.is_none() {
+            return Err("Version history requires a shared project".into());
+        }
+        let path = shrimply_project_document::project::active_project_path();
+        return super::project_history::execute(path, call, canceled).await;
+    }
     if call.dry_run {
         return preview::dry_run(&call, &snapshot(project, player, selection)?);
     }
@@ -55,16 +69,7 @@ pub(super) async fn call(
         return preview::query_call(&call.name, call.arguments, &snapshot);
     }
     if let Some(request) = preview::edit_request(&call.name, call.arguments.clone())? {
-        return apply_edit(
-            project,
-            player,
-            selection,
-            preferences::snapshot(preferences).default_visual_duration,
-            remote,
-            request,
-            canceled,
-        )
-        .await;
+        return apply_edit(context, request, call.if_revision.is_none(), canceled).await;
     }
     if remote.is_some()
         && !definition.read_only
@@ -78,6 +83,7 @@ pub(super) async fn call(
                 | "generate_tts"
                 | "history_undo"
                 | "history_redo"
+                | "set_ebi_clip"
         )
     {
         return Err("this operation requires a shared document edit".into());
@@ -96,7 +102,25 @@ pub(super) async fn call(
             super::ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await
         }
         "set_ebi_clip" => {
-            super::ebi::set_ebi_clip(project, player, decode!(SetEbiClipRequest), canceled).await
+            super::ebi::set_ebi_clip(
+                project,
+                player,
+                selection,
+                remote,
+                decode!(SetEbiClipRequest),
+                canceled,
+            )
+            .await
+        }
+        "check_project_ebi" => {
+            let request = decode!(ProjectFileRequest);
+            super::ebi::check_project_file(
+                project,
+                request.path,
+                preferences::snapshot(preferences).default_visual_duration,
+                canceled,
+            )
+            .await
         }
         "get_manim_clip" => get_manim_clip(project, decode!(GetManimClipRequest), canceled).await,
         "set_manim_clip" => {
@@ -176,7 +200,13 @@ pub(super) async fn call(
                     if let Some(mut candidate) = document::history_destination(redo) {
                         candidate.copy_view_state_from(&project);
                         remote.borrow().bind_media(&mut candidate)?;
-                        remote.borrow().queue(&project, &candidate, &[], None)?;
+                        remote.borrow().queue(
+                            &project,
+                            &candidate,
+                            if redo { "Redo edit" } else { "Undo edit" },
+                            &[],
+                            None,
+                        )?;
                         let changed =
                             if redo { document::redo } else { document::undo }(&mut project);
                         if changed {

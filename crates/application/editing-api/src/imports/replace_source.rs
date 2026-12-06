@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::ReplaceClipSourceRequest;
+use crate::protocol::{ReplaceClipSourceRequest, ReplaceProjectEbiRequest};
 
 pub(super) fn apply(
     prepared: &mut PreparedEdit,
@@ -25,11 +25,35 @@ pub(super) fn apply(
     }
     let mut source = sources.pop().expect("one replacement source was staged");
     prepare_import_source(&mut source, request.link)?;
-    let info = native::inspect(
+    let mut info = native::inspect(
         source.inspect,
         prepared.project.canvas_size,
         default_duration,
     )?;
+    if request.link {
+        prepared.linked_sources.push(info.snapshot.clone());
+    }
+    info.source = Asset::new(source.stored);
+    replace(&mut prepared.project, &address, &info)
+}
+
+pub(super) fn project_ebi(
+    project: &mut Project,
+    request: &ReplaceProjectEbiRequest,
+    default_duration: Time,
+) -> Result<MutationResult, String> {
+    if project.video_item(&request.address).is_none() {
+        return Err("replacement target video clip was not found".into());
+    }
+    let info = native::inspect_project_ebi(project, &request.path, default_duration)?;
+    replace(project, &request.address, &info)
+}
+
+fn replace(
+    project: &mut Project,
+    address: &shrimply_project_document::project::ItemAddress,
+    info: &native::MediaInfo,
+) -> Result<MutationResult, String> {
     if info.video_streams != 1 {
         return Err(format!(
             "replacement requires exactly one video/visual stream; source has {}. Audio-only files and multi-stream sources cannot replace this video clip",
@@ -44,16 +68,12 @@ pub(super) fn apply(
         .first()
         .filter(|size| size.x > 0 && size.y > 0)
         .ok_or("replacement source has no valid visual dimensions")?;
-    if request.link {
-        prepared.linked_sources.push(info.snapshot.clone());
-    }
-    let item = prepared
-        .project
-        .video_item_mut(&address)
+    let item = project
+        .video_item_mut(address)
         .ok_or("replacement target video clip was not found")?;
-    let old_source = item.file.path().to_path_buf();
-    item.file = Asset::new(source.stored);
-    item.content = native::video_content_for_import(&info);
+    let old_source = item.source_path().to_path_buf();
+    item.file = info.source.clone();
+    item.content = native::video_content_for_import(info);
     item.source_duration = info.duration;
     item.source_width = size.x;
     item.source_height = size.y;
@@ -63,7 +83,7 @@ pub(super) fn apply(
     Ok(MutationResult {
         changed_item_ids: vec![item.id],
         details: Some(
-            serde_json::json!({"old_source":old_source,"source":item.file.path(),"source_specific_settings":"reset","timeline_range":"preserved"}),
+            serde_json::json!({"old_source":old_source,"source":item.source_path(),"source_specific_settings":"reset","timeline_range":"preserved"}),
         ),
         ..Default::default()
     })

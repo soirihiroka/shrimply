@@ -9598,14 +9598,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-prores"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "wgpu",
-]
-
-[[package]]
 name = "shrimply-property-model"
 version = "0.1.0"
 dependencies = [
@@ -9628,6 +9620,14 @@ dependencies = [
  "shrimply-project-document",
  "shrimply-visual-modifiers",
  "uuid",
+]
+
+[[package]]
+name = "shrimply-prores"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "wgpu",
 ]
 
 [[package]]

@@ -121,6 +121,7 @@ pub enum VisualMediaKind {
 pub struct MediaInfo {
     pub source: Asset,
     pub snapshot: AssetSnapshot,
+    pub project_file: Option<String>,
     pub duration: Time,
     pub video_streams: usize,
     pub audio_streams: usize,
@@ -221,6 +222,104 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     })
 }
 
+pub fn inspect_project_ebi(
+    project: &shrimply_project_document::project::Project,
+    entry: &str,
+    default_visual_duration: Time,
+) -> Result<MediaInfo, String> {
+    use shrimply_project_document::project::validate_text_path;
+
+    validate_text_path(entry)?;
+    if !Path::new(entry)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(ebi_lang::is_source_extension)
+    {
+        return Err(format!("{entry:?} needs an Ebi source extension"));
+    }
+    let text = project
+        .text_files
+        .get(entry)
+        .ok_or_else(|| format!("project text file {entry:?} does not exist"))?;
+    let bytes: std::sync::Arc<[u8]> = text.as_bytes().into();
+    let mut asset = Asset::default();
+    asset.bind_reader(bytes.len() as u64, move || {
+        Ok(Box::new(std::io::Cursor::new(bytes.clone())))
+    });
+    let sources = ebi_lang::TextSources(project.text_files.snapshot());
+    inspect_ebi(
+        asset.snapshot()?,
+        entry,
+        &sources,
+        project.canvas_size,
+        default_visual_duration,
+        true,
+    )
+}
+
+fn inspect_ebi(
+    snapshot: AssetSnapshot,
+    entry: &str,
+    sources: &dyn ebi_lang::Sources,
+    canvas_size: CanvasSize,
+    default_visual_duration: Time,
+    project_owned: bool,
+) -> Result<MediaInfo, String> {
+    let mut engine = ebi_lang::Engine::default();
+    engine.viewport.width = canvas_size.width.max(1);
+    engine.viewport.height = canvas_size.height.max(1);
+    let report = engine
+        .duration(entry, sources, &Default::default())
+        .or_else(|error| {
+            if error.code != "S138" {
+                return Err(error);
+            }
+            engine.available_duration = Some(default_visual_duration.seconds);
+            engine.duration(entry, sources, &Default::default())
+        })
+        .map_err(|error| error.to_string())?;
+    snapshot.verify_current()?;
+    let duration = Time {
+        seconds: if report.indefinite {
+            report.duration.max(default_visual_duration.seconds)
+        } else if report.duration > Fraction::from(0) {
+            report.duration
+        } else {
+            default_visual_duration.seconds
+        },
+    };
+    if !project_owned {
+        shrimply_project_document::source_events::publish_import(
+            snapshot.path(),
+            canvas_size,
+            shrimply_project_document::source_events::Events {
+                duration,
+                index: report.event_index.clone(),
+            },
+        );
+    }
+    Ok(MediaInfo {
+        source: if project_owned {
+            Asset::default()
+        } else {
+            snapshot.asset().clone()
+        },
+        snapshot,
+        project_file: project_owned.then(|| entry.to_owned()),
+        duration,
+        visual_kind: Some(VisualMediaKind::Ebi),
+        video_streams: 1,
+        video_sizes: vec![UVec2::new(
+            canvas_size.width.max(1),
+            canvas_size.height.max(1),
+        )],
+        video_fps: Some(report.viewport.rate),
+        audio_streams: 0,
+        layered_image_layers: Vec::new(),
+        caption_cues: Vec::new(),
+    })
+}
+
 pub fn inspect(
     path: PathBuf,
     canvas_size: CanvasSize,
@@ -245,52 +344,14 @@ pub fn inspect(
             .and_then(|v| v.to_str())
             .ok_or("Ebi filename must be UTF-8")?;
         let sources = ebi_lang::FileSources::new(parent)?;
-        let mut engine = ebi_lang::Engine::default();
-        engine.viewport.width = canvas_size.width.max(1);
-        engine.viewport.height = canvas_size.height.max(1);
-        let report = engine
-            .duration(entry, &sources, &std::collections::BTreeMap::new())
-            .or_else(|error| {
-                if error.code != "S138" {
-                    return Err(error);
-                }
-                engine.available_duration = Some(default_visual_duration.seconds);
-                engine.duration(entry, &sources, &std::collections::BTreeMap::new())
-            })
-            .map_err(|e| e.to_string())?;
-        snapshot.verify_current()?;
-        let duration = Time {
-            seconds: if report.indefinite {
-                report.duration.max(default_visual_duration.seconds)
-            } else if report.duration > Fraction::from(0) {
-                report.duration
-            } else {
-                default_visual_duration.seconds
-            },
-        };
-        shrimply_project_document::source_events::publish_import(
-            path,
+        return inspect_ebi(
+            snapshot.clone(),
+            entry,
+            &sources,
             canvas_size,
-            shrimply_project_document::source_events::Events {
-                duration,
-                index: report.event_index.clone(),
-            },
+            default_visual_duration,
+            false,
         );
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            duration,
-            visual_kind: Some(VisualMediaKind::Ebi),
-            video_streams: 1,
-            video_sizes: vec![UVec2::new(
-                canvas_size.width.max(1),
-                canvas_size.height.max(1),
-            )],
-            video_fps: Some(report.viewport.rate),
-            audio_streams: 0,
-            layered_image_layers: Vec::new(),
-            caption_cues: Vec::new(),
-        });
     }
     if file_kind == FileKind::Vtt {
         let caption_cues = parse_vtt_contents(&snapshot.read_to_string()?);
@@ -303,6 +364,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration,
             video_streams: 0,
             audio_streams: 0,
@@ -327,6 +389,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration,
             visual_kind: Some(kind),
             video_streams: 1,
@@ -388,6 +451,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration,
             visual_kind: Some(visual_kind),
             video_streams: 1,
@@ -407,6 +471,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration: default_visual_duration,
             visual_kind: Some(VisualMediaKind::Pdf),
             video_streams: 1,
@@ -432,6 +497,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration: default_visual_duration,
             visual_kind: Some(VisualMediaKind::LayeredImage),
             video_streams: 1,
@@ -468,6 +534,7 @@ pub fn inspect(
         return Ok(MediaInfo {
             source,
             snapshot,
+            project_file: None,
             duration: default_visual_duration,
             visual_kind: Some(visual_kind),
             video_streams: 1,
@@ -772,6 +839,11 @@ fn apply_audio_to_tracks(
 }
 
 pub fn video_content_for_import(info: &MediaInfo) -> VideoItemContent {
+    if let Some(path) = &info.project_file {
+        let mut settings = shrimply_project_document::project::EbiItem::default();
+        settings.project_file = Some(path.clone());
+        return VideoItemContent::Ebi(Box::new(settings));
+    }
     info.visual_kind
         .unwrap_or(VisualMediaKind::Video)
         .content(&info.layered_image_layers)

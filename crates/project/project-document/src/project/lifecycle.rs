@@ -337,6 +337,7 @@ impl Project {
                 self.format_version, PROJECT_FORMAT_VERSION,
             ));
         }
+        self.validate_text_files()?;
         for (track_index, track) in self.video_tracks.iter().enumerate() {
             for (item_index, item) in track.items.iter().enumerate() {
                 item.modifier_output_kind().map_err(|error| {

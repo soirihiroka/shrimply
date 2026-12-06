@@ -37,6 +37,97 @@ macro_rules! command {
 
 pub static COMMANDS: &[Command] = &[
     command!(
+        "list_project_files",
+        "project files list",
+        "List project-owned text files and their digests",
+        ListProjectFilesRequest,
+        true
+    ),
+    command!(
+        "read_project_file",
+        "project files read",
+        "Read a project text file and its digest",
+        ProjectFileRequest,
+        true
+    ),
+    command!(
+        "write_project_file",
+        "project files write",
+        "Create or edit project text such as Ebi sources, configuration and text data",
+        WriteProjectFileRequest,
+        false
+    ),
+    command!(
+        "move_project_file",
+        "project files move",
+        "Move a project text file to an unused path",
+        MoveProjectFileRequest,
+        false
+    ),
+    command!(
+        "remove_project_file",
+        "project files remove",
+        "Remove a project text file by digest",
+        RemoveProjectFileRequest,
+        false
+    ),
+    command!(
+        "check_project_ebi",
+        "ebi check-file",
+        "Check a project-owned Ebi file and its dependencies",
+        ProjectFileRequest,
+        true
+    ),
+    command!(
+        "insert_project_ebi",
+        "ebi insert",
+        "Insert a project-owned Ebi file as a timeline clip",
+        InsertProjectEbiRequest,
+        false
+    ),
+    command!(
+        "replace_project_ebi",
+        "ebi replace-source",
+        "Set an existing clip's source to a project-owned Ebi file",
+        ReplaceProjectEbiRequest,
+        false
+    ),
+    command!(
+        "list_project_versions",
+        "project history list",
+        "List published versions of a shared project",
+        ListVersionsRequest,
+        true
+    ),
+    command!(
+        "show_project_version",
+        "project history show",
+        "Read the complete shared project at a revision",
+        ShowVersionRequest,
+        true
+    ),
+    command!(
+        "diff_project_versions",
+        "project history diff",
+        "Compare two versions of a shared project",
+        DiffVersionsRequest,
+        true
+    ),
+    command!(
+        "name_project_version",
+        "project history name",
+        "Name a published version of a shared project",
+        NameVersionRequest,
+        false
+    ),
+    command!(
+        "restore_project_version",
+        "project history restore",
+        "Restore a shared project revision as a new version",
+        RestoreVersionRequest,
+        false
+    ),
+    command!(
         "project_serve",
         "project serve",
         "Own a project in a foreground headless session until project close",

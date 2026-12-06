@@ -135,7 +135,7 @@ fn binding(surface: &ProviderDispatch<'_>) -> Option<Binding> {
     Some(Binding {
         item: item.id,
         address: address.clone(),
-        path: item.file.path().to_owned(),
+        path: item.source_path().to_owned(),
         revision: player.revision,
         position: player.position,
     })

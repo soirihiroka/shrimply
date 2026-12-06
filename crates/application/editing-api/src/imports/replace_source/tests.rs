@@ -151,6 +151,72 @@ fn replace_clip_source_preserves_every_placement_and_effect_field() {
 }
 
 #[test]
+fn project_text_and_ebi_replacement_share_an_atomic_batch() {
+    let mut fixture = Fixture::new();
+    let old = "scene/old.ebi";
+    let entry = "scene/title.ebi";
+    let original = "wait(5s)";
+    fixture
+        .project
+        .text_files
+        .write(old.into(), original.into(), None)
+        .unwrap();
+    let item = fixture.project.video_item_mut(&fixture.address).unwrap();
+    let mut settings = shrimply_project_document::project::EbiItem::default();
+    settings.project_file = Some(old.into());
+    item.content = VideoItemContent::Ebi(Box::new(settings));
+    item.file = Asset::default();
+
+    let operations = vec![
+        EditOperation::WriteProjectFile(WriteProjectFileRequest {
+            path: "duration.ebi".into(),
+            text: "let length=3s".into(),
+            if_digest: None,
+        }),
+        EditOperation::WriteProjectFile(WriteProjectFileRequest {
+            path: entry.into(),
+            text: "import \"../duration\" as timing\nwait(timing.length)".into(),
+            if_digest: None,
+        }),
+        EditOperation::RemoveProjectFile(RemoveProjectFileRequest {
+            path: old.into(),
+            if_digest: shrimply_project_document::project::text_digest(original),
+        }),
+        EditOperation::ReplaceProjectEbi(ReplaceProjectEbiRequest {
+            address: fixture.address.clone(),
+            path: entry.into(),
+        }),
+    ];
+    let request = fixture.request(operations.clone());
+    let preview = preview::dry_run(
+        &ApiCall {
+            name: "run_edit_script".into(),
+            arguments: serde_json::to_value(RunEditScriptRequest {
+                frame: None,
+                scope: None,
+                operations,
+            })
+            .unwrap(),
+            dry_run: true,
+            if_revision: None,
+        },
+        &preview::saved_snapshot(
+            fixture.project.clone(),
+            fixture.project_path.to_string_lossy().into_owned(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(preview["validation"], "partial");
+
+    let prepared = fixture.prepare(&request).unwrap();
+    let item = prepared.project.video_item(&fixture.address).unwrap();
+    assert_eq!(item.project_text_path(), Some(entry));
+    assert_eq!(item.source_duration, Time::from_seconds(3));
+    assert_eq!(prepared.project.text_files.get(old), None);
+    assert!(prepared.project.assets().is_empty());
+}
+
+#[test]
 fn replace_clip_source_copy_root_promotes_dependencies_together() {
     let fixture = Fixture::new();
     let mut replacement = fixture.replacement(false);

@@ -103,6 +103,7 @@ pub(super) fn inspect(
     Ok(MediaInfo {
         source,
         snapshot,
+        project_file: None,
         duration,
         visual_kind,
         video_streams,

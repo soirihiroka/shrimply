@@ -154,6 +154,20 @@ impl Sources for MemorySources {
     }
 }
 
+/// A snapshot of text files supplied by a host document. Lookups use the
+/// document's logical paths and cannot resolve against the local filesystem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSources(pub Arc<BTreeMap<String, Arc<str>>>);
+
+impl Sources for TextSources {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0
+            .get(path)
+            .map(|text| text.as_bytes().to_vec())
+            .ok_or_else(|| format!("project text resource {path:?} does not exist"))
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 type SourceSnapshot = (Arc<Vec<u8>>, String);
 

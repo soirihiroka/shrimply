@@ -5,7 +5,7 @@ use ebi_core::cache::Cache;
 pub use ebi_core::reflection::Declaration;
 pub use ebi_core::{Diagnostic, ReflectedInput, Type, Unit, Value, math, reflection::Schema};
 pub use ebi_runtime::{Observation, Snapshot, ebi_lang};
-use shrimply_project_document::project::{VideoItem, VideoItemContent};
+use shrimply_project_document::project::{TextFiles, VideoItem, VideoItemContent};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -23,7 +23,7 @@ fn sources() -> &'static Mutex<Cache<uuid::Uuid, Published>> {
     SOURCES.get_or_init(|| Mutex::new(Cache::new(MAX_INDEX_BYTES, MAX_SOURCES)))
 }
 pub(super) fn publish(item: &VideoItem, observation: &Arc<Observation>) {
-    let path = item.file.path().to_owned();
+    let path = item.source_path().to_owned();
     let bytes = std::mem::size_of::<Published>() + path.as_os_str().len();
     sources()
         .lock()
@@ -159,16 +159,26 @@ pub struct Discovery {
     item_id: uuid::Uuid,
     path: PathBuf,
     viewport: Viewport,
+    files: Option<TextFiles>,
     inputs: Arc<Mutex<BTreeMap<String, serde_json::Value>>>,
     notify: std::sync::mpsc::SyncSender<()>,
     result: Arc<Mutex<Result<Option<Arc<Observation>>, String>>>,
 }
 impl Discovery {
     pub fn new(item: &VideoItem, viewport: Viewport) -> Result<Self, String> {
+        Self::for_project(item, viewport, None)
+    }
+
+    pub fn for_project(
+        item: &VideoItem,
+        viewport: Viewport,
+        files: Option<&TextFiles>,
+    ) -> Result<Self, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("reflection discovery requires a Ebi clip".into());
         };
-        let path = item.file.path().to_owned();
+        let path = item.source_path().to_owned();
+        let files = super::managed_files(item, files)?.cloned();
         let inputs = Arc::new(Mutex::new(settings.parameters.clone()));
         let result = Arc::new(Mutex::new(Ok(None)));
         let (notify, receiver) = std::sync::mpsc::sync_channel(1);
@@ -176,16 +186,13 @@ impl Discovery {
             .name("ebi-inspector".into())
             .spawn({
                 let path = path.clone();
+                let files = files.clone();
                 let viewport = viewport.clone();
                 let inputs = inputs.clone();
                 let result = result.clone();
                 move || {
                     let runtime = (|| {
-                        let runtime = ebi_runtime::Runtime::with_viewport(
-                            path,
-                            viewport,
-                            Default::default(),
-                        )?;
+                        let runtime = super::open_runtime(&path, files.as_ref(), viewport)?;
                         let current_inputs = inputs
                             .lock()
                             .expect("Ebi inspector inputs poisoned")
@@ -220,13 +227,26 @@ impl Discovery {
             item_id: item.id,
             path,
             viewport,
+            files,
             inputs,
             notify,
             result,
         })
     }
     pub fn matches(&self, item: &VideoItem, viewport: &Viewport) -> bool {
-        self.item_id == item.id && self.path == item.file.path() && &self.viewport == viewport
+        self.matches_project(item, viewport, None)
+    }
+
+    pub fn matches_project(
+        &self,
+        item: &VideoItem,
+        viewport: &Viewport,
+        files: Option<&TextFiles>,
+    ) -> bool {
+        self.item_id == item.id
+            && self.path == item.source_path()
+            && &self.viewport == viewport
+            && super::managed_files(item, files).is_ok_and(|files| files == self.files.as_ref())
     }
     pub fn set_inputs(
         &self,
@@ -266,17 +286,22 @@ pub fn inspect(
     canceled: &std::sync::atomic::AtomicBool,
     inspection: Inspection,
 ) -> Result<Snapshot, String> {
+    inspect_project(item, viewport, canceled, inspection, None)
+}
+
+pub fn inspect_project(
+    item: &VideoItem,
+    viewport: Viewport,
+    canceled: &std::sync::atomic::AtomicBool,
+    inspection: Inspection,
+    files: Option<&TextFiles>,
+) -> Result<Snapshot, String> {
     let VideoItemContent::Ebi(settings) = &item.content else {
         return Err("reflection inspection requires a Ebi clip".into());
     };
-    let parent = item
-        .file
-        .path()
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    let sources = ebi_lang::FileSources::new(parent)?;
-    if let Some(observation) = observation(item.id, item.file.path()) {
+    let files = super::managed_files(item, files)?;
+    let path = item.source_path();
+    if let Some(observation) = observation(item.id, path) {
         let state = observation.snapshot();
         if let Some(prepared) = &state.prepared {
             // Invalid overrides still need their verified schema so they can be repaired.
@@ -293,14 +318,25 @@ pub fn inspect(
                 && prepared.animation.height == viewport.height
                 && prepared.animation.rate == viewport.rate
                 && prepared.animation.dpi == viewport.dpi
-                && prepared.validate_dependencies(&sources).is_ok()
+                && if let Some(files) = files {
+                    prepared
+                        .validate_dependencies(&ebi_lang::TextSources(files.snapshot()))
+                        .is_ok()
+                } else {
+                    let parent = path
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or(std::path::Path::new("."));
+                    prepared
+                        .validate_dependencies(&ebi_lang::FileSources::new(parent)?)
+                        .is_ok()
+                }
             {
                 return Ok(state);
             }
         }
     }
-    let runtime =
-        ebi_runtime::Runtime::with_viewport(item.file.path(), viewport, Default::default())?;
+    let runtime = super::open_runtime(path, files, viewport)?;
     runtime.set_inputs(settings.parameters.clone())?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut state = wait_for_preparation(&runtime, canceled, deadline)?;

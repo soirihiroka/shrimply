@@ -153,7 +153,8 @@ jobs:
           endpoint="http://$(docker port project-server-smoke "${port}/tcp")/v1"
           curl --fail --silent --show-error --max-time 3 --retry 20 --retry-all-errors --retry-delay 1 \
             --output "$response" "$endpoint"
-          python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == 4 and info["version"] == sys.argv[1] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[2]' "${expected}" "$GITHUB_SHA" < "$response"
+          protocol="$(docker run --rm "$SERVER_IMAGE:dev" --build-info | cut -f1)"
+          python3 -c 'import json, sys; info = json.load(sys.stdin); assert info["protocol"] == int(sys.argv[1]) and info["version"] == sys.argv[2] and info["name"] == "project-server-smoke" and info["git_hash"] == sys.argv[3]' "$protocol" "$expected" "$GITHUB_SHA" < "$response"
 
       - name: Export Dev image
         shell: bash

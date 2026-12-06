@@ -5,6 +5,82 @@ use shrimply_project_document::project::{
 };
 use std::time::{Duration, Instant};
 
+#[test]
+fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
+    use shrimply_project_document::project::text_digest;
+
+    let fixture = Fixture::new("wait(20s)");
+    let mut item = fixture.item();
+    let VideoItemContent::Ebi(settings) = &mut item.content else {
+        unreachable!()
+    };
+    settings.project_file = Some("scenes/main.ebi".into());
+    item.file = Asset::default();
+    let mut files = TextFiles::default();
+    files
+        .write(
+            "scenes/main.ebi".into(),
+            "import \"../duration\" as timing\nwait(timing.length)".into(),
+            None,
+        )
+        .unwrap();
+    let module = "duration.ebi";
+    let initial = "let length=1s";
+    files.write(module.into(), initial.into(), None).unwrap();
+    let canvas = CanvasSize {
+        width: 100,
+        height: 100,
+    };
+    let mut source = Source::for_project(
+        &item,
+        reflection::viewport(100, 100, 30.into()),
+        Some(&files),
+    )
+    .unwrap();
+    assert!(matches!(
+        source
+            .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+            .unwrap(),
+        Status::Ready(_)
+    ));
+    let initial_prepared = source.runtime.snapshot().prepared.unwrap();
+    assert_eq!(
+        initial_prepared.dependencies[module],
+        ebi_core::digest(initial.as_bytes())
+    );
+
+    let changed = "let length=3s";
+    files
+        .write(module.into(), changed.into(), Some(&text_digest(initial)))
+        .unwrap();
+    assert!(matches!(
+        source
+            .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+            .unwrap(),
+        Status::Ready(_)
+    ));
+    let last_valid = source.runtime.snapshot().prepared.unwrap();
+    assert_eq!(
+        last_valid.dependencies[module],
+        ebi_core::digest(changed.as_bytes())
+    );
+
+    files
+        .write(
+            module.into(),
+            "let length=".into(),
+            Some(&text_digest(changed)),
+        )
+        .unwrap();
+    let error = source
+        .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+        .err()
+        .expect("strict rendering reports a source error");
+    assert!(error.contains(module), "{error}");
+    let retained = source.runtime.snapshot().prepared.unwrap();
+    assert!(Arc::ptr_eq(&last_valid, &retained));
+}
+
 fn saved_project(fixture: &Fixture, item: VideoItem) -> Project {
     let path = fixture.0.join("project.shrimp");
     let mut project = Project {

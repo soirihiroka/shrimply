@@ -11,8 +11,9 @@ pub use shrimply_editing_api::protocol::Presence;
 use shrimply_project_protocol as protocol;
 pub use shrimply_project_protocol::{
     LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
-    MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest,
+    MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest, version_name,
 };
+pub use shrimply_rpc::project::{RevisionInfo, RevisionList};
 pub use shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan};
 pub use workspace::{ProjectLink, SharedWorkspace, WorkspaceUpdate, prepare_uploads};
 
@@ -48,4 +49,6 @@ pub fn update_server(
 struct ChangeRequest {
     operation_id: Uuid,
     changes: ProjectChanges,
+    #[serde(default)]
+    label: String,
 }

@@ -114,6 +114,12 @@ pub fn apply_non_import(
         EditOperation::ReplaceClipSource(_) => {
             Err("replace_clip_source must be handled by the native importer".into())
         }
+        EditOperation::InsertProjectEbi(_) | EditOperation::ReplaceProjectEbi(_) => {
+            Err("project Ebi attachment must be handled by the native importer".into())
+        }
+        EditOperation::WriteProjectFile(_)
+        | EditOperation::MoveProjectFile(_)
+        | EditOperation::RemoveProjectFile(_) => crate::text_files::edit(project, operation),
         EditOperation::InsertTts(_) => {
             Err("insert_tts must be handled by the native editor".to_string())
         }

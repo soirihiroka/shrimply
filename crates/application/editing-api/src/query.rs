@@ -727,8 +727,7 @@ fn collect_video<'a>(
                     enabled,
                     source_kind: source_kind.to_string(),
                     label: item
-                        .file
-                        .path()
+                        .source_path()
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| source_kind.to_string()),
@@ -825,6 +824,10 @@ fn push_presentation<'a>(
             asset_path: item
                 .asset()
                 .map(|asset| asset.path().to_string_lossy().into_owned()),
+            project_file: match item {
+                ItemRef::Video(item) => item.project_text_path().map(str::to_owned),
+                _ => None,
+            },
             enabled: data.enabled,
             local,
             projected,

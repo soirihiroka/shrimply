@@ -719,7 +719,14 @@ mod tests {
         let (path, leaf) = leaf(&matches);
         let schemas = execute(&path, leaf, &matches).unwrap();
         let schemas = schemas["commands"].as_array().unwrap();
-        assert_eq!(schemas.len(), ebi_cli::COMMANDS.len() + 3);
+        let project_commands = commands::COMMANDS
+            .iter()
+            .filter(|command| command.path.starts_with("ebi "))
+            .count();
+        assert_eq!(
+            schemas.len(),
+            ebi_cli::COMMANDS.len() + project_commands + 1
+        );
     }
 
     #[test]
@@ -809,6 +816,25 @@ mod tests {
         assert_eq!(definition.name, "replace_clip_source");
         assert!(!definition.read_only);
         assert!((definition.schema)().as_value()["properties"]["source"].is_object());
+    }
+
+    #[test]
+    fn project_text_and_history_commands_expose_their_version_checks() {
+        for (path, field) in [
+            ("project files write", "if_digest"),
+            ("project files move", "if_digest"),
+            ("project files remove", "if_digest"),
+            ("ebi replace-source", "path"),
+            ("project history restore", "expected_head"),
+        ] {
+            let arguments = ["shrimply", "schema"]
+                .into_iter()
+                .chain(path.split_whitespace());
+            let matches = catalog::cli().try_get_matches_from(arguments).unwrap();
+            let (command, leaf) = leaf(&matches);
+            let schema = execute(&command, leaf, &matches).unwrap();
+            assert!(schema["request"]["properties"][field].is_object(), "{path}");
+        }
     }
 
     #[test]

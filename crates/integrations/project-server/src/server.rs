@@ -20,7 +20,8 @@ use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
     DNS_SD_SERVICE, LEGACY_CHECKPOINT_FIELD, LiveRecordingSessionState, LiveSessionSummary,
-    MeshHostDevices, PublishRequest, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
+    MeshHostDevices, PublishRequest, SERVER_PROTOCOL, ServerVersion, SyncRequest,
+    UPLOAD_CHUNK_BYTES, blob_digest,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -40,10 +41,11 @@ use tonic::{
 use uuid::Uuid;
 
 use crate::{
+    history,
     live::LiveHub,
     maintenance,
     media::BlobStore,
-    store::{Document, Failure, Presence, Store},
+    store::{Document, Failure, PreparedDocument, Presence, Store},
 };
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -53,6 +55,7 @@ const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 struct Authority {
     version: ServerVersion,
     store: Mutex<Store>,
+    database: PathBuf,
     blobs: Arc<BlobStore>,
     live: Arc<LiveHub>,
     media_lifecycle: Arc<RwLock<()>>,
@@ -117,6 +120,7 @@ pub async fn serve(
                 .filter(|name| !name.is_empty()),
         },
         store: Mutex::new(store),
+        database: database.to_path_buf(),
         blobs,
         live: Arc::new(LiveHub::default()),
         media_lifecycle: Arc::new(RwLock::new(())),
@@ -409,8 +413,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
         validate_payload_size(&request.document)?;
+        let prepared = blocking(move || PreparedDocument::parse(&request.document, None)).await?;
         let version = self
-            .store(move |store| store.create(project, request.document))
+            .store(move |store| store.create(project, prepared))
             .await?;
         document_reply(version)
     }
@@ -481,17 +486,135 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
 
     async fn publish(&self, request: Request<rpc::PublishRequest>) -> Reply<rpc::Revision> {
         let request = request.into_inner();
+        if request.protocol != SERVER_PROTOCOL {
+            return Err(Status::failed_precondition(
+                "Update Shrimply before editing this shared project",
+            ));
+        }
         let project = uuid(&request.project)?;
+        let operation_id = uuid(&request.operation)?;
         validate_payload_size(&request.document)?;
+        let label = request.label.trim().to_owned();
+        if label.len() > 256 || label.chars().any(char::is_control) {
+            return Err(Status::invalid_argument("invalid project edit label"));
+        }
+        let document = request.document;
+        let (previous, root) = self
+            .store(move |store| store.publication_base(project))
+            .await?;
+        let path = self.0.database.clone();
+        let next = blocking(move || {
+            let mut db = history_connection(&path)?;
+            let read = db.transaction()?;
+            let id = project.to_string();
+            let reader = history::Reader {
+                db: &read,
+                project: &id,
+            };
+            PreparedDocument::parse(&document, Some((reader, &previous, root)))
+        })
+        .await?;
         let publication = PublishRequest {
-            operation_id: uuid(&request.operation)?,
+            operation_id,
             operation_digest: request.operation_digest,
             base_revision: request.base_revision,
-            project: request.document,
+            project: next,
             media: request.media,
+            label: if label.is_empty() {
+                "Edit project".into()
+            } else {
+                label
+            },
         };
         let revision = self
             .store(move |store| store.publish(project, publication))
+            .await?;
+        Ok(Response::new(rpc::Revision { revision }))
+    }
+
+    async fn list_revisions(
+        &self,
+        request: Request<rpc::RevisionListRequest>,
+    ) -> Reply<rpc::RevisionList> {
+        let request = request.into_inner();
+        let id = uuid(&request.project)?;
+        let path = self.0.database.clone();
+        let page = blocking(move || {
+            let db = history_connection(&path)?;
+            let key = id.to_string();
+            let exists = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                [&key],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !exists {
+                return Err(Failure::Missing);
+            }
+            history::list(&db, &key, request.before, request.limit)
+        })
+        .await?;
+        Ok(Response::new(page))
+    }
+
+    async fn get_revision(&self, request: Request<rpc::RevisionId>) -> Reply<rpc::Document> {
+        let request = request.into_inner();
+        let id = uuid(&request.project)?;
+        let path = self.0.database.clone();
+        blocking(move || {
+            let mut db = history_connection(&path)?;
+            let read = db.transaction()?;
+            let prepared = PreparedDocument::history(&read, id, request.revision)?;
+            Ok(document_reply(shrimply_project_protocol::ProjectVersion {
+                revision: request.revision,
+                project: Arc::new(prepared.document),
+            }))
+        })
+        .await?
+    }
+
+    async fn name_revision(&self, request: Request<rpc::RevisionName>) -> Reply<rpc::RevisionInfo> {
+        let request = request.into_inner();
+        let version = request
+            .version
+            .ok_or_else(|| Status::invalid_argument("missing revision"))?;
+        let project = uuid(&version.project)?;
+        let result = self
+            .store(move |store| store.name_revision(project, version.revision, &request.name))
+            .await?;
+        Ok(Response::new(result))
+    }
+
+    async fn restore_revision(
+        &self,
+        request: Request<rpc::RevisionRestore>,
+    ) -> Reply<rpc::Revision> {
+        let request = request.into_inner();
+        let version = request
+            .version
+            .ok_or_else(|| Status::invalid_argument("missing revision"))?;
+        let id = uuid(&version.project)?;
+        let operation_id = uuid(&request.operation)?;
+        let path = self.0.database.clone();
+        let from = version.revision;
+        let base = request.expected_head;
+        let project = blocking(move || {
+            let mut db = history_connection(&path)?;
+            let read = db.transaction()?;
+            PreparedDocument::history(&read, id, from)
+        })
+        .await?;
+        let publication = PublishRequest {
+            operation_id,
+            operation_digest: shrimply_resource_pipeline::fingerprint::digest(
+                format!("restore {from} at {base}").as_bytes(),
+            ),
+            base_revision: base,
+            project,
+            media: Vec::new(),
+            label: format!("Restore revision {from}"),
+        };
+        let revision = self
+            .store(move |store| store.publish(id, publication))
             .await?;
         Ok(Response::new(rpc::Revision { revision }))
     }
@@ -833,6 +956,13 @@ fn validate_payload_size(bytes: &[u8]) -> Result<(), Status> {
         ));
     }
     Ok(())
+}
+
+fn history_connection(path: &Path) -> Result<rusqlite::Connection, Failure> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
 }
 
 fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {

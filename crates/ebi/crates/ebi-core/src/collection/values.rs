@@ -194,9 +194,12 @@ mod tests {
         let nested = crate::List::typed(
             crate::Type::Dict,
             vec![Value::Dict(
-                [("nested".to_string(), Arc::new(serde_json::json!({"x": [1]})))]
-                    .into_iter()
-                    .collect(),
+                [(
+                    "nested".to_string(),
+                    Arc::new(serde_json::json!({"x": [1]})),
+                )]
+                .into_iter()
+                .collect(),
             )],
         );
         let expected = measure(&nested, 256, usize::MAX, usize::MAX).unwrap();

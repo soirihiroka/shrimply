@@ -16,7 +16,10 @@ use shrimply_project_protocol::{
 use shrimply_rpc::decode;
 use uuid::Uuid;
 
-use crate::media::BlobStore;
+use crate::{
+    history::{self, Digest, Objects, Reader},
+    media::BlobStore,
+};
 
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 pub(super) type Document = BTreeMap<String, Value>;
@@ -58,14 +61,16 @@ impl From<rusqlite::Error> for Failure {
 struct Session {
     revision: u64,
     document: Arc<Document>,
+    root: Digest,
     participants: BTreeMap<Uuid, (Instant, Presence)>,
 }
 
 impl Session {
-    fn new(revision: u64, project: Document) -> Self {
+    fn new(revision: u64, project: Document, root: Digest) -> Self {
         Self {
             revision,
             document: Arc::new(project),
+            root,
             participants: BTreeMap::new(),
         }
     }
@@ -141,6 +146,45 @@ impl Session {
     }
 }
 
+pub(super) struct PreparedDocument {
+    pub(super) document: Document,
+    root: Digest,
+    objects: Option<Objects>,
+    reused_root: Option<Digest>,
+}
+
+impl PreparedDocument {
+    pub(super) fn parse(
+        payload: &[u8],
+        previous: Option<(Reader<'_>, &Document, Digest)>,
+    ) -> Result<Self, Failure> {
+        let document = read_document(payload)?;
+        if document.contains_key("format_version") || document.contains_key("text_files") {
+            let typed: shrimply_project_document::project::Project =
+                decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
+            typed.validate_text_files().map_err(Failure::BadRequest)?;
+        }
+        let (root, objects) = Objects::pack(&document, previous)?;
+        Ok(Self {
+            document,
+            root,
+            objects: Some(objects),
+            reused_root: previous.map(|(_, _, root)| root),
+        })
+    }
+
+    pub(super) fn history(db: &Connection, id: Uuid, revision: u64) -> Result<Self, Failure> {
+        let (document, root) =
+            history::load(db, &id.to_string(), history::sql_revision(revision)?)?;
+        Ok(Self {
+            document,
+            root,
+            objects: None,
+            reused_root: None,
+        })
+    }
+}
+
 pub(super) struct Store {
     connection: Connection,
     sessions: BTreeMap<Uuid, Session>,
@@ -160,7 +204,6 @@ impl Store {
              CREATE TABLE IF NOT EXISTS projects (
                  id TEXT PRIMARY KEY,
                  revision INTEGER NOT NULL,
-                 document BLOB NOT NULL,
                  name TEXT NOT NULL,
                  opened_at INTEGER
              );
@@ -221,6 +264,7 @@ impl Store {
             }
             transaction.commit()?;
         }
+        history::migrate(&mut connection)?;
         Ok(Self {
             connection,
             sessions: BTreeMap::new(),
@@ -272,17 +316,31 @@ impl Store {
     pub(super) fn create(
         &mut self,
         id: Uuid,
-        payload: Vec<u8>,
+        prepared: PreparedDocument,
     ) -> Result<ProjectVersion<Document>, Failure> {
-        let project = read_document(&payload)?;
-        let created = self.connection.execute(
-            "INSERT INTO projects (id, revision, document, name, opened_at) VALUES (?1, 0, ?2, ?3, unixepoch()) ON CONFLICT(id) DO NOTHING",
-            params![id.to_string(), payload, project_name(&project)],
+        let key = id.to_string();
+        let PreparedDocument {
+            document,
+            root,
+            objects: Some(objects),
+            ..
+        } = prepared
+        else {
+            return Err(Failure::BadRequest("new projects need a document".into()));
+        };
+        let transaction = self.connection.transaction()?;
+        let created = transaction.execute(
+            "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
+            params![key, project_name(&document)],
         )?;
         if created == 0 {
+            transaction.rollback()?;
             return Err(Failure::Conflict(self.session(id)?.revision));
         }
-        let session = Session::new(0, project);
+        objects.write(&transaction, &key)?;
+        history::record(&transaction, &key, 0, root, "Create project")?;
+        transaction.commit()?;
+        let session = Session::new(0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
         Ok(version)
@@ -300,6 +358,14 @@ impl Store {
 
     pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
         Ok(self.session(id)?.version())
+    }
+
+    pub(super) fn publication_base(
+        &mut self,
+        id: Uuid,
+    ) -> Result<(Arc<Document>, Digest), Failure> {
+        let session = self.session(id)?;
+        Ok((session.document.clone(), session.root))
     }
 
     fn record_access(&self, id: Uuid) -> Result<(), Failure> {
@@ -364,7 +430,7 @@ impl Store {
     pub(super) fn publish(
         &mut self,
         id: Uuid,
-        request: PublishRequest<Vec<u8>>,
+        request: PublishRequest<PreparedDocument>,
     ) -> Result<u64, Failure> {
         if !valid_digest(&request.operation_digest) {
             return Err(Failure::BadRequest("invalid operation digest".into()));
@@ -381,7 +447,12 @@ impl Store {
         self.session(id)?;
         let session = self.sessions.get_mut(&id).expect("session was opened");
         let current_revision = session.revision;
-        if request.base_revision != current_revision {
+        if request.base_revision != current_revision
+            || request
+                .project
+                .reused_root
+                .is_some_and(|root| root != session.root)
+        {
             return Err(Failure::Conflict(current_revision));
         }
         for digest in &request.media {
@@ -391,23 +462,38 @@ impl Store {
                 )));
             }
         }
-        let document = read_document(&request.project)?;
+        let PreparedDocument {
+            document,
+            root,
+            objects,
+            ..
+        } = request.project;
         let key = id.to_string();
         let operation = request.operation_id.to_string();
         let previous_revision = i64::try_from(current_revision)
             .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let revision = previous_revision
-            .checked_add(1)
-            .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?;
         let transaction = self.connection.transaction()?;
+        let revision = if root == session.root {
+            previous_revision
+        } else {
+            previous_revision
+                .checked_add(1)
+                .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
+        };
         let changed = transaction.execute(
-            "UPDATE projects SET revision = ?1, document = ?2, name = ?3 WHERE id = ?4 AND revision = ?5",
-            params![revision, request.project, project_name(&document), key, previous_revision],
+            "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
+            params![revision, project_name(&document), key, previous_revision],
         )?;
         if changed != 1 {
             transaction.rollback()?;
             self.sessions.remove(&id);
             return Err(Failure::Conflict(self.session(id)?.revision));
+        }
+        if revision != previous_revision {
+            if let Some(objects) = objects {
+                objects.write(&transaction, &key)?;
+            }
+            history::record(&transaction, &key, revision, root, &request.label)?;
         }
         transaction.execute(
             "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
@@ -420,9 +506,21 @@ impl Store {
         )?;
         transaction.commit()?;
         let revision = from_disk_revision(revision)?;
-        session.document = Arc::new(document);
-        session.revision = revision;
+        if revision != current_revision {
+            session.document = Arc::new(document);
+            session.root = root;
+            session.revision = revision;
+        }
         Ok(revision)
+    }
+
+    pub(super) fn name_revision(
+        &self,
+        id: Uuid,
+        revision: u64,
+        name: &str,
+    ) -> Result<shrimply_rpc::project::RevisionInfo, Failure> {
+        history::name(&self.connection, &id.to_string(), revision, name)
     }
 
     fn session(&mut self, id: Uuid) -> Result<&mut Session, Failure> {
@@ -430,17 +528,17 @@ impl Store {
         match self.sessions.entry(id) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
-                let (revision, bytes) = self
+                let revision = self
                     .connection
                     .query_row(
-                        "SELECT revision, document FROM projects WHERE id = ?1",
+                        "SELECT revision FROM projects WHERE id = ?1",
                         [id.to_string()],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                        |row| row.get::<_, i64>(0),
                     )
                     .optional()?
                     .ok_or(Failure::Missing)?;
-                let project = decode_document(&bytes)?;
-                Ok(entry.insert(Session::new(from_disk_revision(revision)?, project)))
+                let (project, root) = history::load(&self.connection, &id.to_string(), revision)?;
+                Ok(entry.insert(Session::new(from_disk_revision(revision)?, project, root)))
             }
         }
     }
@@ -457,7 +555,7 @@ fn read_document(payload: &[u8]) -> Result<Document, Failure> {
     Ok(project)
 }
 
-fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
+pub(super) fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
     if bytes.starts_with(LEGACY_HEADER) {
         return Ok(BTreeMap::from([(
             LEGACY_CHECKPOINT_FIELD.to_owned(),

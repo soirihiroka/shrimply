@@ -258,10 +258,11 @@ impl Session {
         &self,
         before: &Project,
         after: &Project,
+        label: &str,
         media: &[shrimply_project_service::MediaBlob],
         receipt: Option<(Uuid, &MediaRewrites)>,
     ) -> Result<(), String> {
-        self.workspace.queue(before, after, media, receipt)
+        self.workspace.queue(before, after, label, media, receipt)
     }
 
     pub(super) fn attached_receipt(&self, id: Uuid) -> Result<Option<MediaRewrites>, String> {

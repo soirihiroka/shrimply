@@ -367,7 +367,7 @@ impl Scene {
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.ebi.entry(item.id)
                     {
-                        let mut source = shrimply_visual_core::ebi::Source::with_viewport(
+                        let mut source = shrimply_visual_core::ebi::Source::for_project(
                             item,
                             shrimply_visual_core::ebi::Viewport {
                                 width: project.canvas_size.width,
@@ -375,6 +375,7 @@ impl Scene {
                                 rate: project.fps,
                                 ..Default::default()
                             },
+                            Some(&project.text_files),
                         )?;
                         if let Some(backend) = &self.ebi_video_backend {
                             source.set_video_backend(backend.clone());
@@ -389,12 +390,13 @@ impl Scene {
                     } else {
                         VideoMode::Scrub
                     });
-                    let status = source.poll(
+                    let status = source.poll_in_project(
                         item,
                         time,
                         project.canvas_size,
                         project.fps,
                         self.strict_sources,
+                        Some(&project.text_files),
                     )?;
                     if let Some(error) = source.take_error() {
                         self.ebi_errors.push(error);
