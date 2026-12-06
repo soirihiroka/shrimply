@@ -55,39 +55,24 @@ Color color_unpremultiply(Color value) {
   return value;
 }
 
-Color color_corrected(Color value, ColorCorrectionParams params) {
-  float exposure = pow(2.0f, params.exposure);
-  value.r *= exposure;
-  value.g *= exposure;
-  value.b *= exposure;
-  value.r += params.temperature * 0.1f + params.tint * 0.03f;
-  value.g -= params.tint * 0.08f;
-  value.b += -params.temperature * 0.1f + params.tint * 0.03f;
-  float contrast = max(1.0f + params.contrast, 0.0f);
-  value.r =
-      clamp((value.r - 0.5f) * contrast + 0.5f + params.brightness, 0.0f, 1.0f);
-  value.g =
-      clamp((value.g - 0.5f) * contrast + 0.5f + params.brightness, 0.0f, 1.0f);
-  value.b =
-      clamp((value.b - 0.5f) * contrast + 0.5f + params.brightness, 0.0f, 1.0f);
-  float maximum = max(value.r, max(value.g, value.b));
-  float minimum = min(value.r, min(value.g, value.b));
+float3 rgb_to_hsv(float3 rgb) {
+  float maximum = max(rgb.r, max(rgb.g, rgb.b));
+  float minimum = min(rgb.r, min(rgb.g, rgb.b));
   float delta = maximum - minimum;
   float hue = 0.0f;
   if (delta > 0.000001f) {
-    if (maximum == value.r)
-      hue = (value.g - value.b) / delta / 6.0f;
-    else if (maximum == value.g)
-      hue = ((value.b - value.r) / delta + 2.0f) / 6.0f;
+    if (maximum == rgb.r)
+      hue = (rgb.g - rgb.b) / delta / 6.0f;
+    else if (maximum == rgb.g)
+      hue = ((rgb.b - rgb.r) / delta + 2.0f) / 6.0f;
     else
-      hue = ((value.r - value.g) / delta + 4.0f) / 6.0f;
+      hue = ((rgb.r - rgb.g) / delta + 4.0f) / 6.0f;
   }
-  hue = rem_euclid(hue + params.hue_turns, 1.0f);
-  float source_saturation = maximum <= 0.000001f ? 0.0f : delta / maximum;
-  float saturation =
-      clamp(source_saturation * max(params.saturation, 0.0f), 0.0f, 1.0f);
-  float final_value = clamp(maximum * max(params.value, 0.0f), 0.0f, 1.0f);
-  float sector = hue * 6.0f;
+  return float3(hue, maximum <= 0.000001f ? 0.0f : delta / maximum, maximum);
+}
+
+float3 hsv_to_rgb(float3 hsv) {
+  float sector = rem_euclid(hsv.x, 1.0f) * 6.0f;
   float x = 1.0f - abs(rem_euclid(sector * 0.5f, 1.0f) * 2.0f - 1.0f);
   float3 rgb;
   if (sector < 1.0f)
@@ -102,13 +87,22 @@ Color color_corrected(Color value, ColorCorrectionParams params) {
     rgb = float3(x, 0.0f, 1.0f);
   else
     rgb = float3(1.0f, 0.0f, x);
-  float offset = final_value * (1.0f - saturation);
-  float scale = final_value * saturation;
+  return rgb * (hsv.z * hsv.y) + hsv.z * (1.0f - hsv.y);
+}
+
+Color color_corrected(Color value, ColorCorrectionParams params) {
+  float3 rgb = float3(value.r, value.g, value.b) * pow(2.0f, params.exposure);
+  rgb += float3(params.temperature * 0.1f + params.tint * 0.03f,
+                -params.tint * 0.08f,
+                -params.temperature * 0.1f + params.tint * 0.03f);
+  rgb = clamp((rgb - 0.5f) * max(1.0f + params.contrast, 0.0f) + 0.5f + params.brightness, 0.0f, 1.0f);
+  float3 hsv = rgb_to_hsv(rgb);
+  hsv.x += params.hue_turns;
+  hsv.y = clamp(hsv.y * max(params.saturation, 0.0f), 0.0f, 1.0f);
+  hsv.z = clamp(hsv.z * max(params.value, 0.0f), 0.0f, 1.0f);
   float inverse_gamma = 1.0f / max(params.gamma, 0.01f);
-  value.r = pow(rgb.x * scale + offset, inverse_gamma);
-  value.g = pow(rgb.y * scale + offset, inverse_gamma);
-  value.b = pow(rgb.z * scale + offset, inverse_gamma);
-  return value;
+  rgb = pow(hsv_to_rgb(hsv), inverse_gamma);
+  return color(rgb.r, rgb.g, rgb.b, value.a);
 }
 
 float srgb_to_linear_channel(float v) {
@@ -118,6 +112,10 @@ float srgb_to_linear_channel(float v) {
 
 float decode_grading_transfer(float x, ColorGradingTransfer transfer) {
   float v = max(x, 0.0f);
+  if (transfer == ColorGradingTransfer::RedLog3G10)
+    return (x < 0.0f ? x / 15.1927f : (pow(10.0f, x / 0.224282f) - 1.0f) / 155.975327f) - 0.01f;
+  if (transfer == ColorGradingTransfer::Rec709)
+    return v < 0.081f ? v / 4.5f : pow((v + 0.099f) / 1.099f, 1.0f / 0.45f);
   if (transfer == ColorGradingTransfer::Linear)
     return v;
   if (transfer == ColorGradingTransfer::BmdFilmGen5) {
@@ -153,6 +151,12 @@ float decode_grading_transfer(float x, ColorGradingTransfer transfer) {
 
 float encode_grading_transfer(float x, ColorGradingTransfer transfer) {
   float v = max(x, 0.0f);
+  if (transfer == ColorGradingTransfer::RedLog3G10) {
+    float shifted = x + 0.01f;
+    return shifted < 0.0f ? shifted * 15.1927f : 0.224282f * log10(1.0f + 155.975327f * shifted);
+  }
+  if (transfer == ColorGradingTransfer::Rec709)
+    return v < 0.018f ? 4.5f * v : 1.099f * pow(v, 0.45f) - 0.099f;
   if (transfer == ColorGradingTransfer::Linear)
     return clamp(v, 0.0f, 1.0f);
   if (transfer == ColorGradingTransfer::BmdFilmGen5) {
@@ -187,7 +191,15 @@ float encode_grading_transfer(float x, ColorGradingTransfer transfer) {
   return linear_channel_to_srgb(clamp(v, 0.0f, 1.0f));
 }
 
-float3 highlight_recovery_linear(float3 rgb, float strength) {
+float grading_luma(float3 rgb, ColorGradingGamut gamut) {
+  if (gamut == ColorGradingGamut::Rec2020)
+    return dot(rgb, float3(0.2627f, 0.6780f, 0.0593f));
+  if (gamut == ColorGradingGamut::RedWideGamutRgb)
+    return dot(rgb, float3(0.286694f, 0.842979f, -0.129673f));
+  return dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+float3 highlight_recovery_linear(float3 rgb, float strength, ColorGradingGamut gamut) {
   float s = clamp(strength, 0.0f, 1.0f);
   if (s <= 0.0001f)
     return rgb;
@@ -204,18 +216,52 @@ float3 highlight_recovery_linear(float3 rgb, float strength) {
     float scale = compressed_hi / max(hi, 1e-5f);
     float3 recovered = rgb * scale;
     // Gently pull clipped highlights toward neutral luminance to prevent magenta/yellow casts.
-    float luma = 0.2126f * recovered.x + 0.7152f * recovered.y + 0.0722f * recovered.z;
+    float luma = grading_luma(recovered, gamut);
     float desat = clamp((hi - 0.88f) / 0.35f, 0.0f, 1.0f) * 0.65f * s;
     rgb = lerp(rgb, lerp(recovered, float3(luma, luma, luma), desat), s);
   }
   return max(rgb, float3(0.0f, 0.0f, 0.0f));
 }
 
-float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
-  float3 lin = float3(
+float3 grading_decode(Color value, ColorGradingSettings s) {
+  return float3(
       decode_grading_transfer(value.r, s.input_transfer),
       decode_grading_transfer(value.g, s.input_transfer),
       decode_grading_transfer(value.b, s.input_transfer));
+}
+
+float3 grading_encode(float3 lin, ColorGradingSettings s) {
+  return float3(
+      encode_grading_transfer(lin.x, s.output_transfer),
+      encode_grading_transfer(lin.y, s.output_transfer),
+      encode_grading_transfer(lin.z, s.output_transfer));
+}
+
+// D65 gamut matrices from the REDWideGamutRGB and Log3G10 white paper, Rev C.
+float3 grading_gamut(float3 rgb, ColorGradingGamut input, ColorGradingGamut output) {
+  if (input == output)
+    return rgb;
+  if (input == ColorGradingGamut::Rec709)
+    rgb = float3(dot(rgb, float3(0.541973f, 0.360148f, 0.097891f)),
+                 dot(rgb, float3(0.076993f, 0.767969f, 0.155019f)),
+                 dot(rgb, float3(0.058875f, 0.273495f, 0.667533f)));
+  else if (input == ColorGradingGamut::Rec2020)
+    rgb = float3(dot(rgb, float3(0.853263f, 0.079695f, 0.067042f)),
+                 dot(rgb, float3(0.029375f, 0.809195f, 0.161430f)),
+                 dot(rgb, float3(0.051575f, 0.208097f, 0.740329f)));
+  if (output == ColorGradingGamut::Rec709)
+    return float3(dot(rgb, float3(1.981880f, -0.900388f, -0.081540f)),
+                  dot(rgb, float3(-0.178143f, 1.500467f, -0.322325f)),
+                  dot(rgb, float3(-0.101811f, -0.535343f, 1.637304f)));
+  if (output == ColorGradingGamut::Rec2020)
+    return float3(dot(rgb, float3(1.180431f, -0.094040f, -0.086391f)),
+                  dot(rgb, float3(-0.028017f, 1.311442f, -0.283425f)),
+                  dot(rgb, float3(-0.074360f, -0.362078f, 1.436437f)));
+  return rgb;
+}
+
+float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
+  float3 lin = grading_decode(value, s);
 
   // Scene-linear exposure and chromaticity white balance.
   float gain = pow(2.0f, clamp(s.exposure, -10.0f, 10.0f));
@@ -223,12 +269,11 @@ float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
   lin *= float3(s.wb_r, s.wb_g, s.wb_b);
 
   // Highlight recovery in linear light before output transfer encoding.
-  lin = highlight_recovery_linear(lin, s.highlight_recovery);
+  lin = highlight_recovery_linear(lin, s.highlight_recovery, s.input_gamut);
 
-  float3 rgb = float3(
-      encode_grading_transfer(lin.x, s.output_transfer),
-      encode_grading_transfer(lin.y, s.output_transfer),
-      encode_grading_transfer(lin.z, s.output_transfer));
+  float3 rgb = grading_encode(grading_gamut(lin, s.input_gamut, s.output_gamut), s);
+  rgb = rgb * s.gain.xyz + (1.0f - rgb) * s.lift.xyz + s.offset.xyz;
+  rgb = sign(rgb) * pow(abs(rgb), 1.0f / s.gamma.xyz);
 
   // Pivot contrast, highlights, and shadows tone shaping.
   float pivot = clamp(s.midpoint, 0.05f, 0.95f);
@@ -248,10 +293,41 @@ float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
 
   float sat = clamp(s.saturation, 0.0f, 2.0f);
   if (abs(sat - 1.0f) > 1e-4f) {
-    float luma = 0.2126f * rgb.x + 0.7152f * rgb.y + 0.0722f * rgb.z;
+    float luma = grading_luma(rgb, s.output_gamut);
     rgb = clamp(lerp(float3(luma, luma, luma), rgb, sat), 0.0f, 1.0f);
   }
+  if (abs(s.hue_shift) > 1e-4f || abs(s.vibrance) > 1e-4f) {
+    float3 hsv = rgb_to_hsv(rgb);
+    hsv.x += s.hue_shift;
+    hsv.y = saturate(hsv.y * (1.0f + s.vibrance * (1.0f - hsv.y)));
+    rgb = hsv_to_rgb(hsv);
+  }
   return rgb;
+}
+
+Color color_grade_finish(Color source, float3 graded, ColorGradingSettings s) {
+  float weight = s.mix;
+  if (weight < 1.0f || s.hue_range < 1.0f || s.luma_min > 0.0f || s.luma_max < 1.0f) {
+    float3 base = float3(source.r, source.g, source.b);
+    if (s.input_transfer != s.output_transfer || s.input_gamut != s.output_gamut)
+      base = grading_encode(grading_gamut(grading_decode(source, s), s.input_gamut, s.output_gamut), s);
+    if (s.hue_range < 1.0f) {
+      float3 hsv = rgb_to_hsv(saturate(base));
+      float distance = abs(rem_euclid(hsv.x - s.hue_center + 0.5f, 1.0f) - 0.5f);
+      float radius = s.hue_range * 0.5f;
+      weight *= (1.0f - smoothstep(radius * 0.8f, max(radius, 0.0001f), distance))
+                * smoothstep(0.0f, 0.02f, hsv.y);
+    }
+    float luma = grading_luma(base, s.output_gamut);
+    const float luma_feather = 0.05f;
+    if (s.luma_min > 0.0f)
+      weight *= smoothstep(s.luma_min - luma_feather, s.luma_min, luma);
+    if (s.luma_max < 1.0f)
+      weight *= 1.0f - smoothstep(s.luma_max, s.luma_max + luma_feather, luma);
+    graded = lerp(base, graded, weight);
+  }
+  graded = saturate(graded);
+  return color(graded.r, graded.g, graded.b, source.a);
 }
 
 float3 normalize_lut_domain(float3 rgb, ColorGradingSettings s) {

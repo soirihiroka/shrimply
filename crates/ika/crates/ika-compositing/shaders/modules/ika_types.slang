@@ -46,6 +46,14 @@ enum ColorGradingTransfer : uint {
   BmdFilmGen4 = 3,
   BmdExtendedVideo = 4,
   AcesCct = 5,
+  RedLog3G10 = 6,
+  Rec709 = 7,
+};
+
+enum ColorGradingGamut : uint {
+  Rec709 = 0,
+  Rec2020 = 1,
+  RedWideGamutRgb = 2,
 };
 
 struct ColorGradingSettings {
@@ -70,6 +78,19 @@ struct ColorGradingSettings {
   float lut_domain_inv_r;
   float lut_domain_inv_g;
   float lut_domain_inv_b;
+  float4 lift;
+  float4 gamma;
+  float4 gain;
+  float4 offset;
+  float hue_shift;
+  float vibrance;
+  float mix;
+  float hue_center;
+  float hue_range;
+  float luma_min;
+  float luma_max;
+  ColorGradingGamut input_gamut;
+  ColorGradingGamut output_gamut;
 };
 
 enum LayerBlendMode : EnumStorage {

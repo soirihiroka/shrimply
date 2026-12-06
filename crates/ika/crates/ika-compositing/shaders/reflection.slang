@@ -31,6 +31,8 @@ import abi;
     uniform VideoSampleMethod video_sample_method,
     [RustType("ika_compositing::ColorGradingTransfer")]
     uniform ColorGradingTransfer color_grading_transfer,
+    [RustType("ika_compositing::ColorGradingGamut")]
+    uniform ColorGradingGamut color_grading_gamut,
 #endif
     uniform ImageDescriptor image, uniform ConvolutionTerm convolution_term,
     uniform ConvolutionParams convolution, uniform AlphaParams alpha) {}

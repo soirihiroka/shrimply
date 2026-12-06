@@ -7,7 +7,7 @@ pub use gpu::{AlignedCompositor, AlignedLayer, ColorGradingPipeline, Compositor,
 
 pub mod grading;
 pub use grading::{
-    ColorGradingSpec, ColorGradingTransfer, CubeLut, kelvin_tint_relative_gains,
+    ColorGradingGamut, ColorGradingSpec, ColorGradingTransfer, CubeLut, kelvin_tint_relative_gains,
     load_cube_lut_cached,
 };
 

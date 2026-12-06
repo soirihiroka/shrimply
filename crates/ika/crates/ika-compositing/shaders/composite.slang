@@ -109,9 +109,7 @@ float4 apply_color_grading(float4 position : SV_Position) : SV_Target {
     }
     rgb = lerp(rgb, lut_rgb, clamp(s.lut_intensity, 0.0f, 1.0f));
   }
-  Color graded = color_premultiply(color(clamp(rgb.x, 0.0f, 1.0f),
-                                         clamp(rgb.y, 0.0f, 1.0f),
-                                         clamp(rgb.z, 0.0f, 1.0f), src.a));
+  Color graded = color_premultiply(color_grade_finish(src, rgb, s));
   return float4(graded.r, graded.g, graded.b, graded.a);
 }
 

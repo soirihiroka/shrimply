@@ -80,7 +80,7 @@ fn main() {
                     .filter(|entry| {
                         (matches!(
                             entry["name"].as_str(),
-                            Some("convolution" | "render_background")
+                            Some("convolution" | "render_background" | "color_grading")
                         ) || (portable && entry["name"] == "composite_layered_image_layer"))
                             == buffered
                     })

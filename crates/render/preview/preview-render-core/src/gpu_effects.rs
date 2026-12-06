@@ -672,7 +672,7 @@ fn apply_color_grading(
     submissions: &mut Vec<Submission>,
 ) -> Result<(SpatialState, Buffer), String> {
     let (state, input) = materialize_mask_input(renderer, input, state, size, submissions)?;
-    let (count, count_u64, output) = mask_output(renderer, size, "Color grading")?;
+    let (_, _, output) = mask_output(renderer, size, "Color grading")?;
     let lut_buf = effect
         .lut
         .as_ref()
@@ -684,7 +684,8 @@ fn apply_color_grading(
     arguments
         .set("input", &input.address().to_ne_bytes())?
         .set("out", &output.address().to_ne_bytes())?
-        .set("out_len", &count_u64.to_ne_bytes())?
+        .set("width", &size.0.to_ne_bytes())?
+        .set("height", &size.1.to_ne_bytes())?
         .set(
             "lut_data",
             &lut_buf.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
@@ -721,10 +722,36 @@ fn apply_color_grading(
         .set("settings.lut_domain_min_b", &dmin[2].to_ne_bytes())?
         .set("settings.lut_domain_inv_r", &dinv[0].to_ne_bytes())?
         .set("settings.lut_domain_inv_g", &dinv[1].to_ne_bytes())?
-        .set("settings.lut_domain_inv_b", &dinv[2].to_ne_bytes())?;
+        .set("settings.lut_domain_inv_b", &dinv[2].to_ne_bytes())?
+        .set("settings.hue_shift", &effect.hue_shift.to_ne_bytes())?
+        .set("settings.vibrance", &effect.vibrance.to_ne_bytes())?
+        .set("settings.mix", &effect.mix.to_ne_bytes())?
+        .set("settings.hue_center", &effect.hue_center.to_ne_bytes())?
+        .set("settings.hue_range", &effect.hue_range.to_ne_bytes())?
+        .set("settings.luma_min", &effect.luma_min.to_ne_bytes())?
+        .set("settings.luma_max", &effect.luma_max.to_ne_bytes())?
+        .set(
+            "settings.input_gamut",
+            &(effect.input_gamut as u32).to_ne_bytes(),
+        )?
+        .set(
+            "settings.output_gamut",
+            &(effect.output_gamut as u32).to_ne_bytes(),
+        )?;
+    for (field, [red, green, blue]) in [
+        ("settings.lift", effect.lift),
+        ("settings.gamma", effect.gamma),
+        ("settings.gain", effect.gain),
+        ("settings.offset", effect.offset),
+    ] {
+        arguments.set(
+            field,
+            [red, green, blue, 0.0].map(f32::to_ne_bytes).as_flattened(),
+        )?;
+    }
     let mut resources = vec![input, output.clone()];
     resources.extend(lut_buf);
-    submissions.push(unsafe { renderer.dispatch(arguments, resources, [count, 1, 1]) }?);
+    submissions.push(unsafe { renderer.dispatch(arguments, resources, [size.0, size.1, 1]) }?);
     Ok((state, output))
 }
 

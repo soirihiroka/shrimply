@@ -452,8 +452,31 @@ impl ColorGradingPipeline {
             (GRADING_PARAMS_LUT_DOMAIN_INV_R_OFFSET, dinv[0].to_bits()),
             (GRADING_PARAMS_LUT_DOMAIN_INV_G_OFFSET, dinv[1].to_bits()),
             (GRADING_PARAMS_LUT_DOMAIN_INV_B_OFFSET, dinv[2].to_bits()),
+            (GRADING_PARAMS_HUE_SHIFT_OFFSET, spec.hue_shift.to_bits()),
+            (GRADING_PARAMS_VIBRANCE_OFFSET, spec.vibrance.to_bits()),
+            (GRADING_PARAMS_MIX_OFFSET, spec.mix.to_bits()),
+            (GRADING_PARAMS_HUE_CENTER_OFFSET, spec.hue_center.to_bits()),
+            (GRADING_PARAMS_HUE_RANGE_OFFSET, spec.hue_range.to_bits()),
+            (GRADING_PARAMS_LUMA_MIN_OFFSET, spec.luma_min.to_bits()),
+            (GRADING_PARAMS_LUMA_MAX_OFFSET, spec.luma_max.to_bits()),
+            (GRADING_PARAMS_INPUT_GAMUT_OFFSET, spec.input_gamut as u32),
+            (GRADING_PARAMS_OUTPUT_GAMUT_OFFSET, spec.output_gamut as u32),
         ] {
             put_word(&mut parameters, offset, value);
+        }
+        for (offset, values) in [
+            (GRADING_PARAMS_LIFT_OFFSET, spec.lift),
+            (GRADING_PARAMS_GAMMA_OFFSET, spec.gamma),
+            (GRADING_PARAMS_GAIN_OFFSET, spec.gain),
+            (GRADING_PARAMS_OFFSET_OFFSET, spec.offset),
+        ] {
+            for (channel, value) in values.into_iter().enumerate() {
+                put_word(
+                    &mut parameters,
+                    offset + channel * size_of::<f32>(),
+                    value.to_bits(),
+                );
+            }
         }
         let params = uniform(device, &parameters);
 

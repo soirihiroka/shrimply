@@ -374,13 +374,11 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
     out[i] = input[i];
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void color_grading(
-    uniform uint *input, uniform uint *out, uniform BufferIndex out_len,
-    uniform float4 *lut_data, uniform ColorGradingSettings settings,
-    uint3 id : SV_DispatchThreadID) {
-  uint i = linear_index(id);
-  if (i >= out_len)
+void grade_pixel(uint *input, uint *out, uint width, uint height,
+                 float4 *lut_data, ColorGradingSettings settings, uint3 id) {
+  if (id.x >= width || id.y >= height)
     return;
+  uint i = id.y * width + id.x;
   Color src = color_from_rgba(input[i]);
   float3 rgb = color_grade_pre_lut(src, settings);
 
@@ -405,9 +403,14 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
     rgb = lerp(rgb, lut_rgb, clamp(settings.lut_intensity, 0.0f, 1.0f));
   }
 
-  out[i] = color_to_rgba(color(clamp(rgb.x, 0.0f, 1.0f),
-                               clamp(rgb.y, 0.0f, 1.0f),
-                               clamp(rgb.z, 0.0f, 1.0f), src.a));
+  out[i] = color_to_rgba(color_grade_finish(src, rgb, settings));
+}
+
+[shader("compute")][numthreads(16, 16, 1)] void color_grading(
+    uniform uint *input, uniform uint *out, uniform uint width, uniform uint height,
+    uniform float4 *lut_data, uniform ColorGradingSettings settings,
+    uint3 id : SV_DispatchThreadID) {
+  grade_pixel(input, out, width, height, lut_data, settings, id);
 }
 
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void drop_shadow_horizontal(

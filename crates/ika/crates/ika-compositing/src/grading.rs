@@ -21,6 +21,18 @@ pub enum ColorGradingTransfer {
     BmdFilmGen4 = 3,
     BmdExtendedVideo = 4,
     AcesCct = 5,
+    #[serde(rename = "red_log3g10")]
+    RedLog3G10 = 6,
+    Rec709 = 7,
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ColorGradingGamut {
+    #[default]
+    Rec709 = 0,
+    Rec2020 = 1,
+    RedWideGamutRgb = 2,
 }
 
 /// Resolved per-frame color grading parameters evaluated by Ika's compositing shaders.
@@ -28,6 +40,8 @@ pub enum ColorGradingTransfer {
 pub struct ColorGradingSpec {
     pub input_transfer: ColorGradingTransfer,
     pub output_transfer: ColorGradingTransfer,
+    pub input_gamut: ColorGradingGamut,
+    pub output_gamut: ColorGradingGamut,
     pub kelvin: f32,
     pub tint: f32,
     pub exposure: f32,
@@ -37,6 +51,17 @@ pub struct ColorGradingSpec {
     pub highlights: f32,
     pub shadows: f32,
     pub saturation: f32,
+    pub lift: [f32; 3],
+    pub gamma: [f32; 3],
+    pub gain: [f32; 3],
+    pub offset: [f32; 3],
+    pub hue_shift: f32,
+    pub vibrance: f32,
+    pub mix: f32,
+    pub hue_center: f32,
+    pub hue_range: f32,
+    pub luma_min: f32,
+    pub luma_max: f32,
     pub lut: Option<Arc<CubeLut>>,
     pub lut_intensity: f32,
 }
@@ -46,6 +71,8 @@ impl Default for ColorGradingSpec {
         Self {
             input_transfer: ColorGradingTransfer::Srgb,
             output_transfer: ColorGradingTransfer::Srgb,
+            input_gamut: ColorGradingGamut::Rec709,
+            output_gamut: ColorGradingGamut::Rec709,
             kelvin: 5600.0,
             tint: 0.0,
             exposure: 0.0,
@@ -55,6 +82,17 @@ impl Default for ColorGradingSpec {
             highlights: 0.0,
             shadows: 0.0,
             saturation: 1.0,
+            lift: [0.0; 3],
+            gamma: [1.0; 3],
+            gain: [1.0; 3],
+            offset: [0.0; 3],
+            hue_shift: 0.0,
+            vibrance: 0.0,
+            mix: 1.0,
+            hue_center: 0.0,
+            hue_range: 1.0,
+            luma_min: 0.0,
+            luma_max: 1.0,
             lut: None,
             lut_intensity: 1.0,
         }

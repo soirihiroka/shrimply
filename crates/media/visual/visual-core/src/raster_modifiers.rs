@@ -393,7 +393,9 @@ pub fn operation(
             })
         }
         RasterModifierEffect::ColorGrading(effect) => {
-            use shrimply_visual_modifiers::color_grading::ColorGradingTransfer as ModTransfer;
+            use shrimply_visual_modifiers::color_grading::{
+                ColorGradingGamut as ModGamut, ColorGradingTransfer as ModTransfer,
+            };
             let map_transfer = |transfer| match transfer {
                 ModTransfer::Srgb => shrimply_render_core::ColorGradingTransfer::Srgb,
                 ModTransfer::Linear => shrimply_render_core::ColorGradingTransfer::Linear,
@@ -403,10 +405,30 @@ pub fn operation(
                     shrimply_render_core::ColorGradingTransfer::BmdExtendedVideo
                 }
                 ModTransfer::AcesCct => shrimply_render_core::ColorGradingTransfer::AcesCct,
+                ModTransfer::RedLog3G10 => shrimply_render_core::ColorGradingTransfer::RedLog3G10,
+                ModTransfer::Rec709 => shrimply_render_core::ColorGradingTransfer::Rec709,
             };
+            let map_gamut = |gamut| match gamut {
+                ModGamut::Rec709 => shrimply_render_core::ColorGradingGamut::Rec709,
+                ModGamut::Rec2020 => shrimply_render_core::ColorGradingGamut::Rec2020,
+                ModGamut::RedWideGamutRgb => {
+                    shrimply_render_core::ColorGradingGamut::RedWideGamutRgb
+                }
+            };
+            let mut resolve_rgb = |values: &[_; 3], min: f32, max: f32| {
+                values
+                    .each_ref()
+                    .map(|value| resolve_scalar(value, evaluation, expressions).clamp(min, max))
+            };
+            let lift = resolve_rgb(&effect.lift, -1.0, 1.0);
+            let gamma = resolve_rgb(&effect.gamma, 0.1, 4.0);
+            let gain = resolve_rgb(&effect.gain, 0.0, 4.0);
+            let offset = resolve_rgb(&effect.offset, -1.0, 1.0);
             Operation::ColorGrading(shrimply_render_core::ColorGradingSpec {
                 input_transfer: map_transfer(effect.input_transfer),
                 output_transfer: map_transfer(effect.output_transfer),
+                input_gamut: map_gamut(effect.input_gamut),
+                output_gamut: map_gamut(effect.output_gamut),
                 kelvin: resolve_scalar(&effect.kelvin, evaluation, expressions)
                     .clamp(2000.0, 15000.0),
                 tint: resolve_scalar(&effect.tint, evaluation, expressions).clamp(-100.0, 100.0),
@@ -426,6 +448,19 @@ pub fn operation(
                 shadows: resolve_scalar(&effect.shadows, evaluation, expressions).clamp(-1.0, 1.0),
                 saturation: resolve_scalar(&effect.saturation, evaluation, expressions)
                     .clamp(0.0, 2.0),
+                lift,
+                gamma,
+                gain,
+                offset,
+                hue_shift: resolve_scalar(&effect.hue_shift, evaluation, expressions) / 360.0,
+                vibrance: resolve_scalar(&effect.vibrance, evaluation, expressions)
+                    .clamp(-1.0, 1.0),
+                mix: resolve_scalar(&effect.mix, evaluation, expressions).clamp(0.0, 1.0),
+                hue_center: resolve_scalar(&effect.hue_center, evaluation, expressions) / 360.0,
+                hue_range: (resolve_scalar(&effect.hue_range, evaluation, expressions) / 360.0)
+                    .clamp(0.0, 1.0),
+                luma_min: resolve_scalar(&effect.luma_min, evaluation, expressions).clamp(0.0, 1.0),
+                luma_max: resolve_scalar(&effect.luma_max, evaluation, expressions).clamp(0.0, 1.0),
                 lut: shrimply_render_core::load_cube_lut_cached(&effect.lut_path),
                 lut_intensity: resolve_scalar(&effect.lut_intensity, evaluation, expressions)
                     .clamp(0.0, 1.0),
