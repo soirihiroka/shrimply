@@ -3,6 +3,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::InspectorCard;
+use shrimply_inspector_core::ControlKind;
 use shrimply_project_document::project::ItemAddress;
 
 use super::InspectorContext;
@@ -57,6 +58,7 @@ pub(super) fn render_document(
                     ))],
                 };
             }
+            let inspection = ebi.as_ref().filter(|_| category.key == "info");
             let mut category = InspectorCategory {
                 key: category.key,
                 label: category.label,
@@ -70,7 +72,12 @@ pub(super) fn render_document(
                                 *item, context, controls,
                             )))
                         }
-                        shrimply_inspector_ffi::InspectorListItem::Flat(section) => {
+                        shrimply_inspector_ffi::InspectorListItem::Flat(mut section) => {
+                            if inspection.is_some() {
+                                section
+                                    .controls
+                                    .retain(|control| control.kind != ControlKind::FileLocation);
+                            }
                             let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
                             for widget in controls(&section, context) {
                                 content.append(&widget);
@@ -83,9 +90,7 @@ pub(super) fn render_document(
             if ebi.is_some() && category.key == "visual" {
                 category.label = "Options";
             }
-            if let Some(ebi) = &ebi
-                && category.key == "info"
-            {
+            if let Some(ebi) = inspection {
                 category.label = "Inspect";
                 category.items.insert(
                     0,

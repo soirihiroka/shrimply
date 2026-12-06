@@ -1,5 +1,5 @@
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 use shrimply_code_editor_ffi::Editor;
 use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
 use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
@@ -133,6 +133,21 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
         });
         let surface = code_editor_surface(draft.editor.clone(), changed, flush.clone(), 400, None);
         surface.add_css_class(CODE_SURFACE_CLASS);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed({
+            let flush = flush.clone();
+            move |_, key, _, modifiers| {
+                let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+                if key == gdk::Key::s && modifiers == gdk::ModifierType::CONTROL_MASK {
+                    flush();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+        });
+        surface.add_controller(keys);
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["card"])
@@ -204,6 +219,15 @@ struct Row {
     key: String,
     depth: usize,
     expanded: bool,
+}
+
+impl Row {
+    fn label(&self) -> String {
+        match &self.node.detail {
+            Some(detail) => format!("{}  {detail}", self.node.label),
+            None => self.node.label.clone(),
+        }
+    }
 }
 
 struct Tree {
@@ -300,6 +324,7 @@ fn tree_view(root: Arc<Node>, context: &InspectorContext) -> gtk::Box {
     let host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let area = gtk::GLArea::builder()
         .auto_render(false)
+        .has_tooltip(true)
         .hexpand(true)
         .build();
     let adjustment = gtk::Adjustment::new(0.0, 0.0, 0.0, f64::from(ROW), 0.0, 0.0);
@@ -307,6 +332,18 @@ fn tree_view(root: Arc<Node>, context: &InspectorContext) -> gtk::Box {
     tree.borrow().fit(&area, &scrollbar);
     host.append(&area);
     host.append(&scrollbar);
+    area.connect_query_tooltip({
+        let tree = tree.clone();
+        let adjustment = adjustment.clone();
+        move |_, _, y, keyboard, tooltip| {
+            let index = ((f64::from(y) + adjustment.value()) / f64::from(ROW)) as usize;
+            if !keyboard && let Some(row) = tree.borrow().rows.get(index) {
+                tooltip.set_text(Some(&row.label()));
+                return true;
+            }
+            false
+        }
+    });
     let cursor = Rc::new(Cell::new(None));
     let renderer = Rc::new(RefCell::new(TimelineRenderer::new()));
     area.connect_render({
@@ -456,13 +493,9 @@ fn draw_tree(
                 shrimply_components_nori::canvas::Stroke::none(),
             );
         }
-        let label = match &node.detail {
-            Some(detail) => format!("{}  {detail}", node.label),
-            None => node.label.clone(),
-        };
         painter.system_text_ellipsized(
             Rect::from_xywh(x + 16.0, y as f32, (width - x - 20.0).max(0.0), ROW as f32),
-            label,
+            entry.label(),
             FontId::proportional(12.0),
             foreground,
         );
