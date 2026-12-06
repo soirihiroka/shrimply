@@ -14,10 +14,12 @@ use wgpu::ExternalImageSource;
 
 type Reply = Result<JsValue, String>;
 type Requests = Rc<RefCell<HashMap<u32, oneshot::Sender<Reply>>>>;
+const WORKER_LANES: usize = 2;
 
 thread_local! {
     static URL: RefCell<Option<String>> = const { RefCell::new(None) };
-    static WORKER: RefCell<Option<Rc<Connection>>> = const { RefCell::new(None) };
+    static WORKERS: RefCell<[Option<Rc<Connection>>; WORKER_LANES]> = const { RefCell::new([None, None]) };
+    static NEXT_LANE: Cell<usize> = const { Cell::new(0) };
     static NEXT: Cell<u32> = const { Cell::new(1) };
 }
 
@@ -53,8 +55,9 @@ impl Drop for Connection {
     }
 }
 
-fn connection() -> Result<Rc<Connection>, String> {
-    WORKER.with_borrow_mut(|stored| {
+fn connection(lane: usize) -> Result<Rc<Connection>, String> {
+    WORKERS.with_borrow_mut(|workers| {
+        let stored = &mut workers[lane];
         if let Some(connection) = stored {
             return Ok(connection.clone());
         }
@@ -232,6 +235,7 @@ pub struct Source(Arc<OpenSource>);
 #[derive(Debug)]
 struct OpenSource {
     id: u32,
+    lane: usize,
     key: String,
     metadata: Metadata,
     prores_depth: u32,
@@ -240,8 +244,8 @@ struct OpenSource {
 
 impl Drop for OpenSource {
     fn drop(&mut self) {
-        let _ = WORKER.try_with(|worker| {
-            if let Some(worker) = worker.borrow().as_ref()
+        let _ = WORKERS.try_with(|workers| {
+            if let Some(worker) = &workers.borrow()[self.lane]
                 && let Ok(message) = message("drop", self.id)
             {
                 let _ = worker.worker.post_message(&message);
@@ -258,7 +262,9 @@ impl PartialEq for Source {
 
 impl Source {
     pub async fn probe(input: JsValue) -> Result<Self, String> {
-        let worker = connection()?;
+        // Keep the decoder and demuxer for each source on one lane.
+        let lane = NEXT_LANE.with(|next| next.replace((next.get() + 1) % WORKER_LANES));
+        let worker = connection(lane)?;
         let id = next_id();
         let open = message("open", id)?;
         set(&open, "input", &input)?;
@@ -278,6 +284,7 @@ impl Source {
             .ok_or("invalid video duration")? as i64;
         Ok(Self(Arc::new(OpenSource {
             id,
+            lane,
             key: format!("browser-video:{id}"),
             metadata: Metadata {
                 coded_size: [integer(&metadata, "width")?, integer(&metadata, "height")?],
@@ -374,6 +381,17 @@ struct CachedSample {
     bytes: usize,
 }
 
+impl CachedSample {
+    fn decoded(&self) -> DecodedSample {
+        DecodedSample {
+            timestamp: self.timestamp,
+            next_timestamp: self.next_timestamp,
+            frame: self.sample.clone(),
+            requested_at: None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ScrubCache {
     samples: VecDeque<CachedSample>,
@@ -432,6 +450,7 @@ pub struct BrowserDecoder {
     id: u32,
     slots: HashMap<String, Cursor>,
     pixels: u64,
+    missing: bool,
     prores: Option<shrimply_prores::Decoder>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
     direct_video_frame: Option<bool>,
@@ -442,12 +461,21 @@ pub struct BrowserDecoder {
 struct Cursor {
     seen: bool,
     source: u32,
-    target: Option<(Time, Mode)>,
+    lane: usize,
+    target: Option<(f64, Mode)>,
     queued: Option<oneshot::Receiver<Reply>>,
-    current: Option<(f64, BrowserSample)>,
-    next_timestamp: f64,
+    current: Option<DecodedSample>,
+    lookahead: Option<DecodedSample>,
+    playback_time: Option<f64>,
     last_error: Option<String>,
     prores_rejected: bool,
+}
+
+struct DecodedSample {
+    timestamp: f64,
+    next_timestamp: f64,
+    frame: BrowserSample,
+    requested_at: Option<f64>,
 }
 
 impl BrowserDecoder {
@@ -461,6 +489,7 @@ impl BrowserDecoder {
 
     pub fn begin_frame(&mut self) {
         self.pixels = 0;
+        self.missing = false;
         for slot in self.slots.values_mut() {
             slot.seen = false;
         }
@@ -473,6 +502,7 @@ impl BrowserDecoder {
     pub fn clear(&mut self) {
         self.retain(|_| false);
         self.pixels = 0;
+        self.missing = false;
         self.scrub_cache = ScrubCache::default();
     }
 
@@ -481,7 +511,7 @@ impl BrowserDecoder {
     }
 
     pub fn missing_frame(&self) -> bool {
-        self.slots.values().any(|slot| slot.current.is_none())
+        self.missing
     }
 
     pub fn sample(
@@ -489,12 +519,47 @@ impl BrowserDecoder {
         source: &Source,
         consumer: &str,
         time: Time,
+        next: Option<Time>,
+        mode: Mode,
+    ) -> Result<Option<BrowserSample>, String> {
+        let frame = self.sample_cursor(source, consumer, time, next, mode)?;
+        self.missing |= frame.is_none();
+        Ok(frame)
+    }
+
+    pub fn prewarm(&mut self, source: &Source, consumer: &str, time: Time, next: Time) -> bool {
+        let key = format!("{}:{consumer}", self.id);
+        if self.slots.get(&key).is_some_and(|slot| slot.seen) {
+            return true;
+        }
+        let mut pixels = self.pixels;
+        if super::reserve_frame(&mut pixels, source.metadata()).is_err() {
+            return true;
+        }
+        match self.sample_cursor(source, consumer, time, Some(next), Mode::Playback) {
+            Ok(frame) => frame.is_some(),
+            Err(_) => {
+                if let Some(slot) = self.slots.get_mut(&key) {
+                    slot.target = None;
+                    slot.last_error = None;
+                }
+                true
+            }
+        }
+    }
+
+    fn sample_cursor(
+        &mut self,
+        source: &Source,
+        consumer: &str,
+        time: Time,
+        next: Option<Time>,
         mode: Mode,
     ) -> Result<Option<BrowserSample>, String> {
         if self.id == 0 {
             self.id = next_id();
         }
-        let worker = connection()?;
+        let worker = connection(source.0.lane)?;
         let cursor = format!("{}:{consumer}", self.id);
         if self
             .slots
@@ -506,14 +571,29 @@ impl BrowserDecoder {
         let slot = self.slots.entry(cursor.clone()).or_default();
         if slot.source != source.0.id {
             if slot.source != 0 {
-                cancel(&worker, &cursor, false);
+                let old_worker = connection(slot.lane)?;
+                cancel(&old_worker, &cursor, true);
             }
             *slot = Cursor {
                 source: source.0.id,
+                lane: source.0.lane,
                 ..Default::default()
             };
         }
         slot.seen = true;
+        let micros = source_micros(time)?;
+        let next = next.map(source_micros).transpose()?;
+        let playback = mode == Mode::Playback;
+        if !playback {
+            slot.lookahead = None;
+        } else if slot.playback_time.is_some_and(|previous| micros < previous)
+            && slot.target != Some((micros, mode))
+            && slot.queued.take().is_some()
+        {
+            cancel(&worker, &cursor, false);
+            slot.target = None;
+        }
+        slot.playback_time = playback.then_some(micros);
         let mut use_prores =
             self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected;
         if let Some(pending) = slot.queued.as_mut() {
@@ -521,25 +601,50 @@ impl BrowserDecoder {
                 Ok(Some(reply)) => {
                     slot.queued = None;
                     let cache_frame = slot.target.is_some_and(|(_, mode)| mode != Mode::Playback);
+                    let requested_at = slot.target.map(|(time, _)| time);
                     let gpu = self.gpu.as_ref().filter(|_| cache_frame);
+                    let speculative = playback
+                        && requested_at != Some(micros)
+                        && slot
+                            .current
+                            .as_ref()
+                            .is_some_and(|frame| frame.covers(micros));
                     slot.last_error = reply
-                        .and_then(|reply| slot.receive(reply, source, self.prores.as_mut(), gpu))
+                        .and_then(|reply| {
+                            let decoded = DecodedSample::receive(
+                                reply,
+                                source,
+                                self.prores.as_mut(),
+                                gpu,
+                                slot.current.as_ref(),
+                                requested_at,
+                            )?;
+                            if speculative && !decoded.covers(micros) {
+                                slot.lookahead = Some(decoded);
+                            } else {
+                                slot.current = Some(decoded);
+                            }
+                            Ok(())
+                        })
                         .err();
                     if slot.last_error.is_none()
                         && cache_frame
-                        && let Some((timestamp, frame)) = &slot.current
-                        && let Some(bytes) = frame.scrub_bytes()
+                        && let Some(frame) = &slot.current
+                        && let Some(bytes) = frame.frame.scrub_bytes()
                     {
                         self.scrub_cache.insert(CachedSample {
                             source: slot.source,
                             prores: use_prores,
-                            timestamp: *timestamp,
-                            next_timestamp: slot.next_timestamp,
-                            sample: frame.clone(),
+                            timestamp: frame.timestamp,
+                            next_timestamp: frame.next_timestamp,
+                            sample: frame.frame.clone(),
                             bytes,
                         });
                     }
-                    if use_prores && slot.last_error.is_some() {
+                    if speculative && slot.last_error.is_some() {
+                        slot.last_error = None;
+                        slot.target = None;
+                    } else if use_prores && slot.last_error.is_some() {
                         // Retry the same timeline position with FFmpeg.
                         slot.prores_rejected = true;
                         slot.target = None;
@@ -551,34 +656,43 @@ impl BrowserDecoder {
                 Err(_) => return Err("Ika video worker disconnected".into()),
             }
         }
-        if slot.target != Some((time, mode)) && (mode != Mode::Playback || slot.queued.is_none()) {
-            let seconds =
-                panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
-            let micros = seconds
-                .0
-                .checked_mul(1_000_000)
-                .ok_or("video time overflow")?
-                / seconds.1;
-            let micros = micros as f64;
-            if slot.last_error.is_none()
-                && let Some((start, frame)) = &slot.current
-                && (*start..slot.next_timestamp).contains(&micros)
-            {
-                if slot.queued.take().is_some() {
-                    cancel(&worker, &cursor, false);
-                }
-                slot.target = Some((time, mode));
-                return Ok(Some(frame.clone()));
+        if let Some(lookahead) = &slot.lookahead {
+            if lookahead.covers(micros) {
+                slot.current = slot.lookahead.take();
+            } else if next.is_some_and(|next| !lookahead.covers(next)) {
+                slot.lookahead = None;
             }
-            if mode != Mode::Playback
-                && let Some(cached) = self.scrub_cache.exact(slot.source, use_prores, micros)
-            {
+        }
+        let exact = slot.last_error.is_none()
+            && slot
+                .current
+                .as_ref()
+                .is_some_and(|frame| frame.covers(micros));
+        let mut request_time = micros;
+        if playback {
+            if exact && slot.lookahead.is_none() && slot.queued.is_none() {
+                let current = slot.current.as_ref().expect("current playback frame");
+                // Target the next display sample. Source timestamps and playback
+                // cadence may differ, so decoding only the following source frame can be too late.
+                let next = next.unwrap_or(current.next_timestamp);
+                if next.is_finite() && !current.covers(next) {
+                    request_time = next;
+                }
+            }
+        } else if slot.target != Some((micros, mode)) {
+            if exact {
                 if slot.queued.take().is_some() {
                     cancel(&worker, &cursor, false);
                 }
-                slot.target = Some((time, mode));
-                slot.current = Some((cached.timestamp, cached.sample.clone()));
-                slot.next_timestamp = cached.next_timestamp;
+                slot.target = Some((micros, mode));
+                return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
+            }
+            if let Some(cached) = self.scrub_cache.exact(slot.source, use_prores, micros) {
+                if slot.queued.take().is_some() {
+                    cancel(&worker, &cursor, false);
+                }
+                slot.target = Some((micros, mode));
+                slot.current = Some(cached.decoded());
                 slot.last_error = None;
                 return Ok(Some(cached.sample.clone()));
             }
@@ -587,16 +701,19 @@ impl BrowserDecoder {
             }
             if mode == Mode::Scrub
                 && let Some(cached) = self.scrub_cache.nearest(slot.source, use_prores, micros)
-                && slot.current.as_ref().is_none_or(|(current, _)| {
-                    (cached.timestamp - micros).abs() < (*current - micros).abs()
+                && slot.current.as_ref().is_none_or(|current| {
+                    (cached.timestamp - micros).abs() < (current.timestamp - micros).abs()
                 })
             {
-                slot.current = Some((cached.timestamp, cached.sample.clone()));
-                slot.next_timestamp = cached.next_timestamp;
+                slot.current = Some(cached.decoded());
             }
+        }
+        if slot.target != Some((request_time, mode))
+            && (!playback || slot.queued.is_none() && (!exact || request_time != micros))
+        {
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;
-            set(&sample, "time", &JsValue::from_f64(micros))?;
+            set(&sample, "time", &JsValue::from_f64(request_time))?;
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
             if !use_prores {
                 let direct = self.direct_video_frame.get_or_insert_with(|| {
@@ -628,34 +745,32 @@ impl BrowserDecoder {
                 }
                 .into(),
             )?;
-            if let Some((previous, _)) = &slot.current {
-                set(&sample, "previous", &JsValue::from_f64(*previous))?;
+            if let Some(previous) = &slot.current {
+                set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
             }
             let pending = worker.send(next_id(), &sample)?;
-            slot.target = Some((time, mode));
+            slot.target = Some((request_time, mode));
             slot.last_error = None;
             slot.queued = Some(pending);
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
         }
-        if mode == Mode::Export && slot.queued.is_some() {
+        if playback && !exact || mode == Mode::Export && slot.queued.is_some() {
             return Ok(None);
         }
-        Ok(slot.current.as_ref().map(|(_, frame)| frame.clone()))
+        Ok(slot.current.as_ref().map(|frame| frame.frame.clone()))
     }
 
     fn retain(&mut self, keep: impl Fn(&Cursor) -> bool) {
-        if self.slots.is_empty() {
-            return;
-        }
-        let Ok(worker) = connection() else { return };
-        self.slots.retain(|key, slot| {
-            let keep = keep(slot);
-            if !keep {
-                cancel(&worker, key, true);
-            }
-            keep
+        WORKERS.with_borrow(|workers| {
+            self.slots.retain(|key, slot| {
+                let keep = keep(slot);
+                if !keep && let Some(worker) = &workers[slot.lane] {
+                    cancel(worker, key, true);
+                }
+                keep
+            });
         });
     }
 }
@@ -666,6 +781,15 @@ impl Drop for BrowserDecoder {
     }
 }
 
+fn source_micros(time: Time) -> Result<f64, String> {
+    let (numerator, denominator) =
+        panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
+    Ok((numerator
+        .checked_mul(1_000_000)
+        .ok_or("video time overflow")?
+        / denominator) as f64)
+}
+
 fn cancel(worker: &Connection, cursor: &str, release: bool) {
     let result = message(if release { "release" } else { "cancel" }, 0).and_then(|cancel| {
         set(&cancel, "cursor", &cursor.into())?;
@@ -674,18 +798,23 @@ fn cancel(worker: &Connection, cursor: &str, release: bool) {
     let _ = result;
 }
 
-impl Cursor {
+impl DecodedSample {
+    fn covers(&self, time: f64) -> bool {
+        self.requested_at == Some(time) || (self.timestamp..self.next_timestamp).contains(&time)
+    }
+
     fn receive(
-        &mut self,
         reply: JsValue,
         source: &Source,
         decoder: Option<&mut shrimply_prores::Decoder>,
         gpu: Option<&(wgpu::Device, wgpu::Queue)>,
-    ) -> Result<(), String> {
-        let time = get(&reply, "time")?
+        previous: Option<&Self>,
+        requested_at: Option<f64>,
+    ) -> Result<Self, String> {
+        let timestamp = get(&reply, "time")?
             .as_f64()
             .ok_or("missing video frame timestamp")?;
-        self.next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(time);
+        let next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(timestamp);
         let video = if let Some(frame) = external_image(&reply) {
             if let (ExternalImageSource::VideoFrame(_), Some((device, queue))) = (&frame, gpu) {
                 // Scrub history owns GPU textures so it cannot retain decoder output surfaces.
@@ -712,30 +841,29 @@ impl Cursor {
         } else {
             None
         };
-        if let Some(data) = video {
-            self.current = Some((
-                time,
-                BrowserSample::Hardware(Rc::new(BrowserFrame {
-                    data,
-                    id: next_id(),
-                    rotation: source.metadata().rotation,
-                })),
-            ));
+        let frame = if let Some(data) = video {
+            BrowserSample::Hardware(Rc::new(BrowserFrame {
+                data,
+                id: next_id(),
+                rotation: source.metadata().rotation,
+            }))
         } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {
-            self.current = Some((
-                time,
-                BrowserSample::Software {
-                    id: next_id(),
-                    rgba: bytes.to_vec().into(),
-                },
-            ));
-        } else if self
-            .current
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != time)
-        {
-            return Err("Ika video worker did not return the requested frame".into());
-        }
-        Ok(())
+            BrowserSample::Software {
+                id: next_id(),
+                rgba: bytes.to_vec().into(),
+            }
+        } else {
+            previous
+                .filter(|previous| previous.timestamp == timestamp)
+                .ok_or("Ika video worker did not return the requested frame")?
+                .frame
+                .clone()
+        };
+        Ok(Self {
+            timestamp,
+            next_timestamp,
+            frame,
+            requested_at,
+        })
     }
 }

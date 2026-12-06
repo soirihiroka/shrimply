@@ -152,12 +152,24 @@ impl Renderer {
         ]);
         let background = scene.animation.sample_background(key.state.time)?;
         drawing.background(&context, bounds, &background)?;
+        #[cfg(target_arch = "wasm32")]
+        let next_time = (scene.has_video && mode == crate::VideoMode::Playback)
+            .then(|| ebi_core::math::arithmetic("+", time, scene.animation.frame_time(1)?))
+            .transpose()?;
         for (&root, element) in state.roots.iter().zip(&state.elements) {
             if scene.has_video && crate::video::contains(element) {
                 let layer = &scene.animation.layers[root];
                 let time = layer.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
+                let elapsed = ebi_core::math::arithmetic("-", time, layer.birth)?;
                 drawing.video = Some(crate::video::SampleTime {
-                    elapsed: ebi_core::math::arithmetic("-", time, layer.birth)?,
+                    elapsed,
+                    #[cfg(target_arch = "wasm32")]
+                    next_elapsed: next_time
+                        .map(|next| {
+                            let next = layer.cycle.map_or(Ok(next), |cycle| cycle.time(next))?;
+                            ebi_core::math::arithmetic("-", next, layer.birth)
+                        })
+                        .transpose()?,
                     root,
                     mode,
                 });
