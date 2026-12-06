@@ -45,6 +45,7 @@ impl Settings {
             match result {
                 Ok(Some(offer)) => {
                     document["async_dialog"] = json!({
+                        "layout": "document",
                         "title": offer.codec.title(),
                         "body": offer.agreement,
                         "close_label": text("Cancel"),

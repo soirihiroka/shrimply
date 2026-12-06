@@ -108,11 +108,31 @@ impl Bridge {
 
     pub(crate) fn notice(self: &Rc<Self>, notice: &Value) {
         let Some(parent) = self.dialog() else { return };
-        let dialog = adw::AlertDialog::builder()
+        let body = text(&notice["body"]);
+        let document = notice["layout"] == "document";
+        let builder = adw::AlertDialog::builder()
             .heading(text(&notice["title"]))
-            .body(text(&notice["body"]))
-            .body_use_markup(false)
-            .build();
+            .body_use_markup(false);
+        let dialog = if document {
+            let text = gtk::Label::builder()
+                .label(body)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .build();
+            let dialog = builder
+                .content_width(640)
+                .content_height(560)
+                .follows_content_size(false)
+                .prefer_wide_layout(true)
+                .extra_child(&text)
+                .build();
+            dialog.update_relation(&[gtk::accessible::Relation::DescribedBy(&[text.upcast_ref()])]);
+            dialog
+        } else {
+            builder.body(body).build()
+        };
         let choices = items(&notice["choices"]).to_vec();
         let close = notice["close_label"]
             .as_str()
@@ -122,6 +142,12 @@ impl Bridge {
         dialog.set_close_response("close");
         for (index, choice) in choices.iter().enumerate() {
             dialog.add_response(&index.to_string(), text(&choice["label"]));
+        }
+        if document {
+            dialog.set_default_response(Some("close"));
+            if choices.len() == 1 {
+                dialog.set_response_appearance("0", adw::ResponseAppearance::Suggested);
+            }
         }
         let bridge = Rc::downgrade(self);
         let close_command = notice["command"].clone();
