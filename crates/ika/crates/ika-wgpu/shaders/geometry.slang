@@ -1,5 +1,7 @@
 import scene_geometry;
 import raster;
+import color;
+import ika_types;
 #include "scene_vertex.slang"
 
 float mitchell(float distance) {
@@ -34,6 +36,15 @@ float4 bicubic(float2 uv, bool premultiplied) {
     return float4(clamp(result.rgb, float3(0.0), float3(alpha)), alpha);
 }
 
+float4 shade_image(float4 pixel, Paint paint, float opacity) {
+    let color = pixel * opacity;
+    if (paint.image.w == 0u) {
+        return color;
+    }
+    Mat3 matrix = {paint.projection[0].xyz, paint.projection[1].xyz, paint.projection[2].xyz};
+    return float4(saturate(mat3_mul(matrix, color.rgb)), color.a) * paint.projection[3].x;
+}
+
 float4 shade(Vertex input) {
     let uv_dx = ddx(input.uv);
     let uv_dy = ddy(input.uv);
@@ -43,11 +54,11 @@ float4 shade(Vertex input) {
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
     if (mode == 5u) {
-        return bicubic(input.uv, premultiplied) * opacity;
+        return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
     }
     if (mode == 4u) {
         let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
-        return (premultiplied ? sample_color : premultiply_rgba(sample_color)) * opacity;
+        return shade_image(premultiplied ? sample_color : premultiply_rgba(sample_color), draw, opacity);
     }
     if (mode == 1u || mode == 2u) {
         let sample_color = image.SampleLevel(image_sampler, input.uv, 0.0);
@@ -55,7 +66,7 @@ float4 shade(Vertex input) {
         if (mode == 1u && !premultiplied) {
             premul = premultiply_rgba(sample_color);
         }
-        return premul * opacity;
+        return shade_image(premul, draw, opacity);
     }
 
     let local = float3(input.local, 1.0);

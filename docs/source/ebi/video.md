@@ -1,6 +1,6 @@
 # Video
 
-The flower starts in full color, then shifts to warm monochrome as it shrinks. Both rounded panels use `cover` to crop their clips. The insect regains color as its panel expands, squares off its corners, and fades out. Drag the timeline to inspect the transition or edit **Playback speed** to change the speed of both clips.
+The flower fades in at full color and takes on a copper tint as it shrinks. The insect slides in with a teal tint. Both rounded panels use `cover` to crop their clips. The insect regains its original colors as its panel expands, squares off its corners, and fades out. Drag the timeline to inspect the transition or edit **Playback speed** to change the speed of both clips.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -11,19 +11,19 @@ mut split = 0.0
 mut expand = 0.0
 mut outro = 0.0
 
-fn monochrome(amount: Number): List<Effect> {
+fn monochrome(amount: Number, red: Number, green: Number, blue: Number): List<Effect> {
     let luma = [0.2126, 0.7152, 0.0722] * amount
     let color = 1.0 - amount
-    return amount == 0.0 ? [] : [Effect.channel_mixer(red=[color, 0, 0] + 1.12 * luma,
-        green=[0, color, 0] + luma, blue=[0, 0, color] + 0.88 * luma)]
+    return amount == 0.0 ? [] : [Effect.channel_mixer(red=[color, 0, 0] + red * luma,
+        green=[0, color, 0] + green * luma, blue=[0, 0, color] + blue * luma)]
 }
 
 let left = <Video src={flowers} width={100% - 52% * split} height={100% - 18% * split}
     position={[-25% * split, 0%]} radius={18pt * split} opacity={intro * (1.0 - expand)}
-    effects={monochrome(split)} fit="cover" offset={500ms} rate={speed} loop={true}/>
+    effects={monochrome(split, 0.98, 0.67, 0.36)} fit="cover" offset={500ms} rate={speed} loop={true}/>
 let right = <Video src={insect} width={48% + 52% * expand} height={82% + 18% * expand}
     position={[(76% - 51% * split) * (1.0 - expand), 0%]} radius={18pt * (1.0 - expand)} opacity={1.0 - outro}
-    effects={monochrome(1.0 - expand)} fit="cover" rate={speed} loop={true}/>
+    effects={monochrome(1.0 - expand, 0.35, 0.85, 0.98)} fit="cover" rate={speed} loop={true}/>
 
 left
 animate(intro, to=1.0, duration=650ms, ease="smootherstep")
