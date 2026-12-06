@@ -4,7 +4,11 @@ use shrimply_visual_core::ebi::reflection::ebi_lang::{
     self, Prepared,
     core::{Element, Geometry, plan},
 };
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 use crate::{InspectorController, InspectorTarget};
 
@@ -112,14 +116,53 @@ pub struct Inspection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    pub tag: String,
+    pub label: String,
     pub detail: Option<String>,
     pub children: Vec<Arc<Node>>,
 }
 
 impl Node {
     pub(crate) fn from_prepared(prepared: &Prepared) -> Arc<Self> {
-        Self::animation(&prepared.plan)
+        let animation = &prepared.animation;
+        let mut reachable = HashMap::<&str, Vec<&Element>>::new();
+        let mut nested = HashSet::new();
+        if !animation.list_views.is_empty() {
+            animation.list_views.visit_reachable(
+                animation
+                    .layers
+                    .iter()
+                    .map(|layer| (&layer.element, layer.birth)),
+                |entry| {
+                    if let Some(children) = entry.element.geometry.children() {
+                        nested.extend(children.iter().map(|child| child.id.as_str()));
+                    }
+                    if let Some(parent) = entry.parent {
+                        reachable
+                            .entry(parent.id.as_str())
+                            .or_default()
+                            .push(entry.element);
+                    }
+                },
+            );
+        }
+        // The live-list catalog also indexes static descendants. Keep them at
+        // their real parent and use its authored order when building the tree.
+        for children in reachable.values_mut() {
+            children.retain(|child| !nested.contains(child.id.as_str()));
+        }
+        let visuals = animation
+            .layers
+            .iter()
+            .map(|layer| Self::visual(&layer.element, &mut reachable))
+            .collect();
+        Self::new(
+            "Animation",
+            None,
+            vec![
+                Self::new("Visual elements", None, visuals),
+                Self::new("Timeline", None, vec![Self::animation(&prepared.plan)]),
+            ],
+        )
     }
 
     fn animation(animation: &plan::Animation) -> Arc<Self> {
@@ -128,25 +171,24 @@ impl Node {
             .as_ref()
             .and_then(|origin| origin.binding.as_deref())
             .map(str::to_owned);
-        let (tag, detail, children) = match animation.node.as_ref() {
+        fn actions<'a>(
+            children: impl IntoIterator<Item = &'a Arc<plan::Animation>>,
+        ) -> impl Iterator<Item = Arc<Node>> {
+            children.into_iter().map(|child| Node::animation(child))
+        }
+        let (label, detail, children) = match animation.node.as_ref() {
             plan::Node::Hold(duration) => {
                 ("Wait", duration.map(|time| format!("{time}s")), Vec::new())
             }
-            plan::Node::Element(element) => return Self::element(element),
-            plan::Node::Container(children) => (
-                "Animation",
-                None,
-                children
-                    .iter()
-                    .map(|child| Self::animation(child))
-                    .collect(),
-            ),
+            plan::Node::Element(element) => return Self::element(element, Vec::new()),
+            plan::Node::Container(children) => ("Sequence", None, actions(children).collect()),
             plan::Node::Effect { effect, children } => (
                 "Effect",
-                Some(effect.operation.to_string()),
-                children
-                    .iter()
-                    .map(|child| Self::animation(child))
+                Some(format!("{} · {}s", effect.operation, effect.duration)),
+                effect
+                    .elements()
+                    .map(|element| Self::element(element, Vec::new()))
+                    .chain(actions(children))
                     .collect(),
             ),
             plan::Node::Scope { elements, children } => (
@@ -154,8 +196,8 @@ impl Node {
                 None,
                 elements
                     .iter()
-                    .map(|element| Self::element(element))
-                    .chain(children.iter().map(|child| Self::animation(child)))
+                    .map(|element| Self::element(element, Vec::new()))
+                    .chain(actions(children))
                     .collect(),
             ),
             plan::Node::Cell { duration, .. } => {
@@ -168,17 +210,36 @@ impl Node {
             ),
             plan::Node::Page => ("Page", None, Vec::new()),
         };
-        Arc::new(Self {
-            tag: tag.into(),
-            detail: binding.or(detail),
-            children,
-        })
+        let detail = match (binding, detail) {
+            (Some(binding), Some(detail)) => Some(format!("{binding} · {detail}")),
+            (binding, detail) => binding.or(detail),
+        };
+        Self::new(label, detail, children)
     }
 
-    fn element(element: &Element) -> Arc<Self> {
+    fn visual<'a>(
+        element: &'a Element,
+        reachable: &mut HashMap<&'a str, Vec<&'a Element>>,
+    ) -> Arc<Self> {
+        let live = reachable.remove(element.id.as_str()).unwrap_or_default();
+        let children = element
+            .geometry
+            .children()
+            .into_iter()
+            .flatten()
+            .chain(live)
+            .map(|child| Self::visual(child, reachable))
+            .collect();
+        Self::element(element, children)
+    }
+
+    fn element(element: &Element, children: Vec<Arc<Node>>) -> Arc<Self> {
         let (tag, detail) = match element.geometry.as_ref() {
             Geometry::Media { asset, .. } => match asset.kind {
                 ebi_lang::core::media::Kind::Video => ("Video", None),
+                _ if matches!(asset.source(), ebi_lang::core::media::Source::Icon(_)) => {
+                    ("Icon", None)
+                }
                 _ => ("Image", None),
             },
             Geometry::Circle { .. } => ("Circle", None),
@@ -193,16 +254,25 @@ impl Node {
             Geometry::Box { .. } => ("Box", None),
             Geometry::Code { .. } => ("Code", None),
         };
+        Self::new(
+            format!("<{tag}>"),
+            Some(detail.map_or_else(
+                || element.id.clone(),
+                |text: String| format!("{} · {text}", element.id),
+            )),
+            children,
+        )
+    }
+
+    fn new(
+        label: impl Into<String>,
+        detail: Option<String>,
+        children: Vec<Arc<Node>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            tag: tag.into(),
-            detail: detail.or_else(|| Some(element.id.clone())),
-            children: element
-                .geometry
-                .children()
-                .into_iter()
-                .flatten()
-                .map(Self::element)
-                .collect(),
+            label: label.into(),
+            detail,
+            children,
         })
     }
 }

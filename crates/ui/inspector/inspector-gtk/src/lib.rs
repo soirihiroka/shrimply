@@ -2,6 +2,7 @@ mod audio;
 mod benchmarking;
 mod control;
 mod ebi;
+pub use ebi::EBI_SOURCE_SAVE_ACTION;
 pub(crate) use shrimply_inspector_core::font_cache;
 pub(crate) mod font_selector;
 mod info;
@@ -276,7 +277,11 @@ fn queue_rebuild(
     let state = state.clone();
     let refresh = move || {
         if content.root().is_some() {
-            if state.core.control_edit_active() {
+            if state.core.control_edit_active()
+                || (state.active_inspector.borrow().as_ref() == Some(&state.core.target())
+                    && inspector_focus(&content)
+                        .is_some_and(|focus| focus.has_css_class(ebi::CODE_SURFACE_CLASS)))
+            {
                 return glib::ControlFlow::Continue;
             }
             *state.listener_scope.borrow_mut() = Rc::new(());
@@ -299,6 +304,13 @@ fn queue_rebuild(
     });
 }
 
+fn inspector_focus(content: &gtk::Box) -> Option<gtk::Widget> {
+    content
+        .root()
+        .and_downcast::<gtk::Window>()
+        .and_then(|window| GtkWindowExt::focus(&window))
+}
+
 fn rebuild(
     content: &gtk::Box,
     category_bar: &gtk::Box,
@@ -315,10 +327,7 @@ fn rebuild(
             .borrow_mut()
             .set_scroll_position(active, value);
     }
-    if content
-        .root()
-        .and_downcast::<gtk::Window>()
-        .and_then(|window| GtkWindowExt::focus(&window))
+    if inspector_focus(content)
         .is_some_and(|focus| focus.is_ancestor(content) || focus.is_ancestor(category_bar))
     {
         state.fallback_focus.grab_focus();

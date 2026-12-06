@@ -666,26 +666,8 @@ fn collect<'a>(
                     pending.reference(element, placement, cycle, index, action_active)?;
                 }
             }
-            for value in effect.arguments.values() {
-                match value {
-                    Value::Element(element) => {
-                        pending.reference(element, placement, cycle, index, action_active)?
-                    }
-                    Value::List(items) => {
-                        for item in items.iter() {
-                            if let Value::Element(element) = item {
-                                pending.reference(
-                                    element,
-                                    placement,
-                                    cycle,
-                                    index,
-                                    action_active,
-                                )?;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+            for element in effect.elements() {
+                pending.reference(element, placement, cycle, index, action_active)?;
             }
             if let Some(action) = action {
                 pending.actions.push(action);

@@ -7,6 +7,7 @@ use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
 };
+use shrimply_inspector_gtk::EBI_SOURCE_SAVE_ACTION;
 use std::rc::Rc;
 
 pub(crate) fn add(
@@ -81,9 +82,9 @@ pub(crate) fn add(
             (key == gdk::Key::s
                 && modifiers == gdk::ModifierType::CONTROL_MASK
                 && gtk::prelude::RootExt::focus(&window).is_some_and(|focus| {
-                    focus
-                        .activate_action(EXPRESSION_FORMAT_ACTION, None)
-                        .is_ok()
+                    [EBI_SOURCE_SAVE_ACTION, EXPRESSION_FORMAT_ACTION]
+                        .into_iter()
+                        .any(|action| focus.activate_action(action, None).is_ok())
                 }))
             .into()
         }

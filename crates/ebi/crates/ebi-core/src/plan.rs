@@ -62,6 +62,25 @@ pub struct Effect {
     pub duration: Fraction,
     pub easing: Easing,
 }
+
+impl Effect {
+    pub fn elements(&self) -> impl Iterator<Item = &Arc<Element>> {
+        self.arguments
+            .values()
+            .flat_map(|value| {
+                let items = match value {
+                    Value::List(items) => Some(items),
+                    _ => None,
+                };
+                std::iter::once(value).chain(items.into_iter().flat_map(|items| items.iter()))
+            })
+            .filter_map(|value| match value {
+                Value::Element(element) => Some(element),
+                _ => None,
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Hold(Option<Fraction>),

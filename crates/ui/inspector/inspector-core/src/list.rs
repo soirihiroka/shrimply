@@ -28,10 +28,14 @@ impl InspectorListState {
     }
 
     pub fn expanded(&self, target: &InspectorTarget, key: &str) -> bool {
+        self.expanded_or(target, key, default_expanded(key))
+    }
+
+    pub fn expanded_or(&self, target: &InspectorTarget, key: &str, default: bool) -> bool {
         self.target_state(target)
             .and_then(|state| state.expanded_items.get(key))
             .copied()
-            .unwrap_or_else(|| default_expanded(key))
+            .unwrap_or(default)
     }
 
     pub fn set_expanded(&mut self, target: &InspectorTarget, key: &str, expanded: bool) {
