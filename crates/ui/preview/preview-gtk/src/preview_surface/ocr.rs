@@ -5,13 +5,8 @@ use shrimply_preview_interaction_nori::ocr::Status;
 const TOOLTIP: &str = "Select text from settled frames using the configured compute server";
 
 pub(crate) fn button(preview: &PreviewController) -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::builder()
-        .icon_name("scanner-symbolic")
-        .build();
-    let size = crate::PREVIEW_TOOLBAR_ICON_SIZE;
-    button.set_size_request(size, size);
-    button.add_css_class("preview-control-chip");
-    button.add_css_class("flat");
+    let button = crate::preview_toolbar_toggle();
+    button.set_child(Some(&gtk::Image::from_icon_name("scanner-symbolic")));
     button.update_property(&[gtk::accessible::Property::Label(
         tr!("Text selection").as_ref(),
     )]);

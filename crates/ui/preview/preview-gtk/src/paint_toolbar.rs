@@ -121,14 +121,7 @@ fn refresh(rail: &Rc<Rail>) {
             if control.separator {
                 tools.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             }
-            let button = gtk::ToggleButton::new();
-            button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-            button.set_margin_start(4);
-            button.set_margin_end(4);
-            button.set_margin_top(2);
-            button.set_margin_bottom(2);
-            button.add_css_class("preview-control-chip");
-            button.add_css_class("flat");
+            let button = preview_toolbar_toggle();
             let color = control.color.map(|color| {
                 let color = Rc::new(Cell::new(color));
                 let swatch = gtk::DrawingArea::new();

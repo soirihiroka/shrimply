@@ -57,6 +57,21 @@ use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 const LOADING_SPINNER_SIZE: i32 = 16;
 const PREVIEW_FULLSCREEN_ICON: &str = "arrows-pointing-outward-symbolic";
 const PREVIEW_TOOLBAR_ICON_SIZE: i32 = 20;
+
+fn preview_toolbar_toggle() -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::new();
+    button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
+    button.set_valign(gtk::Align::Start);
+    button.set_vexpand(false);
+    button.set_margin_start(4);
+    button.set_margin_end(4);
+    button.set_margin_top(2);
+    button.set_margin_bottom(2);
+    button.add_css_class("preview-control-chip");
+    button.add_css_class("flat");
+    button
+}
+
 pub fn new(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
@@ -130,18 +145,9 @@ fn player(
     step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(PREVIEW_FULLSCREEN_ICON);
     fullscreen_button.set_tooltip_i18n("Fullscreen preview");
-    let guide_button = gtk::ToggleButton::new();
+    let guide_button = preview_toolbar_toggle();
     guide_button.set_child(Some(&gtk::Image::from_icon_name("ruler-angled-symbolic")));
-    guide_button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
     guide_button.set_tooltip_i18n("Guide");
-    guide_button.set_valign(gtk::Align::Start);
-    guide_button.set_vexpand(false);
-    guide_button.set_margin_start(4);
-    guide_button.set_margin_end(4);
-    guide_button.set_margin_top(2);
-    guide_button.set_margin_bottom(2);
-    guide_button.add_css_class("preview-control-chip");
-    guide_button.add_css_class("flat");
     guide_button.set_active(preferences_store::snapshot(&preferences).preview_guides_visible);
     let guide_preferences = preferences.clone();
     guide_button.connect_toggled(move |button| {
