@@ -62,18 +62,18 @@ float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
     let corner = clamp(radius, 0.0, max(0.0, min(half_size.x, half_size.y)));
     let inset = float2(corner);
     let offset = max(bounds.xy + inset - local, local - (bounds.zw - inset));
-    let outer = max(offset, float2(0.0));
+    if (min(offset.x, offset.y) <= 0.0) {
+        return max(offset.x, offset.y) - corner;
+    }
     float corner_length = 0.0;
     if (continuous) {
-        let scale = max(outer.x, outer.y);
-        if (scale > 0.0) {
-            let unit = outer / scale;
-            corner_length = scale * sqrt(length(unit * unit));
-        }
+        let scale = max(offset.x, offset.y);
+        let unit = offset / scale;
+        corner_length = scale * sqrt(length(unit * unit));
     } else {
-        corner_length = length(outer);
+        corner_length = length(offset);
     }
-    return min(max(offset.x, offset.y), 0.0) + corner_length - corner;
+    return corner_length - corner;
 }
 
 float geometry_opacity(float2 position, uint draw_index) {
@@ -88,9 +88,9 @@ float geometry_opacity(float2 position, uint draw_index) {
         }
         let radius = clip.x_axis.w;
         if (radius > 0.0) {
-            let edge = box_edge(local, clip.bounds, radius, clip.y_axis.w > 0.5);
-            let local_per_pixel = max(length(clip.x_axis.xy), length(clip.y_axis.xy));
-            opacity *= clamp(0.5 - edge / local_per_pixel, 0.0, 1.0);
+            let pixels_per_local = clip.y_axis.w;
+            let edge = box_edge(local, clip.bounds, radius, pixels_per_local < 0.0);
+            opacity *= saturate(0.5 - edge * abs(pixels_per_local));
             if (opacity <= 0.0) {
                 discard;
             }

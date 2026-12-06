@@ -57,6 +57,16 @@ pub fn copy_external_rgba(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
+    update_external_rgba(queue, &texture, source);
+    Ok(texture)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn update_external_rgba(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    source: &wgpu::ExternalImageSource,
+) {
     queue.copy_external_image_to_texture(
         &wgpu::CopyExternalImageSourceInfo {
             source: source.clone(),
@@ -64,7 +74,7 @@ pub fn copy_external_rgba(
             flip_y: false,
         },
         wgpu::CopyExternalImageDestInfo {
-            texture: &texture,
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -73,7 +83,6 @@ pub fn copy_external_rgba(
         },
         texture.size(),
     );
-    Ok(texture)
 }
 
 /// A tightly packed RGBA8 result stored in a WebGPU row-aligned staging buffer.
