@@ -4,7 +4,9 @@ use crate::{
     NumberSpec, VideoCard,
 };
 use shrimply_editor_state::player_state;
-use shrimply_project_document::project::{Color, ItemAddress, VideoItem, VideoItemContent};
+use shrimply_project_document::project::{
+    Color, ItemAddress, TextFiles, VideoItem, VideoItemContent,
+};
 use shrimply_visual_core::ebi::{Viewport, reflection as source};
 use std::{
     path::PathBuf,
@@ -95,21 +97,22 @@ impl Tracker {
         &mut self,
         item: &VideoItem,
         viewport: Viewport,
+        files: &TextFiles,
     ) -> Result<Option<source::Snapshot>, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Ok(None);
         };
-        self.selected = Some((item.id, item.file.path().to_owned()));
-        if let Some(observation) = source::observation(item.id, item.file.path()) {
+        self.selected = Some((item.id, item.source_path().to_owned()));
+        if let Some(observation) = source::observation(item.id, item.source_path()) {
             self.discovery = None;
             return Ok(Some(observation.snapshot()));
         }
         if self
             .discovery
             .as_ref()
-            .is_none_or(|d| !d.matches(item, &viewport))
+            .is_none_or(|d| !d.matches_project(item, &viewport, Some(files)))
         {
-            self.discovery = Some(source::Discovery::new(item, viewport)?);
+            self.discovery = Some(source::Discovery::for_project(item, viewport, Some(files))?);
         }
         let discovery = self.discovery.as_ref().expect("Ebi discovery");
         discovery.set_inputs(&settings.parameters)?;
@@ -138,8 +141,10 @@ impl InspectorController {
             project.canvas_size.height,
             project.fps,
         );
-        drop(project);
-        let state = self.ebi_reflection.borrow_mut().snapshot(item, viewport);
+        let state = self
+            .ebi_reflection
+            .borrow_mut()
+            .snapshot(item, viewport, &project.text_files);
         Some(card(item, state))
     }
     fn ebi_definition(
@@ -162,7 +167,7 @@ impl InspectorController {
         let state = self
             .ebi_reflection
             .borrow_mut()
-            .snapshot(item, viewport)?
+            .snapshot(item, viewport, &project.text_files)?
             .ok_or(
                 "Ebi reflection is still preparing; try again once its controls are available",
             )?;

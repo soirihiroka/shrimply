@@ -266,6 +266,7 @@ impl SharedWorkspace {
         &self,
         before: &Project,
         after: &Project,
+        label: &str,
         media: &[MediaBlob],
         receipt: Option<(Uuid, &MediaRewrites)>,
     ) -> Result<(), String> {
@@ -277,6 +278,7 @@ impl SharedWorkspace {
         let request = ChangeRequest {
             operation_id: Uuid::new_v4(),
             changes,
+            label: label.into(),
         };
         let project = request.changes.apply(&draft(&transaction)?).map_err(text)?;
         let document = encode_shrimp(&project)?;
@@ -315,6 +317,40 @@ impl SharedWorkspace {
         transaction.commit().map_err(text)
     }
 
+    pub fn restore_revision(
+        &self,
+        client: &ProjectClient,
+        revision: u64,
+        expected_head: u64,
+        operation: Uuid,
+        dry_run: bool,
+    ) -> Result<u64, String> {
+        let transaction = self.sqlite.unchecked_transaction().map_err(text)?;
+        let pending: bool = transaction
+            .query_row("SELECT EXISTS(SELECT 1 FROM pending_edits)", [], |row| {
+                row.get(0)
+            })
+            .map_err(text)?;
+        if pending {
+            return Err("Synchronize pending edits before restoring a shared revision".into());
+        }
+        let id = self.link.project_id;
+        if dry_run {
+            let head = client.get(id).map_err(text)?;
+            if head.revision != expected_head {
+                return Err(format!(
+                    "revision conflict: expected shared revision {expected_head}, found {}",
+                    head.revision
+                ));
+            }
+            client.revision(id, revision).map_err(text)?;
+            return Ok(head.revision);
+        }
+        client
+            .restore_revision(id, revision, expected_head, operation)
+            .map_err(text)
+    }
+
     pub fn attached_receipt(&self, id: Uuid) -> Result<Option<MediaRewrites>, String> {
         self.sqlite
             .query_row(
@@ -351,6 +387,14 @@ impl SharedWorkspace {
         let mut sent = Vec::new();
         let mut conflicts = BTreeMap::new();
         let edits = pending(&self.sqlite)?;
+        if !edits.is_empty()
+            && update
+                .server_version
+                .as_ref()
+                .is_some_and(|version| version.protocol != crate::SERVER_PROTOCOL)
+        {
+            return Err("Upgrade the project server to publish pending edits".into());
+        }
         let mut head = match (update.version.take(), edits.is_empty()) {
             (Some(version), _) => Some(version),
             (None, true) => None,
@@ -623,19 +667,20 @@ pub fn prepare_uploads(
             return;
         }
         let source = asset.path().to_path_buf();
-        if source
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|extension| {
-                ["blend", "ebi", "sanim", "py"]
-                    .iter()
-                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-            })
-        {
-            result = Err(format!(
+        let extension = source.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase);
+        let unsupported = match extension.as_deref() {
+            Some("ebi" | "sanim") => Some(format!(
+                "Shared source projects require project-owned Ebi files. Use `shrimply project files write` and `shrimply ebi insert` to add {}",
+                source.display()
+            )),
+            Some("blend" | "py") => Some(format!(
                 "Shared source projects require a media export before importing {}",
                 source.display()
-            ));
+            )),
+            _ => None,
+        };
+        if let Some(error) = unsupported {
+            result = Err(error);
             return;
         }
         let blob = uploads
@@ -751,6 +796,7 @@ fn publish_edit(
             base_revision: head.revision,
             project: &project,
             media: media.into_iter().collect(),
+            label: request.label.clone(),
         };
         match client.publish(project_id, &submission) {
             Ok(receipt) => {

@@ -22,6 +22,7 @@ use shrimply_timeline_edit::edit as timeline_edit;
 use uuid::Uuid;
 
 use shrimply_media_import as native;
+pub use shrimply_media_import::inspect_project_ebi;
 
 pub struct PreparedEdit {
     pub project: Project,
@@ -141,7 +142,7 @@ pub fn prepare(
                 anchor,
                 &script_scope,
                 default_visual_duration,
-                project_path,
+                Some(project_path),
             ),
             EditOperation::ReplaceClipSource(request) => replace_source::apply(
                 &mut prepared,
@@ -149,6 +150,38 @@ pub fn prepare(
                 default_visual_duration,
                 project_path,
             ),
+            EditOperation::InsertProjectEbi(request) => {
+                if request
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.kind() != ClipKind::Video)
+                {
+                    return Err("Ebi insertion requires a video track".into());
+                }
+                apply_import(
+                    &mut prepared,
+                    &crate::protocol::InsertFilesRequest {
+                        files: vec![ImportEntry {
+                            source: request.path.clone(),
+                            offset_frames: 0,
+                            targets: request.track.iter().cloned().collect(),
+                            properties: InitialClipProperties::default(),
+                        }],
+                        frame: request.frame,
+                        scope: request.scope.clone(),
+                        link: false,
+                        copy_root: None,
+                        collision: request.collision,
+                    },
+                    anchor,
+                    &script_scope,
+                    default_visual_duration,
+                    None,
+                )
+            }
+            EditOperation::ReplaceProjectEbi(request) => {
+                replace_source::project_ebi(&mut prepared.project, request, default_visual_duration)
+            }
             EditOperation::InsertTts(request) => apply_tts(
                 &mut prepared.project,
                 request,
@@ -401,13 +434,18 @@ fn insert_tts_item(
     })
 }
 
+enum ImportSource {
+    File(SourcePaths),
+    ProjectEbi(Box<native::MediaInfo>),
+}
+
 fn apply_import(
     prepared: &mut PreparedEdit,
     request: &crate::protocol::InsertFilesRequest,
     script_anchor: u64,
     script_scope: &ResolvedScope,
     default_visual_duration: Time,
-    project_path: &Path,
+    project_path: Option<&Path>,
 ) -> Result<MutationResult, String> {
     let PreparedEdit {
         project,
@@ -429,49 +467,72 @@ fn apply_import(
         .unwrap_or_else(|| script_scope.clone());
     validate_targets(project, &request.files, &scope.logical)?;
     let anchor = request.frame.unwrap_or(script_anchor);
-    let (sources, staging) = stage_sources(
-        &request.files,
-        request.link,
-        request.copy_root.as_deref(),
-        project_path,
-    )?;
-    if let Some(staging) = staging {
-        staged.push(staging);
-    }
-    if !scope.logical.is_root()
-        && sources
+    let sources = if let Some(project_path) = project_path {
+        let (sources, staging) = stage_sources(
+            &request.files,
+            request.link,
+            request.copy_root.as_deref(),
+            project_path,
+        )?;
+        if let Some(staging) = staging {
+            staged.push(staging);
+        }
+        sources
+            .into_iter()
+            .map(ImportSource::File)
+            .collect::<Vec<_>>()
+    } else {
+        request
+            .files
             .iter()
-            .any(|source| native::file_kind(&source.inspect) == Some(native::FileKind::Vtt))
-    {
-        return Err("VTT imports are only supported in the root scope".to_string());
-    }
+            .map(|entry| {
+                native::inspect_project_ebi(project, &entry.source, default_visual_duration)
+                    .map(|info| ImportSource::ProjectEbi(Box::new(info)))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let original_project = project.clone();
     let original_track_ids = track_ids(project);
     let mut changed_item_ids = Vec::new();
     let mut overwritten_item_ids = HashSet::new();
     with_scope_tracks(project, &scope.logical, |project| {
-        for (entry, mut source) in request.files.iter().zip(sources) {
-            if request.link {
-                linked_sources.push(Asset::new(source.inspect.clone()).snapshot()?);
-            }
-            let kind = prepare_import_source(&mut source, request.link)?;
+        for (entry, source) in request.files.iter().zip(sources) {
             let frame = crate::edit::frame_with_offset(anchor, entry.offset_frames)
                 .map_err(|error| format!("import {error}"))?;
             let projected_start = time_from_frame(frame, project.fps)
                 .ok_or_else(|| "import frame exceeds the supported exact range".to_string())?;
             let before = item_ids(project);
-            if kind == native::FileKind::Vtt {
-                overwritten_item_ids.extend(apply_vtt(
-                    project,
-                    &source.inspect,
-                    entry,
-                    projected_start,
-                    request.collision,
-                )?);
-            } else {
-                let mut info =
-                    native::inspect(source.inspect, project.canvas_size, default_visual_duration)?;
-                info.source = Asset::new(source.stored);
+            let info = match source {
+                ImportSource::File(mut source) => {
+                    if request.link {
+                        linked_sources.push(Asset::new(source.inspect.clone()).snapshot()?);
+                    }
+                    let kind = prepare_import_source(&mut source, request.link)?;
+                    if kind == native::FileKind::Vtt {
+                        if !scope.logical.is_root() {
+                            return Err("VTT imports are only supported in the root scope".into());
+                        }
+                        overwritten_item_ids.extend(apply_vtt(
+                            project,
+                            &source.inspect,
+                            entry,
+                            projected_start,
+                            request.collision,
+                        )?);
+                        None
+                    } else {
+                        let mut info = native::inspect(
+                            source.inspect,
+                            project.canvas_size,
+                            default_visual_duration,
+                        )?;
+                        info.source = Asset::new(source.stored);
+                        Some(info)
+                    }
+                }
+                ImportSource::ProjectEbi(info) => Some(*info),
+            };
+            if let Some(info) = info {
                 let starts = ImportStarts {
                     video: import_start(
                         &original_project,

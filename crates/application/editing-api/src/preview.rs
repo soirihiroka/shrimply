@@ -52,6 +52,13 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
     }
     match name {
         "get_editor_state" | "project_get" => value!(query::editor_state(snapshot)?),
+        "list_project_files" => crate::text_files::list(
+            &snapshot.project,
+            decode!(ListProjectFilesRequest).prefix.as_deref(),
+        ),
+        "read_project_file" => {
+            crate::text_files::read(&snapshot.project, &decode!(ProjectFileRequest).path)
+        }
         "list_scopes" => value!(query::list_scopes(snapshot)?),
         "tracks_list" => Ok(
             json!({"tracks":query::list_scopes(snapshot)?.scopes.into_iter().flat_map(|scope|scope.tracks).collect::<Vec<_>>()}),
@@ -108,6 +115,8 @@ pub fn is_snapshot_query(name: &str) -> bool {
             | "get_clip_info"
             | "get_track"
             | "query_expressions"
+            | "list_project_files"
+            | "read_project_file"
     )
 }
 
@@ -189,10 +198,13 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             EditOperation::InsertFiles(_)
                 | EditOperation::ReplaceClipSource(_)
                 | EditOperation::InsertTts(_)
+                | EditOperation::InsertProjectEbi(_)
+                | EditOperation::ReplaceProjectEbi(_)
         ) {
             let scope = match operation {
                 EditOperation::InsertFiles(request) => request.scope.as_ref(),
                 EditOperation::InsertTts(request) => request.scope.as_ref(),
+                EditOperation::InsertProjectEbi(request) => request.scope.as_ref(),
                 _ => None,
             };
             if let Some(scope) = scope {
@@ -200,6 +212,29 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             }
             if let EditOperation::ReplaceClipSource(request) = operation {
                 edit::source_replacement_target(&project, request)?;
+            }
+            let ebi_path = match operation {
+                EditOperation::InsertProjectEbi(request) => {
+                    if let Some(track) = &request.track
+                        && (track.kind() != ClipKind::Video || project.track(track).is_none())
+                    {
+                        return Err("Ebi insertion requires an existing video target track".into());
+                    }
+                    Some(&request.path)
+                }
+                EditOperation::ReplaceProjectEbi(request) => {
+                    if project.video_item(&request.address).is_none() {
+                        return Err("Ebi replacement target video clip was not found".into());
+                    }
+                    Some(&request.path)
+                }
+                _ => None,
+            };
+            if let Some(path) = ebi_path {
+                shrimply_project_document::project::validate_text_path(path)?;
+                if project.text_files.get(path).is_none() {
+                    return Err(format!("project text file {path:?} does not exist"));
+                }
             }
             if let EditOperation::InsertFiles(request) = operation {
                 if request.files.is_empty() {
@@ -224,7 +259,9 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             details.push(detail);
         }
     }
-    project.validate()?;
+    if deferred.is_empty() {
+        project.validate()?;
+    }
     let mut changes = Vec::new();
     diff(
         "",

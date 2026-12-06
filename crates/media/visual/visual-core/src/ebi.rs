@@ -8,10 +8,39 @@ use ebi_runtime::{
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, RepeatStrategy, Time, VideoItem, VideoItemContent,
+    CanvasSize, RepeatStrategy, TextFiles, Time, VideoItem, VideoItemContent,
     generated_source_time_with_extent, generated_time_viewport,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+pub fn managed_files<'a>(
+    item: &VideoItem,
+    files: Option<&'a TextFiles>,
+) -> Result<Option<&'a TextFiles>, String> {
+    if item.project_text_path().is_some() {
+        return files
+            .map(Some)
+            .ok_or_else(|| "Project Ebi source needs its project document".into());
+    }
+    Ok(None)
+}
+
+fn open_runtime(
+    path: &Path,
+    files: Option<&TextFiles>,
+    viewport: Viewport,
+) -> Result<Runtime, String> {
+    if let Some(files) = files {
+        let entry = path.to_str().ok_or("Ebi project paths must be UTF-8")?;
+        return Runtime::with_text_sources(
+            entry.into(),
+            ebi_runtime::ebi_lang::TextSources(files.snapshot()),
+            viewport,
+            Default::default(),
+        );
+    }
+    Runtime::with_viewport(path, viewport, Default::default())
+}
 
 pub enum Status {
     Empty,
@@ -31,6 +60,8 @@ pub mod reflection;
 mod tests;
 pub struct Source {
     file: Asset,
+    project_file: Option<String>,
+    project_files: Option<TextFiles>,
     parameters: BTreeMap<String, serde_json::Value>,
     runtime: Runtime,
     observation: Arc<ebi_runtime::Observation>,
@@ -55,17 +86,25 @@ impl Source {
         Self::with_viewport(item, ebi_core::Viewport::default())
     }
     pub fn with_viewport(item: &VideoItem, viewport: ebi_core::Viewport) -> Result<Self, String> {
+        Self::for_project(item, viewport, None)
+    }
+
+    pub fn for_project(
+        item: &VideoItem,
+        viewport: ebi_core::Viewport,
+        files: Option<&TextFiles>,
+    ) -> Result<Self, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
+        let files = managed_files(item, files)?;
         let time_extent = generated_time_viewport(item).seconds;
         let prepared = settings.prepared_export::<Prepared>()?;
         let generation = u64::from(prepared.is_some());
         let runtime = if let Some(prepared) = prepared {
             Runtime::from_prepared(prepared)
         } else {
-            let runtime =
-                Runtime::with_viewport(item.file.path(), viewport.clone(), Default::default())?;
+            let runtime = open_runtime(item.source_path(), files, viewport.clone())?;
             runtime.set_time_extent(Some(time_extent))?;
             if !settings.parameters.is_empty() {
                 runtime.set_inputs(settings.parameters.clone())?;
@@ -74,6 +113,8 @@ impl Source {
         };
         let mut source = Self {
             file: item.file.clone(),
+            project_file: settings.project_file.clone(),
+            project_files: files.cloned(),
             parameters: settings.parameters.clone(),
             observation: Arc::new(runtime.observe()),
             runtime,
@@ -132,26 +173,47 @@ impl Source {
         rate: ebi_core::Fraction,
         strict: bool,
     ) -> Result<Status, String> {
+        self.poll_in_project(item, position, canvas, rate, strict, None)
+    }
+
+    pub fn poll_in_project(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: Option<&TextFiles>,
+    ) -> Result<Status, String> {
         self.inspection = None;
         if !strict {
             self.export = None;
         }
-        if self.file != item.file {
+        let VideoItemContent::Ebi(settings) = &item.content else {
+            return Err("Ebi source received another clip type".into());
+        };
+        let files = managed_files(item, files)?;
+        if self.file != item.file || self.project_file != settings.project_file {
             let wake = self.waker.clone();
             let video_backend = self.video_backend.clone();
-            *self = Self::with_viewport(item, self.viewport.clone())?;
+            *self = Self::for_project(item, self.viewport.clone(), files)?;
             if let Some(backend) = video_backend {
                 self.set_video_backend(backend);
             }
             self.set_waker(wake);
         }
-        let VideoItemContent::Ebi(settings) = &item.content else {
-            return Err("Ebi source received another clip type".into());
-        };
         if let Some(prepared) = settings.prepared_export::<Prepared>()? {
             return self
                 .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
                 .map(Status::Ready);
+        }
+        if self.project_files.as_ref() != files {
+            if let Some(files) = files {
+                self.runtime
+                    .set_text_sources(ebi_runtime::ebi_lang::TextSources(files.snapshot()))?;
+            }
+            self.project_files = files.cloned();
+            self.export = None;
         }
         let viewport = Viewport {
             width: canvas.width,

@@ -451,8 +451,66 @@ impl ProjectClient {
             base_revision: request.base_revision,
             document: encode_payload(request.project)?,
             media: request.media.clone(),
+            label: request.label.clone(),
+            protocol: crate::SERVER_PROTOCOL,
         })?;
         call(self.rpc(false).publish(request))
+    }
+
+    pub fn revisions(
+        &self,
+        id: Uuid,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<rpc::RevisionList, RequestError> {
+        let request = self.request(rpc::RevisionListRequest {
+            project: id.to_string(),
+            before,
+            limit,
+        })?;
+        call(self.rpc(false).list_revisions(request))
+    }
+
+    pub fn revision(&self, id: Uuid, revision: u64) -> Result<ProjectVersion, RequestError> {
+        let request = self.request(rpc::RevisionId {
+            project: id.to_string(),
+            revision,
+        })?;
+        decode_document(call(self.rpc(false).get_revision(request))?)
+    }
+
+    pub fn name_revision(
+        &self,
+        id: Uuid,
+        revision: u64,
+        name: String,
+    ) -> Result<rpc::RevisionInfo, RequestError> {
+        let request = self.request(rpc::RevisionName {
+            version: Some(rpc::RevisionId {
+                project: id.to_string(),
+                revision,
+            }),
+            name,
+        })?;
+        call(self.rpc(false).name_revision(request))
+    }
+
+    pub(super) fn restore_revision(
+        &self,
+        id: Uuid,
+        revision: u64,
+        expected_head: u64,
+        operation: Uuid,
+    ) -> Result<u64, RequestError> {
+        let request = self.request(rpc::RevisionRestore {
+            version: Some(rpc::RevisionId {
+                project: id.to_string(),
+                revision,
+            }),
+            expected_head,
+            operation: operation.to_string(),
+        })?;
+        call(self.rpc(false).restore_revision(request)).map(|receipt| receipt.revision)
     }
 
     pub(super) fn receipt(
@@ -875,6 +933,15 @@ fn decode_version(
             })?)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?;
         decode_shrimp(&bytes).map_err(RequestError::InvalidProject)?
+    } else if value
+        .get("format_version")
+        .and_then(Value::as_u64)
+        .is_some_and(|version| {
+            version != u64::from(shrimply_project_document::project::PROJECT_FORMAT_VERSION)
+        })
+    {
+        shrimply_project_document::project::decode_project_payload(&encode_payload(&value)?)
+            .map_err(RequestError::InvalidProject)?
     } else {
         serde_json::from_value(value)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?

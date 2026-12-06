@@ -575,6 +575,102 @@ pub struct ReplaceClipSourceRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ListProjectFilesRequest {
+    /// Optional directory path inside the project.
+    pub prefix: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFileRequest {
+    /// Case-sensitive project-relative path using `/` separators.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteProjectFileRequest {
+    pub path: String,
+    pub text: String,
+    /// Digest returned by `project files read`. Omit to create a new file.
+    pub if_digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveProjectFileRequest {
+    pub path: String,
+    pub destination: String,
+    pub if_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProjectFileRequest {
+    pub path: String,
+    pub if_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InsertProjectEbiRequest {
+    pub path: String,
+    pub frame: Option<u64>,
+    pub scope: Option<ScopeRef>,
+    pub track: Option<TrackAddress>,
+    #[serde(default)]
+    pub collision: CollisionBehavior,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceProjectEbiRequest {
+    pub address: ClipAddress,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListVersionsRequest {
+    /// Return only revisions older than this cursor.
+    pub before: Option<u64>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShowVersionRequest {
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiffVersionsRequest {
+    pub from: u64,
+    pub to: u64,
+    /// Compare the contents of just this project text file when supplied.
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NameVersionRequest {
+    pub revision: u64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreVersionRequest {
+    pub revision: u64,
+    /// Shared server revision observed before deciding to restore.
+    pub expected_head: u64,
+    /// Reuse this ID when retrying after an interrupted request.
+    pub operation_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CaptionCueInput {
     pub start_frame: u64,
     pub end_frame: u64,
@@ -898,6 +994,11 @@ pub enum EditOperation {
     ReplaceText(TextReplaceRequest),
     InsertFiles(InsertFilesRequest),
     ReplaceClipSource(ReplaceClipSourceRequest),
+    WriteProjectFile(WriteProjectFileRequest),
+    MoveProjectFile(MoveProjectFileRequest),
+    RemoveProjectFile(RemoveProjectFileRequest),
+    InsertProjectEbi(InsertProjectEbiRequest),
+    ReplaceProjectEbi(ReplaceProjectEbiRequest),
     InsertCaptions(InsertCaptionsRequest),
     InsertTts(InsertTtsRequest),
     InsertText(InsertTextRequest),
@@ -964,6 +1065,8 @@ pub struct ClipSummary {
     pub label: String,
     pub source_kind: String,
     pub asset_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_file: Option<String>,
     pub enabled: bool,
     pub local: TimeSpan,
     pub projected: TimeSpan,

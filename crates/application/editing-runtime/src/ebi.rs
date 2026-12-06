@@ -1,6 +1,7 @@
 //! Typed reflected Ebi settings use the same metadata and validation as the inspector.
 use super::*;
 use shrimply_editing_api::protocol::{EbiClipResponse, GetEbiClipRequest, SetEbiClipRequest};
+use shrimply_project_document::project::{TextFiles, VideoItem};
 use shrimply_visual_core::ebi::reflection;
 
 async fn inspect_ebi(
@@ -9,7 +10,7 @@ async fn inspect_ebi(
     canceled: Arc<AtomicBool>,
     inspection: reflection::Inspection,
 ) -> Result<(VideoItemSnapshot, reflection::Snapshot), String> {
-    let (item, viewport) = {
+    let (item, files, viewport) = {
         let project = live.borrow();
         let item = project
             .video_item(address)
@@ -18,8 +19,10 @@ async fn inspect_ebi(
         if !matches!(item.content, VideoItemContent::Ebi(_)) {
             return Err("addressed clip is not a Ebi clip".into());
         }
+        let files = item.project_text_path().map(|_| project.text_files.clone());
         (
             item,
+            files,
             reflection::viewport(
                 project.canvas_size.width,
                 project.canvas_size.height,
@@ -27,13 +30,20 @@ async fn inspect_ebi(
             ),
         )
     };
-    let source_revision = item.file.snapshot()?.revision();
+    let source_revision = source_revision(&item, files.as_ref())?;
     let expected = item.clone();
     let (sender, receiver) = async_channel::bounded(1);
+    let source_files = files.clone();
     thread::Builder::new()
         .name("editing-ebi-reflection".into())
         .spawn(move || {
-            let result = reflection::inspect(&item, viewport, &canceled, inspection);
+            let result = reflection::inspect_project(
+                &item,
+                viewport,
+                &canceled,
+                inspection,
+                source_files.as_ref(),
+            );
             let _ = sender.send_blocking(result);
         })
         .map_err(|e| e.to_string())?;
@@ -48,8 +58,11 @@ async fn inspect_ebi(
         else {
             return Err("clip stopped being a Ebi clip during inspection".into());
         };
+        let current_files = current.project_text_path().map(|_| &project.text_files);
         if current.file != expected.file
-            || current.file.snapshot()?.revision() != source_revision
+            || a.project_file != b.project_file
+            || files.as_ref() != current_files
+            || (current_files.is_none() && current.file.snapshot()?.revision() != source_revision)
             || a.parameters != b.parameters
         {
             return Err("Ebi source or overrides changed during inspection; retry".into());
@@ -62,6 +75,41 @@ async fn inspect_ebi(
         },
         state,
     ))
+}
+
+fn source_revision(item: &VideoItem, files: Option<&TextFiles>) -> Result<u64, String> {
+    if let Some(path) = item.project_text_path() {
+        let text = files
+            .and_then(|files| files.get(path))
+            .ok_or_else(|| format!("Missing Ebi project file {path:?}"))?;
+        let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(text.as_bytes());
+        return Ok(u64::from_be_bytes(
+            digest[..size_of::<u64>()]
+                .try_into()
+                .expect("SHA-256 contains a revision prefix"),
+        ));
+    }
+    Ok(item.file.snapshot()?.revision())
+}
+
+pub(super) async fn check_project_file(
+    live: &Rc<RefCell<Project>>,
+    path: String,
+    default_duration: Time,
+    canceled: Arc<AtomicBool>,
+) -> Result<Value, String> {
+    let project = live.borrow().clone();
+    let (sender, receiver) = async_channel::bounded(1);
+    thread::Builder::new().name("ebi-project-check".into()).spawn(move || {
+        let result = shrimply_editing_api::imports::inspect_project_ebi(&project, &path, default_duration)
+            .map(|info| json!({"path":path,"duration":info.duration,"width":project.canvas_size.width,"height":project.canvas_size.height}));
+        let _ = sender.send_blocking(result);
+    }).map_err(|error| error.to_string())?;
+    let result = receiver.recv().await.map_err(|error| error.to_string())?;
+    if canceled.load(Ordering::Acquire) {
+        return Err("Ebi check was canceled".into());
+    }
+    result
 }
 struct VideoItemSnapshot {
     item: shrimply_project_document::project::VideoItem,
@@ -100,7 +148,7 @@ pub(super) async fn get_ebi_clip(
     }
     serde_json::to_value(EbiClipResponse {
         address: request.address,
-        source: snapshot.item.file.path().to_string_lossy().into_owned(),
+        source: snapshot.item.source_path().to_string_lossy().into_owned(),
         source_revision: snapshot.source_revision,
         parameters_ready: state.prepared.is_some(),
         preparing: state.preparing,
@@ -126,6 +174,8 @@ pub(super) async fn get_ebi_clip(
 pub(super) async fn set_ebi_clip(
     live: &Rc<RefCell<Project>>,
     player: &SharedPlayerState,
+    selection: &SharedSelectionState,
+    remote: Option<&Rc<RefCell<remote::Session>>>,
     request: SetEbiClipRequest,
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
@@ -153,25 +203,27 @@ pub(super) async fn set_ebi_clip(
     if content_revision(&project)? != original {
         return Err("project changed while the Ebi edit was being prepared; retry".into());
     }
+    let files = project.text_files.clone();
     let item = project
         .video_item_mut(address)
         .ok_or("Ebi clip is no longer available")?;
-    if item.file.snapshot()?.revision() != snapshot.source_revision {
+    if source_revision(item, Some(&files))? != snapshot.source_revision {
         return Err("Ebi source changed while editing; retry".into());
     }
     if !reflection::patch(item, &prepared, &request.parameters, &request.reset_keys)? {
         return Err("requested Ebi values are already set".into());
     }
-    shrimply_project_document::project::commit_edit_saved(&project, "editing API set Ebi inputs")?;
-    *live.borrow_mut() = project;
-    player_state::refresh_project(
-        player,
-        ProjectChange {
-            video: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
+    let (project, _) = commit_candidate(
+        live,
+        remote,
+        project,
+        &original,
+        "Set Ebi inputs",
+        None,
+        &canceled,
+    )
+    .await?;
+    replace_live_project(live, player, selection, project);
     let project = live.borrow();
     let presentations = shrimply_editing_api::query::presentations_affected_by_items(
         &project,

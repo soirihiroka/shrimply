@@ -1,3 +1,4 @@
+mod history;
 mod live;
 mod maintenance;
 mod media;

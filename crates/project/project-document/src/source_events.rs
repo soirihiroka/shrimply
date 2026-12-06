@@ -37,7 +37,7 @@ impl Context {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return false;
         };
-        self.path == item.file.path()
+        self.path == item.source_path()
             && self.canvas == canvas
             && self.parameters == settings.parameters
             && match self.timing {
@@ -71,7 +71,7 @@ impl ClipContext {
         Some(Self {
             id: item.id,
             context: Context {
-                path: item.file.path().into(),
+                path: item.source_path().into(),
                 parameters: settings.parameters.clone(),
                 canvas,
                 timing: Some((
@@ -219,6 +219,9 @@ pub fn for_item(item: &VideoItem, canvas: CanvasSize) -> Option<Arc<Events>> {
         .filter(|value| valid(value))
     {
         return Some(published.events.clone());
+    }
+    if item.project_text_path().is_some() {
+        return None;
     }
     registry
         .sources

@@ -64,7 +64,7 @@ impl FrameSource {
             observation: Arc::downgrade(observation),
             revision: observation.snapshot().revision,
             item_id: item.id,
-            path: item.file.path().to_owned(),
+            path: item.source_path().to_owned(),
         })
     }
 }
@@ -135,7 +135,8 @@ static WORKER: OnceLock<Result<mpsc::SyncSender<Job>, String>> = OnceLock::new()
 pub fn request(
     request: Request,
 ) -> Result<mpsc::Receiver<Result<Option<Inspection>, String>>, String> {
-    if request.source.item_id != request.item.id || request.source.path != request.item.file.path()
+    if request.source.item_id != request.item.id
+        || request.source.path != request.item.source_path()
     {
         return Err("Ebi inspection source does not match the selected clip".into());
     }
@@ -222,12 +223,16 @@ fn inspect(
         .find_map(|id| prepared.element_sources.get(id).map(|source| (id, source)));
     let source = origin.map(|(_, source)| source);
     let source_element = origin.map(|(id, _)| id.clone());
-    let parent = request
-        .item
-        .file
-        .path()
-        .parent()
-        .unwrap_or(std::path::Path::new("."));
+    let parent = if request.item.project_text_path().is_some() {
+        std::path::Path::new("")
+    } else {
+        request
+            .item
+            .file
+            .path()
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+    };
     let location = |source: &SourceLocation| Location {
         path: parent.join(source.source.as_ref()),
         line: source.span.line,

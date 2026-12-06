@@ -18,7 +18,7 @@ libc.workspace = true
 pest.workspace = true
 pest_derive.workspace = true
 rmp-serde.workspace = true
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 schemars = { workspace = true, features = ["uuid1"] }
 serde-value.workspace = true

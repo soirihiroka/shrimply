@@ -9,11 +9,11 @@ mod notifications;
 mod pending;
 use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
-use ebi_lang::{Limits, Prepared};
+use ebi_lang::{Limits, Prepared, Sources, TextSources};
 use pending::Pending;
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -47,6 +47,7 @@ struct Configuration {
     inputs: Arc<BTreeMap<String, serde_json::Value>>,
     viewport: Viewport,
     available_duration: Option<ebi_core::Fraction>,
+    text: Option<TextSources>,
 }
 enum Command {
     Changed,
@@ -114,7 +115,6 @@ impl Runtime {
         viewport: Viewport,
         limits: Limits,
     ) -> Result<Self, String> {
-        viewport.validate()?;
         let path = path.as_ref();
         let parent = path
             .parent()
@@ -135,6 +135,42 @@ impl Runtime {
             .and_then(|s| s.to_str())
             .ok_or("Ebi filename must be UTF-8")?
             .to_owned();
+        Self::start(
+            entry,
+            Some(root),
+            Configuration {
+                viewport,
+                ..Default::default()
+            },
+            limits,
+        )
+    }
+
+    pub fn with_text_sources(
+        entry: String,
+        text: TextSources,
+        viewport: Viewport,
+        limits: Limits,
+    ) -> Result<Self, String> {
+        Self::start(
+            entry,
+            None,
+            Configuration {
+                viewport,
+                text: Some(text),
+                ..Default::default()
+            },
+            limits,
+        )
+    }
+
+    fn start(
+        entry: String,
+        root: Option<PathBuf>,
+        configuration: Configuration,
+        limits: Limits,
+    ) -> Result<Self, String> {
+        configuration.viewport.validate()?;
         let shared = Arc::new((
             Mutex::new(Snapshot {
                 preparing: true,
@@ -146,18 +182,19 @@ impl Runtime {
             }),
             Condvar::new(),
         ));
-        let pending = Arc::new(Pending::new(Configuration {
-            viewport: viewport.clone(),
-            ..Default::default()
-        }));
+        let pending = Arc::new(Pending::new(configuration.clone()));
         let font_changes = ebi_data::font::subscribe(Arc::new({
             let pending = pending.clone();
             move || pending.event(Command::FontsChanged)
         }));
-        let sources = WatchedSources::new(root, &entry, {
-            let pending = pending.clone();
-            move |event| pending.event(event)
-        })?;
+        let sources = root
+            .map(|root| {
+                WatchedSources::new(root, &entry, {
+                    let pending = pending.clone();
+                    move |event| pending.event(event)
+                })
+            })
+            .transpose()?;
         let published = shared.clone();
         let waker = Waker::default();
         let worker_waker = waker.clone();
@@ -179,7 +216,7 @@ impl Runtime {
                 worker(
                     entry,
                     sources,
-                    (limits, viewport, worker_stopping),
+                    (limits, configuration, worker_stopping),
                     worker_pending,
                     (published, worker_waker, progress_changes),
                 )
@@ -223,6 +260,18 @@ impl Runtime {
                 return false;
             }
             configuration.inputs = Arc::new(inputs);
+            true
+        })
+    }
+    pub fn set_text_sources(&self, sources: TextSources) -> Result<(), String> {
+        self.configure(|configuration| {
+            let Some(previous) = &mut configuration.text else {
+                return false;
+            };
+            if *previous == sources {
+                return false;
+            }
+            *previous = sources;
             true
         })
     }
@@ -319,26 +368,27 @@ fn wake_host(waker: &Waker) {
 }
 fn worker(
     entry: String,
-    sources: WatchedSources,
-    (limits, viewport, stopping): (Limits, Viewport, Arc<AtomicBool>),
+    watched: Option<WatchedSources>,
+    (limits, mut raw, stopping): (Limits, Configuration, Arc<AtomicBool>),
     pending: Arc<Pending>,
     (shared, waker, progress_changes): (Shared, Waker, mpsc::SyncSender<()>),
 ) {
     let mut session = Session::new(&entry);
     session.engine.preparation = ebi_lang::Preparation::Demand;
     session.engine.limits = limits;
-    session.engine.viewport = viewport.clone();
-    let mut raw = Configuration {
-        viewport,
-        ..Configuration::default()
-    };
+    session.engine.viewport = raw.viewport.clone();
     let mut applied = raw.clone();
     let mut input_serial = 0;
     loop {
         let mut batch = pending
             .take(input_serial, None)
             .expect("blocking pending receive");
-        if !batch.stop && batch.error.is_none() && batch.source && batch.configuration.is_none() {
+        if watched.is_some()
+            && !batch.stop
+            && batch.error.is_none()
+            && batch.source
+            && batch.configuration.is_none()
+        {
             // Native editors can truncate/rewrite or atomically replace the same file.
             const QUIET: Duration = Duration::from_millis(25);
             const MAX_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -374,16 +424,20 @@ fn worker(
             });
             return;
         }
-        if batch.refresh {
-            sources.invalidate_all();
+        if batch.refresh
+            && let Some(watched) = &watched
+        {
+            watched.invalidate_all();
         }
-        let source_dirty =
-            batch.source || batch.refresh || batch.fonts && session.font_environment_changed();
         let input_dirty = batch.configuration.is_some();
         if let Some((serial, configuration)) = batch.configuration {
             input_serial = serial;
             raw = configuration;
         }
+        let source_dirty = batch.source
+            || batch.refresh
+            || raw.text != applied.text
+            || batch.fonts && session.font_environment_changed();
         if !source_dirty && !input_dirty {
             continue;
         }
@@ -431,7 +485,11 @@ fn worker(
             let outcome = if layout_only {
                 session.relayout(&raw.viewport, raw.available_duration)
             } else {
-                session.poll_with_duration(&sources, |duration| {
+                let sources: &dyn Sources = match &raw.text {
+                    Some(text) => text,
+                    None => watched.as_ref().expect("filesystem runtime has a watcher"),
+                };
+                session.poll_with_duration(sources, |duration| {
                     let changed = shared
                         .0
                         .lock()
@@ -543,7 +601,9 @@ fn worker(
                     }
                 }
             }
-            sources.retain(session.dependencies());
+            if let Some(watched) = &watched {
+                watched.retain(session.dependencies());
+            }
         }
     }
 }

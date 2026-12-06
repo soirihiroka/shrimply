@@ -59,6 +59,8 @@ pub struct ManimItem {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct EbiItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_file: Option<String>,
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
     /// The immutable scene already validated by the Ebi command.
@@ -70,6 +72,7 @@ impl fmt::Debug for EbiItem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("EbiItem")
+            .field("project_file", &self.project_file)
             .field("parameters", &self.parameters)
             .field("has_prepared_export", &self.prepared_export.is_some())
             .finish()
@@ -559,12 +562,25 @@ impl VisualItem {
                 | VisualSource::Svg
                 | VisualSource::Pdf(_)
                 | VisualSource::Manim(_)
-                | VisualSource::Ebi(_)
                 | VisualSource::Blender(_)
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)
-        ) || self.has_recorded_live_media()
+        ) || matches!(self.content, VisualSource::Ebi(_)) && self.project_text_path().is_none()
+            || self.has_recorded_live_media()
+    }
+
+    pub fn source_path(&self) -> &std::path::Path {
+        self.project_text_path()
+            .map(std::path::Path::new)
+            .unwrap_or_else(|| self.file.path())
+    }
+
+    pub fn project_text_path(&self) -> Option<&str> {
+        match &self.content {
+            VisualSource::Ebi(settings) => settings.project_file.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn is_video_media(&self) -> bool {

@@ -196,7 +196,7 @@ async fn exercise() {
     assert!(seen.participants.contains(&presence[0]));
     assert!(seen.version.is_none());
     let version: ServerVersion = seen.server_version.unwrap();
-    assert_eq!(version.protocol, 4);
+    assert_eq!(version.protocol, shrimply_project_protocol::SERVER_PROTOCOL);
 
     let clip = Uuid::new_v4();
     let other_clip = Uuid::new_v4();
@@ -396,6 +396,8 @@ async fn exercise() {
             base_revision: revision,
             document,
             media,
+            label: "Smoke edit".into(),
+            protocol: shrimply_project_protocol::SERVER_PROTOCOL,
         }
     };
     let publication = publish(
@@ -539,6 +541,50 @@ async fn exercise() {
     assert_eq!(latest.revision, 2);
     assert_eq!(decode::<Value>(&latest.document).unwrap(), merged);
 
+    let first_page = bob
+        .list_revisions(authorized(
+            &b,
+            rpc::RevisionListRequest {
+                project: project.clone(),
+                before: None,
+                limit: 2,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        first_page
+            .revisions
+            .iter()
+            .map(|version| version.revision)
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(first_page.next_before, Some(1));
+    let history = rpc::RevisionId {
+        project: project.clone(),
+        revision: 1,
+    };
+    let named = alice
+        .name_revision(authorized(
+            &a,
+            rpc::RevisionName {
+                version: Some(history.clone()),
+                name: "First shared edit".into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(named.name.as_deref(), Some("First shared edit"));
+    let old = bob
+        .get_revision(authorized(&b, history.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(decode::<Value>(&old.document).unwrap(), first);
+
     live(&mut alice, &a, &mut bob, &b, &project).await;
     let wav = wav_fixture();
     let audio = rpc::BlobId {
@@ -560,13 +606,17 @@ async fn exercise() {
         .file(PathBuf::from(format!("blobs/{}.wav", audio.digest)))
         .build();
     let item_id = item.id.to_string();
-    let document = Project {
+    let mut document = Project {
         audio_tracks: vec![AudioTrack {
             items: vec![item],
             ..Default::default()
         }],
         ..Project::default()
     };
+    document
+        .text_files
+        .write("scenes/title.ebi".into(), "wait(1s)".into(), None)
+        .unwrap();
     let publication = publish(
         Uuid::new_v4().to_string(),
         2,
@@ -574,6 +624,53 @@ async fn exercise() {
         vec![audio.digest],
     );
     alice.publish(authorized(&a, publication)).await.unwrap();
+    verify_waveforms(&mut bob, &b, &project, &document, &item_id).await;
+
+    let restore = rpc::RevisionRestore {
+        version: Some(history),
+        expected_head: 3,
+        operation: Uuid::new_v4().to_string(),
+    };
+    for _ in 0..2 {
+        let reply = alice
+            .restore_revision(authorized(&a, restore.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(reply.revision, 4);
+    }
+    let restored = bob
+        .get(authorized(&b, project_id.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(restored.revision, 4);
+    assert_eq!(decode::<Value>(&restored.document).unwrap(), first);
+    let recorded_version = rpc::RevisionId {
+        project: project.clone(),
+        revision: 3,
+    };
+    let historical_recording = bob
+        .get_revision(authorized(&b, recorded_version.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let stored = decode::<Project>(&historical_recording.document).unwrap();
+    assert_eq!(stored.text_files.get("scenes/title.ebi"), Some("wait(1s)"));
+    let restore_recording = rpc::RevisionRestore {
+        version: Some(recorded_version),
+        expected_head: 4,
+        operation: Uuid::new_v4().to_string(),
+    };
+    assert_eq!(
+        alice
+            .restore_revision(authorized(&a, restore_recording))
+            .await
+            .unwrap()
+            .into_inner()
+            .revision,
+        5
+    );
     verify_waveforms(&mut bob, &b, &project, &document, &item_id).await;
 
     alice

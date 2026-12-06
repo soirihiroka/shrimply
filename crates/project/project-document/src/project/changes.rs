@@ -304,3 +304,44 @@ fn same_items(before: &[Value], after: &[Value]) -> bool {
             item_id(before).is_some_and(|id| item_id(after) == Some(id) && ids.insert(id))
         })
 }
+
+#[cfg(test)]
+mod text_file_tests {
+    use super::*;
+    use crate::project::{AudioItem, AudioTrack, text_digest};
+
+    #[test]
+    fn project_text_rebases_over_a_recording_and_checks_the_same_file() {
+        let mut base = Project::default();
+        base.audio_tracks.push(AudioTrack::default());
+        let path = "scenes/title.ebi";
+        let initial = "wait(1s)";
+        base.text_files
+            .write(path.into(), initial.into(), None)
+            .unwrap();
+        let mut local = base.clone();
+        local
+            .text_files
+            .write(path.into(), "wait(2s)".into(), Some(&text_digest(initial)))
+            .unwrap();
+        let changes = ProjectChanges::between(&base, &local).unwrap();
+
+        let mut remote = base;
+        let recorded = AudioItem::builder(Time::ZERO, Time::from_seconds(1))
+            .file(crate::project::Asset::new("blobs/recording.wav"))
+            .build();
+        remote.audio_tracks[0].items.push(recorded.clone());
+        let merged = changes.apply(&remote).unwrap();
+        assert_eq!(merged.audio_tracks[0].items[0].id, recorded.id);
+        assert_eq!(merged.text_files.get(path), Some("wait(2s)"));
+
+        remote
+            .text_files
+            .write(path.into(), "wait(3s)".into(), Some(&text_digest(initial)))
+            .unwrap();
+        assert!(matches!(
+            changes.apply(&remote),
+            Err(ChangeError::Conflict(_))
+        ));
+    }
+}

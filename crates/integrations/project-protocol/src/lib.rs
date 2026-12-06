@@ -20,9 +20,17 @@ use uuid::Uuid;
 
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const LEGACY_CHECKPOINT_FIELD: &str = "$shrimp";
-pub const SERVER_PROTOCOL: u32 = 4;
+pub const SERVER_PROTOCOL: u32 = 5;
 pub const DEFAULT_HTTP_PORT: u16 = 27486;
 pub const DNS_SD_SERVICE: &str = "_shrimply._tcp.local.";
+
+pub fn version_name(name: &str) -> Result<&str, &'static str> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err("version name must be 1 to 128 bytes of text");
+    }
+    Ok(name)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerVersion {
@@ -82,6 +90,7 @@ pub struct PublishRequest<T> {
     pub base_revision: u64,
     pub project: T,
     pub media: Vec<String>,
+    pub label: String,
 }
 
 #[derive(Serialize, Deserialize)]

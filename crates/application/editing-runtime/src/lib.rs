@@ -60,6 +60,7 @@ mod execute;
 mod frames;
 pub mod live_recording;
 mod peers;
+mod project_history;
 mod remote;
 use shrimply_editing_api::imports;
 mod ebi;
@@ -705,14 +706,22 @@ pub fn snapshot(
 }
 
 async fn apply_edit(
-    live: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
-    selection: &SharedSelectionState,
-    default_visual_duration: Time,
-    remote: Option<&Rc<RefCell<remote::Session>>>,
+    context: execute::Context<'_>,
     request: EditRequest,
+    allow_rebase: bool,
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    use shrimply_editing_api::protocol::EditOperation;
+    use shrimply_project_document::project::ProjectChanges;
+
+    let execute::Context {
+        project: live,
+        player,
+        selection,
+        preferences,
+        remote,
+    } = context;
+    let default_visual_duration = preferences::snapshot(preferences).default_visual_duration;
     if canceled.load(Ordering::Acquire) {
         return Err("editing API client canceled the edit".to_string());
     }
@@ -720,7 +729,17 @@ async fn apply_edit(
         &shrimply_project_document::project::active_project_path(),
     );
     let project = live.borrow().clone();
-    let original = content_revision(&project)?;
+    let mut original = content_revision(&project)?;
+    let text_base = (allow_rebase
+        && request.operations.iter().all(|operation| {
+            matches!(
+                operation,
+                EditOperation::WriteProjectFile(_)
+                    | EditOperation::MoveProjectFile(_)
+                    | EditOperation::RemoveProjectFile(_)
+            )
+        }))
+    .then(|| project.clone());
     let playhead_frame = player_state::current_time(player).as_frame(project.fps);
     let active_scope = selection_state::active_scope(selection);
     let history_label = request.history_label.clone();
@@ -765,11 +784,18 @@ async fn apply_edit(
     }
     {
         let current = live.borrow();
-        if content_revision(&current)? != original {
-            return Err(
-                "project changed while the editing API edit was being prepared; retry the edit"
-                    .to_string(),
-            );
+        let revision = content_revision(&current)?;
+        if revision != original {
+            let Some(base) = &text_base else {
+                return Err(
+                    "project changed while the editing API edit was being prepared; retry the edit"
+                        .into(),
+                );
+            };
+            let changes = ProjectChanges::between(base, &prepared.project)
+                .map_err(|error| error.to_string())?;
+            prepared.project = changes.apply(&current).map_err(|error| error.to_string())?;
+            original = revision;
         }
         prepared.project.copy_view_state_from(&current);
     }
@@ -902,6 +928,7 @@ async fn commit_candidate(
         remote.queue(
             &live.borrow(),
             &candidate,
+            label,
             &media,
             operation_id.map(|id| (id, &rewrites)),
         )?;

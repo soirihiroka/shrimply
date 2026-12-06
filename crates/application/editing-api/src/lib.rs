@@ -11,3 +11,4 @@ pub mod commands;
 pub mod extra;
 pub mod preview;
 pub mod text;
+mod text_files;

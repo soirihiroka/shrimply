@@ -14,6 +14,10 @@ service ProjectService {
   rpc Delete(ProjectId) returns (Empty);
   rpc Publish(PublishRequest) returns (Revision);
   rpc OperationReceipt(Operation) returns (Revision);
+  rpc ListRevisions(RevisionListRequest) returns (RevisionList);
+  rpc GetRevision(RevisionId) returns (Document);
+  rpc NameRevision(RevisionName) returns (RevisionInfo);
+  rpc RestoreRevision(RevisionRestore) returns (Revision);
   rpc Sync(ProjectValue) returns (Value);
   rpc RegisterNode(ProjectValue) returns (Empty);
   rpc UnregisterNode(Node) returns (Empty);
@@ -69,6 +73,36 @@ message PublishRequest {
   uint64 base_revision = 4;
   bytes document = 5;
   repeated string media = 6;
+  string label = 7;
+  uint32 protocol = 8;
+}
+message RevisionId {
+  string project = 1;
+  uint64 revision = 2;
+}
+message RevisionListRequest {
+  string project = 1;
+  optional uint64 before = 2;
+  uint32 limit = 3;
+}
+message RevisionInfo {
+  uint64 revision = 1;
+  optional int64 created_at = 2;
+  string label = 3;
+  optional string name = 4;
+}
+message RevisionList {
+  repeated RevisionInfo revisions = 1;
+  optional uint64 next_before = 2;
+}
+message RevisionName {
+  RevisionId version = 1;
+  string name = 2;
+}
+message RevisionRestore {
+  RevisionId version = 1;
+  uint64 expected_head = 2;
+  string operation = 3;
 }
 message Operation {
   string project = 1;

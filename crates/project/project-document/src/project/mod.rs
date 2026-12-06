@@ -44,6 +44,7 @@ mod paint;
 mod preview;
 mod session;
 mod tags;
+mod text_files;
 mod timing;
 pub use crate::caption::{
     CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign,
@@ -53,6 +54,7 @@ pub use audio_generator::{
     AudioGenerator, AudioWaveform, DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ,
     DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
 };
+pub use conversion::from_messagepack as decode_project_payload;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
     BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, EbiItem,
@@ -119,9 +121,10 @@ pub use shrimply_project_types::{
     clamp_item_end_to_next_start, frame_rate_choices,
 };
 pub use tags::{TagEdit, edit_tags, normalize_tags};
+pub use text_files::{TextFiles, text_digest, validate_text_path};
 pub use timing::*;
 
-pub const PROJECT_FORMAT_VERSION: u32 = 32;
+pub const PROJECT_FORMAT_VERSION: u32 = 33;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES: u32 = 180;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_PHASE_DEGREES: i32 = -90;
 pub const DEFAULT_MOTION_BLUR_SAMPLES: u32 = 8;
@@ -167,6 +170,8 @@ pub struct Project {
     #[serde(default)]
     pub folded_sequences: Vec<FoldedSequence>,
     #[serde(default)]
+    pub text_files: TextFiles,
+    #[serde(default)]
     pub expanded_sequence_paths: Vec<Vec<Uuid>>,
     #[serde(default)]
     pub cursor_position: Option<Time>,
@@ -189,6 +194,7 @@ impl Default for Project {
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),
             folded_sequences: Vec::new(),
+            text_files: TextFiles::default(),
             expanded_sequence_paths: Vec::new(),
             cursor_position: None,
             timeline_zoom: None,

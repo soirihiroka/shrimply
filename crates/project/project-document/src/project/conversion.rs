@@ -82,7 +82,7 @@ static CONVERTERS: [&dyn ProjectVersionConverter; 22] = [
     &V31_TO_V32,
 ];
 
-pub(super) fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
+pub fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
     let value = rmp_serde::from_slice(bytes)
         .map_err(|error| format!("could not decode MessagePack project: {error}"))?;
     let value = to_latest(value)?;
@@ -96,6 +96,11 @@ pub(super) fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
 fn to_latest(mut project: Value) -> Result<Value, String> {
     while project_version(&project)? != PROJECT_FORMAT_VERSION {
         let version = project_version(&project)?;
+        if version == 32 {
+            // Project-owned text files are an additive field with an empty default.
+            set_project_version(&mut project, 33)?;
+            continue;
+        }
         let converter = CONVERTERS
             .iter()
             .find(|converter| converter.source_version() == version)

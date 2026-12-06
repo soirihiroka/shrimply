@@ -54,7 +54,7 @@ use serde::Serialize;
 pub use source::FileSources;
 use source::Snapshot;
 pub use source::{ElementSource, SourceLocation};
-pub use source::{MemorySources, SOURCE_EXTENSION, Sources, is_source_extension};
+pub use source::{MemorySources, SOURCE_EXTENSION, Sources, TextSources, is_source_extension};
 use std::{collections::BTreeMap, sync::Arc};
 pub use watch::{Reload, Session};
 use web_time::Instant;
