@@ -27,8 +27,21 @@ pub(super) fn render_document(
         "inspector target changed during rendering"
     );
     let ebi = document.ebi;
-    let categories = document
-        .categories
+    let mut categories = document.categories;
+    if ebi.is_some()
+        && let Some(playback) = categories
+            .iter_mut()
+            .find(|category| category.key == "playback")
+    {
+        let controls = std::mem::take(&mut playback.items);
+        if let Some(visual) = categories
+            .iter_mut()
+            .find(|category| category.key == "visual")
+        {
+            visual.items.extend(controls);
+        }
+    }
+    let categories = categories
         .into_iter()
         .map(|category| {
             if let Some(ebi) = &ebi

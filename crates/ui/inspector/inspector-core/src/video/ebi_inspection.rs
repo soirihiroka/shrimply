@@ -56,12 +56,17 @@ impl InspectorController {
         }
         match source {
             Source::Embedded { path, .. } => {
-                project.text_files.write(
+                let mut candidate = project.clone();
+                candidate.text_files.write(
                     path.clone(),
                     Arc::from(text),
                     Some(&text_digest(original)),
                 )?;
-                shrimply_project_document::project::commit_edit(&project, "Edit Ebi source");
+                shrimply_project_document::project::commit_edit_checked(
+                    &candidate,
+                    "Edit Ebi source",
+                )?;
+                *project = candidate;
             }
             Source::External(asset) => {
                 if asset.read_to_string()? != original {

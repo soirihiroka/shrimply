@@ -504,7 +504,11 @@ fn gaussian_scene_keyframe_span(scene: &shrimply_3dgs_core::GaussianScene) -> Op
 
 pub fn generated_item_natural_end_position(item: &VideoItem) -> Option<Time> {
     let (_, end) = generated_item_keyframe_span(item)?;
-    let delta = next_natural_end_delta(end, item.animation_time_offset, item.repeat_strategy)?;
+    let delta = next_natural_end_delta(
+        end,
+        item.animation_time_offset,
+        item.playback_repeat_strategy(),
+    )?;
     if delta <= Time::ZERO {
         return None;
     }
@@ -555,20 +559,38 @@ pub fn media_natural_end_interval(
 }
 
 pub fn video_natural_end_interval(item: &VideoItem) -> Option<Time> {
+    let repeat = item.playback_repeat_strategy();
     if item.repeats_keyframes()
-        && matches!(
-            item.repeat_strategy,
-            RepeatStrategy::Repeat | RepeatStrategy::PingPong
-        )
+        && matches!(repeat, RepeatStrategy::Repeat | RepeatStrategy::PingPong)
     {
         generated_item_keyframe_span(item).map(|(_, end)| end)
     } else {
-        media_natural_end_interval(
+        media_natural_end_interval(item.source_duration, item.playback_speed, repeat)
+    }
+}
+
+pub fn video_natural_end_position(item: &VideoItem) -> Option<Time> {
+    if item.repeats_keyframes() {
+        generated_item_natural_end_position(item)
+    } else {
+        media_item_natural_end_position(
+            item.start,
+            item.time_offset,
             item.source_duration,
             item.playback_speed,
-            item.repeat_strategy,
+            item.playback_repeat_strategy(),
         )
     }
+}
+
+pub fn video_media_span(item: &VideoItem) -> Option<(Time, Time)> {
+    media_real_span(
+        item.start,
+        item.time_offset,
+        item.source_duration,
+        item.playback_speed,
+        item.playback_repeat_strategy(),
+    )
 }
 
 pub fn media_item_natural_end_position(

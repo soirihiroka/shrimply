@@ -1,6 +1,7 @@
 use super::item_decoration::*;
 use super::math::{item_rect, preview_media_time_offset};
 use super::*;
+use shrimply_project_document::project::{video_media_span, video_natural_end_position};
 
 pub fn draw_video_item(
     painter: &TimelinePainter,
@@ -99,31 +100,14 @@ pub fn draw_caption_item(
 }
 
 pub fn video_natural_end_marker(item: &super::project::VideoItem) -> Option<Time> {
-    if item.repeats_keyframes() {
-        generated_item_natural_end_position(item)
-    } else {
-        media_item_natural_end_position(
-            item.start,
-            item.time_offset,
-            item.source_duration,
-            item.playback_speed,
-            item.repeat_strategy,
-        )
-    }
+    video_natural_end_position(item)
 }
 
 pub fn video_real_start(item: &super::project::VideoItem) -> Option<Time> {
     if item.repeats_keyframes() {
         generated_item_natural_span(item).map(|(start, _)| start)
     } else {
-        media_real_span(
-            item.start,
-            item.time_offset,
-            item.source_duration,
-            item.playback_speed,
-            item.repeat_strategy,
-        )
-        .map(|(start, _)| start)
+        video_media_span(item).map(|(start, _)| start)
     }
 }
 
@@ -134,14 +118,7 @@ pub fn video_real_end(item: &super::project::VideoItem) -> Option<Time> {
             seconds: end.seconds - item.animation_time_offset.seconds,
         }))
     } else {
-        media_real_span(
-            item.start,
-            item.time_offset,
-            item.source_duration,
-            item.playback_speed,
-            item.repeat_strategy,
-        )
-        .map(|(_, end)| end)
+        video_media_span(item).map(|(_, end)| end)
     }
 }
 
