@@ -23,6 +23,8 @@ const BOUNCE_IN_OUT_BREAKS: [f64; 6] = [
 const BOUNCE_IN_BREAKS: [f64; 3] = [BOUNCE_IN_FIRST, BOUNCE_IN_SECOND, BOUNCE_IN_THIRD];
 const BOUNCE_OUT_BREAKS: [f64; 3] = [BOUNCE_FIRST, BOUNCE_SECOND, BOUNCE_THIRD];
 const JUMP_BREAKS: [f64; 1] = [1.0];
+const SPRING_FREQUENCY: f64 = 12.0;
+const SPRING_SETTLE_START: f64 = 0.8;
 
 pub(crate) fn value(interpolation: Interpolation, progress: f64) -> f64 {
     use Interpolation::*;
@@ -126,6 +128,7 @@ pub(crate) fn value(interpolation: Interpolation, progress: f64) -> f64 {
                 (1.0 + bounce_out(2.0 * x - 1.0)) * 0.5
             }
         }
+        Spring => spring(x, 1.0),
         Jump => (x >= 1.0) as u8 as f64,
     }
 }
@@ -213,6 +216,13 @@ pub(crate) fn derivative(interpolation: Interpolation, progress: f64) -> Option<
         BounceOut => bounce_out_derivative(x),
         BounceInOut if x < 0.5 => bounce_out_derivative(1.0 - 2.0 * x),
         BounceInOut => bounce_out_derivative(2.0 * x - 1.0),
+        Spring => {
+            let (window, window_slope) = spring_window(x);
+            let phase = SPRING_FREQUENCY * x;
+            Some(
+                (-phase).exp() * (SPRING_FREQUENCY * phase * window - (1.0 + phase) * window_slope),
+            )
+        }
         Jump => Some(0.0),
     }
 }
@@ -225,6 +235,27 @@ pub(crate) fn derivative_breakpoints(interpolation: Interpolation) -> &'static [
         Interpolation::Jump => &JUMP_BREAKS,
         _ => &[],
     }
+}
+
+pub(crate) fn spring(time: f64, damping_ratio: f64) -> f64 {
+    let phase = SPRING_FREQUENCY * time;
+    let residual = if damping_ratio == 1.0 {
+        (-phase).exp() * (1.0 + phase)
+    } else {
+        let oscillation = (1.0 - damping_ratio * damping_ratio).sqrt();
+        let angle = phase * oscillation;
+        (-damping_ratio * phase).exp() * (angle.cos() + damping_ratio / oscillation * angle.sin())
+    };
+    1.0 - residual * spring_window(time).0
+}
+
+fn spring_window(time: f64) -> (f64, f64) {
+    let remaining = 1.0 - SPRING_SETTLE_START;
+    let t = ((time - SPRING_SETTLE_START) / remaining).clamp(0.0, 1.0);
+    (
+        1.0 - t.powi(3) * (10.0 + t * (-15.0 + 6.0 * t)),
+        -30.0 * t.powi(2) * (1.0 - t).powi(2) / remaining,
+    )
 }
 
 fn sigmoid(value: f64) -> f64 {

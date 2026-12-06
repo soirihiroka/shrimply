@@ -102,13 +102,54 @@ impl PreviewController {
         }
     }
 
-    pub(crate) fn recognized_text(&self) -> Option<String> {
+    pub(crate) fn has_ocr_selection(&self) -> bool {
         let state = self.state.borrow();
         state
-            .ocr
-            .state
-            .selection(state.ocr_frame(current_clock(&self.player_state)))?
-            .text()
+            .ocr_selection(current_clock(&self.player_state))
+            .is_some_and(|selection| selection.has_selection())
+    }
+
+    pub(crate) fn copy_ocr_selection(&self) -> bool {
+        self.dispatch().copy_ocr_selection()
+    }
+
+    pub(crate) fn create_ocr_highlights(&self, duration: Time) -> Result<(), String> {
+        let clock = current_clock(&self.player_state);
+        let mut project = self.project.borrow().clone();
+        let items = {
+            let state = self.state.borrow();
+            let Some(selection) = state.ocr_selection(clock) else {
+                return Err(tr!("Select text again on the current frame").into_owned());
+            };
+            selection.insert_highlights(&mut project, clock.position, duration)?
+        };
+        crate::project::commit_edit_checked(&project, "create-ocr-highlights")?;
+        let focus = items.first().cloned();
+        *self.project.borrow_mut() = project;
+        selection_state::set_selected_item_addresses(
+            &self.selection_state,
+            &self.project.borrow(),
+            items,
+            focus,
+        );
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                video: true,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+}
+
+impl VideoSurfaceState {
+    fn ocr_selection(
+        &self,
+        clock: Clock,
+    ) -> Option<&shrimply_preview_interaction_nori::ocr::Selection> {
+        self.ocr.state.selection(self.ocr_frame(clock))
     }
 }
 
@@ -167,9 +208,10 @@ impl ProviderDispatch<'_> {
                     }
                     if matches!(event, Pointer::End) {
                         selection.end();
+                        return selection.has_selection();
                     }
                 }
-                true
+                false
             }
             Pointer::Cancel => {
                 if selection.is_some_and(|selection| selection.clear()) {
@@ -180,18 +222,33 @@ impl ProviderDispatch<'_> {
         }
     }
 
+    fn copy_ocr_selection(self) -> bool {
+        let state = self.state.borrow();
+        if let Some(text) = state
+            .ocr_selection(self.clock())
+            .and_then(|selection| selection.text())
+        {
+            self.area.display().clipboard().set_text(&text);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn ocr_key(self, event: KeyboardEvent) -> bool {
+        if matches!(event.key, Key::Character('c' | 'C')) && event.modifiers == Modifiers::CONTROL {
+            return self.copy_ocr_selection();
+        }
+        if event.key != Key::Escape {
+            return false;
+        }
         let mut state = self.state.borrow_mut();
         let serial = state.ocr_frame(self.clock());
-        let Some(selection) = state.ocr.state.selection_mut(serial) else {
-            return false;
-        };
-        if matches!(event.key, Key::Character('c' | 'C')) && event.modifiers == Modifiers::CONTROL {
-            if let Some(text) = selection.text() {
-                self.area.display().clipboard().set_text(&text);
-                return true;
-            }
-        } else if event.key == Key::Escape && selection.clear() {
+        if state
+            .ocr
+            .state
+            .selection_mut(serial)
+            .is_some_and(|selection| selection.clear())
+        {
             self.area.queue_render();
             return true;
         }

@@ -12,7 +12,7 @@ pub(super) fn attach_frame_scheduler(area: &gtk::GLArea, state: Rc<RefCell<Video
         if let Some(point) = context_point {
             area.activate_action(
                 "preview-context.open",
-                Some(&(f64::from(point.x), f64::from(point.y), true).to_variant()),
+                Some(&(f64::from(point.x), f64::from(point.y), true, false).to_variant()),
             )
             .expect("preview context menu is installed");
         }

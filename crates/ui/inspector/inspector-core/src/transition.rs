@@ -1174,7 +1174,7 @@ fn interpolation_control(transition: &Value, path: &str, label: &str) -> Inspect
         path,
         label,
         text(transition, path),
-        Interpolation::CONTINUOUS.into_iter().map(|value| {
+        Interpolation::CONTINUOUS.iter().copied().map(|value| {
             (
                 serde_json::to_value(value)
                     .expect("interpolation must serialize")

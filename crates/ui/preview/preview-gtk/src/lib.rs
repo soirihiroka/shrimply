@@ -483,28 +483,48 @@ fn attach_preview_context_menu(
     let surface = video_surface.weak();
     let open = gio::SimpleAction::new(
         "open",
-        Some(glib::VariantTy::new("(ddb)").expect("preview context parameters")),
+        Some(glib::VariantTy::new("(ddbb)").expect("preview context parameters")),
     );
     open.connect_activate(move |_, parameter| {
         let Some(surface) = surface() else {
             return;
         };
         let area = surface.widget().clone();
-        let (x, y, touch) = parameter
-            .and_then(|value| value.get::<(f64, f64, bool)>())
+        let (x, y, touch, selection_only) = parameter
+            .and_then(|value| value.get::<(f64, f64, bool, bool)>())
             .expect("preview context source and position");
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
-        if surface.recognized_text().is_some() {
-            menu.append_i18n("Copy Text", "preview.copy-text");
+        if surface.has_ocr_selection() {
+            menu.append_i18n("Copy", "preview.copy-text");
             let copy_text = gio::SimpleAction::new("copy-text", None);
             let copy_surface = surface.clone();
             copy_text.connect_activate(move |_, _| {
-                if let Some(text) = copy_surface.recognized_text() {
-                    copy_surface.widget().display().clipboard().set_text(&text);
-                }
+                copy_surface.copy_ocr_selection();
             });
             actions.add_action(&copy_text);
+            menu.append_i18n("Create Selection", "preview.create-selection");
+            let create = gio::SimpleAction::new("create-selection", None);
+            let create_preferences = preferences.clone();
+            let create_surface = surface.clone();
+            create.connect_activate(move |_, _| {
+                let duration =
+                    preferences_store::snapshot(&create_preferences).default_visual_duration;
+                if let Err(error) = create_surface.create_ocr_highlights(duration) {
+                    show_preview_error(
+                        create_surface.widget(),
+                        tr!("Could not create selection").as_ref(),
+                        &error,
+                    );
+                }
+            });
+            actions.add_action(&create);
+        }
+        if selection_only {
+            if actions.has_action("copy-text") {
+                show_preview_menu(&area, (x, y, touch), &menu, &actions);
+            }
+            return;
         }
         for item in preview_toolbar::context_menu(&preferences, true) {
             menu.append(
@@ -551,9 +571,7 @@ fn attach_preview_context_menu(
         copy.connect_activate(move |_, _| match copy_surface.current_frame_texture() {
             Ok(Some(texture)) => copy_area.display().clipboard().set_texture(&texture),
             Ok(None) => {}
-            Err(error) => {
-                show_preview_image_error(&copy_area, "Could not copy preview image", &error)
-            }
+            Err(error) => show_preview_error(&copy_area, "Could not copy preview image", &error),
         });
         actions.add_action(&copy);
 
@@ -567,7 +585,7 @@ fn attach_preview_context_menu(
                 Ok(Some(texture)) => texture,
                 Ok(None) => return,
                 Err(error) => {
-                    show_preview_image_error(&save_area, "Could not save preview image", &error);
+                    show_preview_error(&save_area, "Could not save preview image", &error);
                     return;
                 }
             };
@@ -601,7 +619,7 @@ fn attach_preview_context_menu(
                         return;
                     };
                     let Some(mut path) = file.path() else {
-                        show_preview_image_error(
+                        show_preview_error(
                             &result_area,
                             "Could not save preview image",
                             "The selected location does not have a local path.",
@@ -619,7 +637,7 @@ fn attach_preview_context_menu(
                         preferences_store::set_preview_image_folder(&result_preferences, folder);
                     }
                     if let Err(error) = texture.save_to_png(&path) {
-                        show_preview_image_error(
+                        show_preview_error(
                             &result_area,
                             "Could not save preview image",
                             &error.to_string(),
@@ -630,34 +648,7 @@ fn attach_preview_context_menu(
         });
         actions.add_action(&save);
 
-        if shrimply_components_gtk::layout::menu_uses_bottom_sheet(if touch {
-            "touch"
-        } else {
-            "pointer"
-        }) {
-            let dialog =
-                shrimply_components_gtk::ui::action_menu_sheet(&menu, "preview", &actions, &[]);
-            dialog.present(Some(&area));
-            return;
-        }
-        let parent = area.parent().expect("preview GLArea must have a parent");
-        let point = area
-            .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
-            .expect("preview coordinates must translate to its parent");
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_has_arrow(false);
-        popover.set_position(gtk::PositionType::Bottom);
-        popover.set_halign(gtk::Align::Start);
-        popover.insert_action_group("preview", Some(&actions));
-        popover.set_parent(&parent);
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(
-            point.x() as i32,
-            point.y() as i32,
-            1,
-            1,
-        )));
-        shrimply_components_gtk::ui::unparent_on_close(&popover);
-        popover.popup();
+        show_preview_menu(&area, (x, y, touch), &menu, &actions);
     });
     let actions = gio::SimpleActionGroup::new();
     actions.add_action(&open);
@@ -671,13 +662,72 @@ fn attach_preview_context_menu(
         let Some(area) = area.upgrade() else {
             return;
         };
-        area.activate_action("preview-context.open", Some(&(x, y, false).to_variant()))
-            .expect("preview context menu is installed");
+        area.activate_action(
+            "preview-context.open",
+            Some(&(x, y, false, false).to_variant()),
+        )
+        .expect("preview context menu is installed");
     });
     video_surface.widget().add_controller(click);
 }
 
-fn show_preview_image_error(area: &gtk::GLArea, heading: &str, body: &str) {
+fn show_preview_menu(
+    area: &gtk::GLArea,
+    (x, y, touch): (f64, f64, bool),
+    menu: &gio::Menu,
+    actions: &gio::SimpleActionGroup,
+) {
+    if shrimply_components_gtk::layout::menu_uses_bottom_sheet(if touch {
+        "touch"
+    } else {
+        "pointer"
+    }) {
+        let dialog = shrimply_components_gtk::ui::action_menu_sheet(menu, "preview", actions, &[]);
+        dialog.present(Some(area));
+        return;
+    }
+    let parent = area.parent().expect("preview GLArea must have a parent");
+    let point = area
+        .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
+        .expect("preview coordinates must translate to its parent");
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.set_has_arrow(false);
+    popover.set_position(gtk::PositionType::Bottom);
+    popover.set_halign(gtk::Align::Start);
+    popover.insert_action_group("preview", Some(actions));
+    popover.set_parent(&parent);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(
+        point.x() as i32,
+        point.y() as i32,
+        1,
+        1,
+    )));
+    if actions.has_action("copy-text") {
+        let controller = gtk::ShortcutController::new();
+        let weak = popover.downgrade();
+        let copy = gtk::CallbackAction::new(move |widget, _| {
+            widget
+                .activate_action("preview.copy-text", None)
+                .expect("OCR copy action is installed");
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            glib::Propagation::Stop
+        });
+        controller.add_shortcut(gtk::Shortcut::new(
+            Some(gtk::KeyvalTrigger::new(
+                gdk::Key::c,
+                gdk::ModifierType::CONTROL_MASK,
+            )),
+            Some(copy),
+        ));
+        popover.add_controller(controller);
+    }
+    shrimply_components_gtk::ui::unparent_on_close(&popover);
+    popover.popup();
+}
+
+fn show_preview_error(area: &gtk::GLArea, heading: &str, body: &str) {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));
     dialog.present(area.root().and_downcast::<gtk::Window>().as_ref());
 }

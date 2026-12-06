@@ -39,3 +39,21 @@ pub(super) fn distance(quad: [Vec2; 4], point: Vec2) -> f32 {
 pub(super) fn caret_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2, at: f32) -> f32 {
     distance_to_segment(point, tl.lerp(tr, at), bl.lerp(br, at))
 }
+
+/// Fit an editable rectangle to the OCR region in the direction of the text.
+pub(super) fn text_rectangle(points: [Vec2; 4]) -> Option<(Vec2, Vec2, f32)> {
+    let right = (points[1] - points[0] + points[2] - points[3]).normalize_or_zero();
+    if right == Vec2::ZERO {
+        return None;
+    }
+    let down = right.perp();
+    let local = points.map(|point| Vec2::new(point.dot(right), point.dot(down)));
+    let min = local.into_iter().reduce(Vec2::min)?;
+    let max = local.into_iter().reduce(Vec2::max)?;
+    let size = max - min;
+    (size.min_element() > 0.0).then_some((
+        right * min.x + down * min.y,
+        size,
+        right.to_angle().to_degrees(),
+    ))
+}

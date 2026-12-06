@@ -44,46 +44,14 @@ pub enum Interpolation {
     BounceIn,
     BounceOut,
     BounceInOut,
+    Spring,
     Jump,
 }
 
 impl Interpolation {
-    pub const CONTINUOUS: [Self; 32] = [
-        Self::Linear,
-        Self::ManimSmooth,
-        Self::SineIn,
-        Self::SineOut,
-        Self::SineInOut,
-        Self::QuadIn,
-        Self::QuadOut,
-        Self::QuadInOut,
-        Self::CubicIn,
-        Self::CubicOut,
-        Self::CubicInOut,
-        Self::QuartIn,
-        Self::QuartOut,
-        Self::QuartInOut,
-        Self::QuintIn,
-        Self::QuintOut,
-        Self::QuintInOut,
-        Self::ExpoIn,
-        Self::ExpoOut,
-        Self::ExpoInOut,
-        Self::CircIn,
-        Self::CircOut,
-        Self::CircInOut,
-        Self::BackIn,
-        Self::BackOut,
-        Self::BackInOut,
-        Self::ElasticIn,
-        Self::ElasticOut,
-        Self::ElasticInOut,
-        Self::BounceIn,
-        Self::BounceOut,
-        Self::BounceInOut,
-    ];
+    pub const CONTINUOUS: &'static [Self] = Self::KEYFRAME.split_last().unwrap().1;
 
-    pub const KEYFRAME: [Self; 33] = [
+    pub const KEYFRAME: [Self; 34] = [
         Self::Linear,
         Self::ManimSmooth,
         Self::SineIn,
@@ -116,6 +84,7 @@ impl Interpolation {
         Self::BounceIn,
         Self::BounceOut,
         Self::BounceInOut,
+        Self::Spring,
         Self::Jump,
     ];
 
@@ -153,6 +122,7 @@ impl Interpolation {
             Self::BounceIn => "Bounce In",
             Self::BounceOut => "Bounce Out",
             Self::BounceInOut => "Bounce In Out",
+            Self::Spring => "Spring",
             Self::Jump => "Jump",
         }
     }

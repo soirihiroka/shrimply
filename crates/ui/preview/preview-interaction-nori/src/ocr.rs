@@ -1,3 +1,4 @@
+mod highlight;
 mod math;
 
 use std::ops::Range;
@@ -235,13 +236,29 @@ impl Selection {
         (!text.is_empty()).then_some(text)
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.ranges().next().is_some()
+    }
+
+    fn quads(&self, canvas_size: Vec2) -> impl Iterator<Item = [Vec2; 4]> {
+        self.ranges().map(move |(line, range)| {
+            math::slice(
+                line.quad.map(|point| Vec2::from(point) * canvas_size),
+                line.tokens[range.start].start,
+                line.tokens[range.end - 1].end,
+            )
+        })
+    }
+
     pub fn draw(&self, canvas: &PreviewCanvas, viewport: PreviewViewport) {
         let paint = Paint::fill(selection_color().with_alpha(HIGHLIGHT_ALPHA));
-        for (line, range) in self.ranges() {
-            let quad = math::screen_quad(line.quad, viewport);
-            let start = line.tokens[range.start].start;
-            let end = line.tokens[range.end - 1].end;
-            drawing::polyline(canvas, &math::slice(quad, start, end), true, paint);
+        for quad in self.quads(viewport.canvas_size) {
+            drawing::polyline(
+                canvas,
+                &quad.map(|point| viewport.canvas_point_to_screen(point)),
+                true,
+                paint,
+            );
         }
     }
 }

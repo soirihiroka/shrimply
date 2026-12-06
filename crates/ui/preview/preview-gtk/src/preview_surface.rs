@@ -921,9 +921,22 @@ fn attach_input(preview: &PreviewController) {
                 state: &state,
             };
             if sequence_ocr.replace(false) {
-                dispatch.ocr_pointer(input.sample.position, ocr::Pointer::End);
                 sequence_button.set(0);
                 sequence_origin.set(None);
+                if dispatch.ocr_pointer(input.sample.position, ocr::Pointer::End) {
+                    let area = area.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(area) =
+                            area.upgrade().filter(gtk::prelude::WidgetExt::is_mapped)
+                        {
+                            let x = x.clamp(0.0, f64::from(area.width()));
+                            let y = y.clamp(0.0, f64::from(area.height()));
+                            let point = (x, y, false, true).to_variant();
+                            area.activate_action("preview-context.open", Some(&point))
+                                .expect("preview context menu is installed");
+                        }
+                    });
+                }
                 return;
             }
             let mut samples = pointer_backlog(source);

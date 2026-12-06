@@ -196,24 +196,10 @@ fn spring_response(progress: Fraction, damping_ratio: f64) -> Result<Fraction, S
     if progress >= Fraction::from(1) {
         return Ok(Fraction::from(1));
     }
-    const ANGULAR_FREQUENCY: f64 = 12.;
-    const SETTLE_START: f64 = 0.8;
-    let time = to_f64(progress)?;
-    let residual = if damping_ratio == 1. {
-        (-ANGULAR_FREQUENCY * time).exp() * (1. + ANGULAR_FREQUENCY * time)
-    } else {
-        let oscillation = (1. - damping_ratio * damping_ratio).sqrt();
-        let angle = ANGULAR_FREQUENCY * oscillation * time;
-        (-damping_ratio * ANGULAR_FREQUENCY * time).exp()
-            * (angle.cos() + damping_ratio / oscillation * angle.sin())
-    };
-    let window = if time > SETTLE_START {
-        let t = (time - SETTLE_START) / (1. - SETTLE_START);
-        1. - t * t * t * (10. + t * (-15. + 6. * t))
-    } else {
-        1.
-    };
-    approximate_to(1. - residual * window, MAX_VISUAL_DENOMINATOR)
+    approximate_to(
+        crate::math::spring(to_f64(progress)?, damping_ratio),
+        MAX_VISUAL_DENOMINATOR,
+    )
 }
 
 /// Visual composition may approximate if multiplying valid rational inputs
