@@ -130,3 +130,57 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash vendor/nonfree-codec/publish-release.sh "$RUNNER_TEMP/shrimply-codecs"
+
+  verify-braw:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/verify/braw-6-native'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            sdk: Mac
+            artifact: braw-macos-arm64
+          - runner: windows-2022
+            sdk: Win
+            artifact: braw-windows-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build the independent Blackmagic adapter and worker
+        env:
+          BRAW_SDK_HEADERS: ${{ secrets.BRAW_6_NATIVE_BUILD_HEADERS }}
+          SDK_PLATFORM: ${{ matrix.sdk }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${BRAW_SDK_HEADERS:?The Blackmagic build headers secret is required.}"
+          sdk_dir="$RUNNER_TEMP/braw-sdk"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sdk_dir="$(cygpath -m "$RUNNER_TEMP")/braw-sdk"
+            export LIBCLANG_PATH='C:\Program Files\LLVM\bin'
+          else
+            export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          fi
+          python3 -c 'import base64,io,os,sys,zipfile; zipfile.ZipFile(io.BytesIO(base64.b64decode(os.environ["BRAW_SDK_HEADERS"]))).extractall(sys.argv[1])' "$sdk_dir"
+          unset BRAW_SDK_HEADERS
+          make -C vendor/nonfree-codec braw BRAW_HEADERS="$sdk_dir/$SDK_PLATFORM/Include" BUILD="$GITHUB_WORKSPACE/braw-build"
+          mkdir -p braw-artifact
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp braw-build/shrimply-braw-worker.exe braw-build/shrimply-braw.dll braw-artifact/
+            file braw-artifact/* | grep -F 'PE32+'
+          else
+            cp braw-build/shrimply-braw-worker braw-build/libshrimply-braw.dylib braw-artifact/
+            file braw-artifact/* | grep -F 'Mach-O'
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: braw-artifact/
+          if-no-files-found: error
+          retention-days: 3
