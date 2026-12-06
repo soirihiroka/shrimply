@@ -2,6 +2,7 @@ mod audio;
 mod benchmarking;
 mod control;
 mod ebi;
+pub use ebi::EBI_SOURCE_SAVE_ACTION;
 pub(crate) use shrimply_inspector_core::font_cache;
 pub(crate) mod font_selector;
 mod info;

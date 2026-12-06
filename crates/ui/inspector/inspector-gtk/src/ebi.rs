@@ -1,5 +1,5 @@
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gio, glib};
 use shrimply_code_editor_ffi::Editor;
 use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
 use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
@@ -21,6 +21,7 @@ use super::InspectorContext;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(750);
 pub(super) const CODE_SURFACE_CLASS: &str = "ebi-code-surface";
+pub const EBI_SOURCE_SAVE_ACTION: &str = "ebi-code.save";
 
 pub(super) struct Draft {
     original: RefCell<Arc<str>>,
@@ -129,21 +130,14 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
         });
         let surface = code_editor_surface(draft.editor.clone(), changed, flush.clone(), 400, None);
         surface.add_css_class(CODE_SURFACE_CLASS);
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed({
+        let actions = gio::SimpleActionGroup::new();
+        let action = gio::SimpleAction::new("save", None);
+        action.connect_activate({
             let flush = flush.clone();
-            move |_, key, _, modifiers| {
-                let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-                if key == gdk::Key::s && modifiers == gdk::ModifierType::CONTROL_MASK {
-                    flush();
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            }
+            move |_, _| flush()
         });
-        surface.add_controller(keys);
+        actions.add_action(&action);
+        surface.insert_action_group("ebi-code", Some(&actions));
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["card"])
