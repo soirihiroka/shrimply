@@ -51,6 +51,12 @@ pub fn device_for_uuid(
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::VULKAN;
+    // The Android compositor can select a driver with a zero conformance
+    // version. Keep that physical device visible when matching its UUID.
+    #[cfg(target_os = "android")]
+    descriptor
+        .flags
+        .insert(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER);
     let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
         .into_iter()

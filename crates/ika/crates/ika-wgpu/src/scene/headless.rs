@@ -42,7 +42,15 @@ pub fn bake_shader(shader: Shader<'_>) -> Result<Vec<u8>, String> {
 }
 
 fn create_renderer() -> Result<GpuRenderer, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    // Android system drivers such as PanVK on Mali-G52 report a zero Vulkan
+    // conformance version even though they can render Ika's offscreen scenes.
+    #[cfg(target_os = "android")]
+    let descriptor = wgpu::InstanceDescriptor {
+        flags: descriptor.flags | wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+        ..descriptor
+    };
+    let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
         .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
