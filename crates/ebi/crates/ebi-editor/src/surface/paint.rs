@@ -803,11 +803,16 @@ impl Editor {
     pub(super) fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {
         let viewport_width = (self.width - SCROLLBAR_GUTTER).max(0.0);
         let height = self.height;
+        let wrap = self.word_wrap();
         let paragraph = self.layout();
-        let content = [
-            paragraph.full_width() + 2.0 * INSET,
-            paragraph.height() + 2.0 * INSET,
-        ];
+        // Trailing spaces and glyph advances can exceed the line-break width.
+        // Wrapped text still occupies only the available horizontal viewport.
+        let width = if wrap {
+            viewport_width
+        } else {
+            paragraph.full_width() + 2.0 * INSET
+        };
+        let content = [width, paragraph.height() + 2.0 * INSET];
         let viewport_height = if content[0] > viewport_width {
             (height - SCROLLBAR_GUTTER).max(0.0)
         } else {

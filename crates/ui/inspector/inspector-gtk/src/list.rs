@@ -50,7 +50,7 @@ pub(super) fn render_document(
                 return InspectorCategory {
                     key: category.key,
                     label: "Code",
-                    icon: "rich-text-symbolic",
+                    icon: "code-symbolic",
                     items: vec![InspectorListItem::Flat(super::ebi::code(
                         context,
                         ebi.source.clone(),
@@ -80,13 +80,17 @@ pub(super) fn render_document(
                     })
                     .collect(),
             };
+            if ebi.is_some() && category.key == "visual" {
+                category.label = "Options";
+            }
             if let Some(ebi) = &ebi
                 && category.key == "info"
             {
                 category.label = "Inspect";
-                category
-                    .items
-                    .insert(0, InspectorListItem::Flat(super::ebi::inspect(ebi)));
+                category.items.insert(
+                    0,
+                    InspectorListItem::Flat(super::ebi::inspect(context, ebi)),
+                );
             }
             category
         })
