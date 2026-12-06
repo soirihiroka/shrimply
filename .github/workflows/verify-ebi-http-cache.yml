@@ -19,3 +19,16 @@ jobs:
             extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
       - name: Check shared HTTP cache
         run: nix develop .#gtk --accept-flake-config --command make test ARGS='-p shrimply-asset remote::tests'
+      - name: Render the original CDN-backed Ebi source
+        run: |
+          set -e
+          sed -n '/^```ebi-demo-open$/,/^```$/p' docs/source/ebi/video.md | sed '1d;$d' > "$RUNNER_TEMP/flower-and-bumblebee.ebi"
+          mesa=$(nix build --inputs-from . --no-link --print-out-paths 'nixpkgs#mesa^out')
+          export VK_DRIVER_FILES=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          nix develop .#gtk --accept-flake-config --command make -C crates/ebi run ARGS="render $RUNNER_TEMP/flower-and-bumblebee.ebi --width 720 --height 406 --frame 80 --output $RUNNER_TEMP/cdn-frame.png --json"
+          test -s "$RUNNER_TEMP/cdn-frame.png"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cdn-frame
+          path: ${{ runner.temp }}/cdn-frame.png
