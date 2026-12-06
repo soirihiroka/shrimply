@@ -33,6 +33,20 @@ impl Source {
 }
 
 impl InspectorController {
+    pub fn read_ebi_source(&self, source: &Source) -> Result<Arc<str>, String> {
+        if let Source::Embedded { path, .. } = source {
+            return self
+                .project
+                .borrow()
+                .text_files
+                .snapshot()
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("Project Ebi file {path:?} is missing"));
+        }
+        source.read()
+    }
+
     pub fn save_ebi_source(
         &self,
         target: &InspectorTarget,

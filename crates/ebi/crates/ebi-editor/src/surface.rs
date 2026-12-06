@@ -80,8 +80,16 @@ impl DerefMut for Editor {
 
 impl Editor {
     pub fn new(source: String, names: Vec<String>) -> Self {
+        Self::with_buffer(EditorBuffer::new(source, names))
+    }
+
+    pub fn script(source: String) -> Self {
+        Self::with_buffer(EditorBuffer::script(source))
+    }
+
+    fn with_buffer(buffer: EditorBuffer) -> Self {
         Self {
-            buffer: EditorBuffer::new(source, names),
+            buffer,
             scroll: [0.0; 2],
             scroll_press: None,
             hover_pointer: None,

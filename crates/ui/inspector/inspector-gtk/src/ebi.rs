@@ -32,7 +32,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
         if root.first_child().is_some() {
             return;
         }
-        let text = match source.read() {
+        let text = match controller.read_ebi_source(&source) {
             Ok(text) => text,
             Err(error) => {
                 root.append(&status(&error));
@@ -44,7 +44,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
             .entry(source.path().to_owned())
             .or_insert_with(|| Draft {
                 original: Rc::new(RefCell::new(text.clone())),
-                editor: Rc::new(RefCell::new(Editor::new(text.to_string(), Vec::new()))),
+                editor: Rc::new(RefCell::new(Editor::script(text.to_string()))),
             })
             .clone();
         if draft.editor.borrow().source() == draft.original.borrow().as_ref()
@@ -63,12 +63,16 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
         filename.set_tooltip_text(Some(source.path().to_string_lossy().as_ref()));
         toolbar.append(&filename);
         let save = gtk::Button::with_label(tr!("Save").as_ref());
+        let discard = gtk::Button::with_label(tr!("Discard draft").as_ref());
+        discard.set_visible(false);
+        toolbar.append(&discard);
         toolbar.append(&save);
         root.append(&toolbar);
         let message = status("");
         message.set_visible(false);
         let save_source: Rc<dyn Fn()> = Rc::new({
             let message = message.downgrade();
+            let discard = discard.downgrade();
             let source = source.clone();
             let target = target.clone();
             let controller = controller.clone();
@@ -79,6 +83,9 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
                     controller.save_ebi_source(&target, &source, &draft.original.borrow(), &text);
                 if result.is_ok() {
                     *draft.original.borrow_mut() = Arc::from(text);
+                }
+                if let Some(discard) = discard.upgrade() {
+                    discard.set_visible(result.is_err());
                 }
                 if let Some(message) = message.upgrade() {
                     if let Err(error) = result {
@@ -94,7 +101,37 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
             let save_source = save_source.clone();
             move |_| save_source()
         });
-        let surface = code_editor_surface(draft.editor, Rc::new(|_| {}), Rc::new(|| {}), 400, None);
+        let surface = code_editor_surface(
+            draft.editor.clone(),
+            Rc::new(|_| {}),
+            Rc::new(|| {}),
+            400,
+            None,
+        );
+        discard.connect_clicked(glib::clone!(
+            #[weak]
+            surface,
+            #[weak]
+            message,
+            #[strong]
+            controller,
+            #[strong]
+            source,
+            move |discard| {
+                match controller.read_ebi_source(&source) {
+                    Ok(text) => {
+                        let mut editor = draft.editor.borrow_mut();
+                        editor.focus(false);
+                        editor.synchronize(text.to_string());
+                        *draft.original.borrow_mut() = text;
+                        discard.set_visible(false);
+                        message.set_visible(false);
+                        surface.queue_render();
+                    }
+                    Err(error) => message.set_text(&error),
+                }
+            }
+        ));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
