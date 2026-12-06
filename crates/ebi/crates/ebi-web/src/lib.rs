@@ -267,19 +267,27 @@ impl Player {
         } else {
             VideoMode::Scrub
         };
-        self.draw_with_bakes(milliseconds, mode).await?;
         if wait_for_frame.unwrap_or(false) {
+            self.draw_until_presented(milliseconds, mode).await?;
             self.graphics.playback.wait_for_pending(0).await?;
+        } else {
+            self.draw_with_bakes(milliseconds, mode).await?;
         }
         Ok(())
     }
 
     pub async fn draw_exact_async(&mut self, milliseconds: f64) -> Result<(), JsError> {
+        self.draw_until_presented(milliseconds, VideoMode::Export)
+            .await
+    }
+
+    async fn draw_until_presented(
+        &mut self,
+        milliseconds: f64,
+        mode: VideoMode,
+    ) -> Result<(), JsError> {
         for _ in 0..1800 {
-            if self
-                .draw_with_bakes(milliseconds, VideoMode::Export)
-                .await?
-            {
+            if self.draw_with_bakes(milliseconds, mode).await? {
                 return Ok(());
             }
             let wait = js_sys::Promise::new(&mut |accept, _| {
@@ -297,7 +305,7 @@ impl Player {
                 .await
                 .map_err(|_| JsError::new("video export wait failed"))?;
         }
-        Err(JsError::new("timed out presenting an exact Ebi frame"))
+        Err(JsError::new("timed out presenting an Ebi frame"))
     }
 
     async fn draw_with_bakes(
@@ -371,7 +379,10 @@ impl Player {
             .renderer
             .record_gpu_video(scene, time, &options, mode)
             .map_err(|error| JsError::new(&error))?;
-        if mode == VideoMode::Export && self.renderer.video_pending() {
+        // Keep the last complete composition while a visible video is starting.
+        if self.renderer.video_missing_frame()
+            || mode != VideoMode::Playback && self.renderer.video_pending()
+        {
             return Ok(false);
         }
         if self

@@ -511,6 +511,11 @@ impl Renderer {
         self.video.pending()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn video_missing_frame(&self) -> bool {
+        self.video.missing_frame()
+    }
+
     fn record_mode(
         &mut self,
         scene: &Scene,

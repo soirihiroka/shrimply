@@ -358,6 +358,7 @@ struct Cursor {
     target: Option<(Time, Mode)>,
     queued: Option<oneshot::Receiver<Reply>>,
     current: Option<(f64, BrowserSample)>,
+    next_timestamp: f64,
     last_error: Option<String>,
     prores_rejected: bool,
 }
@@ -388,6 +389,10 @@ impl BrowserDecoder {
 
     pub fn pending(&self) -> bool {
         self.slots.values().any(|slot| slot.queued.is_some())
+    }
+
+    pub fn missing_frame(&self) -> bool {
+        self.slots.values().any(|slot| slot.current.is_none())
     }
 
     pub fn sample(
@@ -442,12 +447,6 @@ impl BrowserDecoder {
             }
         }
         if slot.target != Some((time, mode)) && (mode != Mode::Playback || slot.queued.is_none()) {
-            if !use_prores && let Some((device, queue)) = self.upload_probe.take() {
-                self.direct_video_frame = can_copy_video_frame(&device, &queue).unwrap_or(false);
-            }
-            if slot.queued.is_some() {
-                cancel(&worker, &cursor, false);
-            }
             let seconds =
                 panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
             let micros = seconds
@@ -455,9 +454,24 @@ impl BrowserDecoder {
                 .checked_mul(1_000_000)
                 .ok_or("video time overflow")?
                 / seconds.1;
+            let micros = micros as f64;
+            if mode == Mode::Playback
+                && slot.last_error.is_none()
+                && let Some((start, frame)) = &slot.current
+                && (*start..slot.next_timestamp).contains(&micros)
+            {
+                slot.target = Some((time, mode));
+                return Ok(Some(frame.clone()));
+            }
+            if !use_prores && let Some((device, queue)) = self.upload_probe.take() {
+                self.direct_video_frame = can_copy_video_frame(&device, &queue).unwrap_or(false);
+            }
+            if slot.queued.is_some() {
+                cancel(&worker, &cursor, false);
+            }
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;
-            set(&sample, "time", &JsValue::from_f64(micros as f64))?;
+            set(&sample, "time", &JsValue::from_f64(micros))?;
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
             if !use_prores && !self.direct_video_frame {
                 let max_dimension = self
@@ -535,6 +549,7 @@ impl Cursor {
         let time = get(&reply, "time")?
             .as_f64()
             .ok_or("missing video frame timestamp")?;
+        self.next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(time);
         let video = if let Some(frame) = external_image(&reply) {
             Some(BrowserVideo::External(frame))
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
