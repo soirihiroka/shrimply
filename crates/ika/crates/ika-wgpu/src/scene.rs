@@ -1661,14 +1661,14 @@ impl FrameData {
             let translation = clip.inverse.transform_point2(origin);
             let radius = clip.corners.fitted_radius(clip.bounds);
             let [xx, xy, yx, yy] = clip.inverse.matrix2.to_cols_array();
-            let mut pixels_per_local = (radius > 0.)
-                .then(|| {
-                    Vec2::new(xx, yx)
-                        .length()
-                        .max(Vec2::new(xy, yy).length())
-                        .recip()
-                })
-                .unwrap_or(0.);
+            let mut pixels_per_local = if radius > 0. {
+                Vec2::new(xx, yx)
+                    .length()
+                    .max(Vec2::new(xy, yy).length())
+                    .recip()
+            } else {
+                0.
+            };
             // The sign distinguishes continuous corners from circular ones.
             if matches!(clip.corners, ika_2d::Corners::Continuous(_)) {
                 pixels_per_local = -pixels_per_local;
