@@ -1204,7 +1204,7 @@ impl Drawing<'_> {
         };
         let draw = |drawing: &mut Self, opacity, hit| match &image {
             MediaImage::Raster(image) => {
-                drawing.image(&content, image.clone(), fitted, opacity, hit)
+                drawing.image(&content, image.clone(), fitted, visible, opacity, hit)
             }
             MediaImage::Svg(svg) => drawing.svg(
                 &content,
@@ -1280,15 +1280,15 @@ impl Drawing<'_> {
         Ok(())
     }
 
-    pub(crate) fn image(
+    fn image(
         &mut self,
         context: &Context,
         image: Image,
         bounds: Rect,
+        visible: Rect,
         opacity: f32,
         hit: Arc<crate::Hit>,
     ) -> Result<(), String> {
-        self.charge(6)?;
         let rotation = match &image {
             #[cfg(not(target_arch = "wasm32"))]
             Image::NativeVideo(frame) => frame.rotation,
@@ -1296,22 +1296,37 @@ impl Drawing<'_> {
             Image::WebVideo(frame) => frame.rotation(),
             _ => 0,
         };
-        let (bounds, transform) = if rotation.rem_euclid(360) == 0 {
-            (bounds, context.transform)
+        let (bounds, visible, transform) = if rotation.rem_euclid(360) == 0 {
+            (bounds, visible, context.transform)
         } else {
             let center = Point::new(bounds.min.x + bounds.max.x, bounds.min.y + bounds.max.y) * 0.5;
             let size = Point::new(bounds.width(), bounds.height());
             let (orientation, size) = math::media::orient_video(rotation, size)?;
             let half = size * 0.5;
+            let placement = Affine2::from_translation(center) * orientation;
+            let inverse = placement.inverse();
+            let a = inverse.transform_point2(Point::from_array(visible.min.to_array()));
+            let b = inverse.transform_point2(Point::from_array(visible.max.to_array()));
+            let min = a.min(b);
+            let max = a.max(b);
             (
                 rect([-half.x, -half.y, half.x, half.y]),
-                context.transform * Affine2::from_translation(center) * orientation,
+                rect([min.x, min.y, max.x, max.y]),
+                context.transform * placement,
             )
         };
+        // Leave room for sample coverage at the shader-clipped edge.
+        let inverse = transform.inverse().matrix2;
+        let padding = (inverse.x_axis.abs() + inverse.y_axis.abs()) * 0.5;
+        let Some(quad) = bounds.intersection(&visible.inflate(padding.x, padding.y)) else {
+            return Ok(());
+        };
+        self.charge(6)?;
         self.commands.push(Command::Draw(Box::new(Primitive {
             geometry: render::Geometry {
                 mesh: Mesh {
-                    vertices: corners(bounds).map(|p| p.to_array()).to_vec(),
+                    // Keep the fitted bounds for UVs, but rasterize only the visible quad.
+                    vertices: corners(quad).map(|p| p.to_array()).to_vec(),
                     indices: vec![0, 1, 2, 2, 3, 0],
                 },
                 depth: None,

@@ -270,16 +270,7 @@ impl Project {
     }
 
     pub(super) fn migrate_gaussian_items(&mut self) {
-        for item in self
-            .video_tracks
-            .iter_mut()
-            .chain(
-                self.folded_sequences
-                    .iter_mut()
-                    .flat_map(|sequence| &mut sequence.video_tracks),
-            )
-            .flat_map(|track| track.items.iter_mut())
-        {
+        for item in self.video_items_mut() {
             let ply = item
                 .file
                 .extension()
@@ -484,15 +475,9 @@ impl Project {
                 ensure_unique_id(&mut item.id, &mut seen_item_ids);
             }
         }
-        for track in self.video_tracks.iter_mut().chain(
-            self.folded_sequences
-                .iter_mut()
-                .flat_map(|sequence| &mut sequence.video_tracks),
-        ) {
-            for item in &mut track.items {
-                ensure_unique_id(&mut item.id, &mut seen_item_ids);
-                ensure_video_property_ids(item, &mut seen_inspectable_ids);
-            }
+        for item in self.video_items_mut() {
+            ensure_unique_id(&mut item.id, &mut seen_item_ids);
+            ensure_video_property_ids(item, &mut seen_inspectable_ids);
         }
         for track in self.audio_tracks.iter_mut().chain(
             self.folded_sequences
@@ -523,32 +508,26 @@ impl Project {
             self.canvas_size.width.max(1) as f32,
             self.canvas_size.height.max(1) as f32,
         );
-        for track in self.video_tracks.iter_mut().chain(
-            self.folded_sequences
-                .iter_mut()
-                .flat_map(|sequence| &mut sequence.video_tracks),
-        ) {
-            for item in &mut track.items {
-                if !item.is_media() {
-                    continue;
-                }
-                let Some(media) = video_item_media_size(item, canvas) else {
-                    continue;
-                };
-                if item.source_width == 0 || item.source_height == 0 {
-                    let size = media_size_components(media);
-                    item.source_width = size.x;
-                    item.source_height = size.y;
-                }
+        for item in self.video_items_mut() {
+            if !item.is_media() {
+                continue;
+            }
+            let Some(media) = video_item_media_size(item, canvas) else {
+                continue;
+            };
+            if item.source_width == 0 || item.source_height == 0 {
+                let size = media_size_components(media);
+                item.source_width = size.x;
+                item.source_height = size.y;
+            }
 
-                if let Some(mode) = media_transform_normalization(&item.transform, canvas, media) {
-                    normalize_transform_to_media(&mut item.transform, mode, canvas, media);
-                }
-                if let Some(transform) = &mut item.default_transform
-                    && let Some(mode) = media_transform_normalization(transform, canvas, media)
-                {
-                    normalize_transform_to_media(transform, mode, canvas, media);
-                }
+            if let Some(mode) = media_transform_normalization(&item.transform, canvas, media) {
+                normalize_transform_to_media(&mut item.transform, mode, canvas, media);
+            }
+            if let Some(transform) = &mut item.default_transform
+                && let Some(mode) = media_transform_normalization(transform, canvas, media)
+            {
+                normalize_transform_to_media(transform, mode, canvas, media);
             }
         }
     }
@@ -577,7 +556,7 @@ impl Project {
             .find_map(|track| track.items.iter().find(|item| item.is_media()))
     }
 
-    pub fn video_item_by_id(&self, id: Uuid) -> Option<&VideoItem> {
+    pub(super) fn video_items(&self) -> impl Iterator<Item = &VideoItem> {
         self.video_tracks
             .iter()
             .chain(
@@ -586,10 +565,9 @@ impl Project {
                     .flat_map(|sequence| &sequence.video_tracks),
             )
             .flat_map(|track| &track.items)
-            .find(|item| item.id == id)
     }
 
-    pub fn video_item_by_id_mut(&mut self, id: Uuid) -> Option<&mut VideoItem> {
+    pub(super) fn video_items_mut(&mut self) -> impl Iterator<Item = &mut VideoItem> {
         self.video_tracks
             .iter_mut()
             .chain(
@@ -598,7 +576,14 @@ impl Project {
                     .flat_map(|sequence| &mut sequence.video_tracks),
             )
             .flat_map(|track| &mut track.items)
-            .find(|item| item.id == id)
+    }
+
+    pub fn video_item_by_id(&self, id: Uuid) -> Option<&VideoItem> {
+        self.video_items().find(|item| item.id == id)
+    }
+
+    pub fn video_item_by_id_mut(&mut self, id: Uuid) -> Option<&mut VideoItem> {
+        self.video_items_mut().find(|item| item.id == id)
     }
 
     pub fn first_audio_item(&self) -> Option<&AudioItem> {
@@ -625,14 +610,7 @@ impl Project {
     }
 
     pub fn executable_sources(&self) -> Vec<PathBuf> {
-        self.video_tracks
-            .iter()
-            .chain(
-                self.folded_sequences
-                    .iter()
-                    .flat_map(|sequence| &sequence.video_tracks),
-            )
-            .flat_map(|track| &track.items)
+        self.video_items()
             .filter(|item| {
                 matches!(
                     item.content,
@@ -694,52 +672,45 @@ impl Project {
     }
 
     fn visit_video_assets<'a>(&'a self, mut visit: impl FnMut(&'a Asset)) {
-        for track in self.video_tracks.iter().chain(
-            self.folded_sequences
-                .iter()
-                .flat_map(|sequence| &sequence.video_tracks),
-        ) {
-            for item in &track.items {
-                if item.uses_file_asset() {
-                    visit(&item.file);
-                }
-                if let Some(settings) = &item.video_generation {
-                    for value in settings.inputs.values() {
-                        if let shrimply_video_generation::VideoGenerationValue::Media { items } =
-                            value
-                        {
-                            for media in items {
-                                visit(&media.value);
-                            }
+        for item in self.video_items() {
+            if item.uses_file_asset() {
+                visit(&item.file);
+            }
+            if let Some(settings) = &item.video_generation {
+                for value in settings.inputs.values() {
+                    if let shrimply_video_generation::VideoGenerationValue::Media { items } = value
+                    {
+                        for media in items {
+                            visit(&media.value);
                         }
                     }
                 }
-                if let VideoItemContent::Paint(paint) = &item.content {
-                    for texture in paint
-                        .palette
-                        .iter()
-                        .filter_map(|entry| entry.texture.as_ref())
-                    {
-                        visit(&texture.image_path);
-                    }
-                }
-                if let VideoItemContent::Obj(scene) = &item.content
-                    && let Some(environment) = &scene.environment.file
+            }
+            if let VideoItemContent::Paint(paint) = &item.content {
+                for texture in paint
+                    .palette
+                    .iter()
+                    .filter_map(|entry| entry.texture.as_ref())
                 {
-                    visit(environment);
+                    visit(&texture.image_path);
                 }
-                for modifier in &item.modifiers {
-                    let ModifierEffect::Scene3d(effect) = &modifier.effect else {
-                        continue;
-                    };
-                    let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Object(object) =
-                        &**effect
-                    else {
-                        continue;
-                    };
-                    if let Some(file) = &object.file {
-                        visit(file);
-                    }
+            }
+            if let VideoItemContent::Obj(scene) = &item.content
+                && let Some(environment) = &scene.environment.file
+            {
+                visit(environment);
+            }
+            for modifier in &item.modifiers {
+                let ModifierEffect::Scene3d(effect) = &modifier.effect else {
+                    continue;
+                };
+                let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Object(object) =
+                    &**effect
+                else {
+                    continue;
+                };
+                if let Some(file) = &object.file {
+                    visit(file);
                 }
             }
         }
@@ -767,14 +738,8 @@ impl Project {
     }
 
     pub fn visit_assets_mut(&mut self, mut visit: impl FnMut(&mut Asset)) {
-        for track in self.video_tracks.iter_mut().chain(
-            self.folded_sequences
-                .iter_mut()
-                .flat_map(|sequence| &mut sequence.video_tracks),
-        ) {
-            for item in &mut track.items {
-                item.visit_assets_mut(&mut visit);
-            }
+        for item in self.video_items_mut() {
+            item.visit_assets_mut(&mut visit);
         }
         for track in self.audio_tracks.iter_mut().chain(
             self.folded_sequences
