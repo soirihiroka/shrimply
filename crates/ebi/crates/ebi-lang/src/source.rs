@@ -160,6 +160,11 @@ impl Sources for MemorySources {
 pub struct TextSources(pub Arc<BTreeMap<String, Arc<str>>>);
 
 impl Sources for TextSources {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        remote::open_seekable(path)
+    }
+
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         self.0
             .get(path)
@@ -284,19 +289,17 @@ impl FileSources {
 #[cfg(not(target_arch = "wasm32"))]
 impl Sources for FileSources {
     fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
-        let asset = if is_remote(path) {
-            remote::open_seekable(path)?
-        } else {
-            let path = self.local_path(path)?;
-            if !path.is_file() {
-                return Err(format!(
-                    "video source {} is not a regular file",
-                    path.display()
-                ));
-            }
-            shrimply_asset::Asset::new(path)
-        };
-        asset.snapshot()
+        if is_remote(path) {
+            return remote::open_seekable(path);
+        }
+        let path = self.local_path(path)?;
+        if !path.is_file() {
+            return Err(format!(
+                "video source {} is not a regular file",
+                path.display()
+            ));
+        }
+        shrimply_asset::Asset::new(path).snapshot()
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
