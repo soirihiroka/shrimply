@@ -34,6 +34,48 @@ pub fn texture_2d(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn copy_external_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::ExternalImageSource,
+) -> Result<wgpu::Texture, String> {
+    let size = [source.width(), source.height()];
+    let max = device.limits().max_texture_dimension_2d;
+    if size.iter().any(|&side| side == 0 || side > max) {
+        return Err(format!(
+            "WebGPU image dimensions must be between 1 and {max}"
+        ));
+    }
+    let texture = texture_2d(
+        device,
+        "Ika browser video",
+        size,
+        wgpu::TextureFormat::Rgba8Unorm,
+        1,
+        wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    queue.copy_external_image_to_texture(
+        &wgpu::CopyExternalImageSourceInfo {
+            source: source.clone(),
+            origin: wgpu::Origin2d::ZERO,
+            flip_y: false,
+        },
+        wgpu::CopyExternalImageDestInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+            color_space: wgpu::PredefinedColorSpace::Srgb,
+            premultiplied_alpha: false,
+        },
+        texture.size(),
+    );
+    Ok(texture)
+}
+
 /// A tightly packed RGBA8 result stored in a WebGPU row-aligned staging buffer.
 pub struct RgbaReadback {
     buffer: wgpu::Buffer,

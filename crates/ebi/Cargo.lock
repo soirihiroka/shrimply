@@ -2629,6 +2629,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "futures-channel",
+ "ika-wgpu",
  "js-sys",
  "libc",
  "libloading 0.9.1",

@@ -797,6 +797,7 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "radius" => Property::Radius,
         "material" => Property::Material,
         "corner_style" => Property::CornerStyle,
+        "effects" => Property::Effects,
         "width" => Property::Width,
         "height" => Property::Height,
         "text" => Property::Text,

@@ -201,7 +201,9 @@ EMSCRIPTEN_KEEPALIVE const uint8_t *ika_video_config(const IkaVideo *v) { return
 EMSCRIPTEN_KEEPALIVE int ika_video_config_size(const IkaVideo *v) { return v->stream->codecpar->extradata_size; }
 
 EMSCRIPTEN_KEEPALIVE int ika_video_seek(IkaVideo *video, double microseconds) {
-    const int64_t position = av_rescale_q((int64_t)microseconds, AV_TIME_BASE_Q, video->stream->time_base);
+    // Rounding up can skip the containing frame when the next tick is a keyframe.
+    const int64_t position = av_rescale_q_rnd((int64_t)microseconds, AV_TIME_BASE_Q,
+                                              video->stream->time_base, AV_ROUND_DOWN);
     if (position > INT64_MAX - FFMAX(video->first_pts, 0))
         return AVERROR(EINVAL);
     const int result = av_seek_frame(video->format, video->stream->index,

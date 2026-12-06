@@ -179,13 +179,7 @@ pub(crate) fn element_parameters() -> Vec<Parameter> {
         p("y_align", ebi_core::Align::ty()),
         p("fill", ebi_core::Paint::ty()),
         p("opacity", Numeric(Dimension::Number)),
-        p(
-            "effects",
-            List(
-                Box::new(ebi_core::effect::ty().as_ref().clone()),
-                ebi_core::ListLength::Unknown,
-            ),
-        ),
+        p("effects", ebi_core::effect::list_type()),
         p("rotation", Numeric(Dimension::Angle)),
         p("scale", Numeric(Dimension::Number)),
         p("width", ebi_core::Layout::dimension_type()),
@@ -234,21 +228,9 @@ fn build_builtins() -> Vec<Builtin> {
     crate::math::random::register(&mut out);
     crate::curves::register(&mut out);
     crate::textures::register(&mut out);
-    out.extend(
-        ebi_core::effect::signatures().map(|(name, documentation, fields)| {
-            let parameters = fields
-                .into_iter()
-                .map(|(name, ty, required)| parameter(name, ty, required))
-                .collect();
-            Builtin::pure(
-                name,
-                documentation,
-                parameters,
-                ebi_core::effect::ty().as_ref().clone(),
-                native::effect,
-            )
-        }),
-    );
+    out.extend(ebi_core::effect::Op::ALL.into_iter().map(|operation| {
+        native::configuration_builtin(ebi_core::code::values::Native::Effect(operation))
+    }));
     out.extend(
         ebi_core::material::Op::ALL
             .into_iter()
