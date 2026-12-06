@@ -12,10 +12,9 @@ mut expand = 0.0
 mut outro = 0.0
 
 fn monochrome(amount: Number): List<Effect> {
-    if amount == 0.0 { return [] }
     let luma = [0.2126, 0.7152, 0.0722] * amount
     let color = 1.0 - amount
-    return [Effect.channel_mixer(red=[color, 0, 0] + 1.12 * luma,
+    return amount == 0.0 ? [] : [Effect.channel_mixer(red=[color, 0, 0] + 1.12 * luma,
         green=[0, color, 0] + luma, blue=[0, 0, color] + 0.88 * luma)]
 }
 

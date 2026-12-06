@@ -29,6 +29,7 @@ shrimply-codec-ipc = { path = "../../../../vendor/nonfree-codec/codec-ipc" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"
+ika-wgpu = { path = "../ika-wgpu" }
 js-sys = "0.3"
 shrimply-prores = { path = "../../../../vendor/libcodec/shrimply-prores" }
 wasm-bindgen = "0.2"
