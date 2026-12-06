@@ -226,6 +226,8 @@ fn slang_shader(
 
 #[derive(Default)]
 struct FrameData {
+    #[cfg(target_arch = "wasm32")]
+    video_images: HashMap<u32, Arc<wgpu::BindGroup>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     tiles: HashMap<usize, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
@@ -239,6 +241,8 @@ struct FrameData {
 
 impl FrameData {
     fn clear(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        self.video_images.clear();
         self.shader_images.clear();
         self.tiles.clear();
         self.tile_pixels = 0;
@@ -249,6 +253,13 @@ impl FrameData {
         self.clips.clear();
         self.passes.clear();
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct VideoUpload {
+    texture: wgpu::Texture,
+    binding: Arc<wgpu::BindGroup>,
+    frame_id: std::cell::Cell<u32>,
 }
 
 struct CachedImage {
@@ -292,7 +303,7 @@ pub struct GpuRenderer {
     images: Cache<(u64, bool), CachedImage>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
-    video_images: Cache<u32, wgpu::BindGroup>,
+    video_uploads: Cache<([u32; 2], usize), VideoUpload, std::rc::Rc<VideoUpload>>,
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
@@ -443,7 +454,7 @@ impl GpuRenderer {
             images: Cache::new(128 * 1024 * 1024, 256),
             input_textures: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
-            video_images: Cache::new(128 * 1024 * 1024, 4),
+            video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
@@ -875,7 +886,42 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
         for command in commands {
-            match command.draw_command() {
+            let mut command = command.draw_command();
+            let mut mixer = None;
+            if let Command::Layer {
+                depth: false,
+                commands: [child],
+                opacity,
+                region: child_region,
+                effect:
+                    LayerEffect::Pixel(
+                        effect @ ika_compositing::PixelEffect::ChannelMixer { red, green, blue },
+                    ),
+            } = &command
+                && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
+                // These matrices commute with multisample resolve without clamping.
+                && [red, green, blue].into_iter().all(|row| {
+                    row.iter().all(|&value| value >= 0.)
+                        && row.iter().map(|&value| f64::from(value)).sum::<f64>() <= 1.
+                })
+            {
+                let child = child.draw_command();
+                if let Command::Draw {
+                    geometry,
+                    projection: None,
+                    image: Some(image),
+                } = &child
+                    && !matches!(image, Image::AlphaPattern { .. })
+                    && geometry.depth.is_none()
+                    && quad_fits_layer(geometry, *child_region, region)
+                {
+                    // A single textured quad can be cropped and graded as it is drawn.
+                    effect.validate()?;
+                    mixer = Some((*red, *green, *blue, *opacity));
+                    command = child;
+                }
+            }
+            match command {
                 Command::Replay(commands) => {
                     self.collect(commands, region, uses_backdrop, frame, draws, encoder)?
                 }
@@ -922,8 +968,8 @@ impl GpuRenderer {
                             None,
                         ),
                         #[cfg(target_arch = "wasm32")]
-                        Some(Image::WebVideo { frame, id }) => (
-                            self.web_video(frame, id)?,
+                        Some(Image::WebVideo { frame: pixels, id }) => (
+                            self.web_video(pixels, id, &mut frame.video_images)?,
                             ImageSampling::Linear.mode(),
                             None,
                         ),
@@ -951,6 +997,15 @@ impl GpuRenderer {
                         }
                     };
                     let indices = frame.push(geometry, projection, region, mode, uv)?;
+                    if let Some((red, green, blue, opacity)) = mixer {
+                        let paint = frame.paints.last_mut().expect("textured quad paint");
+                        paint.image[3] = 1;
+                        for axis in 0..3 {
+                            paint.projection[axis] = [red[axis], green[axis], blue[axis], 0.];
+                        }
+                        // The fourth row's w remains zero for flat geometry.
+                        paint.projection[3][0] = opacity;
+                    }
                     let coverage = if mode == 3 && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
@@ -1183,22 +1238,40 @@ impl GpuRenderer {
         &mut self,
         frame: &wgpu::ExternalImageSource,
         id: u32,
+        images: &mut HashMap<u32, Arc<wgpu::BindGroup>>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        if let Some(binding) = self.video_images.get(&id) {
-            return Ok(binding);
+        if let Some(binding) = images.get(&id) {
+            return Ok(binding.clone());
         }
         let size = [frame.width(), frame.height()];
-        let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
-        let view = texture.create_view(&Default::default());
-        let binding = Arc::new(bind_image(
-            &self.device,
-            &self.image_layout,
-            &self.linear_sampler,
-            &view,
-        ));
-        self.video_images
-            .insert(id, binding.clone(), size[0] as usize * size[1] as usize * 4);
-        Ok(binding)
+        // Each draw source gets a slot for the whole submission. The queue orders
+        // its next upload after the preceding submission that sampled the slot.
+        let key = (size, images.len());
+        let upload = if let Some(upload) = self.video_uploads.get(&key) {
+            if upload.frame_id.get() != id {
+                crate::update_external_rgba(&self.queue, &upload.texture, frame);
+                upload.frame_id.set(id);
+            }
+            upload
+        } else {
+            let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
+            let binding = Arc::new(bind_image(
+                &self.device,
+                &self.image_layout,
+                &self.linear_sampler,
+                &texture.create_view(&Default::default()),
+            ));
+            let upload = std::rc::Rc::new(VideoUpload {
+                texture,
+                binding,
+                frame_id: std::cell::Cell::new(id),
+            });
+            self.video_uploads
+                .insert(key, upload.clone(), size[0] as usize * size[1] as usize * 4);
+            upload
+        };
+        images.insert(id, upload.binding.clone());
+        Ok(upload.binding.clone())
     }
 
     fn image(
@@ -1568,6 +1641,20 @@ impl FrameData {
         let clips = self.clips.len() as u32;
         self.clips.extend(primitive.clips.iter().map(|clip| {
             let translation = clip.inverse.transform_point2(origin);
+            let radius = clip.corners.fitted_radius(clip.bounds);
+            let rows = clip.inverse.matrix2.transpose();
+            let mut pixels_per_local = (radius > 0.)
+                .then(|| {
+                    rows.x_axis
+                        .length()
+                        .recip()
+                        .min(rows.y_axis.length().recip())
+                })
+                .unwrap_or(0.);
+            // The sign distinguishes continuous corners from circular ones.
+            if matches!(clip.corners, ika_2d::Corners::Continuous(_)) {
+                pixels_per_local = -pixels_per_local;
+            }
             PackedClip {
                 bounds: [
                     clip.bounds.min.x,
@@ -1579,13 +1666,13 @@ impl FrameData {
                     clip.inverse.matrix2.x_axis.x,
                     clip.inverse.matrix2.y_axis.x,
                     translation.x,
-                    clip.corners.fitted_radius(clip.bounds),
+                    radius,
                 ],
                 y_axis: [
                     clip.inverse.matrix2.x_axis.y,
                     clip.inverse.matrix2.y_axis.y,
                     translation.y,
-                    u8::from(matches!(clip.corners, ika_2d::Corners::Continuous(_))) as f32,
+                    pixels_per_local,
                 ],
             }
         }));
@@ -1677,6 +1764,31 @@ impl FrameData {
             .extend(indices.iter().map(|&index| index + base));
         Ok(start..end)
     }
+}
+
+fn quad_fits_layer(geometry: &Geometry, layer: Region, target: Region) -> bool {
+    let &[[left, top], [right, y], [x, bottom], [u, v]] = geometry.mesh.vertices.as_slice() else {
+        return false;
+    };
+    if geometry.mesh.indices != [0, 1, 2, 2, 3, 0]
+        || [right, top, left, bottom] != [x, y, u, v]
+        || left >= right
+        || top >= bottom
+        || layer.size.contains(&0)
+    {
+        return false;
+    }
+    let layer_min = Vec2::from_array(layer.origin.map(|value| value as f32));
+    let layer_max = layer_min + Vec2::from_array(layer.size.map(|value| value as f32));
+    let target_min = Vec2::from_array(target.origin.map(|value| value as f32));
+    let target_max = target_min + Vec2::from_array(target.size.map(|value| value as f32));
+    geometry.mesh.vertices.iter().all(|&point| {
+        let point = geometry
+            .transform
+            .transform_point2(Vec2::from_array(point))
+            .clamp(target_min, target_max);
+        point.cmpge(layer_min).all() && point.cmple(layer_max).all()
+    })
 }
 
 fn region_uv(parent: Region, child: Region, uv: Vec2) -> Vec2 {
