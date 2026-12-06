@@ -63,8 +63,8 @@ impl Playback {
     }
 
     pub(super) async fn wait_for_slot(&self) -> Result<(), JsError> {
-        // Browser fence callbacks can arrive several refresh intervals after submission.
-        const IN_FLIGHT_FRAMES: usize = 4;
+        // Allow CPU/GPU overlap while bounding retained command buffers and textures.
+        const IN_FLIGHT_FRAMES: usize = 2;
         self.wait_for_pending(IN_FLIGHT_FRAMES - 1).await
     }
 
