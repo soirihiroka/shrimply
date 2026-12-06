@@ -1,6 +1,6 @@
 //! Reflected host inputs and layer selection for the native compositor.
 
-use crate::{ColorGradingTransfer, Region, VideoSampleMethod};
+use crate::{ColorGradingGamut, ColorGradingTransfer, Region, VideoSampleMethod};
 use panko::{LayerBlendMode, Mat3, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
