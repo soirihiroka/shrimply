@@ -227,17 +227,21 @@ pub fn show_settings(
 ) -> adw::Dialog {
     let mut state = Preferences::default();
     #[cfg(target_os = "linux")]
-    state.set_acceleration_devices(ika_video_render::device::adapters().map(|devices| {
-        devices
-            .into_iter()
-            .map(|device| (device.id, device.name))
-            .collect()
-    }));
+    state.load_acceleration_devices(|| {
+        ika_video_render::device::adapters().map(|devices| {
+            devices
+                .into_iter()
+                .map(|device| (device.id, device.name))
+                .collect()
+        })
+    });
     let document = state.snapshot(&preferences);
     let settings = adw::Dialog::builder()
         .title(text(&document["title"]))
         .content_width(880)
         .content_height(620)
+        .width_request(360)
+        .height_request(240)
         .build();
     let bridge = Rc::new(Bridge {
         settings: RefCell::new(state),

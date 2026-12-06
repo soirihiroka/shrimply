@@ -3,7 +3,11 @@ use adw::prelude::*;
 #[cfg(target_os = "linux")]
 use shrimply_preferences_core as preferences;
 #[cfg(target_os = "linux")]
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -133,8 +137,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build();
     window.present();
     let dialog = shrimply_preferences_gtk::page::show_settings(&window, store.clone());
-    let row = acceleration_row(dialog.upcast_ref())
-        .ok_or("Performance page omitted its acceleration ComboRow")?;
+    let row = gtk::glib::MainContext::default().block_on(async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(row) = acceleration_row(dialog.upcast_ref()) {
+                break Ok(row);
+            }
+            if Instant::now() >= deadline {
+                break Err("Performance page omitted its acceleration ComboRow");
+            }
+            gtk::glib::timeout_future(Duration::from_millis(50)).await;
+        }
+    })?;
     let devices = ika_video_render::device::adapters()?;
     let ids = std::iter::once(String::new())
         .chain(devices.iter().map(|device| device.id.clone()))

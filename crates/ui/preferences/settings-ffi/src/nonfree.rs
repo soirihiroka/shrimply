@@ -1,4 +1,4 @@
-use super::desktop::poll;
+use super::desktop::{background, poll};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shrimply_codec_ipc::packages::{self, Codec};
@@ -6,7 +6,7 @@ use shrimply_i18n::text;
 use std::{
     fs,
     io::{self, Cursor, Read},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -121,12 +121,12 @@ impl Settings {
         match action {
             "desktop_codec_install" if self.task.is_none() && self.offer.is_none() => {
                 let codec = codec()?;
-                self.start(move || fetch_offer(&base, codec).map(Some));
+                self.task = Some(background(move || fetch_offer(&base, codec).map(Some)));
             }
             "desktop_codec_cancel" => self.offer = None,
             "desktop_codec_accept" if self.task.is_none() => {
                 let offer = self.offer.take().ok_or("No codec agreement is open")?;
-                self.start(move || install(&base, offer).map(|()| None));
+                self.task = Some(background(move || install(&base, offer).map(|()| None)));
             }
             "desktop_codec_enable" => {
                 let codec = codec()?;
@@ -143,14 +143,6 @@ impl Settings {
             _ => return Err("Codec action is unavailable".into()),
         }
         Ok(())
-    }
-
-    fn start(&mut self, work: impl FnOnce() -> Result<Option<Offer>, String> + Send + 'static) {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(work());
-        });
-        self.task = Some(receiver);
     }
 }
 
