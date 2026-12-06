@@ -190,7 +190,15 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
 
 pub(super) fn inspect(context: &InspectorContext, inspection: &Inspection) -> gtk::Widget {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    panel.append(&status(inspection.source.path().to_string_lossy().as_ref()));
+    match &inspection.source {
+        Source::External(asset) => {
+            panel.append(&super::info::file_row(
+                asset.path().to_owned(),
+                "File Location",
+            ));
+        }
+        source => panel.append(&status(source.path().to_string_lossy().as_ref())),
+    }
     if let Some(diagnostic) = &inspection.diagnostic {
         panel.append(&status(diagnostic));
     }
