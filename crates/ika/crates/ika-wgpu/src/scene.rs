@@ -875,7 +875,37 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
         for command in commands {
-            match command.draw_command() {
+            let mut command = command.draw_command();
+            let mut mixer = None;
+            if let Command::Layer {
+                depth: false,
+                commands: [child],
+                opacity,
+                region: child_region,
+                effect:
+                    LayerEffect::Pixel(
+                        effect @ ika_compositing::PixelEffect::ChannelMixer { red, green, blue },
+                    ),
+            } = &command
+                && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
+            {
+                let child = child.draw_command();
+                if let Command::Draw {
+                    geometry,
+                    projection: None,
+                    image: Some(image),
+                } = &child
+                    && !matches!(image, Image::AlphaPattern { .. })
+                    && geometry.depth.is_none()
+                    && quad_fits_layer(geometry, *child_region, region)
+                {
+                    // A single textured quad can be cropped and graded as it is drawn.
+                    effect.validate()?;
+                    mixer = Some((*red, *green, *blue, *opacity));
+                    command = child;
+                }
+            }
+            match command {
                 Command::Replay(commands) => {
                     self.collect(commands, region, uses_backdrop, frame, draws, encoder)?
                 }
@@ -951,6 +981,15 @@ impl GpuRenderer {
                         }
                     };
                     let indices = frame.push(geometry, projection, region, mode, uv)?;
+                    if let Some((red, green, blue, opacity)) = mixer {
+                        let paint = frame.paints.last_mut().expect("textured quad paint");
+                        paint.image[3] = 1;
+                        for axis in 0..3 {
+                            paint.projection[axis] = [red[axis], green[axis], blue[axis], 0.];
+                        }
+                        // The fourth row's w remains zero for flat geometry.
+                        paint.projection[3][0] = opacity;
+                    }
                     let coverage = if mode == 3 && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
@@ -1677,6 +1716,31 @@ impl FrameData {
             .extend(indices.iter().map(|&index| index + base));
         Ok(start..end)
     }
+}
+
+fn quad_fits_layer(geometry: &Geometry, layer: Region, target: Region) -> bool {
+    let &[[left, top], [right, y], [x, bottom], [u, v]] = geometry.mesh.vertices.as_slice() else {
+        return false;
+    };
+    if geometry.mesh.indices != [0, 1, 2, 2, 3, 0]
+        || [right, top, left, bottom] != [x, y, u, v]
+        || left >= right
+        || top >= bottom
+        || layer.size.contains(&0)
+    {
+        return false;
+    }
+    let layer_min = Vec2::from_array(layer.origin.map(|value| value as f32));
+    let layer_max = layer_min + Vec2::from_array(layer.size.map(|value| value as f32));
+    let target_min = Vec2::from_array(target.origin.map(|value| value as f32));
+    let target_max = target_min + Vec2::from_array(target.size.map(|value| value as f32));
+    geometry.mesh.vertices.iter().all(|&point| {
+        let point = geometry
+            .transform
+            .transform_point2(Vec2::from_array(point))
+            .clamp(target_min, target_max);
+        point.cmpge(layer_min).all() && point.cmple(layer_max).all()
+    })
 }
 
 fn region_uv(parent: Region, child: Region, uv: Vec2) -> Vec2 {
