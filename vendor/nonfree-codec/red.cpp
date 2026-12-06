@@ -4,7 +4,9 @@
 #include "runtime_path.hpp"
 #include <R3DSDK.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 
@@ -24,6 +26,7 @@ struct Clip {
     std::unique_ptr<R3DSDK::Clip> source;
     R3DSDK::ImageProcessingSettings settings{};
     shrimply_video_info_v1 info{};
+    R3DSDK::VideoDecodeMode mode = R3DSDK::DECODE_FULL_RES_PREMIUM;
 #ifdef SHRIMPLY_RED_CUDA
     std::unique_ptr<RedCuda> cuda;
 #endif
@@ -58,10 +61,19 @@ int shrimply_video_open_v1(const char* path, void** out, shrimply_video_info_v1*
         clip->info.frames = clip->source->VideoFrameCount();
         if (!set_video_rate(clip->info, clip->source->VideoAudioFramerate())) return -3;
         clip->source->GetDefaultImageProcessingSettings(clip->settings);
+        if (const char* preview = std::getenv("SHRIMPLY_RED_PREVIEW"); preview && std::strcmp(preview, "1") == 0) {
+            const auto long_edge = std::max(clip->info.width, clip->info.height);
+            const uint32_t scale = long_edge >= 5760 ? 4 : 2;
+            if (long_edge >= 3840 && clip->info.width % scale == 0 && clip->info.height % scale == 0) {
+                clip->mode = scale == 4 ? R3DSDK::DECODE_QUARTER_RES_GOOD : R3DSDK::DECODE_HALF_RES_GOOD;
+                clip->info.width /= scale;
+                clip->info.height /= scale;
+            }
+        }
 #ifdef SHRIMPLY_RED_CUDA
         clip->cuda = std::make_unique<RedCuda>(device);
         const uint64_t pixels = uint64_t{clip->info.width} * clip->info.height;
-        if (pixels == 0 || pixels > SIZE_MAX / 6 || !clip->cuda->open(*clip->source, pixels * 6)) return -4;
+        if (pixels == 0 || pixels > SIZE_MAX / 6 || !clip->cuda->open(*clip->source, clip->mode, pixels * 6)) return -4;
 #endif
     } catch (...) { return -3; }
     *info = clip->info;
@@ -77,7 +89,7 @@ int shrimply_video_read_v1(void* handle, uint64_t index, uint8_t* output, size_t
     const uint64_t bytes = uint64_t{stride} * clip->info.height;
     if (bytes == 0 || bytes != size) return -1;
     R3DSDK::VideoDecodeJob job{};
-    job.Mode = R3DSDK::DECODE_FULL_RES_PREMIUM;
+    job.Mode = clip->mode;
     job.PixelType = R3DSDK::PixelType_16Bit_RGB_Interleaved;
     job.OutputBuffer = output;
     job.OutputBufferSize = size;
@@ -96,7 +108,7 @@ void shrimply_video_close_v1(void* clip) {
 int shrimply_video_read_cuda_v1(void* handle, uint64_t index, const uint8_t* frame, uint32_t pitch) {
     auto* clip = static_cast<Clip*>(handle);
     if (!clip) return -1;
-    try { return clip->cuda->read(*clip->source, clip->settings, clip->info, index, frame, pitch); }
+    try { return clip->cuda->read(*clip->source, clip->settings, clip->info, clip->mode, index, frame, pitch); }
     catch (...) { return -3; }
 }
 #endif

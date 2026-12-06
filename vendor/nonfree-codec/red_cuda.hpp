@@ -5,6 +5,7 @@
 #include <R3DSDKCuda.h>
 
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -69,7 +70,7 @@ public:
         if (raw) cudaFree(raw);
     }
 
-    bool open(R3DSDK::Clip& clip, size_t packed_size) {
+    bool open(R3DSDK::Clip& clip, R3DSDK::VideoDecodeMode mode, size_t packed_size) {
         if (R3DSDK::GpuDecoder::DecodeSupportedForClip(clip) != R3DSDK::DSDecodeOK ||
             cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) return false;
         cudaError_t status = cudaSuccess;
@@ -78,7 +79,7 @@ public:
         decoder_open = true;
         R3DSDK::AsyncDecompressJob input;
         input.Clip = &clip;
-        input.Mode = R3DSDK::DECODE_FULL_RES_PREMIUM;
+        input.Mode = mode;
         raw_size = R3DSDK::GpuDecoder::GetSizeBufferNeeded(input);
         if (raw_size == 0 || raw_size > SIZE_MAX - 63) return false;
         host.reset(std::aligned_alloc(64, (raw_size + 63) & ~size_t{63}));
@@ -87,13 +88,13 @@ public:
     }
 
     int read(R3DSDK::Clip& clip, R3DSDK::ImageProcessingSettings& settings, const shrimply_video_info_v1& info,
-             uint64_t index, const uint8_t* handle, uint32_t pitch) {
+             R3DSDK::VideoDecodeMode mode, uint64_t index, const uint8_t* handle, uint32_t pitch) {
         if (!handle || index >= info.frames || uint64_t{info.width} * sizeof(ushort4) > pitch ||
             pitch % sizeof(ushort4) != 0) return -1;
 
         R3DSDK::AsyncDecompressJob input;
         input.Clip = &clip;
-        input.Mode = R3DSDK::DECODE_FULL_RES_PREMIUM;
+        input.Mode = mode;
         input.VideoFrameNo = index;
         input.VideoTrackNo = 0;
         input.OutputBufferSize = raw_size;
@@ -130,7 +131,10 @@ public:
         cudaError_t error = cudaSuccess;
         const auto status = cuda.process(device, stream, job, error);
         cuda.releaseDebayerJob(job);
-        if (status != R3DSDK::REDCuda::Status_Ok || error != cudaSuccess) return -3;
+        if (status != R3DSDK::REDCuda::Status_Ok || error != cudaSuccess) {
+            std::fprintf(stderr, "RED CUDA processing failed: SDK status %d, CUDA %s\n", status, cudaGetErrorString(error));
+            return -3;
+        }
 
         cudaIpcMemHandle_t memory;
         static_assert(sizeof(memory) == 64);
