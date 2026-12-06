@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub mod blender;
+pub mod ebi_inspection;
 pub mod pdf;
 pub mod playback;
 pub mod source_images;
@@ -29,6 +30,7 @@ pub struct VideoPresentation {
     pub source_metadata: crate::info::SourceMetadata,
     pub blender: Option<BlenderSourcePresentation>,
     pub manim: Option<crate::manim_parameters::ManimPresentation>,
+    pub ebi: Option<ebi_inspection::Inspection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -852,7 +854,9 @@ pub fn presentation(
     ) {
         playback_items.push(playback::motion_blur(item));
     }
-    playback_items.push(playback::repeat(item));
+    if !matches!(item.content, VideoItemContent::Ebi(_)) {
+        playback_items.push(playback::repeat(item));
+    }
 
     if let VideoItemContent::Background(background) = &item.content {
         visual_items.push(crate::background::card(background, runtime));
@@ -918,6 +922,7 @@ pub fn presentation(
             _ => None,
         },
         manim: crate::manim_parameters::presentation(item),
+        ebi: None,
     }
 }
 

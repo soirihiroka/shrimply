@@ -25,11 +25,76 @@ pub struct Download {
     expires: Instant,
     max_age: Duration,
 }
-struct Slot(Mutex<Option<Arc<Download>>>);
-type Responses = Cache<String, Slot>;
+type Slot<T> = Mutex<Option<Arc<T>>>;
+type Responses = Cache<String, Slot<Download>>;
 fn cache() -> &'static Mutex<Responses> {
     static CACHE: OnceLock<Mutex<Responses>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+pub fn cached_bytes() -> usize {
+    cache().lock().expect("HTTP asset cache poisoned").usage().0 + seekable::cached_bytes()
+}
+
+pub fn clear_cache() {
+    cache().lock().expect("HTTP asset cache poisoned").clear();
+    seekable::clear_cache();
+}
+
+fn cache_slot<K: Clone + Eq + std::hash::Hash, T>(
+    cache: &Mutex<Cache<K, Slot<T>>>,
+    key: &K,
+    reservation: usize,
+) -> Arc<Slot<T>> {
+    let mut cache = cache.lock().expect("HTTP asset cache poisoned");
+    if let Some(slot) = cache.get(key) {
+        return slot;
+    }
+    let slot = Arc::new(Mutex::new(None));
+    cache.insert(key.clone(), slot.clone(), reservation);
+    slot
+}
+
+struct CachePolicy {
+    no_store: bool,
+    max_age: Duration,
+    expires: Instant,
+}
+
+fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> CachePolicy {
+    let policies = headers.get_all(header::CACHE_CONTROL);
+    let directives = || {
+        policies
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(',').map(str::trim))
+    };
+    let no_store = directives().any(|part| part.eq_ignore_ascii_case("no-store"));
+    let max_age = if no_store || directives().any(|part| part.eq_ignore_ascii_case("no-cache")) {
+        Duration::ZERO
+    } else {
+        directives()
+            .find_map(|part| {
+                let (name, age) = part.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case("max-age")
+                    .then(|| age.trim().trim_matches('"').parse::<u64>().ok())
+                    .flatten()
+            })
+            .map_or(fallback, |seconds| {
+                Duration::from_secs(seconds.min(MAX_MAX_AGE))
+            })
+    };
+    let age = headers
+        .get(header::AGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|age| age.parse::<u64>().ok())
+        .map_or(Duration::ZERO, Duration::from_secs);
+    CachePolicy {
+        no_store,
+        max_age,
+        expires: Instant::now() + max_age.saturating_sub(age),
+    }
 }
 pub fn is_url(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
@@ -54,13 +119,10 @@ pub fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
 /// conditional request using the existing validators.
 pub fn invalidate(url: &str) -> Result<(), String> {
     let url = canonical_url(url)?;
+    seekable::invalidate(&url);
     let slot = cache().lock().expect("HTTP asset cache poisoned").get(&url);
     if let Some(slot) = slot
-        && let Some(previous) = slot
-            .0
-            .lock()
-            .expect("HTTP asset response poisoned")
-            .as_mut()
+        && let Some(previous) = slot.lock().expect("HTTP asset response poisoned").as_mut()
     {
         Arc::make_mut(previous).expires = Instant::now();
     }
@@ -94,22 +156,13 @@ fn client() -> Result<&'static Client, String> {
 fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, String> {
     let client = client()?;
     let url = canonical_url(url)?;
-    let slot = {
-        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
-        if let Some(slot) = cache.get(&url) {
-            slot
-        } else {
-            let slot = Arc::new(Slot(Mutex::new(None)));
-            cache.insert(
-                url.clone(),
-                slot.clone(),
-                std::mem::size_of::<Slot>() + url.len(),
-            );
-            slot
-        }
-    };
+    let slot = cache_slot(
+        cache(),
+        &url,
+        std::mem::size_of::<Slot<Download>>() + url.len(),
+    );
     // Only requests for this URL serialize. Other assets load independently.
-    let mut retained = slot.0.lock().expect("HTTP asset response poisoned");
+    let mut retained = slot.lock().expect("HTTP asset response poisoned");
     if refresh && let Some(previous) = retained.as_mut() {
         Arc::make_mut(previous).expires = Instant::now();
     }
@@ -141,37 +194,18 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
-    let policy = value(header::CACHE_CONTROL).unwrap_or_default();
-    let no_store = policy
-        .split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("no-store"));
-    let no_cache = policy
-        .split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("no-cache"));
-    let max_age = if no_store || no_cache {
-        Duration::ZERO
+    let fallback = if status == reqwest::StatusCode::NOT_MODIFIED {
+        retained
+            .as_ref()
+            .map_or(DEFAULT_MAX_AGE, |previous| previous.max_age)
     } else {
-        policy
-            .split(',')
-            .find_map(|part| {
-                part.trim()
-                    .strip_prefix("max-age=")
-                    .and_then(|value| value.trim_matches('"').parse::<u64>().ok())
-            })
-            .map_or_else(
-                || {
-                    if status == reqwest::StatusCode::NOT_MODIFIED {
-                        retained
-                            .as_ref()
-                            .map_or(DEFAULT_MAX_AGE, |previous| previous.max_age)
-                    } else {
-                        DEFAULT_MAX_AGE
-                    }
-                },
-                |seconds| Duration::from_secs(seconds.min(MAX_MAX_AGE)),
-            )
+        DEFAULT_MAX_AGE
     };
-    let expires = Instant::now() + max_age;
+    let CachePolicy {
+        no_store,
+        max_age,
+        expires,
+    } = cache_policy(headers, fallback);
     let content_type = value(header::CONTENT_TYPE);
     let etag = value(header::ETAG);
     let last_modified = value(header::LAST_MODIFIED);
@@ -229,11 +263,14 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             + downloaded.etag.as_ref().map_or(0, String::len)
             + downloaded.last_modified.as_ref().map_or(0, String::len)
             + std::mem::size_of::<Download>()
-            + std::mem::size_of::<Slot>();
-        cache()
-            .lock()
-            .expect("HTTP asset cache poisoned")
-            .insert(url, slot.clone(), size);
+            + std::mem::size_of::<Slot<Download>>();
+        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
+        if cache
+            .get(&url)
+            .is_some_and(|current| Arc::ptr_eq(&current, &slot))
+        {
+            cache.insert(url, slot.clone(), size);
+        }
     }
     Ok(downloaded)
 }
@@ -242,10 +279,56 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
 mod tests {
     use super::*;
     use std::{
-        io::Write,
-        net::TcpListener,
+        io::{BufRead, BufReader, Seek, SeekFrom, Write},
+        net::{TcpListener, TcpStream},
         sync::atomic::{AtomicUsize, Ordering},
     };
+    fn read_request(stream: &mut TcpStream) -> String {
+        let mut request = String::new();
+        let mut input = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            let count = input.read_line(&mut line).unwrap();
+            request.push_str(&line);
+            if count == 0 || line == "\r\n" {
+                return request.to_ascii_lowercase();
+            }
+        }
+    }
+
+    #[test]
+    fn remote_video_reuses_probes_and_both_ranges_with_unquoted_etags() {
+        const BLOCK: u64 = 2 * 1024 * 1024;
+        let length = BLOCK + 5;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/video.webm", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (start, end, byte) in [(0, 0, 7), (0, BLOCK - 1, 7), (BLOCK, length - 1, 9)] {
+                let mut stream = listener.accept().unwrap().0;
+                let request = read_request(&mut stream);
+                assert!(request.contains(&format!("range: bytes={start}-{end}\r\n")));
+                assert!(!request.contains("if-range:"));
+                let size = end - start + 1;
+                write!(
+                    stream,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{length}\r\nContent-Length: {size}\r\nETag: bare-etag\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n"
+                ).unwrap();
+                stream.write_all(&vec![byte; size as usize]).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            let asset = open_seekable(&url).unwrap();
+            let mut reader = asset.open_reader().unwrap();
+            for (position, expected) in [(0, 7), (BLOCK, 9), (0, 7)] {
+                reader.seek(SeekFrom::Start(position)).unwrap();
+                let mut byte = [0];
+                reader.read_exact(&mut byte).unwrap();
+                assert_eq!(byte, [expected]);
+            }
+        }
+        server.join().unwrap();
+    }
+
     #[test]
     fn remote_images_share_downloads_and_revalidate_etags_without_polling() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -257,26 +340,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             for stream in listener.incoming().take(3) {
                 let mut stream = stream.unwrap();
-                let mut request = String::new();
-                {
-                    use std::io::BufRead;
-                    let mut input = std::io::BufReader::new(&mut stream);
-                    loop {
-                        let mut line = String::new();
-                        let count = input.read_line(&mut line).unwrap();
-                        request.push_str(&line);
-                        if count == 0 || line == "\r\n" {
-                            break;
-                        }
-                    }
-                }
+                let request = read_request(&mut stream);
                 seen.fetch_add(1, Ordering::SeqCst);
                 let version = current.load(Ordering::SeqCst);
                 let etag = format!("\"v{version}\"");
-                if request
-                    .to_ascii_lowercase()
-                    .contains(&format!("if-none-match: {etag}"))
-                {
+                if request.contains(&format!("if-none-match: {etag}")) {
                     write!(stream,"HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n").unwrap();
                 } else {
                     let body = format!(

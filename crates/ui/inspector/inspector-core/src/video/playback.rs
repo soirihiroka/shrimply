@@ -199,6 +199,16 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let result = match path {
+        "/repeat_strategy"
+            if matches!(
+                item.content,
+                shrimply_project_document::project::VideoItemContent::Ebi(_)
+            ) =>
+        {
+            return Some(Err(
+                "Ebi repetition is defined in the source animation".into()
+            ));
+        }
         "/repeat_strategy" => serde_json::from_value(Value::String(text.to_string()))
             .map_err(|error| format!("invalid video repeat strategy: {error}"))
             .map(|value| replace(&mut item.repeat_strategy, value)),

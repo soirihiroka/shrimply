@@ -1,75 +1,157 @@
-use super::{canonical_url, client};
-use crate::Asset;
+use super::{
+    DEFAULT_MAX_AGE, MAX_CACHE_BYTES, MAX_ENTRIES, Slot, cache_policy, cache_slot, canonical_url,
+    client,
+};
+use crate::{Asset, AssetSnapshot};
 use reqwest::header;
+use shrimply_resource_pipeline::cache::Cache;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 const BLOCK_BYTES: u64 = 2 * 1024 * 1024;
 
 struct Revision {
-    url: String,
+    url: Arc<str>,
+    identity: Arc<str>,
     length: u64,
     validator: Option<header::HeaderValue>,
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct RangeKey {
+    url: Arc<str>,
+    revision: Option<Arc<str>>,
+    start: u64,
+    end: u64,
+}
+
+struct Range {
+    bytes: Vec<u8>,
+    length: u64,
+    validator: Option<header::HeaderValue>,
+    expires: Instant,
+}
+
+type RangeCache = Cache<RangeKey, Slot<Range>>;
+
+fn cache() -> &'static Mutex<RangeCache> {
+    static CACHE: OnceLock<Mutex<RangeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+pub(super) fn cached_bytes() -> usize {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .usage()
+        .0
+}
+
+pub(super) fn clear_cache() {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .clear();
+}
+
+fn probe_key(url: Arc<str>) -> RangeKey {
+    RangeKey {
+        url,
+        revision: None,
+        start: 0,
+        end: 0,
+    }
+}
+
+pub(super) fn invalidate(url: &str) {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .remove(&probe_key(url.into()));
 }
 
 struct Reader {
     source: Arc<Revision>,
     position: u64,
-    block_start: u64,
-    block: Vec<u8>,
+    block: Option<(u64, Arc<Range>)>,
 }
 
-/// Open a finite HTTP asset that supports byte ranges. Only one block per
-/// reader is retained. The first response pins the advertised revision.
-pub fn open_seekable(url: &str) -> Result<Asset, String> {
-    let url = canonical_url(url)?;
-    let (_, length, validator) = range(&url, 0, 0, None).map_err(|error| error.to_string())?;
+/// Open a finite HTTP asset that supports byte ranges. Readers share fresh
+/// ranges for a pinned revision and retain their current block while decoding.
+pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
+    let url: Arc<str> = canonical_url(url)?.into();
+    let probe = range(probe_key(url.clone()), None).map_err(|error| error.to_string())?;
     static UNVALIDATED: AtomicU64 = AtomicU64::new(0);
-    let identity = if let Some(validator) = &validator {
-        String::from_utf8_lossy(validator.as_bytes()).into_owned()
+    let identity: Arc<str> = if let Some(validator) = &probe.validator {
+        format!(
+            "{}:{}",
+            probe.length,
+            shrimply_resource_pipeline::fingerprint::digest(validator.as_bytes())
+        )
+        .into()
     } else {
         format!(
             "unvalidated-{}",
             UNVALIDATED.fetch_add(1, Ordering::Relaxed)
         )
+        .into()
     };
     let mut asset = Asset::new(format!("{url}#{identity}"));
     let source = Arc::new(Revision {
         url,
-        length,
-        validator,
+        identity,
+        length: probe.length,
+        validator: probe.validator.clone(),
     });
-    asset.bind_reader(length, move || {
+    asset.bind_reader(source.length, move || {
         Ok(Box::new(Reader {
             source: source.clone(),
             position: 0,
-            block_start: 0,
-            block: Vec::new(),
+            block: None,
         }))
     });
-    Ok(asset)
+    asset.snapshot()
 }
 
-fn range(
-    url: &str,
-    start: u64,
-    end: u64,
-    validator: Option<&header::HeaderValue>,
-) -> io::Result<(Vec<u8>, u64, Option<header::HeaderValue>)> {
-    let mut request = client()
-        .map_err(io::Error::other)?
-        .get(url)
-        .header(header::RANGE, format!("bytes={start}-{end}"))
-        .header(header::ACCEPT_ENCODING, "identity");
-    if let Some(validator) = validator {
-        request = request.header(header::IF_RANGE, validator);
+fn range(key: RangeKey, validator: Option<&header::HeaderValue>) -> io::Result<Arc<Range>> {
+    let size = (key.end - key.start + 1) as usize;
+    let slot = cache_slot(
+        cache(),
+        &key,
+        size + key.url.len() + std::mem::size_of::<Range>(),
+    );
+    let mut state = slot.lock().expect("HTTP video range cache poisoned");
+    if let Some(cached) = state.as_ref()
+        && Instant::now() < cached.expires
+    {
+        return Ok(cached.clone());
     }
-    let response = request.send().map_err(io::Error::other)?;
+    let (data, no_store) = fetch_range(&key, validator)?;
+    let data = Arc::new(data);
+    *state = (!no_store).then(|| data.clone());
+    Ok(data)
+}
+
+fn fetch_range(
+    key: &RangeKey,
+    validator: Option<&header::HeaderValue>,
+) -> io::Result<(Range, bool)> {
+    let (start, end) = (key.start, key.end);
+    // Some CDNs expose unquoted ETags. Sending those in If-Range turns a
+    // valid range request into a full response. Verify the returned validator below.
+    let response = client()
+        .map_err(io::Error::other)?
+        .get(key.url.as_ref())
+        .header(header::RANGE, format!("bytes={start}-{end}"))
+        .header(header::ACCEPT_ENCODING, "identity")
+        .send()
+        .map_err(io::Error::other)?;
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(io::Error::other(format!(
             "video source did not serve the requested byte range (HTTP {})",
@@ -79,6 +161,7 @@ fn range(
     let invalid_range =
         || io::Error::new(io::ErrorKind::InvalidData, "invalid video Content-Range");
     let headers = response.headers();
+    let policy = cache_policy(headers, DEFAULT_MAX_AGE);
     let content_range = headers
         .get(header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
@@ -112,7 +195,15 @@ fn range(
     if bytes.len() != expected {
         return Err(invalid_range());
     }
-    Ok((bytes, total, observed))
+    Ok((
+        Range {
+            bytes,
+            length: total,
+            validator: observed,
+            expires: policy.expires,
+        },
+        policy.no_store,
+    ))
 }
 
 impl Read for Reader {
@@ -121,18 +212,29 @@ impl Read for Reader {
             return Ok(0);
         }
         let start = self.position / BLOCK_BYTES * BLOCK_BYTES;
-        if self.block.is_empty() || start != self.block_start {
+        if self
+            .block
+            .as_ref()
+            .is_none_or(|(offset, _)| start != *offset)
+        {
             let end = start.saturating_add(BLOCK_BYTES).min(self.source.length) - 1;
-            let (bytes, length, _) =
-                range(&self.source.url, start, end, self.source.validator.as_ref())?;
-            if length != self.source.length {
+            let block = range(
+                RangeKey {
+                    url: self.source.url.clone(),
+                    revision: Some(self.source.identity.clone()),
+                    start,
+                    end,
+                },
+                self.source.validator.as_ref(),
+            )?;
+            if block.length != self.source.length {
                 return Err(io::Error::other("video source changed size during read"));
             }
-            self.block_start = start;
-            self.block = bytes;
+            self.block = Some((start, block));
         }
-        let offset = (self.position - self.block_start) as usize;
-        let available = &self.block[offset..];
+        let offset = (self.position - start) as usize;
+        let block = &self.block.as_ref().expect("range was loaded").1;
+        let available = &block.bytes[offset..];
         let read = output.len().min(available.len());
         output[..read].copy_from_slice(&available[..read]);
         self.position += read as u64;

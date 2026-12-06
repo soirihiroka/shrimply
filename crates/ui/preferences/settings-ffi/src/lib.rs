@@ -63,13 +63,32 @@ impl Preferences {
 
     fn document(&mut self, store: &SharedPreferences, mut document: Value) -> Value {
         self.servers.decorate(store, &mut document);
-        let trust = document["controls"]
+        let pages = document["controls"]
             .as_array_mut()
-            .expect("preference pages")
+            .expect("preference pages");
+        let trust = pages
             .iter_mut()
             .find(|page| page["id"] == "preferences:trust")
             .expect("Trust settings page");
         *trust = self.trust.page();
+        let cache = pages
+            .iter_mut()
+            .find(|page| page["id"] == "preferences:cache")
+            .expect("Cache settings page");
+        let bytes = shrimply_asset::remote::cached_bytes();
+        *cache = preferences::remote::page(
+            preferences::PreferencePage::Cache,
+            vec![json!({
+                "widget":"group",
+                "label":shrimply_i18n::text("Downloaded assets"),
+                "controls":[{"widget":"text","label":shrimply_i18n::text("In memory"),
+                    "display":format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
+                    "editable":false}],
+                "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
+                    "icon":"edit-clear-symbolic","enabled":bytes != 0,
+                    "command":{"action":"http_cache_clear"}}
+            })],
+        );
         if let Some(picker) = self.fonts.snapshot(
             &[preferences::snapshot(store).default_text_font_family],
             "preferences",
@@ -105,6 +124,7 @@ impl Preferences {
             .as_str()
             .ok_or("Preference action is required")?;
         match action {
+            "http_cache_clear" => shrimply_asset::remote::clear_cache(),
             "preferences_close" => {
                 self.fonts.close();
                 #[cfg(not(target_os = "android"))]

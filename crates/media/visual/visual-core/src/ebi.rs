@@ -8,8 +8,8 @@ use ebi_runtime::{
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, RepeatStrategy, TextFiles, Time, VideoItem, VideoItemContent,
-    generated_source_time_with_extent, generated_time_viewport,
+    CanvasSize, TextFiles, Time, VideoItem, VideoItemContent, generated_source_time_with_extent,
+    generated_time_viewport,
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -406,16 +406,6 @@ fn sample_time(
     position: Time,
     prepared: &ebi_runtime::ebi_lang::Prepared,
 ) -> Option<ebi_core::Fraction> {
-    let repeat_prefix = matches!(
-        item.repeat_strategy,
-        RepeatStrategy::Repeat | RepeatStrategy::PingPong
-    );
-    let extent = if repeat_prefix {
-        Some(Time {
-            seconds: prepared.animation.duration,
-        })
-    } else {
-        prepared.source_extent().map(|seconds| Time { seconds })
-    };
+    let extent = prepared.source_extent().map(|seconds| Time { seconds });
     generated_source_time_with_extent(item, position, extent).map(|time| time.seconds)
 }

@@ -424,10 +424,20 @@ fn worker(
             });
             return;
         }
-        if batch.refresh
-            && let Some(watched) = &watched
-        {
-            watched.invalidate_all();
+        if batch.refresh {
+            if let Some(watched) = &watched {
+                watched.invalidate_all();
+            }
+            if let Some(prepared) = Observation::read(&shared).prepared {
+                for url in prepared
+                    .dependencies
+                    .keys()
+                    .map(|path| ebi_lang::source::dependency_path(path))
+                    .filter(|path| ebi_lang::source::is_remote(path))
+                {
+                    let _ = ebi_lang::source::invalidate_remote(url);
+                }
+            }
         }
         let input_dirty = batch.configuration.is_some();
         if let Some((serial, configuration)) = batch.configuration {

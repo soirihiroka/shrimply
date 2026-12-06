@@ -25,6 +25,7 @@ shrimply-timeline-edit = { workspace = true }
 shrimply-components-gtk = { workspace = true }
 panko = { workspace = true, features = ["gdk"] }
 shrimply-components-nori = { workspace = true }
+shrimply-surface-gl.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

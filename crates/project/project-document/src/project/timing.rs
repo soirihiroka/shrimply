@@ -43,6 +43,16 @@ pub fn video_source_time(item: &VideoItem, position: Time) -> Time {
     video_source_time_at(item, position).unwrap_or(item.time_offset)
 }
 
+impl VideoItem {
+    pub fn playback_repeat_strategy(&self) -> RepeatStrategy {
+        if matches!(self.content, VideoItemContent::Ebi(_)) {
+            RepeatStrategy::Hold
+        } else {
+            self.repeat_strategy
+        }
+    }
+}
+
 pub fn video_source_time_at(item: &VideoItem, position: Time) -> Option<Time> {
     if playback_speed_is_zero(item.playback_speed) {
         return None;
@@ -54,7 +64,7 @@ pub fn video_source_time_at(item: &VideoItem, position: Time) -> Option<Time> {
             position.signed_sub(item.start),
             item.playback_speed,
         )),
-        item.repeat_strategy,
+        item.playback_repeat_strategy(),
     )
 }
 
@@ -96,7 +106,7 @@ impl From<&VideoItem> for GeneratedEventTiming {
             end: item.end,
             animation_time_offset: item.animation_time_offset,
             playback_speed: item.playback_speed,
-            repeat_strategy: item.repeat_strategy,
+            repeat_strategy: item.playback_repeat_strategy(),
         }
     }
 }
@@ -207,7 +217,12 @@ pub fn generated_source_time_with_extent(
         item.playback_speed,
     ));
     match duration {
-        Some(duration) => repeat_source_time(Time::ZERO, duration, elapsed, item.repeat_strategy),
+        Some(duration) => repeat_source_time(
+            Time::ZERO,
+            duration,
+            elapsed,
+            item.playback_repeat_strategy(),
+        ),
         None => Some(elapsed),
     }
 }
