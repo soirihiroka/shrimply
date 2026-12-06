@@ -145,6 +145,7 @@ impl Bridge {
         }
         if document {
             dialog.set_default_response(Some("close"));
+            dialog.set_focus(dialog.default_widget().as_ref());
             if choices.len() == 1 {
                 dialog.set_response_appearance("0", adw::ResponseAppearance::Suggested);
             }
