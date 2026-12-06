@@ -27,7 +27,8 @@ impl TimelineRenderer {
         let canvas = Canvas::new(size.to_array());
         canvas.transform(Affine2::from_scale(Vec2::splat(pixels_per_point)));
         draw(&TimelinePainter::new(&canvas));
-        self.presenter.present(&canvas, clear, false)
+        self.presenter
+            .present(canvas.size(), &canvas.read_rgba(clear)?)
     }
 
     pub fn destroy(&mut self) {

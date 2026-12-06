@@ -4,7 +4,7 @@ pub mod device;
 #[cfg(all(any(target_os = "linux", windows), feature = "preview"))]
 pub mod opengl;
 #[cfg(all(any(target_os = "linux", windows), feature = "preview"))]
-mod preview;
+pub mod preview;
 #[cfg(feature = "renderer")]
 mod renderer;
 #[cfg(feature = "renderer")]

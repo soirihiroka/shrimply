@@ -81,7 +81,7 @@ cat > "${FLATPAK_PAGES_DIR}/index.html" <<EOF
 <title>Shrimply Dev</title>
 <h1>Shrimply Dev</h1>
 <p>Pre-alpha GTK builds for x86_64 Linux, updated from main.
-An Intel GPU with Vulkan and VA-API drivers, or a compatible NVIDIA GPU and driver, is required.</p>
+Use a compatible AMD, Intel, or NVIDIA GPU with Vulkan 1.3 and OpenGL drivers.</p>
 <p><a href="shrimply-dev.flatpakref">Install Shrimply</a> ·
 <a href="shrimply-dev.flatpakrepo">Add Flatpak repository</a> ·
 <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Download bundles</a></p>

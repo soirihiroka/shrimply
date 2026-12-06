@@ -286,7 +286,7 @@ public:
                 palette.accent_bg.red, palette.accent_bg.green,
                 palette.accent_bg.blue, palette.accent_bg.alpha,
                 dark_palette(), native_window_, force_redraw)) {
-            qFatal("Shrimply could not render the timeline with OpenGL");
+            qFatal("Shrimply could not draw the timeline");
         }
         const std::pair progress{shrimply_qt_timeline_tools_progress(), shrimply_qt_timeline_audio_monitor_progress()};
         if (progress_ != progress) {
@@ -379,7 +379,7 @@ public:
                 static_cast<std::uint32_t>(size.height()), scale_,
                 palette.window_bg.red, palette.window_bg.green, palette.window_bg.blue,
                 palette.window_bg.alpha, dark_palette(), fullscreen_)) {
-            qFatal("Shrimply could not render the preview with OpenGL");
+            qFatal("Shrimply could not draw the preview");
         }
         QQuickOpenGLUtils::resetOpenGLState();
         update();
@@ -408,7 +408,7 @@ public:
                 static_cast<std::uint32_t>(size.width()),
                 static_cast<std::uint32_t>(size.height()), scale_,
                 dark_palette())) {
-            qFatal("Shrimply could not render the audio meter with OpenGL");
+            qFatal("Shrimply could not draw the audio meter");
         }
         QQuickOpenGLUtils::resetOpenGLState();
         update();

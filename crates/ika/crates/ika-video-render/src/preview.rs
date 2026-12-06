@@ -1,5 +1,6 @@
-//! Compose the complete preview in Vulkan before handing it to the display API.
+//! Draw the preview canvas with Ika WebGPU and prepare its display texture.
 use crate::{Buffer, ExternalImage, Renderer, Texture};
+pub use ika_wgpu::scene::ImageSampling;
 use ika_wgpu::{canvas::Canvas, scene::GpuRenderer};
 use panko::Color;
 use shrimply_gpu_vulkan::ExternalImage as WebGpuImage;
@@ -35,7 +36,9 @@ struct VideoImage {
     previous: Option<Buffer>,
 }
 
-pub(super) struct Composition {
+pub struct DisplayFrame(pub(super) Texture);
+
+pub struct Composition {
     native: Renderer,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -46,7 +49,7 @@ pub(super) struct Composition {
 }
 
 impl Composition {
-    pub(super) fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let native = Renderer::new()?;
         let (device, queue) = shrimply_gpu_vulkan::device_for_uuid(native.device_uuid())?;
         let canvas = GpuRenderer::new(device.clone(), queue.clone(), RGBA);
@@ -62,12 +65,12 @@ impl Composition {
         })
     }
 
-    pub(super) fn compose(
+    pub fn compose(
         &mut self,
         size: [u32; 2],
         video: Option<(&Buffer, [u32; 2])>,
         draw: impl FnOnce(&Canvas, Option<&wgpu::TextureView>),
-    ) -> Result<Texture, String> {
+    ) -> Result<DisplayFrame, String> {
         if let Some((frame, size)) = video {
             self.update_video(frame, size)?;
         }
@@ -92,7 +95,9 @@ impl Composition {
             let ready = output
                 .webgpu
                 .release_after_rendering(&self.device, &self.queue)?;
-            self.native.copy_external_to_display(&output.native, ready)
+            self.native
+                .copy_external_to_display(&output.native, ready)
+                .map(DisplayFrame)
         })();
         if result.is_err() {
             self.output = None;

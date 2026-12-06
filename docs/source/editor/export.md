@@ -17,7 +17,7 @@
 
 | Video codec | File types | Hardware encoders | Transparency |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux and Windows), Intel VA-API (Linux), VideoToolbox (macOS), MediaCodec (Android) | No |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux and Windows), VA-API (AMD and Intel on Linux), VideoToolbox (macOS), MediaCodec (Android) | No |
 | AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux and Windows) | No |
 | VP8 | MKV, WebM, AVI | CPU only | MKV and WebM |
 | VP9 | MP4, MKV, WebM, AVI | CPU only | MKV and WebM |

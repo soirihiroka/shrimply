@@ -1,6 +1,4 @@
 use glow::HasContext;
-use ika::gpu::canvas::Canvas;
-use panko::Color;
 
 #[derive(Default)]
 pub struct CanvasPresenter {
@@ -16,20 +14,23 @@ struct Resources {
 }
 
 impl CanvasPresenter {
-    /// Present into the toolkit's currently bound framebuffer.
-    pub fn present(&mut self, canvas: &Canvas, clear: Color, overlay: bool) -> Result<(), String> {
-        let size = canvas.size();
+    /// Present a finished RGBA frame into the toolkit's currently bound framebuffer.
+    pub fn present(&mut self, size: [u32; 2], pixels: &[u8]) -> Result<(), String> {
+        let [width, height] = size;
+        if size.contains(&0)
+            || size.iter().any(|&side| i32::try_from(side).is_err())
+            || (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|count| count.checked_mul(4))
+                != Some(pixels.len())
+        {
+            return Err("Invalid RGBA frame for presentation".into());
+        }
         if self.resources.is_none() {
             self.resources = Some(Resources::new(crate::gl_loader::context())?);
         }
         let resources = self.resources.as_mut().expect("initialized GL canvas");
-        let capture = overlay && canvas.reads_backdrop();
-        let pixels = if capture {
-            canvas.read_rgba_with_backdrop(&resources.read_backdrop(size))?
-        } else {
-            canvas.read_rgba(clear)?
-        };
-        resources.present(size, &pixels, overlay && !capture);
+        resources.present(size, pixels);
         Ok(())
     }
 
@@ -104,52 +105,7 @@ impl Resources {
         }
     }
 
-    fn read_backdrop(&self, [width, height]: [u32; 2]) -> Vec<u8> {
-        let gl = &self.gl;
-        let row = width as usize * 4;
-        let mut pixels = vec![0; row * height as usize];
-        unsafe {
-            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
-            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            let buffer = gl.get_parameter_buffer(glow::PIXEL_PACK_BUFFER_BINDING);
-            let pack = [
-                glow::PACK_ALIGNMENT,
-                glow::PACK_ROW_LENGTH,
-                glow::PACK_SKIP_ROWS,
-                glow::PACK_SKIP_PIXELS,
-            ];
-            let previous = pack.map(|parameter| gl.get_parameter_i32(parameter));
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, draw);
-            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
-            for (parameter, value) in pack.into_iter().zip([1, 0, 0, 0]) {
-                gl.pixel_store_i32(parameter, value);
-            }
-            gl.read_pixels(
-                0,
-                0,
-                width as i32,
-                height as i32,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-            for (parameter, value) in pack.into_iter().zip(previous) {
-                gl.pixel_store_i32(parameter, value);
-            }
-            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, buffer);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
-        }
-        let (upper, lower) = pixels.split_at_mut((height as usize / 2) * row);
-        for (a, b) in upper
-            .chunks_exact_mut(row)
-            .zip(lower.chunks_exact_mut(row).rev())
-        {
-            a.swap_with_slice(b);
-        }
-        pixels
-    }
-
-    fn present(&mut self, size: [u32; 2], pixels: &[u8], overlay: bool) {
+    fn present(&mut self, size: [u32; 2], pixels: &[u8]) {
         let gl = &self.gl;
         let [width, height] = size.map(|value| value as i32);
         unsafe {
@@ -199,6 +155,7 @@ impl Resources {
             }
             gl.viewport(0, 0, width, height);
             for capability in [
+                glow::BLEND,
                 glow::DEPTH_TEST,
                 glow::CULL_FACE,
                 glow::SCISSOR_TEST,
@@ -207,20 +164,12 @@ impl Resources {
                 gl.disable(capability);
             }
             gl.color_mask(true, true, true, true);
-            if overlay {
-                gl.enable(glow::BLEND);
-                gl.blend_equation(glow::FUNC_ADD);
-                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            } else {
-                gl.disable(glow::BLEND);
-            }
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);
             gl.use_program(None);
             gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.disable(glow::BLEND);
         }
     }
 }

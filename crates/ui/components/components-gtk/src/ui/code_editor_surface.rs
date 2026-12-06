@@ -82,7 +82,7 @@ pub fn code_editor_surface(
             let result = model.draw_with_inline(&canvas, ghost).and_then(|()| {
                 renderer
                     .borrow_mut()
-                    .present(&canvas, Color::TRANSPARENT, false)
+                    .present(canvas.size(), &canvas.read_rgba(Color::TRANSPARENT)?)
             });
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");

@@ -1,6 +1,6 @@
 use crate::{Buffer, Renderer, Submission, device::Device};
 use ash::{vk, vk::Handle};
-use ffmpeg_next::{self as ffmpeg, sys};
+use ffmpeg_next::{self as ffmpeg, format::Pixel, sys};
 use shrimply_visual_frame::VideoFrame;
 use std::{ptr, rc::Rc, sync::Arc};
 
@@ -34,6 +34,7 @@ pub fn decoder_backend() -> Result<ika_video::DecoderBackend, String> {
 
 #[derive(Clone, Copy)]
 struct Layout {
+    format: Pixel,
     width: usize,
     height: usize,
     component_bytes: usize,
@@ -44,6 +45,34 @@ struct Layout {
     uv_size: usize,
     length: usize,
     plane_count: usize,
+}
+
+impl Layout {
+    fn with_packed_frame(
+        self,
+        bytes: &mut [u8],
+        copy: impl FnOnce(&mut ffmpeg::frame::Video) -> i32,
+    ) -> Result<(), String> {
+        let mut frame = ffmpeg::frame::Video::empty();
+        frame.set_format(self.format);
+        frame.set_width(self.width as u32);
+        frame.set_height(self.height as u32);
+        let (luma, chroma) = bytes.split_at_mut(self.y_size);
+        let raw = unsafe { &mut *frame.as_mut_ptr() };
+        raw.data[0] = luma.as_mut_ptr();
+        raw.linesize[0] = i32::try_from(self.pitch).map_err(|_| "Video pitch is too large")?;
+        if self.plane_count == 2 {
+            raw.data[1] = chroma.as_mut_ptr();
+            raw.linesize[1] =
+                i32::try_from(self.uv_pitch).map_err(|_| "Video pitch is too large")?;
+        }
+        // The frame only borrows the packed planes for the synchronous FFmpeg call.
+        let status = copy(&mut frame);
+        if status < 0 {
+            return Err(ffmpeg::Error::from(status).to_string());
+        }
+        Ok(())
+    }
 }
 
 fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
@@ -82,6 +111,7 @@ fn frame_layout(source: &ffmpeg::frame::Video) -> Result<Layout, String> {
         .checked_add(uv_size)
         .ok_or("Video frame size overflow")?;
     Ok(Layout {
+        format: context.sw_format.into(),
         width,
         height,
         component_bytes,
@@ -259,14 +289,14 @@ impl Renderer {
         let result = unsafe { sys::av_hwframe_map(drm.as_mut_ptr(), source.as_ptr(), flags) };
         if result < 0 {
             return Err(format!(
-                "Export Intel video as DMA-BUF: {}",
+                "Export VA-API video as DMA-BUF: {}",
                 ffmpeg::Error::from(result)
             ));
         }
         let result = unsafe { sys::av_hwframe_map(mapped.as_mut_ptr(), drm.as_ptr(), flags) };
         if result < 0 {
             return Err(format!(
-                "Import Intel video to Vulkan without CPU copies: {}",
+                "Import VA-API DMA-BUF into Vulkan: {}",
                 ffmpeg::Error::from(result)
             ));
         }
@@ -276,20 +306,34 @@ impl Renderer {
         })
     }
 
-    fn transfer_video(
+    fn map_video_for_transfer(
         &mut self,
         source: &ffmpeg::frame::Video,
-        planes: Buffer,
-        layout: Layout,
         write: bool,
-    ) -> Result<Submission, String> {
+    ) -> Result<Option<MappedVideo>, String> {
         let flags = sys::AV_HWFRAME_MAP_DIRECT as i32
             | if write {
                 sys::AV_HWFRAME_MAP_WRITE as i32
             } else {
                 sys::AV_HWFRAME_MAP_READ as i32
             };
-        let mut mapped = self.map_video(source, flags)?;
+        match self.map_video(source, flags) {
+            Ok(mapped) => Ok(Some(mapped)),
+            Err(error) if source.format() == Pixel::VAAPI => {
+                tracing::debug!(%error, write, "Transferring VA-API video through system memory");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn transfer_video(
+        &mut self,
+        mut mapped: MappedVideo,
+        planes: Buffer,
+        layout: Layout,
+        write: bool,
+    ) -> Result<Submission, String> {
         let Layout {
             width,
             height,
@@ -483,7 +527,7 @@ impl Renderer {
         Ok(submission)
     }
 
-    /// Import native decoder planes without a host readback.
+    /// Import native decoder planes and convert them using the shared video shaders.
     pub(super) fn import_video(
         &mut self,
         source: &Arc<VideoFrame>,
@@ -500,8 +544,36 @@ impl Renderer {
             component_bytes: bytes_per_component,
             ..
         } = layout;
-        let planes = self.allocate(layout.length)?;
-        let submission = self.transfer_video(source.native(), planes.clone(), layout, false)?;
+        let (planes, mut prior) =
+            if let Some(mapped) = self.map_video_for_transfer(source.native(), false)? {
+                let planes = self.allocate(layout.length)?;
+                let submission = self.transfer_video(mapped, planes.clone(), layout, false)?;
+                (planes, Some(submission))
+            } else {
+                let mut host = ffmpeg::frame::Video::empty();
+                host.set_format(layout.format);
+                // VA-API can copy its surface to a CPU image even when Vulkan rejects the DMA-BUF.
+                let status = unsafe {
+                    sys::av_hwframe_map(
+                        host.as_mut_ptr(),
+                        source.native().as_ptr(),
+                        sys::AV_HWFRAME_MAP_READ as i32,
+                    )
+                };
+                if status < 0 {
+                    return Err(format!(
+                        "Read VA-API video surface: {}",
+                        ffmpeg::Error::from(status)
+                    ));
+                }
+                let mut bytes = vec![0; layout.length];
+                layout
+                    .with_packed_frame(&mut bytes, |packed| unsafe {
+                        sys::av_frame_copy(packed.as_mut_ptr(), host.as_ptr())
+                    })
+                    .map_err(|error| format!("Pack VA-API video planes: {error}"))?;
+                (self.upload(&bytes)?, None)
+            };
         if layout.plane_count == 1 {
             let count = width * height;
             let output = self.allocate(count * 4)?;
@@ -514,13 +586,13 @@ impl Renderer {
             let mut converted = unsafe {
                 self.dispatch(arguments, vec![planes, output.clone()], [width, height, 1])
             }?;
-            converted._prior.push(submission);
+            converted._prior.extend(prior);
             return Ok((output, converted));
         }
         let color = shrimply_visual_frame::math::video_color(source.native())?;
         let coefficients = color.coefficients.map(i32::to_ne_bytes);
         let chroma_offset = color.chroma_offset.map(f32::to_ne_bytes);
-        let (planes, pitch, uv_pitch, y_size, prior) = if bytes_per_component == 2 {
+        let (planes, pitch, uv_pitch, y_size) = if bytes_per_component == 2 {
             let output = self.allocate((y_bytes + uv_size) / bytes_per_component)?;
             let mut arguments = self.arguments("p010_to_nv12")?;
             arguments
@@ -542,10 +614,11 @@ impl Renderer {
                     [output.len(), 1, 1],
                 )
             }?;
-            converted._prior.push(submission);
-            (output, pitch / 2, uv_pitch / 2, y_bytes / 2, converted)
+            converted._prior.extend(prior);
+            prior = Some(converted);
+            (output, pitch / 2, uv_pitch / 2, y_bytes / 2)
         } else {
-            (planes, pitch, uv_pitch, y_size, submission)
+            (planes, pitch, uv_pitch, y_size)
         };
 
         let count = width
@@ -569,16 +642,16 @@ impl Renderer {
             .set("full_range", &[u8::from(color.full_range)])?;
         let mut converted =
             unsafe { self.dispatch(arguments, vec![planes, output.clone()], [count, 1, 1]) }?;
-        converted._prior.push(prior);
+        converted._prior.extend(prior);
         Ok((output, converted))
     }
 
-    /// Convert RGBA and write an encoder surface entirely on the GPU.
+    /// Convert RGBA on the GPU and finish writing the encoder surface.
     pub fn write_video(
         &mut self,
         rgba: &Buffer,
         destination: &mut ffmpeg::frame::Video,
-    ) -> Result<Submission, String> {
+    ) -> Result<(), String> {
         let layout = frame_layout(destination)?;
         if layout.plane_count != 2 {
             return Err("The encoder requires a two-plane video surface".into());
@@ -632,9 +705,17 @@ impl Renderer {
                 self.dispatch(arguments, vec![rgba.clone(), planes.clone()], [count, 1, 1])
             }?);
         }
-        let mut submission = self.transfer_video(destination, planes, layout, true)?;
+        let Some(mapped) = self.map_video_for_transfer(destination, true)? else {
+            let mut bytes = self.readback(&planes)?;
+            return layout
+                .with_packed_frame(&mut bytes, |packed| unsafe {
+                    sys::av_hwframe_transfer_data(destination.as_mut_ptr(), packed.as_ptr(), 0)
+                })
+                .map_err(|error| format!("Write VA-API encoder surface: {error}"));
+        };
+        let mut submission = self.transfer_video(mapped, planes, layout, true)?;
         submission._prior = prior;
-        if destination.format() == ffmpeg::format::Pixel::CUDA {
+        if destination.format() == Pixel::CUDA {
             let mapped = submission._video.as_ref().expect("Vulkan encoder planes");
             let status = unsafe {
                 sys::av_hwframe_transfer_data(destination.as_mut_ptr(), mapped.frame.as_ptr(), 0)
@@ -661,6 +742,6 @@ impl Renderer {
             unsafe { self.device.raw.wait_semaphores(&wait, u64::MAX) }
                 .map_err(|error| format!("Wait for NVENC surface transfer: {error:?}"))?;
         }
-        Ok(submission)
+        submission.wait()
     }
 }
