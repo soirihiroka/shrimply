@@ -41,8 +41,9 @@ elif [[ $(jq -r '.digest' <<< "$current") != "sha256:$catalog_hash" ]]; then
     pending="$output/r3d-$catalog_hash.pending.json"
     cp -- "$catalog" "$pending"
     gh release upload "$CODEC_RELEASE" "$pending" --clobber
-    pending_url=$(gh release view "$CODEC_RELEASE" --json assets \
-        --jq ".assets[] | select(.name == \"${pending##*/}\") | .apiUrl")
+    pending_url=$(gh release view "$CODEC_RELEASE" --json assets |
+        jq -er --arg name "${pending##*/}" --arg digest "sha256:$catalog_hash" \
+            '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest) | .apiUrl')
     current_url=$(jq -er '.apiUrl' <<< "$current")
     gh api --method PATCH "$current_url" -f "name=r3d-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}.previous.json" >/dev/null
     if ! gh api --method PATCH "$pending_url" -f name=r3d.json >/dev/null; then

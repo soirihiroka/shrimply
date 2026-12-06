@@ -40,7 +40,7 @@ Keep the RED SDK ZIP, headers, static libraries, documentation, and sample sourc
 
 ### Downloadable codec binaries
 
-The Linux x86-64 Flatpak ships the worker. Settings → Integrations → Nonfree Codecs offers separate Blackmagic RAW and RED R3D downloads. Accept the agreement displayed for each codec to install it. Use its switch to enable or disable decoding for new clips. The downloaded archives contain the adapter and the vendor runtime it needs.
+The Linux x86-64 Flatpak ships the worker. Settings → Integrations → Nonfree Codecs offers the RED R3D download. Accept the agreement to install it, then use the switch to enable or disable decoding for new clips. The archive contains the adapter and its runtime libraries.
 
 The [Nonfree codec binaries workflow](../../.github/workflows/nonfree-codecs.yml) builds RED on GitHub-hosted Linux x86-64 runners when this package changes. Set `RED_CODEC_EULA` to the publisher's approved plain-text agreement. From **Run workflow**, choose **publish-red** for an on-demand release. This operation checks prerequisites before starting the build. **verify** builds for internal verification.
 
