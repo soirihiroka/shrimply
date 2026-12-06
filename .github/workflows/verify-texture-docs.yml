@@ -1,0 +1,41 @@
+name: Verify spring video worker
+on:
+  push:
+    branches: [verify/ebi-spring-demo-*]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: documentation
+          run-id: 47584605780
+          github-token: ${{ github.token }}
+          path: staged
+      - name: Build docs with the verified Ebi runtime
+        run: |
+          pkg=crates/ebi/target/docs-web/pkg
+          mkdir -p "$pkg"
+          cp staged/docs/_ebi/pkg/* "$pkg/"
+          make -C crates/ika/crates/ika-video OUTPUT="$PWD/$pkg" "$PWD/$pkg/ika-video-worker.js" -B
+          gzip -dc "$pkg/ebi_web_bg.wasm.gz" > "$pkg/ebi_web_bg.wasm"
+          printf '%s' "$(bun docs/ebi-runtime-key.ts)" > "$pkg/runtime-key"
+          make docs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: texture-examples-docs
+          path: docs/build/
+          if-no-files-found: error
+          retention-days: 1
