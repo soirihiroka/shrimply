@@ -8704,7 +8704,6 @@ dependencies = [
  "shrimply-project-evaluation",
  "shrimply-property-transfer",
  "shrimply-render-core",
- "shrimply-surface-gl",
  "shrimply-timeline-edit",
  "shrimply-tts",
  "shrimply-tts-gtk",

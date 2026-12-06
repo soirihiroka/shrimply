@@ -1,10 +1,9 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use shrimply_code_editor_ffi::Editor;
-use shrimply_components_gtk::{tr, ui::code_editor_surface};
+use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
 use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
 use shrimply_inspector_core::video::ebi_inspection::{Inspection, Node, Source};
-use shrimply_surface_gl::TimelineRenderer;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},

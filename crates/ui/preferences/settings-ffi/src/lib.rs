@@ -81,7 +81,7 @@ impl Preferences {
             vec![json!({
                 "widget":"group",
                 "label":shrimply_i18n::text("Downloaded assets"),
-                "controls":[{"widget":"text","label":shrimply_i18n::text("In memory"),
+                    "controls":[{"widget":"text","label":shrimply_i18n::text("Cached"),
                     "display":format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
                     "editable":false}],
                 "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),

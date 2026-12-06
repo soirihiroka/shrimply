@@ -1,7 +1,8 @@
 use super::item_decoration::*;
 use super::math::{item_rect, preview_media_time_offset};
 use super::*;
-use shrimply_project_document::project::{video_media_span, video_natural_end_position};
+use shrimply_project_document::project::video_media_span;
+pub use shrimply_project_document::project::video_natural_end_position as video_natural_end_marker;
 
 pub fn draw_video_item(
     painter: &TimelinePainter,
@@ -97,10 +98,6 @@ pub fn draw_caption_item(
         selected.then_some(Color::YELLOW1),
         &item.text,
     );
-}
-
-pub fn video_natural_end_marker(item: &super::project::VideoItem) -> Option<Time> {
-    video_natural_end_position(item)
 }
 
 pub fn video_real_start(item: &super::project::VideoItem) -> Option<Time> {
