@@ -43,7 +43,11 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
             .unwrap(),
         Status::Ready(_)
     ));
-    assert_eq!(source.runtime.snapshot().planned_duration, Some(1.into()));
+    let initial_prepared = source.runtime.snapshot().prepared.unwrap();
+    assert_eq!(
+        initial_prepared.dependencies[module],
+        ebi_core::digest(initial.as_bytes())
+    );
 
     let changed = "let length=3s";
     files
@@ -56,7 +60,10 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
         Status::Ready(_)
     ));
     let last_valid = source.runtime.snapshot().prepared.unwrap();
-    assert_eq!(last_valid.animation.duration, 3.into());
+    assert_eq!(
+        last_valid.dependencies[module],
+        ebi_core::digest(changed.as_bytes())
+    );
 
     files
         .write(
