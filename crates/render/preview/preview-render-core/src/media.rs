@@ -7,7 +7,7 @@ use shrimply_project_document::project::{
     Asset, AssetSnapshot, ItemAddress, VideoItem, VideoItemContent,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -246,6 +246,7 @@ impl Media {
             .expect("preview media slots poisoned");
         slots.pending = None;
         slots.completed = None;
+        self.shared.wake.notify_one();
     }
 
     pub fn request(&mut self, requests: Vec<Request>) -> Result<bool, String> {
@@ -380,7 +381,11 @@ fn worker(shared: Arc<Shared>) {
     loop {
         let batch = {
             let mut slots = shared.slots.lock().expect("preview media slots poisoned");
-            while slots.pending.is_none() && slots.decoder_limit.is_none() && !slots.stop {
+            while slots.pending.is_none()
+                && slots.decoder_limit.is_none()
+                && !slots.stop
+                && shared.epoch.load(Ordering::Relaxed) == epoch
+            {
                 slots = shared
                     .wake
                     .wait(slots)
@@ -390,9 +395,17 @@ fn worker(shared: Arc<Shared>) {
                 return;
             }
             let maximum = slots.decoder_limit.take();
-            let batch = slots.pending.take();
+            let current_epoch = shared.epoch.load(Ordering::Relaxed);
+            let batch = slots
+                .pending
+                .take()
+                .filter(|batch| batch.epoch == current_epoch);
             slots.working = batch.is_some();
             drop(slots);
+            if current_epoch != epoch {
+                cache.clear();
+                epoch = current_epoch;
+            }
             if let Some(maximum) = maximum {
                 decoder_limit = maximum;
                 trim_decoders(&mut cache, decoder_limit);
@@ -402,11 +415,36 @@ fn worker(shared: Arc<Shared>) {
             };
             batch
         };
-        if batch.epoch != epoch {
-            cache.clear();
-            epoch = batch.epoch;
-        }
-        cache.retain(|id, _| batch.requests.iter().any(|request| request.id == *id));
+        let active: HashSet<_> = batch.requests.iter().map(|request| &request.id).collect();
+        // Keep the most recent RED worker warm when the playhead crosses a gap.
+        let warm_red = cache
+            .iter()
+            .filter(|(id, entry)| {
+                !active.contains(*id)
+                    && entry.decoder.is_some()
+                    && entry
+                        .snapshot
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("r3d"))
+            })
+            .max_by_key(|(_, entry)| entry.last_used)
+            .map(|(id, _)| id.clone());
+        cache.retain(|id, entry| {
+            if active.contains(id) {
+                return true;
+            }
+            if Some(id) == warm_red.as_ref() {
+                entry.frame = None;
+                entry
+                    .decoder
+                    .as_mut()
+                    .expect("warm RED decoder")
+                    .discard_frames();
+                return true;
+            }
+            false
+        });
         let mut frames = HashMap::new();
         let result = batch.requests.iter().try_for_each(|request| {
             if shared.epoch.load(Ordering::Relaxed) != epoch

@@ -109,6 +109,12 @@ impl Decoder {
         })
     }
 
+    pub(crate) fn discard_frames(&mut self) {
+        self.current = None;
+        self.history.clear();
+        self.history_bytes = 0;
+    }
+
     pub fn image(
         &mut self,
         time: Time,
