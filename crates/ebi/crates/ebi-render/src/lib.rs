@@ -69,6 +69,8 @@ pub struct Scene {
     layer_times: Vec<SampleTimes>,
     shader_images: bool,
     has_video: bool,
+    #[cfg(target_arch = "wasm32")]
+    video_entries: Vec<video::Entry>,
 }
 impl Scene {
     pub fn animation(&self) -> &Animation {
@@ -372,6 +374,8 @@ impl Renderer {
         self.previous = Some((key.clone(), animation.clone()));
         Ok(Scene {
             shader_images: animation.reactive.has_shader_images(),
+            #[cfg(target_arch = "wasm32")]
+            video_entries: video::Entry::collect(&animation),
             animation,
             key,
             times,
@@ -512,6 +516,14 @@ impl Renderer {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn prepare_video_start(&mut self, scene: &Scene, time: Fraction) -> bool {
+        self.video.begin_frame();
+        let ready = self.video.prewarm(scene, time, true).unwrap_or(true);
+        self.video.end_frame();
+        ready
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn video_missing_frame(&self) -> bool {
         self.video.missing_frame()
     }
@@ -536,6 +548,11 @@ impl Renderer {
         let state = self.frame_state_at(scene, key.state.clone(), options)?;
         self.video.begin_frame();
         let drawn = self.draw_history(scene, &state, &key, options, time, mode);
+        #[cfg(target_arch = "wasm32")]
+        if drawn.is_ok() && scene.has_video && mode == VideoMode::Playback {
+            // Speculative decoding must not interrupt a frame that's ready.
+            let _ = self.video.prewarm(scene, time, false);
+        }
         self.video.end_frame();
         let (work, commands) = drawn?;
         let recording = Arc::new(Recording::new(

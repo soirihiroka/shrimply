@@ -220,7 +220,6 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
     codedWidth: metadata.width,
     codedHeight: metadata.height,
     hardwareAcceleration: "prefer-hardware",
-    optimizeForLatency: true,
     ...(name === "h264" && { description }),
   };
   try {
@@ -234,7 +233,7 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
   return info;
 }
 
-function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null) {
+function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, lowLatency: boolean) {
   if (!info) return;
   const decoder = new VideoDecoder({
     output(frame) {
@@ -251,7 +250,8 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
     },
   });
   try {
-    decoder.configure(info);
+    // Sequential playback can benefit from the browser's frame threading.
+    decoder.configure({ ...info, optimizeForLatency: lowLatency });
     session.failure = undefined;
     session.codec = decoder;
   } catch {
@@ -457,7 +457,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       if (source.decoderConfig === undefined) {
         source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata);
       }
-      configure(ffmpeg, session, source.decoderConfig);
+      configure(ffmpeg, session, source.decoderConfig, request.mode !== "playback");
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
     if (seek) {
