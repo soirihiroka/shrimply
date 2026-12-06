@@ -81,6 +81,8 @@ pub fn device_for_uuid(
     let info = adapter.get_info();
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("Shrimply Vulkan device"),
+        #[cfg(target_os = "android")]
+        required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
         ..Default::default()
     };
     let hal_device = {

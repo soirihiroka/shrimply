@@ -55,6 +55,8 @@ fn create_renderer() -> Result<GpuRenderer, String> {
         .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Ika headless device"),
+        #[cfg(target_os = "android")]
+        required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
         ..Default::default()
     }))
     .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
