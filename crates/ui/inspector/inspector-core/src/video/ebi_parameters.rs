@@ -1,4 +1,5 @@
 //! Ebi reflection is ordinary typed inspector controls, backed by background observations.
+use super::video::ebi_inspection::{Inspection, Node, Source};
 use crate::{
     ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
     NumberSpec, VideoCard,
@@ -30,6 +31,7 @@ pub(crate) struct Tracker {
     diagnostic: Option<source::Diagnostic>,
     preparing: bool,
     error: Option<String>,
+    tree: Option<(Weak<source::ebi_lang::Prepared>, Arc<Node>)>,
 }
 impl Tracker {
     pub fn clear(&mut self) {
@@ -130,7 +132,7 @@ impl InspectorController {
         self.ebi_reflection.borrow_mut().poll()
     }
 
-    pub fn ebi_card(&self, item: &VideoItem) -> Option<VideoCard> {
+    pub(crate) fn ebi_presentation(&self, item: &VideoItem) -> Option<(VideoCard, Inspection)> {
         if !matches!(item.content, VideoItemContent::Ebi(_)) {
             self.ebi_reflection.borrow_mut().clear();
             return None;
@@ -141,11 +143,53 @@ impl InspectorController {
             project.canvas_size.height,
             project.fps,
         );
-        let state = self
-            .ebi_reflection
-            .borrow_mut()
-            .snapshot(item, viewport, &project.text_files);
-        Some(card(item, state))
+        let mut tracker = self.ebi_reflection.borrow_mut();
+        let state = tracker.snapshot(item, viewport, &project.text_files);
+        let file = if let Some(path) = item.project_text_path() {
+            project
+                .text_files
+                .snapshot()
+                .get(path)
+                .cloned()
+                .map_or_else(
+                    || Source::Missing(path.to_owned()),
+                    |text| Source::Embedded {
+                        path: path.to_owned(),
+                        text,
+                    },
+                )
+        } else {
+            Source::External(item.file.clone())
+        };
+        let diagnostic = match &state {
+            Ok(Some(state)) => state.diagnostic.as_ref().map(ToString::to_string),
+            Err(error) => Some(error.clone()),
+            Ok(None) => None,
+        };
+        let tree = state
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|state| state.prepared.as_ref())
+            .map(|prepared| {
+                let current = Arc::downgrade(prepared);
+                if tracker
+                    .tree
+                    .as_ref()
+                    .is_none_or(|(previous, _)| !Weak::ptr_eq(previous, &current))
+                {
+                    tracker.tree = Some((current, Node::from_prepared(prepared)));
+                }
+                tracker.tree.as_ref().expect("ready Ebi tree").1.clone()
+            });
+        Some((
+            card(item, state),
+            Inspection {
+                source: file,
+                tree,
+                diagnostic,
+            },
+        ))
     }
     fn ebi_definition(
         &self,

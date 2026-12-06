@@ -99,6 +99,10 @@ fn player(
         preferences.clone(),
         shrimply_preview_runtime::spawn_worker,
     );
+    media.set_text_capture(|frame| {
+        let frame = frame.clone();
+        std::sync::Arc::new(move || frame.png())
+    });
     let video_surface = PreviewController::new(
         project.clone(),
         player_state.clone(),
@@ -439,16 +443,9 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
                     position,
                     revision,
                     settled,
-                    excluded_item_id,
                     ..
                 } => {
-                    video_surface.set_frame(
-                        frame,
-                        position,
-                        revision,
-                        settled,
-                        excluded_item_id.is_some(),
-                    );
+                    video_surface.set_frame(frame, position, revision, settled);
                 }
                 VideoEvent::Clear { .. } => {
                     video_surface.clear_frame();
@@ -459,7 +456,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
             }
         }
 
-        video_surface.poll_ocr(&ocr_button);
+        video_surface.update_text_button(&ocr_button);
         glib::ControlFlow::Continue
     });
 }

@@ -738,12 +738,11 @@ fn indefinite_source_and_inspection_share_an_unclamped_extendable_clock() {
         sample_time(&item, Time { seconds: 20.into() }, &prepared),
         Some(20.into())
     );
-    item.repeat_strategy = RepeatStrategy::Repeat;
+    item.repeat_strategy = shrimply_project_document::project::RepeatStrategy::Repeat;
     assert_eq!(
         sample_time(&item, Time { seconds: 20.into() }, &prepared),
-        Some(0.into())
+        Some(20.into())
     );
-    item.repeat_strategy = RepeatStrategy::Hold;
     sources.insert("main.ebi", "wait(1s)");
     let bounded = engine
         .prepare("main.ebi", &sources, &Default::default())

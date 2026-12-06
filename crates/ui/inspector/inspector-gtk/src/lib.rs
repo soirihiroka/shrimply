@@ -1,6 +1,7 @@
 mod audio;
 mod benchmarking;
 mod control;
+mod ebi;
 pub(crate) use shrimply_inspector_core::font_cache;
 pub(crate) mod font_selector;
 mod info;
@@ -63,6 +64,7 @@ struct InspectorState {
     preferences: SharedPreferences,
     preview_focus: SharedPreviewFocus,
     active_inspector: Rc<RefCell<Option<InspectorTarget>>>,
+    ebi_drafts: ebi::Drafts,
 }
 
 #[derive(Clone)]
@@ -82,6 +84,7 @@ pub(crate) struct InspectorContext {
     list_target: InspectorTarget,
     list_state: Rc<RefCell<shrimply_inspector_core::list::InspectorListState>>,
     category_bar: gtk::Box,
+    ebi_drafts: ebi::Drafts,
 }
 
 impl InspectorContext {
@@ -142,6 +145,7 @@ pub fn new(
         preferences,
         preview_focus,
         active_inspector: Default::default(),
+        ebi_drafts: Default::default(),
     };
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&content)
@@ -385,6 +389,7 @@ fn rebuild(
         list_target: target,
         list_state: state.list_state.clone(),
         category_bar: category_bar.clone(),
+        ebi_drafts: state.ebi_drafts.clone(),
     };
     let preferences = shrimply_editor_state::preferences::snapshot(&state.preferences);
     let document = shrimply_inspector_ffi::document(

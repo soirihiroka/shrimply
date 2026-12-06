@@ -12,15 +12,17 @@ const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 pub enum PreferencePage {
     Appearance,
     Performance,
+    Cache,
     Trust,
     Integrations,
     Servers,
 }
 
 impl PreferencePage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Appearance,
         Self::Performance,
+        Self::Cache,
         Self::Trust,
         Self::Integrations,
         Self::Servers,
@@ -30,6 +32,7 @@ impl PreferencePage {
         match self {
             Self::Appearance => "appearance",
             Self::Performance => "performance",
+            Self::Cache => "cache",
             Self::Trust => "trust",
             Self::Integrations => "integrations",
             Self::Servers => "servers",
@@ -40,6 +43,7 @@ impl PreferencePage {
         match self {
             Self::Appearance => "Appearance",
             Self::Performance => "Performance",
+            Self::Cache => "Cache",
             Self::Trust => "Trust",
             Self::Integrations => "Integrations",
             Self::Servers => "Servers",
@@ -50,6 +54,7 @@ impl PreferencePage {
         match self {
             Self::Appearance => "appearance-symbolic",
             Self::Performance => "speedometer-symbolic",
+            Self::Cache => "folder-download-symbolic",
             Self::Trust => "security-high-symbolic",
             Self::Integrations => "application-x-executable-symbolic",
             Self::Servers => "network-server-symbolic",
@@ -60,6 +65,7 @@ impl PreferencePage {
         match self {
             Self::Appearance => "#7956BE",
             Self::Performance => "#B95728",
+            Self::Cache => "#007184",
             Self::Trust => "#218051",
             Self::Integrations => "#7651A6",
             Self::Servers => "#336AC6",
@@ -77,6 +83,7 @@ impl PreferencePage {
         match self {
             Self::Appearance => &["Captions", "Text", "Preview", "Timeline"],
             Self::Performance => &["Acceleration Device", "Decoding", "Memory"],
+            Self::Cache => &[],
             Self::Trust => &["Trusted sources"],
             Self::Integrations => &["Command Line", "Blender"],
             Self::Servers => &[

@@ -1,27 +1,60 @@
 mod highlight;
 mod math;
 
-use std::ops::Range;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, TryRecvError},
+};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use panko::Vec2;
 use shrimply_compute_client::{CancellationToken, ocr};
 use shrimply_preview_provider_nori::{
     Paint, PreviewCanvas, PreviewViewport, drawing, selection_color,
 };
+use shrimply_project_document::project::Time;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::surface::Clock;
 
 const HIT_SLOP_PX: f32 = 2.0;
 const HIGHLIGHT_ALPHA: f32 = 0.42;
 
+pub type Capture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
+
+pub struct Frame {
+    pub position: Time,
+    pub revision: u64,
+    pub latest_revision: Rc<Cell<u64>>,
+    pub capture: Capture,
+}
+
+impl Frame {
+    fn current(&self, clock: Clock) -> bool {
+        !clock.moving
+            && self.position == clock.position
+            && self.revision == self.latest_revision.get()
+    }
+}
+
 #[derive(Default)]
-pub struct State {
-    frame: Option<u64>,
-    pending: Option<Request>,
-    outcome: Option<Result<Selection, String>>,
+pub(crate) struct State {
+    pub enabled: bool,
+    pub menu: Option<Vec2>,
+    pub frame: Option<Frame>,
+    recognition: Recognition,
+    server: String,
+}
+
+#[derive(Default)]
+enum Recognition {
+    #[default]
+    Waiting,
+    Pending(Request),
+    Done(Result<Selection, String>),
 }
 
 struct Request {
-    serial: u64,
     cancellation: CancellationToken,
     reply: Receiver<Result<Vec<ocr::Line>, String>>,
 }
@@ -41,68 +74,80 @@ pub enum Status<'a> {
 }
 
 impl State {
-    /// Keep one in-flight frame per preview. A moving or superseded frame
-    /// can finish warming the server but can never publish its selection.
-    pub fn poll<C>(&mut self, frame: Option<u64>, server: &str, capture: impl FnOnce() -> C) -> bool
-    where
-        C: FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
-    {
-        let changed = frame != self.frame;
-        if changed {
-            self.frame = frame;
-            self.outcome = None;
+    pub fn reset(&mut self) -> bool {
+        self.menu = None;
+        !matches!(std::mem::take(&mut self.recognition), Recognition::Waiting)
+    }
+
+    pub fn poll(&mut self, clock: Clock, server: &str) -> bool {
+        let Some(frame) = self.frame.as_ref().filter(|frame| frame.current(clock)) else {
+            return self.reset();
+        };
+        if !self.enabled {
+            return self.reset();
         }
-        if let Some(request) = &self.pending {
-            let outcome = match request.reply.try_recv() {
-                Ok(lines) => lines.map(Selection::new),
-                Err(TryRecvError::Empty) => return changed,
-                Err(TryRecvError::Disconnected) => Err("Preview OCR worker stopped".into()),
-            };
-            let matches = Some(request.serial) == frame;
-            self.pending = None;
-            if matches {
-                self.outcome = Some(outcome);
-                return true;
+        if self.server != server {
+            self.server.clear();
+            self.server.push_str(server);
+            self.recognition = Recognition::Waiting;
+        }
+        self.recognition = match &self.recognition {
+            Recognition::Waiting => match start(server, frame.capture.clone()) {
+                Ok(request) => Recognition::Pending(request),
+                Err(error) => Recognition::Done(Err(error)),
+            },
+            Recognition::Pending(request) => {
+                let outcome = match request.reply.try_recv() {
+                    Ok(lines) => lines.map(Selection::new),
+                    Err(TryRecvError::Empty) => return false,
+                    Err(TryRecvError::Disconnected) => Err("Preview OCR worker stopped".into()),
+                };
+                Recognition::Done(outcome)
             }
-        }
-        if let Some(serial) = frame
-            && self.outcome.is_none()
-        {
-            match start(serial, server, capture()) {
-                Ok(request) => self.pending = Some(request),
-                Err(error) => self.outcome = Some(Err(error)),
-            }
-            return true;
-        }
-        changed
+            Recognition::Done(_) => return false,
+        };
+        true
     }
 
     pub fn status(&self) -> Status<'_> {
-        if self.frame.is_none() {
-            return Status::Waiting;
-        }
-        match &self.outcome {
-            Some(Ok(selection)) if selection.lines.is_empty() => Status::Empty,
-            Some(Ok(_)) => Status::Ready,
-            Some(Err(error)) => Status::Error(error),
-            None => Status::Recognizing,
+        match &self.recognition {
+            Recognition::Waiting => Status::Waiting,
+            Recognition::Pending(_) => Status::Recognizing,
+            Recognition::Done(Ok(selection)) if selection.lines.is_empty() => Status::Empty,
+            Recognition::Done(Ok(_)) => Status::Ready,
+            Recognition::Done(Err(error)) => Status::Error(error),
         }
     }
 
-    pub fn selection(&self, frame: Option<u64>) -> Option<&Selection> {
-        (self.frame == frame).then_some(self.outcome.as_ref()?.as_ref().ok()?)
+    pub fn selection(&self, clock: Clock) -> Option<&Selection> {
+        if self.frame.as_ref()?.current(clock)
+            && let Recognition::Done(Ok(selection)) = &self.recognition
+        {
+            Some(selection)
+        } else {
+            None
+        }
     }
 
-    pub fn selection_mut(&mut self, frame: Option<u64>) -> Option<&mut Selection> {
-        (self.frame == frame).then_some(self.outcome.as_mut()?.as_mut().ok()?)
+    pub fn selection_mut(&mut self, clock: Clock) -> Option<&mut Selection> {
+        if self.frame.as_ref()?.current(clock)
+            && let Recognition::Done(Ok(selection)) = &mut self.recognition
+        {
+            Some(selection)
+        } else {
+            None
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.menu = None;
+        if let Recognition::Done(Ok(selection)) = &mut self.recognition {
+            selection.clear();
+        }
     }
 }
 
-fn start(
-    serial: u64,
-    server: &str,
-    capture: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
-) -> Result<Request, String> {
+fn start(server: &str, capture: Capture) -> Result<Request, String> {
     let server = server.to_owned();
     let cancellation = CancellationToken::new(&server)?;
     let worker_cancellation = cancellation.clone();
@@ -110,13 +155,15 @@ fn start(
     std::thread::Builder::new()
         .name("preview-ocr".into())
         .spawn(move || {
+            if worker_cancellation.is_cancelled() {
+                return;
+            }
             let recognized =
                 capture().and_then(|png| ocr::recognize(&server, &worker_cancellation, png));
             let _ = send.send(recognized);
         })
         .map_err(|error| format!("Could not start preview OCR: {error}"))?;
     Ok(Request {
-        serial,
         cancellation,
         reply,
     })
@@ -127,7 +174,6 @@ type Caret = (usize, usize);
 pub struct Selection {
     lines: Vec<ocr::Line>,
     carets: Option<(Caret, Caret)>,
-    dragging: bool,
 }
 
 impl Selection {
@@ -144,13 +190,16 @@ impl Selection {
         Self {
             lines,
             carets: None,
-            dragging: false,
         }
     }
 
-    fn caret(&self, viewport: PreviewViewport, point: Vec2, max_distance: f32) -> Option<Caret> {
-        let (index, line, quad, _) = self
-            .lines
+    fn line_at(
+        &self,
+        viewport: PreviewViewport,
+        point: Vec2,
+        max_distance: f32,
+    ) -> Option<(usize, &ocr::Line, [Vec2; 4])> {
+        self.lines
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
@@ -159,7 +208,12 @@ impl Selection {
                 let distance = math::distance(bounds, point);
                 (distance <= max_distance).then_some((index, line, quad, distance))
             })
-            .min_by(|a, b| a.3.total_cmp(&b.3))?;
+            .min_by(|a, b| a.3.total_cmp(&b.3))
+            .map(|(index, line, quad, _)| (index, line, quad))
+    }
+
+    fn caret(&self, viewport: PreviewViewport, point: Vec2, max_distance: f32) -> Option<Caret> {
+        let (index, line, quad) = self.line_at(viewport, point, max_distance)?;
         let positions = line
             .tokens
             .iter()
@@ -172,21 +226,50 @@ impl Selection {
         Some((index, offset))
     }
 
+    fn word_at(&self, viewport: PreviewViewport, point: Vec2) -> Option<(Caret, Caret)> {
+        let (index, line, quad) = self.line_at(viewport, point, HIT_SLOP_PX)?;
+        let token_index = line
+            .tokens
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                math::caret_distance(quad, point, (a.start + a.end) * 0.5)
+                    .total_cmp(&math::caret_distance(quad, point, (b.start + b.end) * 0.5))
+            })?
+            .0;
+
+        let mut text = String::new();
+        let offsets: Vec<_> = line
+            .tokens
+            .iter()
+            .map(|token| {
+                let start = text.len();
+                text.push_str(&token.text);
+                start
+            })
+            .collect();
+        let offset = offsets[token_index];
+        let (start, word) = text.split_word_bound_indices().find(|&(start, word)| {
+            (start..start + word.len()).contains(&offset) && !word.trim().is_empty()
+        })?;
+        let first = offsets.partition_point(|&offset| offset <= start) - 1;
+        let end = offsets.partition_point(|&offset| offset < start + word.len());
+        Some(((index, first), (index, end)))
+    }
+
     pub fn hit(&self, viewport: PreviewViewport, point: Vec2) -> bool {
-        self.caret(viewport, point, HIT_SLOP_PX).is_some()
+        self.line_at(viewport, point, HIT_SLOP_PX).is_some()
     }
 
     pub fn begin(&mut self, viewport: PreviewViewport, point: Vec2) -> bool {
         self.carets = self
             .caret(viewport, point, HIT_SLOP_PX)
             .map(|caret| (caret, caret));
-        self.dragging = self.carets.is_some();
-        self.dragging
+        self.carets.is_some()
     }
 
     pub fn extend(&mut self, viewport: PreviewViewport, point: Vec2) -> bool {
-        if self.dragging
-            && let Some((anchor, previous)) = self.carets
+        if let Some((anchor, previous)) = self.carets
             && let Some(caret) = self.caret(viewport, point, f32::INFINITY)
             && caret != previous
         {
@@ -196,12 +279,16 @@ impl Selection {
         false
     }
 
-    pub fn end(&mut self) {
-        self.dragging = false;
+    pub fn finish(&mut self, viewport: PreviewViewport, point: Vec2, click: bool) -> bool {
+        if click {
+            self.carets = self.word_at(viewport, point);
+        } else {
+            self.extend(viewport, point);
+        }
+        self.has_selection()
     }
 
     pub fn clear(&mut self) -> bool {
-        self.end();
         self.carets.take().is_some()
     }
 

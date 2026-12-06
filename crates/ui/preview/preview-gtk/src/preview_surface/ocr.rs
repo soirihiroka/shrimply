@@ -1,58 +1,20 @@
 use super::*;
 use shrimply_components_gtk::tr;
-use shrimply_preview_interaction_nori::ocr::{State, Status};
+use shrimply_preview_interaction_nori::ocr::Status;
 
 const TOOLTIP: &str = "Select text from settled frames using the configured compute server";
 
-pub(super) struct PreviewOcr {
-    pub state: State,
-    pub enabled: bool,
-    server: String,
-}
-
-impl PreviewOcr {
-    pub(super) fn new(server: String) -> Self {
-        Self {
-            state: State::default(),
-            enabled: false,
-            server,
-        }
-    }
-
-    pub(super) fn reset(&mut self) {
-        self.state = State::default();
-    }
-
-    pub(super) fn set_server(&mut self, server: &str) {
-        if self.server != server {
-            self.server = server.to_owned();
-            self.reset();
-        }
-    }
-}
-
-impl VideoSurfaceState {
-    pub(super) fn ocr_frame(&self, clock: Clock) -> Option<u64> {
-        if !self.ocr.enabled
-            || self.frame_excluded
-            || clock.moving
-            || self.presentation
-                != Some(Presentation {
-                    position: clock.position,
-                    revision: clock.revision,
-                    settled: true,
-                })
-        {
-            return None;
-        }
-        Some(self.frame.as_ref()?.serial)
-    }
-}
-
 pub(crate) fn button(preview: &PreviewController) -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::with_label(tr!("OCR").as_ref());
+    let button = gtk::ToggleButton::builder()
+        .icon_name("scanner-symbolic")
+        .build();
+    let size = crate::PREVIEW_TOOLBAR_ICON_SIZE;
+    button.set_size_request(size, size);
     button.add_css_class("preview-control-chip");
     button.add_css_class("flat");
+    button.update_property(&[gtk::accessible::Property::Label(
+        tr!("Text selection").as_ref(),
+    )]);
     button.set_tooltip_text(Some(tr!(TOOLTIP).as_ref()));
     let weak = preview.weak();
     button.connect_toggled(move |button| {
@@ -60,8 +22,7 @@ pub(crate) fn button(preview: &PreviewController) -> gtk::ToggleButton {
         let enabled = button.is_active();
         {
             let mut state = preview.state.borrow_mut();
-            state.ocr.enabled = enabled;
-            state.ocr.reset();
+            state.surface.set_text_selection(enabled);
             state.ebi_inspector.dismiss();
         }
         let text = if enabled {
@@ -78,34 +39,27 @@ pub(crate) fn button(preview: &PreviewController) -> gtk::ToggleButton {
 }
 
 impl PreviewController {
-    pub(crate) fn poll_ocr(&self, button: &gtk::ToggleButton) {
-        if !button.is_active() {
-            return;
-        }
-        let clock = current_clock(&self.player_state);
-        let mut state = self.state.borrow_mut();
-        let serial = state.ocr_frame(clock);
-        let VideoSurfaceState { frame, ocr, .. } = &mut *state;
-        if ocr.state.poll(serial, &ocr.server, || {
-            let frame = frame.as_ref().expect("settled OCR frame").clone();
-            move || frame.png()
-        }) {
-            self.area.queue_render();
-            let text = match ocr.state.status() {
+    pub(crate) fn update_text_button(&self, button: &gtk::ToggleButton) {
+        if button.is_active() {
+            let state = self.state.borrow();
+            let text = match state.surface.text_status() {
                 Status::Waiting => tr!("Waiting for a settled frame…"),
                 Status::Recognizing => tr!("Recognizing preview text…"),
                 Status::Empty => tr!("No text recognized in this frame"),
-                Status::Ready => tr!("Drag to select text. Press Ctrl+C to copy."),
+                Status::Ready => tr!("Click a word or drag to select text. Press Ctrl+C to copy."),
                 Status::Error(error) => error.into(),
             };
-            button.set_tooltip_text(Some(text.as_ref()));
+            if button.tooltip_text().as_deref() != Some(text.as_ref()) {
+                button.set_tooltip_text(Some(text.as_ref()));
+            }
         }
     }
 
     pub(crate) fn has_ocr_selection(&self) -> bool {
         let state = self.state.borrow();
         state
-            .ocr_selection(current_clock(&self.player_state))
+            .surface
+            .recognized_text(current_clock(&self.player_state))
             .is_some_and(|selection| selection.has_selection())
     }
 
@@ -118,7 +72,7 @@ impl PreviewController {
         let mut project = self.project.borrow().clone();
         let items = {
             let state = self.state.borrow();
-            let Some(selection) = state.ocr_selection(clock) else {
+            let Some(selection) = state.surface.recognized_text(clock) else {
                 return Err(tr!("Select text again on the current frame").into_owned());
             };
             selection.insert_highlights(&mut project, clock.position, duration)?
@@ -144,88 +98,12 @@ impl PreviewController {
     }
 }
 
-impl VideoSurfaceState {
-    fn ocr_selection(
-        &self,
-        clock: Clock,
-    ) -> Option<&shrimply_preview_interaction_nori::ocr::Selection> {
-        self.ocr.state.selection(self.ocr_frame(clock))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Pointer {
-    Hover,
-    Begin,
-    Drag,
-    End,
-    Cancel,
-}
-
 impl ProviderDispatch<'_> {
-    pub(super) fn ocr_pointer(self, point: GlamVec2, event: Pointer) -> bool {
-        let mut state = self.state.borrow_mut();
-        let clock = self.clock();
-        if !state.ocr.enabled || clock.moving {
-            return false;
-        }
-        let layout = state
-            .surface
-            .layout(&self.project.borrow(), state.configuration(self.area));
-        let inside =
-            layout.clip_rect.contains(point) && layout.viewport.content_rect.contains(point);
-        let serial = state.ocr_frame(clock);
-        let selection = state.ocr.state.selection_mut(serial);
-        match event {
-            Pointer::Hover => {
-                if inside
-                    && selection.is_some_and(|selection| selection.hit(layout.viewport, point))
-                {
-                    self.area.set_cursor_from_name(Some("text"));
-                    true
-                } else {
-                    false
-                }
-            }
-            Pointer::Begin => {
-                let Some(selection) = selection else {
-                    return false;
-                };
-                if !inside {
-                    if selection.clear() {
-                        self.area.queue_render();
-                    }
-                    return false;
-                }
-                let dragging = selection.begin(layout.viewport, point);
-                self.area.queue_render();
-                dragging
-            }
-            Pointer::Drag | Pointer::End => {
-                if let Some(selection) = selection {
-                    if selection.extend(layout.viewport, point) {
-                        self.area.queue_render();
-                    }
-                    if matches!(event, Pointer::End) {
-                        selection.end();
-                        return selection.has_selection();
-                    }
-                }
-                false
-            }
-            Pointer::Cancel => {
-                if selection.is_some_and(|selection| selection.clear()) {
-                    self.area.queue_render();
-                }
-                true
-            }
-        }
-    }
-
     fn copy_ocr_selection(self) -> bool {
         let state = self.state.borrow();
         if let Some(text) = state
-            .ocr_selection(self.clock())
+            .surface
+            .recognized_text(self.clock())
             .and_then(|selection| selection.text())
         {
             self.area.display().clipboard().set_text(&text);
@@ -235,23 +113,8 @@ impl ProviderDispatch<'_> {
     }
 
     pub(super) fn ocr_key(self, event: KeyboardEvent) -> bool {
-        if matches!(event.key, Key::Character('c' | 'C')) && event.modifiers == Modifiers::CONTROL {
-            return self.copy_ocr_selection();
-        }
-        if event.key != Key::Escape {
-            return false;
-        }
-        let mut state = self.state.borrow_mut();
-        let serial = state.ocr_frame(self.clock());
-        if state
-            .ocr
-            .state
-            .selection_mut(serial)
-            .is_some_and(|selection| selection.clear())
-        {
-            self.area.queue_render();
-            return true;
-        }
-        false
+        matches!(event.key, Key::Character('c' | 'C'))
+            && event.modifiers == Modifiers::CONTROL
+            && self.copy_ocr_selection()
     }
 }

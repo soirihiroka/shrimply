@@ -27,6 +27,7 @@ pub struct InspectorDocument {
     pub target: InspectorTarget,
     pub title: String,
     pub categories: Vec<InspectorCategory>,
+    pub ebi: Option<shrimply_inspector_core::video::ebi_inspection::Inspection>,
     server_url: String,
 }
 
@@ -233,6 +234,7 @@ pub fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
         target: snapshot.target,
         title: snapshot.title,
         categories,
+        ebi: snapshot.video.and_then(|video| video.ebi),
         server_url: String::new(),
     }
 }

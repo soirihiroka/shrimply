@@ -5,9 +5,8 @@ use crate::project::{
     AudioItem, AudioSource, AudioTrack, CaptionItem, CommentItem, FoldedSequence, ItemAddress,
     ItemKind, ItemMut, ItemRef, Project, ProjectItem, RepeatStrategy, SequenceReference, Time,
     Transform, VideoItem, VideoItemContent, VisualTrack, default_playback_speed,
-    generated_item_natural_end_position, generated_item_natural_span,
-    media_item_natural_end_position, media_natural_end_interval, media_real_span,
-    video_natural_end_interval,
+    generated_item_natural_span, media_item_natural_end_position, media_natural_end_interval,
+    media_real_span, video_natural_end_interval,
 };
 use crate::timeline_search::{self, TimeSlice};
 use shrimply_timeline_edit::TrackKey;

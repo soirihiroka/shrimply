@@ -622,6 +622,10 @@ fn set_properties(
             return Ok(changed(address.item_id()));
         }
         ItemMut::Video(item) if request.text.is_none() && !audio_only => {
+            if request.repeat_strategy.is_some() && matches!(item.content, VideoItemContent::Ebi(_))
+            {
+                return Err("Ebi repetition is defined in the source animation".into());
+            }
             (&mut item.playback_speed, &mut item.repeat_strategy)
         }
         ItemMut::Audio(item) if request.text.is_none() => {

@@ -1,4 +1,5 @@
 use super::*;
+use shrimply_project_document::project::{video_media_span, video_natural_end_position};
 use shrimply_timeline_snap::SnapRepo;
 
 pub fn dragged_group_for_hit(
@@ -204,18 +205,7 @@ fn item_natural_end_edges(item: &ItemRef<'_>) -> Vec<Time> {
     let mut local = Vec::new();
     match item {
         ItemRef::Video(item) => {
-            let first = if item.repeats_keyframes() {
-                generated_item_natural_end_position(item)
-            } else {
-                media_item_natural_end_position(
-                    item.start,
-                    item.time_offset,
-                    item.source_duration,
-                    item.playback_speed,
-                    item.repeat_strategy,
-                )
-            }
-            .filter(|marker| *marker > item.start);
+            let first = video_natural_end_position(item).filter(|marker| *marker > item.start);
             push_natural_end_times(
                 &mut local,
                 item.start,
@@ -250,13 +240,7 @@ fn item_natural_end_edges(item: &ItemRef<'_>) -> Vec<Time> {
 fn item_natural_span(item: &ItemRef<'_>) -> Option<(Time, Time)> {
     let (start, end) = match item {
         ItemRef::Video(item) if item.repeats_keyframes() => generated_item_natural_span(item)?,
-        ItemRef::Video(item) => media_real_span(
-            item.start,
-            item.time_offset,
-            item.source_duration,
-            item.playback_speed,
-            item.repeat_strategy,
-        )?,
+        ItemRef::Video(item) => video_media_span(item)?,
         ItemRef::Audio(item) => media_real_span(
             item.start,
             item.time_offset,

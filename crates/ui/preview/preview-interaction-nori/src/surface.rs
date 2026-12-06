@@ -24,6 +24,8 @@ use crate::{
     navigation::Navigation,
 };
 
+mod text;
+
 pub fn background_color(window_color: Color, fullscreen: bool) -> Color {
     if fullscreen {
         Color::BLACK
@@ -183,6 +185,7 @@ struct Stamp {
 #[derive(Default)]
 pub struct Surface {
     core: Controller,
+    text: crate::ocr::State,
     expressions: RefCell<TransformExpressionCache>,
     audio: FrameAudioAnalysis,
     audio_revision: u64,
@@ -384,6 +387,7 @@ impl Surface {
         clock: Clock,
         configuration: Configuration,
     ) -> Result<bool, String> {
+        let selected = selected.filter(|_| !self.text.enabled);
         self.synchronize_history();
         if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
@@ -434,6 +438,7 @@ impl Surface {
         clock: Clock,
         configuration: Configuration,
     ) -> Result<PreviewResponse, String> {
+        let selected = selected.filter(|_| !self.text.enabled);
         self.synchronize_history();
         if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
@@ -511,6 +516,11 @@ impl Surface {
         }
         if matches!(event, PointerEvent::Leave) {
             response.merge(self.pointer_leave(project));
+            return Ok(response);
+        }
+        if let Some(text) = self.text_pointer(clock, layout, event) {
+            self.apply_cursor(text.cursor);
+            response.merge(text);
             return Ok(response);
         }
         let was_guide_cursor = self.guides.cursor() != GuideCursor::Default;
@@ -599,7 +609,8 @@ impl Surface {
             return Ok(response);
         }
         let mut provider = self.core.pointer(project, &self.expressions, event);
-        if was_guide_cursor && provider.cursor == CursorUpdate::Keep {
+        let clear_cursor = was_guide_cursor || self.text.enabled && self.cursor == Cursor::Text;
+        if clear_cursor && provider.cursor == CursorUpdate::Keep {
             provider.cursor = CursorUpdate::Clear;
         }
         if provider.edit.commits() {
@@ -621,6 +632,10 @@ impl Surface {
         event: KeyboardEvent,
     ) -> Result<PreviewResponse, String> {
         let mut response = self.ensure(project, selected, clock, configuration)?;
+        if event.key == Key::Escape && self.clear_text_selection(clock) {
+            response.merge(PreviewResponse::handled().redraw());
+            return Ok(response);
+        }
         if event.key == Key::Escape && self.guides.active() {
             let canceled = self.cancel_pointer(project, true);
             response.merge(canceled);
@@ -721,11 +736,16 @@ impl Surface {
     }
 
     fn cancel_pointer(&mut self, project: &mut Project, teardown: bool) -> PreviewResponse {
+        let text = self.selecting_text();
         let mut response = if teardown {
             self.core.teardown(project, &self.expressions)
         } else {
             self.core.cancel(project, &self.expressions)
         };
+        if text {
+            self.text.clear_selection();
+            response.redraw = true;
+        }
         response.redraw |= self.guides.pointer_cancel(&mut project.preview_guides);
         self.navigation.cancel();
         self.cursor = Cursor::Default;
@@ -752,7 +772,8 @@ impl Surface {
     }
 
     pub fn active(&self) -> bool {
-        self.core.sequence == PointerSequence::Active
+        self.selecting_text()
+            || self.core.sequence == PointerSequence::Active
             || self.guides.active()
             || self.navigation.active()
     }
@@ -792,7 +813,14 @@ impl Surface {
             captions,
             caption_split_hover.map(|(address, point)| (address, point, accent)),
         );
-        self.draw_interaction(canvas, project, configuration, layout, after_controls);
+        self.draw_interaction(
+            canvas,
+            project,
+            configuration,
+            layout,
+            clock,
+            after_controls,
+        );
         Ok(())
     }
 
@@ -807,14 +835,7 @@ impl Surface {
     ) -> Result<PreviewResponse, String> {
         let response = self.ensure(project, selected, clock, configuration)?;
         let layout = self.layout(project, configuration);
-        let selection = controller::selection(
-            project,
-            selected,
-            self.focused
-                .as_ref()
-                .map(|(address, target)| (address, *target)),
-        )
-        .map(|(address, target)| (address.clone(), target));
+        let selection = self.last_selection.clone();
         let stamp = Stamp {
             revision: clock.revision,
             animation: selection.as_ref().map(|_| {
@@ -852,7 +873,7 @@ impl Surface {
             .to_array()
             .map(|value| value as u32);
         let canvas = overlay_canvas(size, pixel_scale);
-        self.draw_interaction(&canvas, project, configuration, layout, |_| {});
+        self.draw_interaction(&canvas, project, configuration, layout, clock, |_| {});
         self.overlay = Some(Overlay {
             recording: Arc::new(Recording {
                 canvas: Mutex::new(canvas),
@@ -873,6 +894,7 @@ impl Surface {
         project: &Project,
         configuration: Configuration,
         layout: Layout,
+        clock: Clock,
         after_controls: impl FnOnce(&PreviewCanvas),
     ) {
         if configuration.guides_visible {
@@ -892,6 +914,9 @@ impl Surface {
             retiring.context.viewport = layout.viewport;
         }
         self.core.draw(canvas, &self.expressions);
+        if let Some(selection) = self.recognized_text(clock) {
+            selection.draw(canvas, layout.viewport);
+        }
         after_controls(canvas);
         canvas.restore();
     }

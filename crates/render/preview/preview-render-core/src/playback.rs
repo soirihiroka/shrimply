@@ -10,6 +10,7 @@ use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preferences_core as preferences_store;
 use shrimply_preview_interaction_nori::surface::Surface;
+use shrimply_preview_interaction_nori::{ocr, surface::Clock};
 use shrimply_preview_provider_nori::playback::playback_lagging;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
 use shrimply_project_document::project::{Project, Time, scaled_time_delta};
@@ -24,6 +25,7 @@ use std::{
 use shrimply_preview_provider_nori::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 type SettledRender = (Instant, u64, Time, CompositeAccuracy);
+type TextCapture<F> = fn(&F) -> ocr::Capture;
 
 /// Apply a preview interaction response to player state and interaction
 /// history without holding the caller's surface borrow across player callbacks.
@@ -71,13 +73,15 @@ struct State<F> {
     displayed_position: Cell<Option<Time>>,
     toolbar: RefCell<toolbar::Toolbar>,
     expected_revision: Cell<u64>,
-    latest_revision: Cell<u64>,
+    latest_revision: Rc<Cell<u64>>,
     settled: RefCell<Option<SettledRender>>,
     retry: RefCell<Option<(Instant, Time)>>,
     generation: Cell<u64>,
     generation_completed: Cell<bool>,
     stopped: Cell<bool>,
     visible: Cell<bool>,
+    text_capture: Cell<Option<TextCapture<F>>>,
+    compute_server: RefCell<String>,
 }
 
 impl<F> Clone for PreviewMedia<F> {
@@ -129,13 +133,15 @@ impl<F: 'static> PreviewMedia<F> {
                 displayed_position: Cell::new(None),
                 toolbar: RefCell::default(),
                 expected_revision: Cell::new(snapshot.revision),
-                latest_revision: Cell::new(snapshot.revision),
+                latest_revision: Rc::new(Cell::new(snapshot.revision)),
                 settled: RefCell::new(None),
                 retry: RefCell::new(None),
                 generation: Cell::new(0),
                 generation_completed: Cell::new(false),
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
+                text_capture: Cell::new(None),
+                compute_server: RefCell::new(preference.compute_server_url.clone()),
             }),
         };
         let configured_resources = Cell::new(resource_config);
@@ -148,6 +154,10 @@ impl<F: 'static> PreviewMedia<F> {
                 return;
             };
             shrimply_audio_engine::pneuma::set_server_url(&snapshot.compute_server_url);
+            media
+                .compute_server
+                .borrow_mut()
+                .clone_from(&snapshot.compute_server_url);
             let config = RenderResourceConfig {
                 maximum_temporal_decoders: snapshot.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: snapshot.gpu_host_memory_gib,
@@ -178,6 +188,10 @@ impl<F: 'static> PreviewMedia<F> {
 
     pub fn sender(&self) -> VideoCommandSender {
         self.inner.video_tx.clone()
+    }
+
+    pub fn set_text_capture(&self, capture: TextCapture<F>) {
+        self.inner.text_capture.set(Some(capture));
     }
 
     pub fn accepts_revision(&self, revision: u64) -> bool {
@@ -377,13 +391,44 @@ impl<F: 'static> PreviewMedia<F> {
                     }
                     _ => false,
                 };
+                if accepted && let Some(capture) = self.inner.text_capture.get() {
+                    let frame = match event {
+                        VideoEvent::Frame {
+                            frame,
+                            position,
+                            revision,
+                            settled: true,
+                            excluded_item_id: None,
+                            ..
+                        } => Some(ocr::Frame {
+                            position: *position,
+                            revision: *revision,
+                            latest_revision: self.inner.latest_revision.clone(),
+                            capture: capture(frame),
+                        }),
+                        _ => None,
+                    };
+                    surface.set_text_frame(frame);
+                }
             });
             if !accepted {
                 update.visual = None;
             }
         }
-        self.flush_live_base(with_surface);
+        self.flush_live_base(&mut with_surface);
         let player = player_state::snapshot(&self.inner.player_state);
+        if self.inner.text_capture.get().is_some() {
+            with_surface(&mut |surface| {
+                surface.poll_text(
+                    Clock {
+                        revision: player.revision,
+                        position: player.position,
+                        moving: player.playing || player.scrubbing || !self.inner.visible.get(),
+                    },
+                    &self.inner.compute_server.borrow(),
+                );
+            });
+        }
         let lagging = player.playing
             && playback_lagging(
                 true,

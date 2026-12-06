@@ -478,8 +478,9 @@ impl InspectorController {
                     camera_models,
                     self.default_text_font.borrow().as_ref(),
                 );
-                if let Some(card) = self.ebi_card(item) {
+                if let Some((card, inspection)) = self.ebi_presentation(item) {
                     video.visual.insert(0, card);
+                    video.ebi = Some(inspection);
                 }
                 Some(video)
             }

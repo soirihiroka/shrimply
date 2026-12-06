@@ -26,31 +26,69 @@ pub(super) fn render_document(
         document.target, context.list_target,
         "inspector target changed during rendering"
     );
-    let categories = document
-        .categories
+    let ebi = document.ebi;
+    let mut categories = document.categories;
+    if ebi.is_some()
+        && let Some(playback) = categories
+            .iter_mut()
+            .find(|category| category.key == "playback")
+    {
+        let controls = std::mem::take(&mut playback.items);
+        if let Some(visual) = categories
+            .iter_mut()
+            .find(|category| category.key == "visual")
+        {
+            visual.items.extend(controls);
+        }
+    }
+    let categories = categories
         .into_iter()
-        .map(|category| InspectorCategory {
-            key: category.key,
-            label: category.label,
-            icon: category.icon.symbolic_name(),
-            items: category
-                .items
-                .into_iter()
-                .map(|item| match item {
-                    shrimply_inspector_ffi::InspectorListItem::Item(item) => {
-                        InspectorListItem::Item(Box::new(super::item::DocumentItem::new(
-                            *item, context, controls,
-                        )))
-                    }
-                    shrimply_inspector_ffi::InspectorListItem::Flat(section) => {
-                        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                        for widget in controls(&section, context) {
-                            content.append(&widget);
+        .map(|category| {
+            if let Some(ebi) = &ebi
+                && category.key == "playback"
+            {
+                return InspectorCategory {
+                    key: category.key,
+                    label: "Code",
+                    icon: "rich-text-symbolic",
+                    items: vec![InspectorListItem::Flat(super::ebi::code(
+                        context,
+                        ebi.source.clone(),
+                    ))],
+                };
+            }
+            let mut category = InspectorCategory {
+                key: category.key,
+                label: category.label,
+                icon: category.icon.symbolic_name(),
+                items: category
+                    .items
+                    .into_iter()
+                    .map(|item| match item {
+                        shrimply_inspector_ffi::InspectorListItem::Item(item) => {
+                            InspectorListItem::Item(Box::new(super::item::DocumentItem::new(
+                                *item, context, controls,
+                            )))
                         }
-                        InspectorListItem::Flat(content.upcast())
-                    }
-                })
-                .collect(),
+                        shrimply_inspector_ffi::InspectorListItem::Flat(section) => {
+                            let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                            for widget in controls(&section, context) {
+                                content.append(&widget);
+                            }
+                            InspectorListItem::Flat(content.upcast())
+                        }
+                    })
+                    .collect(),
+            };
+            if let Some(ebi) = &ebi
+                && category.key == "info"
+            {
+                category.label = "Inspect";
+                category
+                    .items
+                    .insert(0, InspectorListItem::Flat(super::ebi::inspect(ebi)));
+            }
+            category
         })
         .collect();
     render_categories(categories, context)

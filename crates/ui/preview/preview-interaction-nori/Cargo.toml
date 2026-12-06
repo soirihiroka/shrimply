@@ -3,13 +3,11 @@ name = "shrimply-preview-interaction-nori"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-ocr = ["dep:panko-geometry", "dep:shrimply-compute-client", "dep:shrimply-timeline-edit"]
-
 [dependencies]
-panko-geometry = { workspace = true, optional = true }
-shrimply-compute-client = { workspace = true, optional = true }
-shrimply-timeline-edit = { workspace = true, optional = true }
+panko-geometry.workspace = true
+unicode-segmentation.workspace = true
+shrimply-compute-client.workspace = true
+shrimply-timeline-edit.workspace = true
 shrimply-paint-edit-nori.workspace = true
 shrimply-process-reporting.workspace = true
 ika = { workspace = true, features = ["draw", "fonts", "scene"] }
