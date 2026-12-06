@@ -27,6 +27,7 @@ type Session = {
   eof: boolean;
   lastBlock?: ReadBlock;
   bitmapContext?: OffscreenCanvasRenderingContext2D;
+  decodeReady?: () => void;
 };
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
@@ -44,6 +45,8 @@ const readAhead = 2 * 1024 * 1024;
 const scrubSeek = 250_000;
 const smallForwardSeek = 1_000_000;
 const maximumSessions = 4;
+const decodeBatch = 4;
+const decodeTasks = new MessageChannel();
 let loaded: Promise<Module> | undefined;
 let active: { cursor?: string; session?: Session; lastBlock?: ReadBlock; controller: AbortController } | undefined;
 let queue = Promise.resolve();
@@ -198,11 +201,16 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
   }
   const decoder = new VideoDecoder({
     output(frame) {
-      if (session.codec === decoder) storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
-      else frame.close();
+      if (session.codec === decoder) {
+        storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
+        session.decodeReady?.();
+      } else frame.close();
     },
     error(error) {
-      if (session.codec === decoder) session.failure = String(error);
+      if (session.codec === decoder) {
+        session.failure = String(error);
+        session.decodeReady?.();
+      }
     },
   });
   try {
@@ -262,14 +270,40 @@ function abortIfSuperseded() {
   active?.controller.signal.throwIfAborted();
 }
 
+function waitForDecodeProgress(session: Session, decoder: VideoDecoder) {
+  const signal = active?.controller.signal;
+  return new Promise<void>((resolve) => {
+    function wake() {
+      session.decodeReady = undefined;
+      decoder.removeEventListener("dequeue", wake);
+      signal?.removeEventListener("abort", wake);
+      resolve();
+    }
+    session.decodeReady = wake;
+    decoder.addEventListener("dequeue", wake, { once: true });
+    signal?.addEventListener("abort", wake, { once: true });
+    if (signal?.aborted) wake();
+  });
+}
+
 async function fill(ffmpeg: Module, session: Session) {
+  let batch = 0;
   while (!closest(session) && !session.eof) {
     abortIfSuperseded();
+    if (batch === decodeBatch) {
+      // Allow worker messages and decoder callbacks to run without timer clamping.
+      await new Promise<void>((resolve) => {
+        decodeTasks.port1.onmessage = () => resolve();
+        decodeTasks.port2.postMessage(null);
+      });
+      abortIfSuperseded();
+      batch = 0;
+    }
     const decoder = session.codec;
     if (decoder || session.prores) {
       if (session.failure) throw new Error(session.failure);
-      if (decoder && decoder.decodeQueueSize >= 4) {
-        await new Promise((resolve) => setTimeout(resolve, 1));
+      if (decoder && decoder.decodeQueueSize >= decodeBatch) {
+        await waitForDecodeProgress(session, decoder);
         continue;
       }
       if (!check(await io(ffmpeg, "ika_video_packet", session.context), "read video packet")) {
@@ -285,15 +319,13 @@ async function fill(ffmpeg: Module, session: Session) {
         // ProRes frames are intra-coded. Keep compressed packets for timeline
         // lookahead and let the compositor's device decode only the selected frame.
         storeFrame(ffmpeg, session, { time, decoded: ffmpeg.HEAPU8.slice(pointer, pointer + size) });
-        continue;
+      } else {
+        decoder.decode(new EncodedVideoChunk({
+          type: call(ffmpeg, "ika_packet_key", session.context) ? "key" : "delta",
+          timestamp: time,
+          data: ffmpeg.HEAPU8.subarray(pointer, pointer + size),
+        }));
       }
-      decoder.decode(new EncodedVideoChunk({
-        type: call(ffmpeg, "ika_packet_key", session.context) ? "key" : "delta",
-        timestamp: time,
-        data: ffmpeg.HEAPU8.subarray(pointer, pointer + size),
-      }));
-      // Deliver decoder output and cancellation events before submitting more packets.
-      await new Promise((resolve) => setTimeout(resolve, 0));
     } else {
       if (!check(await io(ffmpeg, "ika_video_decode", session.context), "decode video frame")) {
         session.eof = true;
@@ -303,8 +335,8 @@ async function fill(ffmpeg: Module, session: Session) {
       if (!decoded) throw new Error("FFmpeg WASM video heap exhausted");
       storeFrame(ffmpeg, session, { time: call(ffmpeg, "ika_frame_time", session.context, decoded), decoded });
       if (session.failure) throw new Error(session.failure);
-      await new Promise((resolve) => setTimeout(resolve, 0));
     }
+    batch++;
   }
 }
 
@@ -394,18 +426,21 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     abortIfSuperseded();
     const selected = closest(session);
     if (!selected) throw new Error("No video frame covers the requested time");
+    const next = session.frames.find((frame) => frame.time > selected.time)?.time ??
+      (session.eof ? Infinity : selected.time);
+    const result = { request: request.request, time: selected.time, next };
     if (request.previous === selected.time) {
-      context.postMessage({ request: request.request, time: selected.time });
+      context.postMessage(result);
       return;
     }
     if (typeof selected.decoded === "number") {
       const bytes = softwarePixels(ffmpeg, session, selected.decoded, source.metadata);
-      context.postMessage({ request: request.request, time: selected.time, rgba: bytes }, [bytes.buffer]);
+      context.postMessage({ ...result, rgba: bytes }, [bytes.buffer]);
     } else if (selected.decoded instanceof Uint8Array) {
-      context.postMessage({ request: request.request, time: selected.time, prores: selected.decoded });
+      context.postMessage({ ...result, prores: selected.decoded });
     } else if (!request.bitmapLimits) {
       const frame = selected.decoded.clone();
-      context.postMessage({ request: request.request, time: selected.time, video: frame }, [frame]);
+      context.postMessage({ ...result, video: frame }, [frame]);
     } else {
       const { displayWidth, displayHeight } = selected.decoded;
       const [maxDimension, maxPixels] = request.bitmapLimits;
@@ -420,7 +455,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       if (canvas.height !== displayHeight) canvas.height = displayHeight;
       videoCanvas.drawImage(selected.decoded, 0, 0);
       const bitmap = canvas.transferToImageBitmap();
-      context.postMessage({ request: request.request, time: selected.time, video: bitmap }, [bitmap]);
+      context.postMessage({ ...result, video: bitmap }, [bitmap]);
     }
   } catch (error) {
     sessions.delete(request.cursor);

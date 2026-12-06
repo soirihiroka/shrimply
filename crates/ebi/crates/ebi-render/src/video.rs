@@ -126,6 +126,11 @@ impl Playback {
         self.decoder.set_webgpu(device, queue, enable_prores);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn missing_frame(&self) -> bool {
+        self.decoder.missing_frame()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn notification(&self) -> Wake {
         let ready = self.ready.clone();

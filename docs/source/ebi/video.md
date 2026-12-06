@@ -10,7 +10,7 @@ mut split = 0.0
 mut expand = 0.0
 
 let left = <Video src={flowers} width={100% - 52% * split} height={100% - 46% * split}
-    position={[-25% * split, 0%]} radius={18pt * split}
+    position={[-25% * split, 0%]} radius={18pt * split} opacity={1.0 - expand}
     fit="cover" offset={500ms} rate={speed} loop={true}/>
 let right = <Video src={insect} width={48% + 52% * expand} height={54% + 46% * expand}
     position={[(76% - 51% * split) * (1.0 - expand), 0%]} radius={18pt * (1.0 - expand)}
@@ -19,9 +19,9 @@ let right = <Video src={insect} width={48% + 52% * expand} height={54% + 46% * e
 left.fade_in(duration=650ms)
 wait(450ms)
 right
-animate(split, to=1.0, duration=1.2s, ease="smootherstep")
+animate(split, to=1.0, duration=1.2s, ease="spring")
 wait(900ms)
-animate(expand, to=1.0, duration=1.3s, ease="smootherstep")
+animate(expand, to=1.0, duration=1.3s, ease="spring")
 left.fade_out(duration=0ms)
 wait(700ms)
 right.fade_out(duration=650ms)
