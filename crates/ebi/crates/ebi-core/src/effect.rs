@@ -2,6 +2,7 @@
 
 use crate::{Fraction, ListLength, Number, Type, Unit, Value, math};
 use ika::compositing::{ColorCorrectionParams, PixelEffect};
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
 enum Input {
@@ -47,6 +48,77 @@ struct Constructor {
     name: &'static str,
     documentation: &'static str,
     inputs: &'static [(&'static str, Input)],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Op {
+    ColorCorrection,
+    Invert,
+    Posterize,
+    Duotone,
+    Threshold,
+    ChannelMixer,
+}
+
+impl Op {
+    pub const ALL: [Self; 6] = [
+        Self::ColorCorrection,
+        Self::Invert,
+        Self::Posterize,
+        Self::Duotone,
+        Self::Threshold,
+        Self::ChannelMixer,
+    ];
+
+    fn constructor(self) -> &'static Constructor {
+        &CONSTRUCTORS[self as usize]
+    }
+
+    pub fn declaration(self) -> (&'static str, &'static str) {
+        let effect = self.constructor();
+        (effect.name, effect.documentation)
+    }
+
+    pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
+        let parameters = self
+            .constructor()
+            .inputs
+            .iter()
+            .map(|(name, input)| {
+                (
+                    *name,
+                    input.ty(),
+                    matches!(input, Input::Color | Input::Channels),
+                )
+            })
+            .collect();
+        (parameters, ty().as_ref().clone())
+    }
+
+    pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
+        let effect = self.constructor();
+        let fields = effect
+            .inputs
+            .iter()
+            .map(|(name, input)| {
+                args.get(*name)
+                    .cloned()
+                    .or_else(|| input.default_value())
+                    .ok_or_else(|| format!("missing effect parameter {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let value = self.value(fields);
+        from_value(&value)?;
+        Ok(value)
+    }
+
+    fn value(self, fields: Vec<Value>) -> Value {
+        Value::Variant {
+            ty: ty().clone(),
+            tag: self.constructor().name.trim_start_matches("Effect.").into(),
+            fields: fields.into(),
+        }
+    }
 }
 
 use Input::{Angle, Channels, Color, Number as Scalar};
@@ -116,46 +188,8 @@ pub fn ty() -> &'static Arc<Type> {
     })
 }
 
-pub fn signatures()
--> impl Iterator<Item = (&'static str, &'static str, Vec<(&'static str, Type, bool)>)> {
-    CONSTRUCTORS.iter().map(|effect| {
-        let fields = effect
-            .inputs
-            .iter()
-            .map(|(name, input)| {
-                (
-                    *name,
-                    input.ty(),
-                    matches!(input, Input::Color | Input::Channels),
-                )
-            })
-            .collect();
-        (effect.name, effect.documentation, fields)
-    })
-}
-
-pub fn construct(name: &str, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
-    let effect = CONSTRUCTORS
-        .iter()
-        .find(|effect| effect.name == name)
-        .ok_or("unknown GPU effect")?;
-    let fields = effect
-        .inputs
-        .iter()
-        .map(|(name, input)| {
-            args.get(*name)
-                .cloned()
-                .or_else(|| input.default_value())
-                .ok_or_else(|| format!("missing effect parameter {name}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let value = Value::Variant {
-        ty: ty().clone(),
-        tag: name.trim_start_matches("Effect.").into(),
-        fields: fields.into(),
-    };
-    from_value(&value)?;
-    Ok(value)
+pub fn list_type() -> Type {
+    Type::List(Box::new(ty().as_ref().clone()), ListLength::Unknown)
 }
 
 fn from_value(value: &Value) -> Result<PixelEffect, String> {
@@ -238,7 +272,7 @@ fn from_value(value: &Value) -> Result<PixelEffect, String> {
     Ok(effect)
 }
 
-pub fn list(value: &Value) -> Result<Vec<PixelEffect>, String> {
+pub fn list(value: &Value) -> Result<Option<Arc<Vec<PixelEffect>>>, String> {
     const MAX_EFFECTS: usize = 8;
     let list = value.list()?;
     if list.len() > MAX_EFFECTS {
@@ -246,5 +280,71 @@ pub fn list(value: &Value) -> Result<Vec<PixelEffect>, String> {
             "an Ebi element supports up to {MAX_EFFECTS} GPU effects"
         ));
     }
-    list.iter().map(from_value).collect()
+    if list.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(
+        list.iter().map(from_value).collect::<Result<_, _>>()?,
+    )))
+}
+
+pub fn list_value(effects: &[PixelEffect]) -> Result<Value, String> {
+    let number = |value, unit| {
+        Ok::<_, String>(Value::Number(Number {
+            value: math::from_visual_f64(value)?,
+            unit,
+        }))
+    };
+    let scalar = |value: f32| number(f64::from(value), Unit::Number);
+    let color = |value: panko::Color<f32>| {
+        let [r, g, b, a] = value
+            .to_array()
+            .map(|channel| math::from_visual_f64(f64::from(channel)));
+        Ok::<_, String>(Value::Color([r?, g?, b?, a?].into()))
+    };
+    let channels = |value: [f32; 3]| {
+        Value::from_vector(value.into_iter().map(f64::from).collect(), Unit::Number)
+    };
+    let effects = effects
+        .iter()
+        .map(|effect| {
+            let (operation, fields) = match *effect {
+                PixelEffect::ColorCorrection(params) => (
+                    Op::ColorCorrection,
+                    vec![
+                        scalar(params.exposure)?,
+                        scalar(params.gamma)?,
+                        scalar(params.temperature)?,
+                        scalar(params.tint)?,
+                        scalar(params.brightness)?,
+                        scalar(params.contrast)?,
+                        number(f64::from(params.hue_turns) * 360., Unit::Angle)?,
+                        scalar(params.saturation)?,
+                        scalar(params.value)?,
+                    ],
+                ),
+                PixelEffect::Invert { amount } => (Op::Invert, vec![scalar(amount)?]),
+                PixelEffect::Posterize { levels } => (
+                    Op::Posterize,
+                    vec![Value::Number(Number::scalar(i64::from(levels)))],
+                ),
+                PixelEffect::Duotone { shadow, highlight } => {
+                    (Op::Duotone, vec![color(shadow)?, color(highlight)?])
+                }
+                PixelEffect::Threshold { amount, low, high } => (
+                    Op::Threshold,
+                    vec![scalar(amount)?, color(low)?, color(high)?],
+                ),
+                PixelEffect::ChannelMixer { red, green, blue } => (
+                    Op::ChannelMixer,
+                    vec![channels(red)?, channels(green)?, channels(blue)?],
+                ),
+            };
+            Ok::<_, String>(operation.value(fields))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::List(crate::List::typed(
+        ty().as_ref().clone(),
+        effects,
+    )))
 }

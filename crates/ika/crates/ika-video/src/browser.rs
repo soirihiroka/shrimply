@@ -4,7 +4,7 @@ use js_sys::{Array, Object, Reflect, Uint8Array};
 use panko_core::Time;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -340,6 +340,71 @@ pub enum BrowserSample {
     Software { id: u32, rgba: Arc<[u8]> },
 }
 
+const SCRUB_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const SCRUB_CACHE_FRAMES: usize = 32;
+
+struct CachedSample {
+    source: u32,
+    prores: bool,
+    timestamp: f64,
+    next_timestamp: f64,
+    sample: BrowserSample,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ScrubCache {
+    samples: VecDeque<CachedSample>,
+    bytes: usize,
+}
+
+impl ScrubCache {
+    fn exact(&mut self, source: u32, prores: bool, time: f64) -> Option<&CachedSample> {
+        let index = self.samples.iter().rposition(|sample| {
+            sample.source == source
+                && sample.prores == prores
+                && (sample.timestamp..sample.next_timestamp).contains(&time)
+        })?;
+        let sample = self.samples.remove(index)?;
+        self.samples.push_back(sample);
+        self.samples.back()
+    }
+
+    fn nearest(&self, source: u32, prores: bool, time: f64) -> Option<&CachedSample> {
+        self.samples
+            .iter()
+            .filter(|sample| sample.source == source && sample.prores == prores)
+            .min_by(|left, right| {
+                (left.timestamp - time)
+                    .abs()
+                    .total_cmp(&(right.timestamp - time).abs())
+            })
+    }
+
+    fn insert(&mut self, sample: CachedSample) {
+        if sample.bytes > SCRUB_CACHE_BYTES || sample.timestamp >= sample.next_timestamp {
+            return;
+        }
+        if let Some(index) = self.samples.iter().position(|previous| {
+            previous.source == sample.source
+                && previous.prores == sample.prores
+                && previous.timestamp == sample.timestamp
+        }) && let Some(previous) = self.samples.remove(index)
+        {
+            self.bytes -= previous.bytes;
+        }
+        self.bytes += sample.bytes;
+        self.samples.push_back(sample);
+        while self.bytes > SCRUB_CACHE_BYTES || self.samples.len() > SCRUB_CACHE_FRAMES {
+            self.bytes -= self
+                .samples
+                .pop_front()
+                .expect("scrub cache is over capacity")
+                .bytes;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BrowserDecoder {
     id: u32,
@@ -349,6 +414,7 @@ pub struct BrowserDecoder {
     upload_probe: Option<(wgpu::Device, wgpu::Queue)>,
     direct_video_frame: bool,
     max_texture_dimension: Option<u32>,
+    scrub_cache: ScrubCache,
 }
 
 #[derive(Default)]
@@ -385,6 +451,7 @@ impl BrowserDecoder {
     pub fn clear(&mut self) {
         self.retain(|_| false);
         self.pixels = 0;
+        self.scrub_cache = ScrubCache::default();
     }
 
     pub fn pending(&self) -> bool {
@@ -434,6 +501,20 @@ impl BrowserDecoder {
                     slot.last_error = reply
                         .and_then(|reply| slot.receive(reply, source, self.prores.as_mut()))
                         .err();
+                    if slot.last_error.is_none()
+                        && slot.target.is_some_and(|(_, mode)| mode != Mode::Playback)
+                        && let Some((timestamp, frame)) = &slot.current
+                    {
+                        let [width, height] = source.metadata().coded_size;
+                        self.scrub_cache.insert(CachedSample {
+                            source: slot.source,
+                            prores: use_prores,
+                            timestamp: *timestamp,
+                            next_timestamp: slot.next_timestamp,
+                            sample: frame.clone(),
+                            bytes: width as usize * height as usize * 4,
+                        });
+                    }
                     if use_prores && slot.last_error.is_some() {
                         // Retry the same timeline position with FFmpeg.
                         slot.prores_rejected = true;
@@ -455,8 +536,7 @@ impl BrowserDecoder {
                 .ok_or("video time overflow")?
                 / seconds.1;
             let micros = micros as f64;
-            if mode != Mode::Export
-                && slot.last_error.is_none()
+            if slot.last_error.is_none()
                 && let Some((start, frame)) = &slot.current
                 && (*start..slot.next_timestamp).contains(&micros)
             {
@@ -466,11 +546,32 @@ impl BrowserDecoder {
                 slot.target = Some((time, mode));
                 return Ok(Some(frame.clone()));
             }
+            if mode != Mode::Playback
+                && let Some(cached) = self.scrub_cache.exact(slot.source, use_prores, micros)
+            {
+                if slot.queued.take().is_some() {
+                    cancel(&worker, &cursor, false);
+                }
+                slot.target = Some((time, mode));
+                slot.current = Some((cached.timestamp, cached.sample.clone()));
+                slot.next_timestamp = cached.next_timestamp;
+                slot.last_error = None;
+                return Ok(Some(cached.sample.clone()));
+            }
             if !use_prores && let Some((device, queue)) = self.upload_probe.take() {
                 self.direct_video_frame = can_copy_video_frame(&device, &queue).unwrap_or(false);
             }
             if slot.queued.is_some() {
                 cancel(&worker, &cursor, false);
+            }
+            if mode == Mode::Scrub
+                && let Some(cached) = self.scrub_cache.nearest(slot.source, use_prores, micros)
+                && slot.current.as_ref().is_none_or(|(current, _)| {
+                    (cached.timestamp - micros).abs() < (*current - micros).abs()
+                })
+            {
+                slot.current = Some((cached.timestamp, cached.sample.clone()));
+                slot.next_timestamp = cached.next_timestamp;
             }
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;

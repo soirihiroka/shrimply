@@ -12,6 +12,7 @@ type Source = {
   length: number;
   validator?: string;
   metadata?: Metadata;
+  decoderConfig?: VideoDecoderConfig | null;
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
@@ -27,6 +28,7 @@ type Session = {
   bitmapContext?: OffscreenCanvasRenderingContext2D;
   decodeReady?: () => void;
   discardedTimestamp?: number;
+  needsSeek?: boolean;
 };
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
@@ -196,13 +198,13 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   }
 }
 
-async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
-  if (typeof VideoDecoder === "undefined") return;
+async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metadata) {
+  if (typeof VideoDecoder === "undefined") return null;
   const ref = session.context;
   const name = ffmpeg.UTF8ToString(call(ffmpeg, "ika_video_codec", ref));
   const pointer = call(ffmpeg, "ika_video_config", ref);
   const length = call(ffmpeg, "ika_video_config_size", ref);
-  if (length > 1024 * 1024) return;
+  if (length > 1024 * 1024) return null;
   const description = ffmpeg.HEAPU8.slice(pointer, pointer + length);
   const hex = (offset: number) => description[offset].toString(16).padStart(2, "0");
   const codec = name === "h264" && length >= 4 && description[0] === 1
@@ -210,7 +212,7 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
     : name === "vp8" ? "vp8"
     : name === "vp9" ? "vp09.00.10.08"
     : name === "av1" ? "av01.0.08M.08" : undefined;
-  if (!codec) return;
+  if (!codec) return null;
   const info: VideoDecoderConfig = {
     codec,
     codedWidth: metadata.width,
@@ -222,11 +224,20 @@ async function configure(ffmpeg: Module, session: Session, metadata: Metadata) {
   try {
     if (!(await VideoDecoder.isConfigSupported(info)).supported) {
       info.hardwareAcceleration = "no-preference";
-      if (!(await VideoDecoder.isConfigSupported(info)).supported) return;
+      if (!(await VideoDecoder.isConfigSupported(info)).supported) return null;
     }
   } catch {
-    return;
+    return null;
   }
+  return info;
+}
+
+async function configure(ffmpeg: Module, session: Session, source: Source) {
+  if (source.decoderConfig === undefined) {
+    source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata!);
+  }
+  const info = source.decoderConfig;
+  if (!info) return;
   const decoder = new VideoDecoder({
     output(frame) {
       if (session.codec === decoder) {
@@ -436,15 +447,16 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   }
   const modeChanged = session.prores !== prores;
   session.prores = prores;
-  const seek = modeChanged || request.time < session.target ||
+  const seek = session.needsSeek || modeChanged || request.time < session.target ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
   session.target = request.time;
+  session.needsSeek = false;
   try {
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
     if (configureDecoder && !session.prores) {
-      await configure(ffmpeg, session, source.metadata);
+      await configure(ffmpeg, session, source);
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
     if (seek) {
@@ -498,8 +510,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       context.postMessage({ ...result, video: bitmap }, [bitmap]);
     }
   } catch (error) {
-    sessions.delete(request.cursor);
-    close(ffmpeg, session);
+    if (active?.controller.signal.aborted) {
+      // Keep the demuxer and its index warm while the user changes scrub targets.
+      session.needsSeek = true;
+    } else {
+      sessions.delete(request.cursor);
+      close(ffmpeg, session);
+    }
     throw error;
   }
 }
