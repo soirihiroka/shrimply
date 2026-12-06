@@ -45,6 +45,8 @@ struct PixelParameters {
   float4 values[3];
 };
 [[vk::binding(7, 0)]] ConstantBuffer<PixelParameters> pixel_params;
+[[vk::binding(8, 0)]] StructuredBuffer<float4> lut_buffer;
+[[vk::binding(9, 0)]] ConstantBuffer<ColorGradingSettings> grading_params;
 
 Color straight_color(int2 pixel) {
   let sample = foreground.Load(int3(pixel, 0));
@@ -78,6 +80,39 @@ float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
   }
   result = color_premultiply(result);
   return float4(result.r, result.g, result.b, result.a);
+}
+
+[shader("fragment")]
+float4 apply_color_grading(float4 position : SV_Position) : SV_Target {
+  Color src = straight_color(int2(position.xy));
+  ColorGradingSettings s = grading_params;
+  float3 rgb = color_grade_pre_lut(src, s);
+  if (s.lut_size >= 2u && s.lut_intensity > 0.0001f) {
+    float3 u = normalize_lut_domain(rgb, s);
+    float3 lut_rgb;
+    if (s.lut_is_3d != 0u) {
+      uint idx0, idx1, idx2, idx3;
+      float4 w;
+      tetrahedral_lut_coords(u, s.lut_size, idx0, idx1, idx2, idx3, w);
+      lut_rgb = lut_buffer[idx0].xyz * w.x +
+                lut_buffer[idx1].xyz * w.y +
+                lut_buffer[idx2].xyz * w.z +
+                lut_buffer[idx3].xyz * w.w;
+    } else {
+      uint3 i0, i1;
+      float3 frac;
+      lut_1d_coords(u, s.lut_size, i0, i1, frac);
+      lut_rgb = float3(
+          lerp(lut_buffer[i0.x].x, lut_buffer[i1.x].x, frac.x),
+          lerp(lut_buffer[i0.y].y, lut_buffer[i1.y].y, frac.y),
+          lerp(lut_buffer[i0.z].z, lut_buffer[i1.z].z, frac.z));
+    }
+    rgb = lerp(rgb, lut_rgb, clamp(s.lut_intensity, 0.0f, 1.0f));
+  }
+  Color graded = color_premultiply(color(clamp(rgb.x, 0.0f, 1.0f),
+                                         clamp(rgb.y, 0.0f, 1.0f),
+                                         clamp(rgb.z, 0.0f, 1.0f), src.a));
+  return float4(graded.r, graded.g, graded.b, graded.a);
 }
 
 [shader("fragment")]

@@ -2567,6 +2567,7 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
+ "shrimply-braw",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -2635,7 +2636,9 @@ dependencies = [
  "libloading 0.9.1",
  "ndk",
  "panko-core",
+ "pollster",
  "shrimply-asset",
+ "shrimply-braw",
  "shrimply-codec-ipc",
  "shrimply-media-info",
  "shrimply-profiling",
@@ -5243,6 +5246,14 @@ dependencies = [
  "shrimply-resource-pipeline",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-braw"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "wgpu",
 ]
 
 [[package]]

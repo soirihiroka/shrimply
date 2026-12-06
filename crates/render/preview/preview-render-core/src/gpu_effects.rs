@@ -319,6 +319,10 @@ fn apply_modifiers(
                     (state, input) =
                         apply_dithering(renderer, input, state, effect, size, submissions)?;
                 }
+                Operation::ColorGrading(effect) => {
+                    (state, input) =
+                        apply_color_grading(renderer, input, state, effect, size, submissions)?;
+                }
                 Operation::Sam2Mask(effect) => {
                     if sam2_target == Some(&effect.target) {
                         (state, input) =
@@ -655,6 +659,71 @@ fn apply_dithering(
         )?;
     let mut resources = vec![input, output.clone()];
     resources.extend(palette);
+    submissions.push(unsafe { renderer.dispatch(arguments, resources, [count, 1, 1]) }?);
+    Ok((state, output))
+}
+
+fn apply_color_grading(
+    renderer: &mut Renderer,
+    input: Buffer,
+    state: SpatialState,
+    effect: &shrimply_render_core::ColorGradingSpec,
+    size: (u32, u32),
+    submissions: &mut Vec<Submission>,
+) -> Result<(SpatialState, Buffer), String> {
+    let (state, input) = materialize_mask_input(renderer, input, state, size, submissions)?;
+    let (count, count_u64, output) = mask_output(renderer, size, "Color grading")?;
+    let lut_buf = effect
+        .lut
+        .as_ref()
+        .map(|lut| renderer.upload(&lut.pack_rgba32f_bytes()))
+        .transpose()?;
+    let wb = effect.wb_gains();
+    let (lut_size, lut_is_3d, dmin, dinv) = effect.lut_layout();
+    let mut arguments = renderer.arguments("color_grading")?;
+    arguments
+        .set("input", &input.address().to_ne_bytes())?
+        .set("out", &output.address().to_ne_bytes())?
+        .set("out_len", &count_u64.to_ne_bytes())?
+        .set(
+            "lut_data",
+            &lut_buf.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
+        )?
+        .set("settings.exposure", &effect.exposure.to_ne_bytes())?
+        .set(
+            "settings.highlight_recovery",
+            &effect.highlight_recovery.to_ne_bytes(),
+        )?
+        .set("settings.contrast", &effect.contrast.to_ne_bytes())?
+        .set("settings.midpoint", &effect.midpoint.to_ne_bytes())?
+        .set("settings.highlights", &effect.highlights.to_ne_bytes())?
+        .set("settings.shadows", &effect.shadows.to_ne_bytes())?
+        .set("settings.saturation", &effect.saturation.to_ne_bytes())?
+        .set(
+            "settings.lut_intensity",
+            &effect.lut_intensity.to_ne_bytes(),
+        )?
+        .set("settings.wb_r", &wb[0].to_ne_bytes())?
+        .set("settings.wb_g", &wb[1].to_ne_bytes())?
+        .set("settings.wb_b", &wb[2].to_ne_bytes())?
+        .set(
+            "settings.input_transfer",
+            &(effect.input_transfer as u32).to_ne_bytes(),
+        )?
+        .set(
+            "settings.output_transfer",
+            &(effect.output_transfer as u32).to_ne_bytes(),
+        )?
+        .set("settings.lut_size", &lut_size.to_ne_bytes())?
+        .set("settings.lut_is_3d", &lut_is_3d.to_ne_bytes())?
+        .set("settings.lut_domain_min_r", &dmin[0].to_ne_bytes())?
+        .set("settings.lut_domain_min_g", &dmin[1].to_ne_bytes())?
+        .set("settings.lut_domain_min_b", &dmin[2].to_ne_bytes())?
+        .set("settings.lut_domain_inv_r", &dinv[0].to_ne_bytes())?
+        .set("settings.lut_domain_inv_g", &dinv[1].to_ne_bytes())?
+        .set("settings.lut_domain_inv_b", &dinv[2].to_ne_bytes())?;
+    let mut resources = vec![input, output.clone()];
+    resources.extend(lut_buf);
     submissions.push(unsafe { renderer.dispatch(arguments, resources, [count, 1, 1]) }?);
     Ok((state, output))
 }

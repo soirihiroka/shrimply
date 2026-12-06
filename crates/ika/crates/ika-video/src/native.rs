@@ -339,11 +339,11 @@ fn open(
 }
 
 fn pixel_limit(asset: &AssetSnapshot) -> i64 {
-    if cfg!(any(target_os = "linux", target_os = "macos", windows))
-        && asset.path().extension().is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("r3d") || extension.eq_ignore_ascii_case("braw")
-        })
-    {
+    if asset.path().extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("braw")
+            || (cfg!(any(target_os = "linux", target_os = "macos", windows))
+                && extension.eq_ignore_ascii_case("r3d"))
+    }) {
         return super::FRAME_PIXEL_BUDGET as i64;
     }
     MAX_PIXELS

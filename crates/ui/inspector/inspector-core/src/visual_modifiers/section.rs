@@ -10,6 +10,7 @@ impl VisualModifierBodyPresentation {
             | Self::ChromaKey(section)
             | Self::ChromaticAberration(section)
             | Self::ColorCorrection(section)
+            | Self::ColorGrading(section)
             | Self::ColorizeDuotone(section)
             | Self::CornerPin(section)
             | Self::Crop(section)

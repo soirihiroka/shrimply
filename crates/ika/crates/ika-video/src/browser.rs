@@ -239,6 +239,7 @@ struct OpenSource {
     key: String,
     metadata: Metadata,
     prores_depth: u32,
+    braw: bool,
     premultiplied: bool,
 }
 
@@ -292,6 +293,7 @@ impl Source {
                 duration: Time::from_fraction(duration, 1_000_000),
             },
             prores_depth: integer(&metadata, "proresDepth").unwrap_or(0),
+            braw: integer(&metadata, "braw").unwrap_or(0) != 0,
             premultiplied: integer(&metadata, "premultiplied").unwrap_or(0) != 0,
         })))
     }
@@ -452,6 +454,7 @@ pub struct BrowserDecoder {
     pixels: u64,
     missing: bool,
     prores: Option<shrimply_prores::Decoder>,
+    braw: Option<shrimply_braw::Decoder>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
     direct_video_frame: Option<bool>,
     scrub_cache: ScrubCache,
@@ -483,6 +486,7 @@ impl BrowserDecoder {
         self.clear();
         self.prores =
             enable_prores.then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone()));
+        self.braw = Some(shrimply_braw::Decoder::new(device.clone(), queue.clone()));
         self.gpu = Some((device, queue));
         self.direct_video_frame = None;
     }
@@ -596,6 +600,8 @@ impl BrowserDecoder {
         slot.playback_time = playback.then_some(micros);
         let mut use_prores =
             self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected;
+        let use_braw = self.braw.is_some() && source.0.braw;
+        let gpu_packet_codec = use_prores || use_braw;
         if let Some(pending) = slot.queued.as_mut() {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
@@ -615,6 +621,7 @@ impl BrowserDecoder {
                                 reply,
                                 source,
                                 self.prores.as_mut(),
+                                self.braw.as_mut(),
                                 gpu,
                                 slot.current.as_ref(),
                                 requested_at,
@@ -634,7 +641,7 @@ impl BrowserDecoder {
                     {
                         self.scrub_cache.insert(CachedSample {
                             source: slot.source,
-                            prores: use_prores,
+                            prores: gpu_packet_codec,
                             timestamp: frame.timestamp,
                             next_timestamp: frame.next_timestamp,
                             sample: frame.frame.clone(),
@@ -687,7 +694,10 @@ impl BrowserDecoder {
                 slot.target = Some((micros, mode));
                 return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
             }
-            if let Some(cached) = self.scrub_cache.exact(slot.source, use_prores, micros) {
+            if let Some(cached) = self
+                .scrub_cache
+                .exact(slot.source, gpu_packet_codec, micros)
+            {
                 if slot.queued.take().is_some() {
                     cancel(&worker, &cursor, false);
                 }
@@ -700,7 +710,9 @@ impl BrowserDecoder {
                 cancel(&worker, &cursor, false);
             }
             if mode == Mode::Scrub
-                && let Some(cached) = self.scrub_cache.nearest(slot.source, use_prores, micros)
+                && let Some(cached) =
+                    self.scrub_cache
+                        .nearest(slot.source, gpu_packet_codec, micros)
                 && slot.current.as_ref().is_none_or(|current| {
                     (cached.timestamp - micros).abs() < (current.timestamp - micros).abs()
                 })
@@ -715,7 +727,8 @@ impl BrowserDecoder {
             set(&sample, "cursor", &cursor.into())?;
             set(&sample, "time", &JsValue::from_f64(request_time))?;
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
-            if !use_prores {
+            set(&sample, "braw", &JsValue::from_bool(use_braw))?;
+            if !gpu_packet_codec {
                 let direct = self.direct_video_frame.get_or_insert_with(|| {
                     self.gpu
                         .as_ref()
@@ -806,7 +819,8 @@ impl DecodedSample {
     fn receive(
         reply: JsValue,
         source: &Source,
-        decoder: Option<&mut shrimply_prores::Decoder>,
+        prores: Option<&mut shrimply_prores::Decoder>,
+        braw: Option<&mut shrimply_braw::Decoder>,
         gpu: Option<&(wgpu::Device, wgpu::Queue)>,
         previous: Option<&Self>,
         requested_at: Option<f64>,
@@ -828,7 +842,7 @@ impl DecodedSample {
                 Some(BrowserVideo::External(frame))
             }
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
-            let decoder = decoder.ok_or("ProRes WebGPU device is missing")?;
+            let decoder = prores.ok_or("ProRes WebGPU device is missing")?;
             let view = decoder.decode(
                 &packet.to_vec(),
                 source.0.prores_depth,
@@ -837,6 +851,14 @@ impl DecodedSample {
             Some(BrowserVideo::Texture {
                 view,
                 premultiplied: source.0.premultiplied,
+            })
+        } else if let Ok(packet) = get(&reply, "braw")?.dyn_into::<Uint8Array>() {
+            let decoder = braw.ok_or("BRAW WebGPU device is missing")?;
+            let view =
+                decoder.decode(&packet.to_vec(), &shrimply_braw::DevelopOptions::default())?;
+            Some(BrowserVideo::Texture {
+                view,
+                premultiplied: false,
             })
         } else {
             None

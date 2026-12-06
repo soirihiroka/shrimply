@@ -9,6 +9,7 @@ use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 pub enum Operation {
     Pixel(PixelEffect),
     Dithering(Dithering),
+    ColorGrading(shrimply_render_core::ColorGradingSpec),
     Sam2Mask(crate::sam2::ResolvedMask),
     TransparentFillMask(crate::transparent_fill::ResolvedMask),
     Mask(ExternalMask),
@@ -63,6 +64,7 @@ impl Operation {
             Self::RasterBoundary => {}
             Self::Pixel(_)
             | Self::Dithering(_)
+            | Self::ColorGrading(_)
             | Self::Sam2Mask(_)
             | Self::TransparentFillMask(_)
             | Self::Mask(_) => return false,
@@ -388,6 +390,45 @@ pub fn operation(
                     .iter()
                     .map(|color| resolve_color(color, evaluation, expressions).to_rgba_u32())
                     .collect(),
+            })
+        }
+        RasterModifierEffect::ColorGrading(effect) => {
+            use shrimply_visual_modifiers::color_grading::ColorGradingTransfer as ModTransfer;
+            let map_transfer = |transfer| match transfer {
+                ModTransfer::Srgb => shrimply_render_core::ColorGradingTransfer::Srgb,
+                ModTransfer::Linear => shrimply_render_core::ColorGradingTransfer::Linear,
+                ModTransfer::BmdFilmGen5 => shrimply_render_core::ColorGradingTransfer::BmdFilmGen5,
+                ModTransfer::BmdFilmGen4 => shrimply_render_core::ColorGradingTransfer::BmdFilmGen4,
+                ModTransfer::BmdExtendedVideo => {
+                    shrimply_render_core::ColorGradingTransfer::BmdExtendedVideo
+                }
+                ModTransfer::AcesCct => shrimply_render_core::ColorGradingTransfer::AcesCct,
+            };
+            Operation::ColorGrading(shrimply_render_core::ColorGradingSpec {
+                input_transfer: map_transfer(effect.input_transfer),
+                output_transfer: map_transfer(effect.output_transfer),
+                kelvin: resolve_scalar(&effect.kelvin, evaluation, expressions)
+                    .clamp(2000.0, 15000.0),
+                tint: resolve_scalar(&effect.tint, evaluation, expressions).clamp(-100.0, 100.0),
+                exposure: resolve_scalar(&effect.exposure, evaluation, expressions)
+                    .clamp(-10.0, 10.0),
+                highlight_recovery: resolve_scalar(
+                    &effect.highlight_recovery,
+                    evaluation,
+                    expressions,
+                )
+                .clamp(0.0, 1.0),
+                contrast: resolve_scalar(&effect.contrast, evaluation, expressions).clamp(0.0, 2.0),
+                midpoint: resolve_scalar(&effect.midpoint, evaluation, expressions)
+                    .clamp(0.05, 0.95),
+                highlights: resolve_scalar(&effect.highlights, evaluation, expressions)
+                    .clamp(-1.0, 1.0),
+                shadows: resolve_scalar(&effect.shadows, evaluation, expressions).clamp(-1.0, 1.0),
+                saturation: resolve_scalar(&effect.saturation, evaluation, expressions)
+                    .clamp(0.0, 2.0),
+                lut: shrimply_render_core::load_cube_lut_cached(&effect.lut_path),
+                lut_intensity: resolve_scalar(&effect.lut_intensity, evaluation, expressions)
+                    .clamp(0.0, 1.0),
             })
         }
         _ => {

@@ -111,6 +111,210 @@ Color color_corrected(Color value, ColorCorrectionParams params) {
   return value;
 }
 
+float srgb_to_linear_channel(float v) {
+  v = max(v, 0.0f);
+  return v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+float decode_grading_transfer(float x, ColorGradingTransfer transfer) {
+  float v = max(x, 0.0f);
+  if (transfer == ColorGradingTransfer::Linear)
+    return v;
+  if (transfer == ColorGradingTransfer::BmdFilmGen5) {
+    const float A = 0.08692876f;
+    const float B = 0.0054940724f;
+    const float C = 0.5300133f;
+    const float D = 8.283606f;
+    const float E = 0.09246575f;
+    const float log_cut = D * 0.005f + E;
+    return v < log_cut ? max((v - E) / D, 0.0f) : max(exp((v - C) / A) - B, 0.0f);
+  }
+  if (transfer == ColorGradingTransfer::BmdFilmGen4) {
+    const float A = 0.156944f;
+    const float B = 0.029400f;
+    const float C = 0.626999f;
+    const float lin_cut = 0.005f;
+    const float slope = A / (lin_cut + B);
+    const float log_cut = A * log(lin_cut + B) + C;
+    return v < log_cut ? max(lin_cut + (v - log_cut) / slope, 0.0f)
+                       : max(exp((v - C) / A) - B, 0.0f);
+  }
+  if (transfer == ColorGradingTransfer::BmdExtendedVideo) {
+    float xp = 0.40f * v / max(1.10745f - v, 1e-4f);
+    return pow(max(xp, 0.0f), 1.0f / 0.85f);
+  }
+  if (transfer == ColorGradingTransfer::AcesCct) {
+    const float cut = 0.15525114f;
+    return v <= cut ? max((v - 0.07290553f) / 10.540238f, 0.0f)
+                    : pow(2.0f, v * 17.52f - 9.72f);
+  }
+  return srgb_to_linear_channel(v);
+}
+
+float encode_grading_transfer(float x, ColorGradingTransfer transfer) {
+  float v = max(x, 0.0f);
+  if (transfer == ColorGradingTransfer::Linear)
+    return clamp(v, 0.0f, 1.0f);
+  if (transfer == ColorGradingTransfer::BmdFilmGen5) {
+    const float A = 0.08692876f;
+    const float B = 0.0054940724f;
+    const float C = 0.5300133f;
+    const float D = 8.283606f;
+    const float E = 0.09246575f;
+    return clamp(v < 0.005f ? D * v + E : A * log(max(v + B, 1e-7f)) + C, 0.0f, 1.0f);
+  }
+  if (transfer == ColorGradingTransfer::BmdFilmGen4) {
+    const float A = 0.156944f;
+    const float B = 0.029400f;
+    const float C = 0.626999f;
+    const float lin_cut = 0.005f;
+    if (v < lin_cut) {
+      const float slope = A / (lin_cut + B);
+      const float log_cut = A * log(lin_cut + B) + C;
+      return clamp(log_cut + slope * (v - lin_cut), 0.0f, 1.0f);
+    }
+    return clamp(A * log(max(v + B, 1e-7f)) + C, 0.0f, 1.0f);
+  }
+  if (transfer == ColorGradingTransfer::BmdExtendedVideo) {
+    float xp = pow(max(v, 0.0f), 0.85f);
+    return clamp((1.10745f * xp) / (xp + 0.40f), 0.0f, 1.0f);
+  }
+  if (transfer == ColorGradingTransfer::AcesCct) {
+    return clamp(v <= 0.0078125f ? 10.540238f * v + 0.07290553f
+                                 : (log2(max(v, 1e-7f)) + 9.72f) / 17.52f,
+                 0.0f, 1.0f);
+  }
+  return linear_channel_to_srgb(clamp(v, 0.0f, 1.0f));
+}
+
+float3 highlight_recovery_linear(float3 rgb, float strength) {
+  float s = clamp(strength, 0.0f, 1.0f);
+  if (s <= 0.0001f)
+    return rgb;
+  // Reconstruct clipped channels toward the unclipped peak ratio and apply soft specular shoulder.
+  float hi = max(rgb.x, max(rgb.y, rgb.z));
+  float lo = min(rgb.x, min(rgb.y, rgb.z));
+  float mid = rgb.x + rgb.y + rgb.z - hi - lo;
+  float knee = 0.78f;
+  if (hi > knee) {
+    float clip_t = clamp((hi - knee) / (1.0f - knee), 0.0f, 1.0f);
+    // Reconstruct chroma continuity when one or two channels approach clip while another holds detail.
+    float target_hi = hi + (hi - mid) * 0.35f * clip_t * s;
+    float compressed_hi = knee + (1.0f - knee) * ((target_hi - knee) / ((target_hi - knee) + (1.0f - knee)));
+    float scale = compressed_hi / max(hi, 1e-5f);
+    float3 recovered = rgb * scale;
+    // Gently pull clipped highlights toward neutral luminance to prevent magenta/yellow casts.
+    float luma = 0.2126f * recovered.x + 0.7152f * recovered.y + 0.0722f * recovered.z;
+    float desat = clamp((hi - 0.88f) / 0.35f, 0.0f, 1.0f) * 0.65f * s;
+    rgb = lerp(rgb, lerp(recovered, float3(luma, luma, luma), desat), s);
+  }
+  return max(rgb, float3(0.0f, 0.0f, 0.0f));
+}
+
+float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
+  float3 lin = float3(
+      decode_grading_transfer(value.r, s.input_transfer),
+      decode_grading_transfer(value.g, s.input_transfer),
+      decode_grading_transfer(value.b, s.input_transfer));
+
+  // Scene-linear exposure and chromaticity white balance.
+  float gain = pow(2.0f, clamp(s.exposure, -10.0f, 10.0f));
+  lin *= gain;
+  lin *= float3(s.wb_r, s.wb_g, s.wb_b);
+
+  // Highlight recovery in linear light before output transfer encoding.
+  lin = highlight_recovery_linear(lin, s.highlight_recovery);
+
+  float3 rgb = float3(
+      encode_grading_transfer(lin.x, s.output_transfer),
+      encode_grading_transfer(lin.y, s.output_transfer),
+      encode_grading_transfer(lin.z, s.output_transfer));
+
+  // Pivot contrast, highlights, and shadows tone shaping.
+  float pivot = clamp(s.midpoint, 0.05f, 0.95f);
+  float contrast = clamp(s.contrast, 0.0f, 2.0f);
+  rgb = clamp((rgb - pivot) * contrast + pivot, 0.0f, 1.0f);
+
+  float hi_amt = clamp(s.highlights, -1.0f, 1.0f);
+  if (abs(hi_amt) > 1e-4f) {
+    float3 m = clamp((rgb - pivot) / max(1.0f - pivot, 0.05f), 0.0f, 1.0f);
+    rgb = clamp(rgb + hi_amt * 0.35f * m * m * (1.0f - rgb), 0.0f, 1.0f);
+  }
+  float sh_amt = clamp(s.shadows, -1.0f, 1.0f);
+  if (abs(sh_amt) > 1e-4f) {
+    float3 m = clamp((pivot - rgb) / max(pivot, 0.05f), 0.0f, 1.0f);
+    rgb = clamp(rgb + sh_amt * 0.35f * m * m * rgb, 0.0f, 1.0f);
+  }
+
+  float sat = clamp(s.saturation, 0.0f, 2.0f);
+  if (abs(sat - 1.0f) > 1e-4f) {
+    float luma = 0.2126f * rgb.x + 0.7152f * rgb.y + 0.0722f * rgb.z;
+    rgb = clamp(lerp(float3(luma, luma, luma), rgb, sat), 0.0f, 1.0f);
+  }
+  return rgb;
+}
+
+float3 normalize_lut_domain(float3 rgb, ColorGradingSettings s) {
+  float3 dmin = float3(s.lut_domain_min_r, s.lut_domain_min_g, s.lut_domain_min_b);
+  float3 dinv = float3(s.lut_domain_inv_r, s.lut_domain_inv_g, s.lut_domain_inv_b);
+  return clamp((rgb - dmin) * dinv, 0.0f, 1.0f);
+}
+
+void lut_1d_coords(float3 u, uint n, out uint3 i0, out uint3 i1, out float3 frac) {
+  uint max_i = n - 1u;
+  float3 coord = u * float(max_i);
+  i0 = uint3(min(uint(floor(coord.x)), max_i),
+             min(uint(floor(coord.y)), max_i),
+             min(uint(floor(coord.z)), max_i));
+  i1 = uint3(min(i0.x + 1u, max_i), min(i0.y + 1u, max_i), min(i0.z + 1u, max_i));
+  frac = coord - float3(i0);
+}
+
+void tetrahedral_lut_coords(float3 u, uint n, out uint idx0, out uint idx1,
+                            out uint idx2, out uint idx3, out float4 w) {
+  uint max_i = n - 1u;
+  float3 coord = clamp(u, 0.0f, 1.0f) * float(max_i);
+  uint r0 = min(uint(floor(coord.x)), max_i);
+  uint g0 = min(uint(floor(coord.y)), max_i);
+  uint b0 = min(uint(floor(coord.z)), max_i);
+  uint r1 = min(r0 + 1u, max_i);
+  uint g1 = min(g0 + 1u, max_i);
+  uint b1 = min(b0 + 1u, max_i);
+  float fr = coord.x - float(r0);
+  float fg = coord.y - float(g0);
+  float fb = coord.z - float(b0);
+
+  uint n2 = n * n;
+  idx0 = b0 * n2 + g0 * n + r0;
+  idx3 = b1 * n2 + g1 * n + r1;
+
+  if (fg >= fb && fb >= fr) {
+    idx1 = b0 * n2 + g1 * n + r0;
+    idx2 = b1 * n2 + g1 * n + r0;
+    w = float4(1.0f - fg, fg - fb, fb - fr, fr);
+  } else if (fb > fr && fr > fg) {
+    idx1 = b1 * n2 + g0 * n + r0;
+    idx2 = b1 * n2 + g0 * n + r1;
+    w = float4(1.0f - fb, fb - fr, fr - fg, fg);
+  } else if (fb > fg && fg >= fr) {
+    idx1 = b1 * n2 + g0 * n + r0;
+    idx2 = b1 * n2 + g1 * n + r0;
+    w = float4(1.0f - fb, fb - fg, fg - fr, fr);
+  } else if (fr >= fg && fg > fb) {
+    idx1 = b0 * n2 + g0 * n + r1;
+    idx2 = b0 * n2 + g1 * n + r1;
+    w = float4(1.0f - fr, fr - fg, fg - fb, fb);
+  } else if (fg > fr && fr >= fb) {
+    idx1 = b0 * n2 + g1 * n + r0;
+    idx2 = b0 * n2 + g1 * n + r1;
+    w = float4(1.0f - fg, fg - fr, fr - fb, fb);
+  } else {
+    idx1 = b0 * n2 + g0 * n + r1;
+    idx2 = b1 * n2 + g0 * n + r1;
+    w = float4(1.0f - fr, fr - fb, fb - fg, fg);
+  }
+}
+
 Color aces_tone_mapped(Color value) {
   float3 rgb = float3(value.r, value.g, value.b);
   rgb = (rgb * (2.51f * rgb + 0.03f)) / (rgb * (2.43f * rgb + 0.59f) + 0.14f);

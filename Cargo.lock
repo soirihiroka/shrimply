@@ -3683,6 +3683,7 @@ dependencies = [
  "panko",
  "serde",
  "serde_json",
+ "shrimply-braw",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -3751,7 +3752,9 @@ dependencies = [
  "libloading 0.9.1",
  "ndk",
  "panko-core",
+ "pollster",
  "shrimply-asset",
+ "shrimply-braw",
  "shrimply-codec-ipc",
  "shrimply-media-info",
  "shrimply-profiling",
@@ -7786,6 +7789,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-braw"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "wgpu",
+]
+
+[[package]]
 name = "shrimply-caption-export-core"
 version = "0.1.0"
 dependencies = [
@@ -9285,6 +9296,7 @@ dependencies = [
  "shrimply-timeline-edit",
  "shrimply-video-recording",
  "shrimply-visual-core",
+ "unicode-segmentation",
  "uuid",
 ]
 
@@ -9791,6 +9803,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2",
+ "shrimply-asset",
  "shrimply-codec-ipc",
  "shrimply-components-core",
  "shrimply-font-picker-ffi",

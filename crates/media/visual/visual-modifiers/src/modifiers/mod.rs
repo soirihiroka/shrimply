@@ -18,6 +18,7 @@ pub mod channel_mixer;
 pub mod chroma_key;
 pub mod chromatic_aberration;
 pub mod color_correction;
+pub mod color_grading;
 pub mod colorize_duotone;
 pub mod corner_pin;
 pub mod crop;
@@ -267,6 +268,7 @@ pub enum RasterModifierEffect {
     ZoomBlur(zoom_blur::ZoomBlurModifier),
     ErodeDilate(erode_dilate::ErodeDilateModifier),
     ColorCorrection(Box<color_correction::ColorCorrectionModifier>),
+    ColorGrading(Box<color_grading::ColorGradingModifier>),
 }
 
 impl VectorModifierEffect {
@@ -326,6 +328,7 @@ impl RasterModifierEffect {
         || Self::ZoomBlur(Default::default()),
         || Self::ErodeDilate(Default::default()),
         || Self::ColorCorrection(Default::default()),
+        || Self::ColorGrading(Default::default()),
     ];
 }
 
@@ -454,6 +457,7 @@ impl_modifier_model_enum!(
     ZoomBlur,
     ErodeDilate,
     ColorCorrection,
+    ColorGrading,
 );
 impl_modifier_model_enum!(
     ModifierEffect,

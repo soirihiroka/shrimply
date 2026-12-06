@@ -3,7 +3,13 @@
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::{AlignedCompositor, AlignedLayer, Compositor, PixelPipeline};
+pub use gpu::{AlignedCompositor, AlignedLayer, ColorGradingPipeline, Compositor, PixelPipeline};
+
+pub mod grading;
+pub use grading::{
+    ColorGradingSpec, ColorGradingTransfer, CubeLut, kelvin_tint_relative_gains,
+    load_cube_lut_cached,
+};
 
 use panko::Color;
 

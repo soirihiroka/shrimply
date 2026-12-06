@@ -1,0 +1,236 @@
+use crate::{DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame};
+use ffmpeg_next::{self as ffmpeg, sys};
+use panko_core::{Fraction, Time, fraction_new, time_from_frame};
+use shrimply_asset::AssetSnapshot;
+use shrimply_braw::{ClipIndex, DevelopOptions};
+use std::{
+    ffi::c_void,
+    fs::File,
+    sync::{Arc, OnceLock},
+};
+
+const FRAME_PADDING: usize = 64;
+const RGB48_BYTES_PER_PIXEL: u32 = 6;
+
+static HEADLESS_GPU: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+fn headless_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    HEADLESS_GPU
+        .get_or_init(|| {
+            let instance = wgpu::Instance::default();
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                }))
+                .or_else(|_| {
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::LowPower,
+                        force_fallback_adapter: true,
+                        ..Default::default()
+                    }))
+                })
+                .ok()?;
+            let limits = adapter.limits();
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("Ika BRAW WebGPU"),
+                    required_limits: limits,
+                    memory_hints: wgpu::MemoryHints::Performance,
+                    ..Default::default()
+                }))
+                .ok()?;
+            Some((device, queue))
+        })
+        .clone()
+}
+
+pub(crate) struct BrawSession {
+    source: AssetSnapshot,
+    file: File,
+    index: ClipIndex,
+    options: DevelopOptions,
+    decoder: Option<shrimply_braw::Decoder>,
+    packet_buf: Vec<u8>,
+    next: u64,
+}
+
+impl BrawSession {
+    pub(crate) fn open(
+        source: &AssetSnapshot,
+        track: u32,
+        pixel_limit: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+    ) -> Result<Option<Self>, String> {
+        if track != 0 || source.asset().has_bound_reader() {
+            return Ok(None);
+        }
+        let Some(extension) = source.path().extension().and_then(|ext| ext.to_str()) else {
+            return Ok(None);
+        };
+        if !extension.eq_ignore_ascii_case("braw") {
+            return Ok(None);
+        }
+        if cancellation.is_some_and(DecodeControl::superseded) {
+            return Err("BRAW open superseded".into());
+        }
+        source.verify_current()?;
+        let mut file = File::open(source.path())
+            .map_err(|error| format!("Open BRAW file {}: {error}", source.path().display()))?;
+        let index = ClipIndex::parse(&mut file).map_err(|error| error.to_string())?;
+        let pixels = u64::from(index.width) * u64::from(index.height);
+        if pixels == 0
+            || index.width > i32::MAX as u32
+            || index.height > i32::MAX as u32
+            || pixel_limit.is_some_and(|limit| pixels > limit.max(0) as u64)
+            || index.frames.is_empty()
+        {
+            return Err("BRAW reported invalid video dimensions or timing".into());
+        }
+        let options = DevelopOptions::from_clip_metadata(&index.metadata);
+        Ok(Some(Self {
+            source: source.clone(),
+            file,
+            index,
+            options,
+            decoder: None,
+            packet_buf: Vec::new(),
+            next: 0,
+        }))
+    }
+
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        let (_, [width, height]) = self
+            .options
+            .resolve_viewport(self.index.width, self.index.height);
+        (width & !1, height)
+    }
+
+    pub(crate) fn frame_rate(&self) -> Fraction {
+        let (num, den) = self.index.frame_rate();
+        fraction_new(i64::from(num), i64::from(den))
+    }
+
+    pub(crate) fn duration(&self) -> Option<Time> {
+        time_from_frame(self.index.frames.len() as u64, self.frame_rate())
+    }
+
+    pub(crate) fn next_frame_time(&self) -> Option<Time> {
+        (self.next < self.index.frames.len() as u64)
+            .then(|| time_from_frame(self.next, self.frame_rate()))
+            .flatten()
+    }
+
+    pub(crate) fn seek(&mut self, time: Time) {
+        self.next = time.as_frame(self.frame_rate());
+    }
+
+    pub(crate) fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
+        let superseded = || {
+            controls
+                .iter()
+                .flatten()
+                .any(|control| control.superseded())
+        };
+        if superseded() {
+            return Ok(NextFrame::Superseded);
+        }
+        let Some(time) = self.next_frame_time() else {
+            return Ok(NextFrame::EndOfStream);
+        };
+        self.source.verify_current()?;
+        let frame_idx = usize::try_from(self.next).map_err(|_| "BRAW frame index overflow")?;
+        self.index
+            .read_frame(&mut self.file, frame_idx, &mut self.packet_buf)
+            .map_err(|error| error.to_string())?;
+        if superseded() {
+            return Ok(NextFrame::Superseded);
+        }
+
+        let decoder = match &mut self.decoder {
+            Some(decoder) => decoder,
+            None => {
+                let (device, queue) =
+                    headless_gpu().ok_or("No WebGPU adapter available for BRAW decoding")?;
+                self.decoder
+                    .insert(shrimply_braw::Decoder::new(device, queue))
+            }
+        };
+        let (width, height, mut rgb48_bytes) = decoder
+            .decode_rgb48_bytes(&self.packet_buf, &self.options)
+            .map_err(|error| error.to_string())?;
+
+        if superseded() {
+            return Ok(NextFrame::Superseded);
+        }
+        self.source.verify_current()?;
+        rgb48_bytes.resize(rgb48_bytes.len() + FRAME_PADDING, 0);
+        let frame = frame_from_rgb48(width, height, rgb48_bytes)?;
+        self.next += 1;
+        Ok(NextFrame::Frame((time, Arc::new(frame))))
+    }
+
+    pub(crate) fn frame_at(
+        &mut self,
+        index: u64,
+        cached: Option<DecodedVisual>,
+        controls: DecodeControls<'_>,
+    ) -> Result<NextFrame, String> {
+        if let Some(frame) = cached
+            && !controls
+                .iter()
+                .flatten()
+                .any(|control| control.superseded())
+            && time_from_frame(index, self.frame_rate()) == Some(frame.0)
+        {
+            self.source.verify_current()?;
+            self.next = index.saturating_add(1);
+            return Ok(NextFrame::Frame(frame));
+        }
+        self.next = index;
+        self.next_frame(controls)
+    }
+}
+
+fn frame_from_rgb48(width: u32, height: u32, bytes: Vec<u8>) -> Result<VideoFrame, String> {
+    let stride = width
+        .checked_mul(RGB48_BYTES_PER_PIXEL)
+        .filter(|value| *value <= i32::MAX as u32)
+        .ok_or("Invalid BRAW RGB48 stride")?;
+    if u64::from(stride) * u64::from(height) + FRAME_PADDING as u64 != bytes.len() as u64 {
+        return Err("Invalid BRAW RGB48 frame layout".into());
+    }
+    let boxed = bytes.into_boxed_slice();
+    let length = boxed.len();
+    let owner = Box::into_raw(Box::new(boxed));
+    let data = unsafe { (*owner).as_mut_ptr() };
+    let buffer = unsafe {
+        sys::av_buffer_create(
+            data,
+            length,
+            Some(release_rgb48),
+            owner.cast::<c_void>(),
+            sys::AV_BUFFER_FLAG_READONLY,
+        )
+    };
+    if buffer.is_null() {
+        unsafe { release_rgb48(owner.cast::<c_void>(), data) };
+        return Err("Could not retain BRAW video frame".into());
+    }
+    let mut frame = ffmpeg::frame::Video::empty();
+    frame.set_format(ffmpeg::format::Pixel::RGB48LE);
+    frame.set_width(width);
+    frame.set_height(height);
+    frame.set_color_range(ffmpeg::color::Range::JPEG);
+    unsafe {
+        let raw = &mut *frame.as_mut_ptr();
+        raw.buf[0] = buffer;
+        raw.data[0] = data;
+        raw.linesize[0] = stride as i32;
+    }
+    VideoFrame::new(frame)
+}
+
+unsafe extern "C" fn release_rgb48(owner: *mut c_void, _: *mut u8) {
+    drop(unsafe { Box::from_raw(owner.cast::<Box<[u8]>>()) });
+}

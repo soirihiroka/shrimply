@@ -6,8 +6,10 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 panko-core.workspace = true
+shrimply-braw = { path = "../../../../vendor/libcodec/shrimply-braw" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "1"
 shrimply-asset.workspace = true
 shrimply-media-info.workspace = true
 shrimply-profiling.workspace = true
@@ -16,6 +18,16 @@ ffmpeg-next.workspace = true
 shrimply-video-codec = { path = "../../../../vendor/libcodec/shrimply-video-codec" }
 libc.workspace = true
 tracing.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false }

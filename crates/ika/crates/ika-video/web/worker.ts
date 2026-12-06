@@ -15,13 +15,14 @@ type Source = {
   decoderConfig?: VideoDecoderConfig | null;
   prefetch?: { start: number; abort: AbortController; ready: Promise<void> };
 };
-type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; premultiplied: number };
+type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; braw: number; premultiplied: number };
 type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
 type Session = {
   source: number;
   context: number;
   frames: Frame[];
   prores: boolean;
+  braw: boolean;
   codec?: VideoDecoder;
   failure?: string;
   target: number;
@@ -34,7 +35,7 @@ type Session = {
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; bitmapLimits?: [number, number] }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; braw?: boolean; bitmapLimits?: [number, number] }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -316,6 +317,7 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
       rotation: call(ffmpeg, "ika_video_rotation", ref),
       duration: call(ffmpeg, "ika_video_duration", ref),
       proresDepth: call(ffmpeg, "ika_video_prores_depth", ref),
+      braw: call(ffmpeg, "ika_video_is_braw", ref),
       premultiplied: call(ffmpeg, "ika_video_premultiplied", ref),
     };
     source.metadata = metadata;
@@ -386,7 +388,7 @@ async function fill(ffmpeg: Module, session: Session) {
       continue;
     }
     const decoder = session.codec;
-    if (decoder || session.prores) {
+    if (decoder || session.prores || session.braw) {
       if (session.failure) throw new Error(session.failure);
       if (decoder && decoder.decodeQueueSize >= decodeBatch) {
         await waitForDecodeProgress(session, decoder);
@@ -456,6 +458,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   const source = sources.get(request.source);
   if (!source?.metadata) throw new Error("Video is no longer open");
   const prores = request.prores && source.metadata.proresDepth !== 0;
+  const braw = Boolean(request.braw) && source.metadata.braw !== 0;
   let session = sessions.get(request.cursor);
   if (session && session.source !== request.source) {
     close(ffmpeg, session);
@@ -474,13 +477,15 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       context: await openVideo(ffmpeg, request.source, source.length),
       frames: [],
       prores,
+      braw,
       target: -Infinity,
       eof: false,
     };
     sessions.set(request.cursor, session);
   }
-  const modeChanged = session.prores !== prores;
+  const modeChanged = session.prores !== prores || session.braw !== braw;
   session.prores = prores;
+  session.braw = braw;
   const seek = session.needsSeek || modeChanged || request.time < session.target ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
@@ -489,7 +494,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   try {
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
-    if (configureDecoder && !session.prores) {
+    if (configureDecoder && !session.prores && !session.braw) {
       if (source.decoderConfig === undefined) {
         source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata);
       }
@@ -526,7 +531,8 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       const bytes = softwarePixels(ffmpeg, session, selected.decoded, source.metadata);
       context.postMessage({ ...result, rgba: bytes }, [bytes.buffer]);
     } else if (selected.decoded instanceof Uint8Array) {
-      context.postMessage({ ...result, prores: selected.decoded });
+      if (session.braw) context.postMessage({ ...result, braw: selected.decoded });
+      else context.postMessage({ ...result, prores: selected.decoded });
     } else if (!request.bitmapLimits) {
       const frame = selected.decoded.clone();
       context.postMessage({ ...result, video: frame }, [frame]);

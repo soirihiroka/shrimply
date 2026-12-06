@@ -22,3 +22,7 @@ Ika calls `shrimply-video-codec` directly for native FFmpeg decoder and encoder 
 `shrimply-prores` takes demuxed progressive ProRes packets and reconstructs 10-bit or 12-bit 4:2:2 or 4:4:4 color and optional alpha on a WebGPU compute queue. It returns an RGBA texture with the original alpha association on the compositor's device. The Ebi browser player uses its FFmpeg decoder for interlaced clips and when a frame exceeds the WebGPU device limits.
 
 The entropy tables and scan order reference SMPTE RDD 36 and FFmpeg's ProRes decoder. See the notices in the shader.
+
+## Hybrid CPU + WebGPU Blackmagic RAW
+
+`shrimply-braw` decodes Blackmagic RAW (`.braw`) containers and packets with multithreaded CPU tile entropy decoding and WebGPU compute passes for inverse DCT, edge deblocking, luma-guided chroma upsampling, 12-bit linearization, highlight recovery, white balance, color transforms, tone curves, and optional `.cube` 1D/3D LUTs. It outputs WebGPU RGBA8 textures for browser compositing and 16-bit `RGB48LE` frames for native playback and export.

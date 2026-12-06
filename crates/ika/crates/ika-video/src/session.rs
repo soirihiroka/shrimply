@@ -80,6 +80,7 @@ pub struct VideoDecoderSession(Session);
 
 enum Session {
     Ffmpeg(Box<FfmpegSession>),
+    Braw(Box<crate::braw::BrawSession>),
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Vendor(Box<crate::vendor::VendorSession>),
 }
@@ -92,15 +93,13 @@ impl VideoDecoderSession {
         cancellation: Option<&DecodeControl>,
     ) -> Result<Option<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(decoder) =
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)?
         {
-            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation)
-                .map(|decoder| decoder.map(|decoder| Self(Session::Vendor(Box::new(decoder)))))
+            return Ok(Some(Self(Session::Vendor(Box::new(decoder)))));
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        {
-            let _ = (source, track, max_pixels, cancellation);
-            Ok(None)
-        }
+        crate::braw::BrawSession::open(source, track, max_pixels, cancellation)
+            .map(|decoder| decoder.map(|decoder| Self(Session::Braw(Box::new(decoder)))))
     }
 
     pub fn open(
@@ -147,6 +146,11 @@ impl VideoDecoderSession {
             let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
             return Ok(Self(Session::Vendor(Box::new(decoder))));
         }
+        if let Some(decoder) =
+            crate::braw::BrawSession::open(source, track, max_pixels, cancellation.as_ref())?
+        {
+            return Ok(Self(Session::Braw(Box::new(decoder))));
+        }
         FfmpegSession::open_inner(
             source,
             track,
@@ -161,6 +165,7 @@ impl VideoDecoderSession {
     pub fn dimensions(&self) -> (u32, u32) {
         match &self.0 {
             Session::Ffmpeg(decoder) => decoder.dimensions(),
+            Session::Braw(decoder) => decoder.dimensions(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.dimensions(),
         }
@@ -169,6 +174,7 @@ impl VideoDecoderSession {
     pub fn rotation_degrees(&self) -> i32 {
         match &self.0 {
             Session::Ffmpeg(decoder) => decoder.rotation_degrees(),
+            Session::Braw(_) => 0,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(_) => 0,
         }
@@ -177,6 +183,7 @@ impl VideoDecoderSession {
     pub fn frame_rate(&self) -> panko_core::Fraction {
         match &self.0 {
             Session::Ffmpeg(decoder) => decoder.frame_rate(),
+            Session::Braw(decoder) => decoder.frame_rate(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.frame_rate(),
         }
@@ -185,6 +192,7 @@ impl VideoDecoderSession {
     pub fn next_frame_time(&self) -> Option<Time> {
         match &self.0 {
             Session::Ffmpeg(decoder) => decoder.next_frame_time(),
+            Session::Braw(decoder) => decoder.next_frame_time(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.next_frame_time(),
         }
@@ -193,6 +201,7 @@ impl VideoDecoderSession {
     pub fn duration(&self) -> Option<Time> {
         match &self.0 {
             Session::Ffmpeg(decoder) => decoder.duration(),
+            Session::Braw(decoder) => decoder.duration(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.duration(),
         }
@@ -201,6 +210,7 @@ impl VideoDecoderSession {
     pub fn update_io_control(&mut self, control: DecodeControl) {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.update_io_control(control),
+            Session::Braw(_) => {}
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(_) => {}
         }
@@ -213,8 +223,9 @@ impl VideoDecoderSession {
     ) -> Result<DecodeOutcome, String> {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.frame_by_index(index, controls),
+            Session::Braw(decoder) => decoder.frame_at(index, None, controls).map(frame_outcome),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.frame_at(index, None, controls).map(vendor_outcome),
+            Session::Vendor(decoder) => decoder.frame_at(index, None, controls).map(frame_outcome),
         }
     }
 
@@ -227,12 +238,14 @@ impl VideoDecoderSession {
     ) -> Result<DecodeOutcome, String> {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.frame(position, cached, controls, mode),
+            Session::Braw(decoder) => {
+                let index = position.as_frame(decoder.frame_rate());
+                decoder.frame_at(index, cached, controls).map(frame_outcome)
+            }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => {
                 let index = position.as_frame(decoder.frame_rate());
-                decoder
-                    .frame_at(index, cached, controls)
-                    .map(vendor_outcome)
+                decoder.frame_at(index, cached, controls).map(frame_outcome)
             }
         }
     }
@@ -240,6 +253,10 @@ impl VideoDecoderSession {
     pub fn seek(&mut self, position: Time) -> Result<(), String> {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.seek(position),
+            Session::Braw(decoder) => {
+                decoder.seek(position);
+                Ok(())
+            }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => {
                 decoder.seek(position);
@@ -251,14 +268,14 @@ impl VideoDecoderSession {
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.next_frame(controls),
+            Session::Braw(decoder) => decoder.next_frame(controls),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.next_frame(controls),
         }
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn vendor_outcome(frame: NextFrame) -> DecodeOutcome {
+fn frame_outcome(frame: NextFrame) -> DecodeOutcome {
     match frame {
         NextFrame::Frame(frame) => DecodeOutcome::Frame(Some(frame)),
         NextFrame::EndOfStream => DecodeOutcome::Frame(None),

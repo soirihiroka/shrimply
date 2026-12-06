@@ -374,6 +374,42 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
     out[i] = input[i];
 }
 
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void color_grading(
+    uniform uint *input, uniform uint *out, uniform BufferIndex out_len,
+    uniform float4 *lut_data, uniform ColorGradingSettings settings,
+    uint3 id : SV_DispatchThreadID) {
+  uint i = linear_index(id);
+  if (i >= out_len)
+    return;
+  Color src = color_from_rgba(input[i]);
+  float3 rgb = color_grade_pre_lut(src, settings);
+
+  if (settings.lut_size >= 2u && settings.lut_intensity > 0.0001f &&
+      !buffer_is_null(lut_data)) {
+    float3 u = normalize_lut_domain(rgb, settings);
+    float3 lut_rgb;
+    if (settings.lut_is_3d != 0u) {
+      uint idx0, idx1, idx2, idx3;
+      float4 w;
+      tetrahedral_lut_coords(u, settings.lut_size, idx0, idx1, idx2, idx3, w);
+      lut_rgb = lut_data[idx0].xyz * w.x + lut_data[idx1].xyz * w.y +
+                lut_data[idx2].xyz * w.z + lut_data[idx3].xyz * w.w;
+    } else {
+      uint3 i0, i1;
+      float3 frac;
+      lut_1d_coords(u, settings.lut_size, i0, i1, frac);
+      lut_rgb = float3(lerp(lut_data[i0.x].x, lut_data[i1.x].x, frac.x),
+                       lerp(lut_data[i0.y].y, lut_data[i1.y].y, frac.y),
+                       lerp(lut_data[i0.z].z, lut_data[i1.z].z, frac.z));
+    }
+    rgb = lerp(rgb, lut_rgb, clamp(settings.lut_intensity, 0.0f, 1.0f));
+  }
+
+  out[i] = color_to_rgba(color(clamp(rgb.x, 0.0f, 1.0f),
+                               clamp(rgb.y, 0.0f, 1.0f),
+                               clamp(rgb.z, 0.0f, 1.0f), src.a));
+}
+
     [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void drop_shadow_horizontal(
         uniform uint *input, uniform uint width, uniform uint height,
         uniform float *out, uniform BufferIndex out_len,

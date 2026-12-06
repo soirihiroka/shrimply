@@ -5,9 +5,11 @@ pub const PREVIEW_FRAMES_IN_FLIGHT: usize = 2;
 
 pub use panko::{Color, ColorCorrectionParams, LayerBlendMode};
 
-pub use ika_compositing::VideoSampleMethod;
 #[cfg(feature = "shaders")]
 pub use ika_compositing::native::*;
+pub use ika_compositing::{
+    ColorGradingSpec, ColorGradingTransfer, CubeLut, VideoSampleMethod, load_cube_lut_cached,
+};
 #[cfg(feature = "shaders")]
 include!(concat!(env!("OUT_DIR"), "/background.rs"));
 #[cfg(feature = "webgpu")]

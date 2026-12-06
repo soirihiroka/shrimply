@@ -21,6 +21,8 @@ pub use android::initialize_java_vm;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
 #[cfg(not(target_arch = "wasm32"))]
+mod braw;
+#[cfg(not(target_arch = "wasm32"))]
 pub use backend::{DecoderBackend, HardwareDevice};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_video_codec::{RgbFrameConverter, VideoEncoder, open_video_encoder};

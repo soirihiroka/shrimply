@@ -391,3 +391,106 @@ impl PixelPipeline {
         );
     }
 }
+
+pub struct ColorGradingPipeline(wgpu::RenderPipeline);
+
+impl ColorGradingPipeline {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self(render_pipeline(
+            device,
+            &shader(device),
+            format,
+            APPLY_COLOR_GRADING_ENTRY,
+        ))
+    }
+
+    pub fn apply(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        spec: &crate::ColorGradingSpec,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
+        const _: () = assert!(
+            FOREGROUND_GROUP == LUT_BUFFER_GROUP && FOREGROUND_GROUP == GRADING_PARAMS_GROUP
+        );
+        let wb = spec.wb_gains();
+        let (lut_size, lut_is_3d, dmin, dinv) = spec.lut_layout();
+        let mut parameters = [0; GRADING_PARAMS_SIZE];
+        for (offset, value) in [
+            (GRADING_PARAMS_EXPOSURE_OFFSET, spec.exposure.to_bits()),
+            (
+                GRADING_PARAMS_HIGHLIGHT_RECOVERY_OFFSET,
+                spec.highlight_recovery.to_bits(),
+            ),
+            (GRADING_PARAMS_CONTRAST_OFFSET, spec.contrast.to_bits()),
+            (GRADING_PARAMS_MIDPOINT_OFFSET, spec.midpoint.to_bits()),
+            (GRADING_PARAMS_HIGHLIGHTS_OFFSET, spec.highlights.to_bits()),
+            (GRADING_PARAMS_SHADOWS_OFFSET, spec.shadows.to_bits()),
+            (GRADING_PARAMS_SATURATION_OFFSET, spec.saturation.to_bits()),
+            (
+                GRADING_PARAMS_LUT_INTENSITY_OFFSET,
+                spec.lut_intensity.to_bits(),
+            ),
+            (GRADING_PARAMS_WB_R_OFFSET, wb[0].to_bits()),
+            (GRADING_PARAMS_WB_G_OFFSET, wb[1].to_bits()),
+            (GRADING_PARAMS_WB_B_OFFSET, wb[2].to_bits()),
+            (
+                GRADING_PARAMS_INPUT_TRANSFER_OFFSET,
+                spec.input_transfer as u32,
+            ),
+            (
+                GRADING_PARAMS_OUTPUT_TRANSFER_OFFSET,
+                spec.output_transfer as u32,
+            ),
+            (GRADING_PARAMS_LUT_SIZE_OFFSET, lut_size),
+            (GRADING_PARAMS_LUT_IS_3D_OFFSET, lut_is_3d),
+            (GRADING_PARAMS_LUT_DOMAIN_MIN_R_OFFSET, dmin[0].to_bits()),
+            (GRADING_PARAMS_LUT_DOMAIN_MIN_G_OFFSET, dmin[1].to_bits()),
+            (GRADING_PARAMS_LUT_DOMAIN_MIN_B_OFFSET, dmin[2].to_bits()),
+            (GRADING_PARAMS_LUT_DOMAIN_INV_R_OFFSET, dinv[0].to_bits()),
+            (GRADING_PARAMS_LUT_DOMAIN_INV_G_OFFSET, dinv[1].to_bits()),
+            (GRADING_PARAMS_LUT_DOMAIN_INV_B_OFFSET, dinv[2].to_bits()),
+        ] {
+            put_word(&mut parameters, offset, value);
+        }
+        let params = uniform(device, &parameters);
+
+        let lut_words: Vec<u8> = if let Some(lut) = &spec.lut {
+            lut.pack_rgba32f_bytes()
+        } else {
+            [0.0_f32, 0.0, 0.0, 1.0]
+                .into_iter()
+                .flat_map(f32::to_ne_bytes)
+                .collect()
+        };
+        let lut_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Ika color grading LUT"),
+            contents: &lut_words,
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        draw(
+            device,
+            encoder,
+            &self.0,
+            FOREGROUND_GROUP,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: FOREGROUND_BINDING,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: LUT_BUFFER_BINDING,
+                    resource: lut_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: GRADING_PARAMS_BINDING,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+            target,
+        );
+    }
+}

@@ -8,6 +8,7 @@ import abi;
     uniform ChannelMixerParams channel_mixer,
     uniform ChromaticAberrationParams chromatic_aberration,
     uniform ColorCorrectionParams color_correction,
+    uniform ColorGradingSettings color_grading,
     uniform ColorizeDuotoneParams colorize_duotone,
     uniform RadialBlurParams radial_blur, uniform ZoomBlurParams zoom_blur,
     uniform DitheringParams dithering, uniform DropShadowParams drop_shadow,
@@ -28,6 +29,8 @@ import abi;
     uniform LayerBlendMode layer_blend_mode,
     [RustType("ika_compositing::VideoSampleMethod")]
     uniform VideoSampleMethod video_sample_method,
+    [RustType("ika_compositing::ColorGradingTransfer")]
+    uniform ColorGradingTransfer color_grading_transfer,
 #endif
     uniform ImageDescriptor image, uniform ConvolutionTerm convolution_term,
     uniform ConvolutionParams convolution, uniform AlphaParams alpha) {}

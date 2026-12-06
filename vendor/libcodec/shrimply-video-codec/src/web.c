@@ -90,6 +90,16 @@ EMSCRIPTEN_KEEPALIVE void ika_video_close(IkaVideo *video) {
     av_free(video);
 }
 
+static int is_braw_tag(uint32_t tag) {
+    const uint8_t b0 = (uint8_t)(tag & 0xff);
+    const uint8_t b1 = (uint8_t)((tag >> 8) & 0xff);
+    const uint8_t b2 = (uint8_t)((tag >> 16) & 0xff);
+    const uint8_t b3 = (uint8_t)((tag >> 24) & 0xff);
+    return b0 == 'b' && b1 == 'r' &&
+           ((b2 >= '0' && b2 <= '9') || (b2 >= 'a' && b2 <= 'z') || (b2 >= 'A' && b2 <= 'Z')) &&
+           ((b3 >= '0' && b3 <= '9') || (b3 >= 'a' && b3 <= 'z') || (b3 >= 'A' && b3 <= 'Z'));
+}
+
 EMSCRIPTEN_KEEPALIVE IkaVideo *ika_video_open(int source, double length) {
     const int io_bytes = 64 * 1024;
     IkaVideo *video = av_mallocz(sizeof(*video));
@@ -130,8 +140,9 @@ EMSCRIPTEN_KEEPALIVE IkaVideo *ika_video_open(int source, double length) {
     if (!video->stream)
         goto fail;
     AVCodecParameters *parameters = video->stream->codecpar;
+    const int64_t max_pixels = is_braw_tag(parameters->codec_tag) ? (int64_t)32 * 1024 * 1024 : (int64_t)4096 * 2160;
     if (parameters->width <= 0 || parameters->height <= 0 ||
-        (int64_t)parameters->width * parameters->height > 4096 * 2160)
+        (int64_t)parameters->width * parameters->height > max_pixels)
         goto fail;
     video->first_pts = video->stream->start_time == AV_NOPTS_VALUE ? 0 : video->stream->start_time;
     video->duration_us = video->stream->duration > 0
@@ -194,6 +205,9 @@ EMSCRIPTEN_KEEPALIVE int ika_video_prores_depth(const IkaVideo *v) {
         return 10;
     }
 }
+EMSCRIPTEN_KEEPALIVE int ika_video_is_braw(const IkaVideo *v) {
+    return is_braw_tag(v->stream->codecpar->codec_tag);
+}
 EMSCRIPTEN_KEEPALIVE int ika_video_premultiplied(const IkaVideo *v) {
     return v->stream->codecpar->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 }
@@ -235,7 +249,8 @@ static double presentation_us(const IkaVideo *video, int64_t pts) {
 }
 EMSCRIPTEN_KEEPALIVE double ika_packet_time(const IkaVideo *v) {
     int64_t pts = v->packet->pts;
-    if (pts == AV_NOPTS_VALUE && v->stream->codecpar->codec_id == AV_CODEC_ID_PRORES)
+    if (pts == AV_NOPTS_VALUE &&
+        (v->stream->codecpar->codec_id == AV_CODEC_ID_PRORES || is_braw_tag(v->stream->codecpar->codec_tag)))
         pts = v->packet->dts;
     return presentation_us(v, pts);
 }

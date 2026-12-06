@@ -150,6 +150,7 @@ members = [
     "vendor/vision",
     "vendor/rubberband",
     "vendor/pocketsphinx",
+    "vendor/libcodec/shrimply-braw",
     "vendor/libcodec/shrimply-prores",
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
@@ -470,6 +471,9 @@ debug = 0
 
 # Keep source-derived numerical kernels as optimized as the former native library.
 [profile.dev.package.shrimply-vision]
+opt-level = 2
+
+[profile.dev.package.shrimply-braw]
 opt-level = 2
 
 [profile.dev.package.shrimply-rubberband]

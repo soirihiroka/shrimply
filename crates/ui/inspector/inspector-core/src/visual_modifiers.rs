@@ -20,6 +20,7 @@ mod channel_mixer;
 mod chroma_key;
 mod chromatic_aberration;
 mod color_correction;
+mod color_grading;
 mod colorize_duotone;
 mod corner_pin;
 mod crop;
@@ -148,6 +149,7 @@ pub enum VisualModifierBodyPresentation {
     ChromaKey(InspectorSection),
     ChromaticAberration(InspectorSection),
     ColorCorrection(InspectorSection),
+    ColorGrading(InspectorSection),
     ColorizeDuotone(InspectorSection),
     CornerPin(InspectorSection),
     Crop(InspectorSection),
@@ -323,6 +325,11 @@ pub fn visual_modifier_presentations(
                     RasterModifierEffect::ColorCorrection(value) => {
                         Some(VisualModifierBodyPresentation::ColorCorrection(
                             color_correction::presentation(value, index, runtime),
+                        ))
+                    }
+                    RasterModifierEffect::ColorGrading(value) => {
+                        Some(VisualModifierBodyPresentation::ColorGrading(
+                            color_grading::presentation(value, index, modifier.id, runtime),
                         ))
                     }
                     RasterModifierEffect::ColorizeDuotone(value) => {
@@ -797,6 +804,7 @@ pub(crate) fn set_visual_modifier_field(
     text_3d::set_field(item, path, text)
         .or_else(|| shape_3d::set_field(item, path, text))
         .or_else(|| vectorize::set_field(item, path, text))
+        .or_else(|| color_grading::set_field(item, path, text))
 }
 
 pub(crate) fn visual_modifier_text<'a>(

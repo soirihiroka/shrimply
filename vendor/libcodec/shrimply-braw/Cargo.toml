@@ -1,0 +1,13 @@
+[package]
+name = "shrimply-braw"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+
+[features]
+default = ["wgpu"]
+wgpu = ["dep:wgpu"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"], optional = true }

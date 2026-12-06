@@ -39,6 +39,39 @@ struct RustTypeAttribute { string name; };
       float value;
     };
 
+enum ColorGradingTransfer : uint {
+  Srgb = 0,
+  Linear = 1,
+  BmdFilmGen5 = 2,
+  BmdFilmGen4 = 3,
+  BmdExtendedVideo = 4,
+  AcesCct = 5,
+};
+
+struct ColorGradingSettings {
+  float exposure;
+  float highlight_recovery;
+  float contrast;
+  float midpoint;
+  float highlights;
+  float shadows;
+  float saturation;
+  float lut_intensity;
+  float wb_r;
+  float wb_g;
+  float wb_b;
+  ColorGradingTransfer input_transfer;
+  ColorGradingTransfer output_transfer;
+  uint lut_size;
+  uint lut_is_3d;
+  float lut_domain_min_r;
+  float lut_domain_min_g;
+  float lut_domain_min_b;
+  float lut_domain_inv_r;
+  float lut_domain_inv_g;
+  float lut_domain_inv_b;
+};
+
 enum LayerBlendMode : EnumStorage {
   Normal = 1,
   PassThrough = 0,
