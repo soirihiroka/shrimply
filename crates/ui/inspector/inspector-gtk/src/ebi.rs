@@ -273,7 +273,7 @@ fn tree_view(root: Arc<Node>) -> gtk::Box {
                         draw_tree(
                             &tree.borrow(),
                             painter,
-                            f64::from(area.height()),
+                            [area.width(), area.height()],
                             adjustment.value(),
                             cursor.get(),
                             foreground,
@@ -357,19 +357,20 @@ fn tree_view(root: Arc<Node>) -> gtk::Box {
 fn draw_tree(
     tree: &Tree,
     painter: &TimelinePainter<'_>,
-    height: f64,
+    viewport: [i32; 2],
     offset: f64,
     hover: Option<f64>,
     foreground: Color,
 ) {
-    let width = painter.size().x;
+    let [width, height] = viewport;
+    let width = width.max(1) as f32;
     let first = (offset / ROW).floor() as usize;
     for (index, (path, node)) in tree
         .rows
         .iter()
         .enumerate()
         .skip(first)
-        .take((height / ROW) as usize + 2)
+        .take((f64::from(height) / ROW) as usize + 2)
     {
         let y = index as f64 * ROW - offset;
         let bounds = Rect::from_xywh(0.0, y as f32, width, ROW as f32);
