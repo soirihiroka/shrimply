@@ -62,10 +62,10 @@ impl Playback {
             .is_some_and(|(_, recoverable)| *recoverable)
     }
 
-    pub(super) async fn wait_for_slot(&self) -> Result<(), JsError> {
-        // Allow CPU/GPU overlap while bounding retained command buffers and textures.
-        const IN_FLIGHT_FRAMES: usize = 2;
-        self.wait_for_pending(IN_FLIGHT_FRAMES - 1).await
+    pub(super) async fn wait_for_slot(&self, playing: bool) -> Result<(), JsError> {
+        // Triple-buffer continuous playback. Scrubbing keeps a shorter queue.
+        let in_flight_frames = if playing { 3 } else { 2 };
+        self.wait_for_pending(in_flight_frames - 1).await
     }
 
     pub(super) async fn wait_for_pending(&self, pending: usize) -> Result<(), JsError> {

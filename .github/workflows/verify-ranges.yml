@@ -1,0 +1,97 @@
+name: Verify Ebi bounded video scheduling and cadence
+on:
+  push:
+    branches: [verify/ebi-video-cadence-*]
+permissions:
+  contents: read
+env:
+  TZ: UTC
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      CC_wasm32_unknown_unknown: clang-18
+      EMSDK_VERSION: "4.0.23"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check out documentation inputs
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: docs/package.json
+
+      - name: Fingerprint the Ebi runtime
+        id: runtime
+        run: |
+          key=$(bun docs/ebi-runtime-key.ts)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the compiled Ebi runtime
+        id: wasm
+        uses: ./.github/actions/release-cache
+        with:
+          scope: docs-ebi-wasm
+          mode: cache
+          root: crates/ebi/target/docs-web/pkg
+          paths: |
+            runtime-key
+            ebi_web.js
+            ebi_web_bg.wasm
+            ebi_web_bg.wasm.gz
+            ebi_web_local.js
+            ika-video-worker.js
+            ika-ffmpeg.js
+            ika-ffmpeg.wasm
+          key: ${{ steps.runtime.outputs.key }}
+
+      - name: Check the Wasm toolchain
+        if: steps.wasm.outputs.cache-hit != 'true'
+        run: |
+          clang-18 --version
+          rustup toolchain install --no-self-update
+
+      - uses: emscripten-core/setup-emsdk@v15
+        if: steps.wasm.outputs.cache-hit != 'true'
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Prerender documentation
+        run: make docs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: documentation
+          path: docs/build/
+          if-no-files-found: error
+          retention-days: 1
+
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+      - run: rustup toolchain install --no-self-update
+      - run: sudo apt-get update -qq && sudo apt-get install -y libclang-dev
+      - name: Build pinned FFmpeg and check reflection
+        run: |
+          cat >/tmp/reflect-check.mk <<'MAKE'
+          ffmpeg:
+          	mkdir -p /tmp/ebi-ffmpeg-build
+          	cd /tmp/ebi-ffmpeg-build && "$(CURDIR)/../../external/ffmpeg/configure" --prefix=/tmp/ebi-ffmpeg --enable-shared --disable-static --disable-everything --disable-programs --disable-doc --disable-debug --disable-x86asm
+          	$(MAKE) -C /tmp/ebi-ffmpeg-build -j4 install
+          reflection-check: ffmpeg
+          	PKG_CONFIG_PATH=/tmp/ebi-ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/tmp/ebi-ffmpeg/lib cargo test -p ebi-lang --no-default-features --locked --test texture_operations --test reflection --test math_types --test materials --no-fail-fast
+          MAKE
+          make -C crates/ebi -f /tmp/reflect-check.mk reflection-check
