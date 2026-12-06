@@ -23,13 +23,22 @@ pub struct Download {
     etag: Option<String>,
     last_modified: Option<String>,
     expires: Instant,
-    max_age: Duration,
+    max_age: Option<Duration>,
 }
 type Slot<T> = Mutex<Option<Arc<T>>>;
 type Responses = Cache<String, Slot<Download>>;
 fn cache() -> &'static Mutex<Responses> {
     static CACHE: OnceLock<Mutex<Responses>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+pub fn cached_bytes() -> usize {
+    cache().lock().expect("HTTP asset cache poisoned").usage().0 + seekable::cached_bytes()
+}
+
+pub fn clear_cache() {
+    cache().lock().expect("HTTP asset cache poisoned").clear();
+    seekable::clear_cache();
 }
 
 fn cache_slot<K: Clone + Eq + std::hash::Hash, T>(
@@ -48,11 +57,11 @@ fn cache_slot<K: Clone + Eq + std::hash::Hash, T>(
 
 struct CachePolicy {
     no_store: bool,
-    max_age: Duration,
+    max_age: Option<Duration>,
     expires: Instant,
 }
 
-fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> CachePolicy {
+fn cache_policy(headers: &header::HeaderMap, previous_max_age: Option<Duration>) -> CachePolicy {
     let policies = headers.get_all(header::CACHE_CONTROL);
     let directives = || {
         policies
@@ -62,7 +71,7 @@ fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> CachePolicy 
     };
     let no_store = directives().any(|part| part.eq_ignore_ascii_case("no-store"));
     let max_age = if no_store || directives().any(|part| part.eq_ignore_ascii_case("no-cache")) {
-        Duration::ZERO
+        Some(Duration::ZERO)
     } else {
         directives()
             .find_map(|part| {
@@ -72,19 +81,23 @@ fn cache_policy(headers: &header::HeaderMap, fallback: Duration) -> CachePolicy 
                     .then(|| age.trim().trim_matches('"').parse::<u64>().ok())
                     .flatten()
             })
-            .map_or(fallback, |seconds| {
-                Duration::from_secs(seconds.min(MAX_MAX_AGE))
-            })
+            .map(Duration::from_secs)
+            .or(previous_max_age)
     };
     let age = headers
         .get(header::AGE)
         .and_then(|value| value.to_str().ok())
         .and_then(|age| age.parse::<u64>().ok())
         .map_or(Duration::ZERO, Duration::from_secs);
+    let remaining = max_age.map_or(DEFAULT_MAX_AGE, |lifetime| {
+        lifetime
+            .saturating_sub(age)
+            .min(Duration::from_secs(MAX_MAX_AGE))
+    });
     CachePolicy {
         no_store,
         max_age,
-        expires: Instant::now() + max_age.saturating_sub(age),
+        expires: Instant::now() + remaining,
     }
 }
 pub fn is_url(path: &str) -> bool {
@@ -185,18 +198,16 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
-    let fallback = if status == reqwest::StatusCode::NOT_MODIFIED {
-        retained
-            .as_ref()
-            .map_or(DEFAULT_MAX_AGE, |previous| previous.max_age)
+    let previous_max_age = if status == reqwest::StatusCode::NOT_MODIFIED {
+        retained.as_ref().and_then(|previous| previous.max_age)
     } else {
-        DEFAULT_MAX_AGE
+        None
     };
     let CachePolicy {
         no_store,
         max_age,
         expires,
-    } = cache_policy(headers, fallback);
+    } = cache_policy(headers, previous_max_age);
     let content_type = value(header::CONTENT_TYPE);
     let etag = value(header::ETAG);
     let last_modified = value(header::LAST_MODIFIED);
@@ -255,10 +266,13 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             + downloaded.last_modified.as_ref().map_or(0, String::len)
             + std::mem::size_of::<Download>()
             + std::mem::size_of::<Slot<Download>>();
-        cache()
-            .lock()
-            .expect("HTTP asset cache poisoned")
-            .insert(url, slot.clone(), size);
+        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
+        if cache
+            .get(&url)
+            .is_some_and(|current| Arc::ptr_eq(&current, &slot))
+        {
+            cache.insert(url, slot.clone(), size);
+        }
     }
     Ok(downloaded)
 }
@@ -286,6 +300,13 @@ mod tests {
 
     #[test]
     fn remote_video_reuses_probes_and_both_ranges_with_unquoted_etags() {
+        exercise_range_cache("ETag: bare-etag\r\nAge: 26000\r\n");
+        exercise_range_cache(
+            "ETag: W/\"weak-etag\"\r\nCache-Control: public, max-age=31536000\r\nAge: 30000\r\n",
+        );
+    }
+
+    fn exercise_range_cache(headers: &'static str) {
         const BLOCK: u64 = 2 * 1024 * 1024;
         let length = BLOCK + 5;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -299,7 +320,7 @@ mod tests {
                 let size = end - start + 1;
                 write!(
                     stream,
-                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{length}\r\nContent-Length: {size}\r\nETag: bare-etag\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{length}\r\nContent-Length: {size}\r\n{headers}Connection: close\r\n\r\n"
                 ).unwrap();
                 stream.write_all(&vec![byte; size as usize]).unwrap();
             }

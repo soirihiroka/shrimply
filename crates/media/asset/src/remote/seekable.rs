@@ -1,7 +1,4 @@
-use super::{
-    DEFAULT_MAX_AGE, MAX_CACHE_BYTES, MAX_ENTRIES, Slot, cache_policy, cache_slot, canonical_url,
-    client,
-};
+use super::{MAX_CACHE_BYTES, MAX_ENTRIES, Slot, cache_policy, cache_slot, canonical_url, client};
 use crate::{Asset, AssetSnapshot};
 use reqwest::header;
 use shrimply_resource_pipeline::cache::Cache;
@@ -36,6 +33,7 @@ struct Range {
     length: u64,
     validator: Option<header::HeaderValue>,
     expires: Instant,
+    unvalidated_revision: u64,
 }
 
 type RangeCache = Cache<RangeKey, Slot<Range>>;
@@ -43,6 +41,21 @@ type RangeCache = Cache<RangeKey, Slot<Range>>;
 fn cache() -> &'static Mutex<RangeCache> {
     static CACHE: OnceLock<Mutex<RangeCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+pub(super) fn cached_bytes() -> usize {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .usage()
+        .0
+}
+
+pub(super) fn clear_cache() {
+    cache()
+        .lock()
+        .expect("HTTP video range cache poisoned")
+        .clear();
 }
 
 fn probe_key(url: Arc<str>) -> RangeKey {
@@ -72,7 +85,6 @@ struct Reader {
 pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
     let url: Arc<str> = canonical_url(url)?.into();
     let probe = range(probe_key(url.clone()), None).map_err(|error| error.to_string())?;
-    static UNVALIDATED: AtomicU64 = AtomicU64::new(0);
     let identity: Arc<str> = if let Some(validator) = &probe.validator {
         format!(
             "{}:{}",
@@ -81,11 +93,7 @@ pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
         )
         .into()
     } else {
-        format!(
-            "unvalidated-{}",
-            UNVALIDATED.fetch_add(1, Ordering::Relaxed)
-        )
-        .into()
+        format!("unvalidated-{}", probe.unvalidated_revision).into()
     };
     let mut asset = Asset::new(format!("{url}#{identity}"));
     let source = Arc::new(Revision {
@@ -146,7 +154,7 @@ fn fetch_range(
     let invalid_range =
         || io::Error::new(io::ErrorKind::InvalidData, "invalid video Content-Range");
     let headers = response.headers();
-    let policy = cache_policy(headers, DEFAULT_MAX_AGE);
+    let policy = cache_policy(headers, None);
     let content_range = headers
         .get(header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
@@ -180,12 +188,19 @@ fn fetch_range(
     if bytes.len() != expected {
         return Err(invalid_range());
     }
+    static UNVALIDATED: AtomicU64 = AtomicU64::new(0);
+    let unvalidated_revision = if key.revision.is_none() && observed.is_none() {
+        UNVALIDATED.fetch_add(1, Ordering::Relaxed)
+    } else {
+        0
+    };
     Ok((
         Range {
             bytes,
             length: total,
             validator: observed,
             expires: policy.expires,
+            unvalidated_revision,
         },
         policy.no_store,
     ))
