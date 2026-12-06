@@ -677,8 +677,7 @@ pub(crate) fn make_element_with_geometry(
             .get("effects")
             .map(ebi_core::effect::list)
             .transpose()?
-            .filter(|effects| !effects.is_empty())
-            .map(Arc::new),
+            .flatten(),
         justify,
         align,
         wrap: args
@@ -971,12 +970,4 @@ pub(crate) fn lerp(
     let delta = combine("-", args["b"].clone(), a.clone())?;
     let delta = combine("*", delta, args["progress"].clone())?;
     combine("+", a, delta)
-}
-
-pub(crate) fn effect(
-    name: &str,
-    args: &imbl::OrdMap<String, Value>,
-    _: Context<'_>,
-) -> Result<Value, String> {
-    ebi_core::effect::construct(name, args)
 }

@@ -33,6 +33,7 @@ pub enum Native {
     Len,
     TextCursor,
     Material(crate::material::Op),
+    Effect(crate::effect::Op),
 }
 impl Native {
     pub const CODE_VALUES: &'static [Self] = &[
@@ -70,6 +71,7 @@ impl Native {
             .into_iter()
             .chain(Self::CODE_VALUES.iter().copied())
             .chain(crate::material::Op::ALL.into_iter().map(Self::Material))
+            .chain(crate::effect::Op::ALL.into_iter().map(Self::Effect))
             .chain(plot::Op::ALL.into_iter().map(Self::Plot))
             .find(|operation| operation.name() == name)
     }
@@ -82,6 +84,7 @@ impl Native {
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
             Self::Material(operation) => operation.declaration(),
+            Self::Effect(operation) => operation.declaration(),
             Self::Texture(operation) => operation.declaration(),
             Self::Plot(operation) => operation.declaration(),
             Self::String(operation) => operation.declaration(),
@@ -128,6 +131,7 @@ impl Native {
         let num = Type::Numeric(Unit::Number);
         match self {
             Self::Material(operation) => operation.signature(),
+            Self::Effect(operation) => operation.signature(),
             Self::Texture(operation) => operation.signature(),
             Self::Plot(operation) => operation.signature(),
             Self::String(operation) => operation.signature(),
@@ -262,6 +266,7 @@ impl Native {
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
         match self {
             Self::Material(operation) => return operation.execute(args),
+            Self::Effect(operation) => return operation.execute(args),
             Self::Texture(operation) => return operation.execute(args),
             Self::Plot(operation) => return operation.evaluate(args, |_| Ok(())),
             Self::String(operation) => return operation.evaluate(args, |_| Ok(())),

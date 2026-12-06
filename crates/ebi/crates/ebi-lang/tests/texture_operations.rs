@@ -17,6 +17,34 @@ fn texture(prepared: &ebi_lang::Prepared, name: &str) -> Arc<ebi_core::math::tex
 }
 const PATTERN: &str = r##"let source=Texture(size=[2,2],pixels=[Color("#ff0000"),Color("#00ff00"),Color("#0000ff"),Color("#ffffff")])"##;
 
+#[test]
+fn element_effects_follow_signals_when_seeking_backward() {
+    let prepared = prepare(
+        r#"
+fn effects(amount: Number): List<Effect> {
+    return amount == 0 ? [] : [Effect.invert(amount=amount)]
+}
+mut amount = 0
+let surface = <Box effects={effects(amount)}/>
+surface
+animate(amount, to=1, duration=2s, ease="linear")
+"#,
+    );
+    let animation = prepared.animation;
+    let element = animation.find("surface").unwrap();
+    for (time, expected) in [(1, Some(0.5)), (0, None), (1, Some(0.5))] {
+        let frame = animation.sample_element(element, time.into()).unwrap();
+        let effects = frame.layout.effects.as_deref().map(Vec::as_slice);
+        assert_eq!(
+            effects,
+            expected
+                .map(|amount| [ika::compositing::PixelEffect::Invert { amount }])
+                .as_ref()
+                .map(<[_; 1]>::as_slice)
+        );
+    }
+}
+
 #[cfg(not(feature = "media"))]
 #[test]
 fn drawing_without_a_renderer_fails_with_an_actionable_feature_message() {

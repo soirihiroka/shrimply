@@ -4,7 +4,7 @@ use js_sys::{Array, Object, Reflect, Uint8Array};
 use panko_core::Time;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -340,15 +340,80 @@ pub enum BrowserSample {
     Software { id: u32, rgba: Arc<[u8]> },
 }
 
+const SCRUB_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const SCRUB_CACHE_FRAMES: usize = 32;
+
+struct CachedSample {
+    source: u32,
+    prores: bool,
+    timestamp: f64,
+    next_timestamp: f64,
+    sample: BrowserSample,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ScrubCache {
+    samples: VecDeque<CachedSample>,
+    bytes: usize,
+}
+
+impl ScrubCache {
+    fn exact(&mut self, source: u32, prores: bool, time: f64) -> Option<&CachedSample> {
+        let index = self.samples.iter().rposition(|sample| {
+            sample.source == source
+                && sample.prores == prores
+                && (sample.timestamp..sample.next_timestamp).contains(&time)
+        })?;
+        let sample = self.samples.remove(index)?;
+        self.samples.push_back(sample);
+        self.samples.back()
+    }
+
+    fn nearest(&self, source: u32, prores: bool, time: f64) -> Option<&CachedSample> {
+        self.samples
+            .iter()
+            .filter(|sample| sample.source == source && sample.prores == prores)
+            .min_by(|left, right| {
+                (left.timestamp - time)
+                    .abs()
+                    .total_cmp(&(right.timestamp - time).abs())
+            })
+    }
+
+    fn insert(&mut self, sample: CachedSample) {
+        if sample.bytes > SCRUB_CACHE_BYTES || sample.timestamp >= sample.next_timestamp {
+            return;
+        }
+        if let Some(index) = self.samples.iter().position(|previous| {
+            previous.source == sample.source
+                && previous.prores == sample.prores
+                && previous.timestamp == sample.timestamp
+        }) && let Some(previous) = self.samples.remove(index)
+        {
+            self.bytes -= previous.bytes;
+        }
+        self.bytes += sample.bytes;
+        self.samples.push_back(sample);
+        while self.bytes > SCRUB_CACHE_BYTES || self.samples.len() > SCRUB_CACHE_FRAMES {
+            self.bytes -= self
+                .samples
+                .pop_front()
+                .expect("scrub cache is over capacity")
+                .bytes;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BrowserDecoder {
     id: u32,
     slots: HashMap<String, Cursor>,
     pixels: u64,
     prores: Option<shrimply_prores::Decoder>,
-    upload_probe: Option<(wgpu::Device, wgpu::Queue)>,
-    direct_video_frame: bool,
-    max_texture_dimension: Option<u32>,
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    direct_video_frame: Option<bool>,
+    scrub_cache: ScrubCache,
 }
 
 #[derive(Default)]
@@ -366,9 +431,10 @@ struct Cursor {
 impl BrowserDecoder {
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.clear();
-        self.max_texture_dimension = Some(device.limits().max_texture_dimension_2d);
-        self.upload_probe = Some((device.clone(), queue.clone()));
-        self.prores = enable_prores.then(|| shrimply_prores::Decoder::new(device, queue));
+        self.prores =
+            enable_prores.then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone()));
+        self.gpu = Some((device, queue));
+        self.direct_video_frame = None;
     }
 
     pub fn begin_frame(&mut self) {
@@ -385,6 +451,7 @@ impl BrowserDecoder {
     pub fn clear(&mut self) {
         self.retain(|_| false);
         self.pixels = 0;
+        self.scrub_cache = ScrubCache::default();
     }
 
     pub fn pending(&self) -> bool {
@@ -431,9 +498,25 @@ impl BrowserDecoder {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
                     slot.queued = None;
+                    let cache_frame = slot.target.is_some_and(|(_, mode)| mode != Mode::Playback);
+                    let gpu = self.gpu.as_ref().filter(|_| cache_frame);
                     slot.last_error = reply
-                        .and_then(|reply| slot.receive(reply, source, self.prores.as_mut()))
+                        .and_then(|reply| slot.receive(reply, source, self.prores.as_mut(), gpu))
                         .err();
+                    if slot.last_error.is_none()
+                        && cache_frame
+                        && let Some((timestamp, frame)) = &slot.current
+                    {
+                        let [width, height] = source.metadata().coded_size;
+                        self.scrub_cache.insert(CachedSample {
+                            source: slot.source,
+                            prores: use_prores,
+                            timestamp: *timestamp,
+                            next_timestamp: slot.next_timestamp,
+                            sample: frame.clone(),
+                            bytes: width as usize * height as usize * 4,
+                        });
+                    }
                     if use_prores && slot.last_error.is_some() {
                         // Retry the same timeline position with FFmpeg.
                         slot.prores_rejected = true;
@@ -455,8 +538,7 @@ impl BrowserDecoder {
                 .ok_or("video time overflow")?
                 / seconds.1;
             let micros = micros as f64;
-            if mode != Mode::Export
-                && slot.last_error.is_none()
+            if slot.last_error.is_none()
                 && let Some((start, frame)) = &slot.current
                 && (*start..slot.next_timestamp).contains(&micros)
             {
@@ -466,25 +548,53 @@ impl BrowserDecoder {
                 slot.target = Some((time, mode));
                 return Ok(Some(frame.clone()));
             }
-            if !use_prores && let Some((device, queue)) = self.upload_probe.take() {
-                self.direct_video_frame = can_copy_video_frame(&device, &queue).unwrap_or(false);
+            if mode != Mode::Playback
+                && let Some(cached) = self.scrub_cache.exact(slot.source, use_prores, micros)
+            {
+                if slot.queued.take().is_some() {
+                    cancel(&worker, &cursor, false);
+                }
+                slot.target = Some((time, mode));
+                slot.current = Some((cached.timestamp, cached.sample.clone()));
+                slot.next_timestamp = cached.next_timestamp;
+                slot.last_error = None;
+                return Ok(Some(cached.sample.clone()));
             }
             if slot.queued.is_some() {
                 cancel(&worker, &cursor, false);
+            }
+            if mode == Mode::Scrub
+                && let Some(cached) = self.scrub_cache.nearest(slot.source, use_prores, micros)
+                && slot.current.as_ref().is_none_or(|(current, _)| {
+                    (cached.timestamp - micros).abs() < (*current - micros).abs()
+                })
+            {
+                slot.current = Some((cached.timestamp, cached.sample.clone()));
+                slot.next_timestamp = cached.next_timestamp;
             }
             let sample = message("sample", slot.source)?;
             set(&sample, "cursor", &cursor.into())?;
             set(&sample, "time", &JsValue::from_f64(micros))?;
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
-            if !use_prores && !self.direct_video_frame {
-                let max_dimension = self
-                    .max_texture_dimension
-                    .unwrap_or_else(|| wgpu::Limits::default().max_texture_dimension_2d);
-                let bitmap_limits = Array::of2(
-                    &JsValue::from_f64(f64::from(max_dimension)),
-                    &JsValue::from_f64(super::FRAME_PIXEL_BUDGET as f64),
-                );
-                set(&sample, "bitmapLimits", &bitmap_limits)?;
+            if !use_prores {
+                let direct = self.direct_video_frame.get_or_insert_with(|| {
+                    self.gpu
+                        .as_ref()
+                        .and_then(|(device, queue)| can_copy_video_frame(device, queue))
+                        .unwrap_or(false)
+                });
+                if !*direct {
+                    let max = self
+                        .gpu
+                        .as_ref()
+                        .map_or_else(wgpu::Limits::default, |(device, _)| device.limits())
+                        .max_texture_dimension_2d;
+                    let bitmap_limits = Array::of2(
+                        &max.into(),
+                        &JsValue::from_f64(super::FRAME_PIXEL_BUDGET as f64),
+                    );
+                    set(&sample, "bitmapLimits", &bitmap_limits)?;
+                }
             }
             set(
                 &sample,
@@ -548,13 +658,24 @@ impl Cursor {
         reply: JsValue,
         source: &Source,
         decoder: Option<&mut shrimply_prores::Decoder>,
+        gpu: Option<&(wgpu::Device, wgpu::Queue)>,
     ) -> Result<(), String> {
         let time = get(&reply, "time")?
             .as_f64()
             .ok_or("missing video frame timestamp")?;
         self.next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(time);
         let video = if let Some(frame) = external_image(&reply) {
-            Some(BrowserVideo::External(frame))
+            if let (ExternalImageSource::VideoFrame(_), Some((device, queue))) = (&frame, gpu) {
+                // Scrub history owns GPU textures so it cannot retain decoder output surfaces.
+                let texture = ika_wgpu::copy_external_rgba(device, queue, &frame);
+                close_external(&frame);
+                Some(BrowserVideo::Texture {
+                    view: texture?.create_view(&Default::default()),
+                    premultiplied: false,
+                })
+            } else {
+                Some(BrowserVideo::External(frame))
+            }
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
             let decoder = decoder.ok_or("ProRes WebGPU device is missing")?;
             let view = decoder.decode(

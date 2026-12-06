@@ -1623,6 +1623,7 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         Property::Fill => crate::Paint::ty().accepts(ty),
         Property::Material => crate::Material::ty().accepts(ty),
         Property::CornerStyle => crate::CornerStyle::ty().accepts(ty),
+        Property::Effects => crate::effect::list_type().accepts(ty),
         Property::Latex => *ty == Type::Element,
         Property::Texture => Type::union([Type::Texture, Type::Shader])
             .expect("Image texture sources")
