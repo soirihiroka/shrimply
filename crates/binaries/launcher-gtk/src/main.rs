@@ -51,6 +51,8 @@ fn main() -> glib::ExitCode {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    shrimply_preferences_gtk::warm_up_adapters();
     let app = adw::Application::new(
         Some("dev.shrimply.Shrimply"),
         gio::ApplicationFlags::NON_UNIQUE,

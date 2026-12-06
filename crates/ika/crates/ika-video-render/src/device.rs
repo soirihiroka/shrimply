@@ -11,7 +11,7 @@ mod android;
 #[cfg(any(target_os = "linux", windows))]
 mod desktop;
 #[cfg(target_os = "linux")]
-pub use adapters::{Adapter, adapters};
+pub use adapters::{Adapter, adapters, cached_adapters, warm_up_adapters};
 #[cfg(target_os = "android")]
 pub use android::{API_VERSION, HardwareBufferProperties};
 

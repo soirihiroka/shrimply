@@ -1,8 +1,15 @@
 use ash::vk;
-use std::{ffi::CStr, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{
+    ffi::CStr,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    sync::{Once, OnceLock},
+};
 
 pub(super) const NVIDIA: u32 = 0x10de;
+static ADAPTERS: OnceLock<Result<Vec<Adapter>, String>> = OnceLock::new();
 
+#[derive(Clone)]
 pub struct Adapter {
     pub id: String,
     pub name: String,
@@ -12,6 +19,26 @@ pub struct Adapter {
 }
 
 pub fn adapters() -> Result<Vec<Adapter>, String> {
+    ADAPTERS.get_or_init(probe).clone()
+}
+
+/// Read completed discovery without waiting for the Vulkan loader.
+pub fn cached_adapters() -> Option<&'static Result<Vec<Adapter>, String>> {
+    ADAPTERS.get()
+}
+
+pub fn warm_up_adapters() {
+    static START: Once = Once::new();
+    if ADAPTERS.get().is_none() {
+        START.call_once(|| {
+            std::thread::spawn(|| {
+                let _ = ADAPTERS.get_or_init(probe);
+            });
+        });
+    }
+}
+
+fn probe() -> Result<Vec<Adapter>, String> {
     let entry = unsafe { ash::Entry::load() }.map_err(|error| error.to_string())?;
     let application = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2);
     let instance = unsafe {

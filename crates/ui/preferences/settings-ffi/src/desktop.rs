@@ -4,12 +4,21 @@ use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
+#[cfg(target_os = "linux")]
+pub type AccelerationDevices = Result<Vec<(String, String)>, String>;
+
+#[cfg(target_os = "linux")]
+pub(super) enum Acceleration {
+    Loading(fn() -> Option<AccelerationDevices>),
+    Ready(AccelerationDevices),
+}
+
 #[derive(Default)]
 pub(super) struct Settings {
     #[cfg(target_os = "linux")]
     nonfree: super::nonfree::Settings,
     #[cfg(target_os = "linux")]
-    pub(super) acceleration: Option<Result<Vec<(String, String)>, String>>,
+    pub(super) acceleration: Option<Acceleration>,
     blender_picker: bool,
     copilot_login: Option<u64>,
     blender: Option<Receiver<Result<PathBuf, String>>>,
@@ -60,7 +69,7 @@ impl Settings {
             });
         }
         #[cfg(target_os = "linux")]
-        if let Some(devices) = &self.acceleration
+        if let Some(acceleration) = &mut self.acceleration
             && let Some(groups) = document["controls"]
                 .as_array_mut()
                 .and_then(|pages| {
@@ -70,26 +79,39 @@ impl Settings {
                 })
                 .and_then(|page| page["controls"].as_array_mut())
         {
-            let saved = preferences::snapshot(store).acceleration_device;
-            let mut choices = vec![(String::new(), text("Automatic").into_owned())];
-            if let Ok(devices) = devices {
-                choices.extend(devices.iter().cloned());
+            if let Acceleration::Loading(cached_devices) = acceleration
+                && let Some(result) = cached_devices()
+            {
+                *acceleration = Acceleration::Ready(result);
             }
-            if !choices.iter().any(|(id, _)| id == &saved) {
-                choices.push((saved.clone(), format!("{} ({saved})", text("Unavailable"))));
-            }
-            let selected = choices
-                .iter()
-                .position(|(id, _)| id == &saved)
-                .expect("saved acceleration device");
-            let display = &choices[selected].1;
-            let mut group = json!({"widget":"group","label":text("Acceleration Device"),"controls":[
-                {"widget":"choice","label":text("Preferred device"),"name":"acceleration-device",
-                 "subtitle":text("Restart required after changing the device"),"tooltip":devices.as_ref().err(),
-                 "selected_index":selected,"display":display,"choices":choices.iter().map(|(id, label)| json!({
-                     "label":label,"command":{"action":"desktop_acceleration_device","device":id}
-                 })).collect::<Vec<_>>()}
-            ]});
+            let control = match acceleration {
+                Acceleration::Loading(_) => {
+                    json!({"widget":"loading","label":text("Detecting acceleration devices…")})
+                }
+                Acceleration::Ready(devices) => {
+                    let saved = preferences::snapshot(store).acceleration_device;
+                    let mut choices = vec![(String::new(), text("Automatic").into_owned())];
+                    if let Ok(devices) = devices {
+                        choices.extend(devices.iter().cloned());
+                    }
+                    if !choices.iter().any(|(id, _)| id == &saved) {
+                        choices.push((saved.clone(), format!("{} ({saved})", text("Unavailable"))));
+                    }
+                    let selected = choices
+                        .iter()
+                        .position(|(id, _)| id == &saved)
+                        .expect("saved acceleration device");
+                    json!({
+                        "widget":"choice","label":text("Preferred device"),"name":"acceleration-device",
+                        "subtitle":text("Restart required after changing the device"),"tooltip":devices.as_ref().err(),
+                        "selected_index":selected,"display":choices[selected].1,"choices":choices.iter().map(|(id, label)| json!({
+                            "label":label,"command":{"action":"desktop_acceleration_device","device":id}
+                        })).collect::<Vec<_>>()
+                    })
+                }
+            };
+            let mut group =
+                json!({"widget":"group","label":text("Acceleration Device"),"controls":[control]});
             shrimply_components_core::presentation::normalize_control(
                 &mut group,
                 "settings:acceleration-device",
