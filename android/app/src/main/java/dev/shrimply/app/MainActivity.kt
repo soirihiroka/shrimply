@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
+        CrashDumps.install(applicationContext)
         if (Build.VERSION.SDK_INT < 35) enableEdgeToEdge()
         val fontDirectories = android.graphics.fonts.SystemFonts.getAvailableFonts()
             .mapNotNull { it.file?.parentFile?.absolutePath }.distinct().sorted()
@@ -190,7 +191,10 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
                     if (benchmark) NativeSurface(timeline, Modifier.fillMaxSize())
-                    else ProjectApp(timeline, projects, currentCaption) { previewFullscreen = it }
+                    else {
+                        ProjectApp(timeline, projects, currentCaption) { previewFullscreen = it }
+                        CrashDumpPrompt()
+                    }
                 }
             }
         }

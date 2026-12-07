@@ -1423,6 +1423,14 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_create<'caller>(
     PANIC_LOG.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
             log(format!("native editor panic: {info}"));
+            let path = shrimply_path_core::config_directory()
+                .join(format!("native-crash-{}.txt", std::process::id()));
+            let report = format!(
+                "Shrimply {}\nNative editor panic: {info}\n{}",
+                shrimply_editing_api::protocol::BuildVersion::display_current(),
+                std::backtrace::Backtrace::force_capture(),
+            );
+            let _ = std::fs::write(path, report);
             std::process::abort();
         }))
     });

@@ -43,8 +43,8 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     match launcher::project_path_argument() {
-        Ok(Some(path)) => return shrimply_editor_gtk::run(path),
-        Ok(None) => (),
+        Ok(Some(path)) if launcher::is_editor_child() => return shrimply_editor_gtk::run(path),
+        Ok(_) => (),
         Err(error) => {
             eprintln!("{error}");
             return glib::ExitCode::FAILURE;
@@ -58,7 +58,7 @@ fn main() -> glib::ExitCode {
         gio::ApplicationFlags::NON_UNIQUE,
     );
     app.connect_activate(build_ui);
-    app.run()
+    app.run_with_args::<&str>(&[])
 }
 
 fn build_ui(app: &adw::Application) {
@@ -457,6 +457,10 @@ fn build_ui(app: &adw::Application) {
         window.add_action(&action);
     }
     window.present();
+    if let Some(editor) = launcher::launch_requested_editor() {
+        start_editor(&window, app, editor);
+        return;
+    }
     match launcher::requested_project_dialog() {
         Some(Action::NewProject) => show_create_project(&window, app),
         Some(Action::OpenProject) => show_open_project(&window, app),
@@ -555,7 +559,7 @@ fn open_remote(
     window: &adw::ApplicationWindow,
     app: &adw::Application,
     heading: &'static str,
-    operation: impl FnOnce() -> Result<std::process::Child, String> + Send + 'static,
+    operation: impl FnOnce() -> Result<launcher::EditorProcess, String> + Send + 'static,
 ) {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
@@ -706,10 +710,10 @@ fn open_in_editor(window: &adw::ApplicationWindow, app: &adw::Application, path:
 fn start_editor(
     window: &adw::ApplicationWindow,
     app: &adw::Application,
-    result: Result<std::process::Child, String>,
+    result: Result<launcher::EditorProcess, String>,
 ) {
     match result {
-        Ok(mut editor) => {
+        Ok(editor) => {
             let mut hold = Some(app.hold());
             window.set_visible(false);
             let (sender, receiver) = mpsc::channel();
@@ -720,35 +724,37 @@ fn start_editor(
             let window = window.downgrade();
             glib::timeout_add_local(Duration::from_millis(100), move || {
                 match receiver.try_recv() {
-                    Ok(Ok(status))
-                        if status.code()
-                            == Some(i32::from(launcher::EDITOR_OPEN_CANCELED_EXIT_CODE)) =>
-                    {
+                    Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                    Ok(Ok(launcher::EditorExit::Closed)) => app.quit(),
+                    result => {
                         if let Some(window) = window.upgrade() {
                             window.present();
+                            match result {
+                                Ok(Ok(launcher::EditorExit::Stopped { message, dump })) => {
+                                    show_alert(
+                                        &window,
+                                        launcher::EDITOR_STOPPED_HEADING,
+                                        &message,
+                                        dump,
+                                    );
+                                }
+                                Ok(Err(error)) => show_error(
+                                    &window,
+                                    "Could not wait for editor",
+                                    &error.to_string(),
+                                ),
+                                Err(error) => show_error(
+                                    &window,
+                                    "Could not wait for editor",
+                                    &error.to_string(),
+                                ),
+                                Ok(Ok(_)) => (),
+                            }
                         }
-                        hold.take();
-                        glib::ControlFlow::Break
                     }
-                    Ok(Ok(status)) if status.success() => {
-                        hold.take();
-                        app.quit();
-                        glib::ControlFlow::Break
-                    }
-                    Ok(Ok(status)) => {
-                        eprintln!("editor exited with {status}");
-                        std::process::exit(status.code().unwrap_or(1).clamp(1, 255));
-                    }
-                    Ok(Err(error)) => {
-                        eprintln!("could not wait for editor: {error}");
-                        std::process::exit(1);
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        eprintln!("editor status channel disconnected");
-                        std::process::exit(1);
-                    }
-                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                 }
+                hold.take();
+                glib::ControlFlow::Break
             });
         }
         Err(error) => {
@@ -759,8 +765,35 @@ fn start_editor(
 }
 
 fn show_error(window: &adw::ApplicationWindow, heading: &str, body: &str) {
-    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    show_alert(window, heading, body, None);
+}
+
+fn show_alert(
+    window: &adw::ApplicationWindow,
+    heading: &str,
+    body: &str,
+    dump: Option<std::path::PathBuf>,
+) {
+    let dialog = adw::AlertDialog::new(Some(tr!(heading).as_ref()), Some(body));
     dialog.add_response("close", tr!("Close").as_ref());
     dialog.set_close_response("close");
+    if let Some(path) = dump {
+        dialog.add_response("show-dump", tr!(launcher::SHOW_DUMP_LABEL).as_ref());
+        let window = window.downgrade();
+        dialog.connect_response(Some("show-dump"), move |_, _| {
+            let Some(parent) = window.upgrade() else {
+                return;
+            };
+            let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+            let window = window.clone();
+            launcher.launch(Some(&parent), gio::Cancellable::NONE, move |result| {
+                if let Err(error) = result
+                    && let Some(window) = window.upgrade()
+                {
+                    show_error(&window, "Could not open the crash dump", &error.to_string());
+                }
+            });
+        });
+    }
     dialog.present(Some(window));
 }

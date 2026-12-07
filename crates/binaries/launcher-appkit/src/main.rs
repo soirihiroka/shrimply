@@ -8,8 +8,10 @@ fn main() -> std::process::ExitCode {
     }
     shrimply_process_reporting::crash::install();
     match shrimply_cross_ui_core::launcher::project_path_argument() {
-        Ok(Some(path)) => return shrimply_editor_appkit::run(&path),
-        Ok(None) => (),
+        Ok(Some(path)) if shrimply_cross_ui_core::launcher::is_editor_child() => {
+            return shrimply_editor_appkit::run(&path);
+        }
+        Ok(_) => (),
         Err(error) => {
             eprintln!("{error}");
             return std::process::ExitCode::FAILURE;

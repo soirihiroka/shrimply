@@ -8082,6 +8082,7 @@ dependencies = [
  "shrimply-launcher-ffi",
  "shrimply-media-import",
  "shrimply-otio-parser",
+ "shrimply-path-core",
  "shrimply-playback-performance",
  "shrimply-premiere-parser",
  "shrimply-project-document",
@@ -8092,6 +8093,7 @@ dependencies = [
  "shrimply-resource-pipeline",
  "shrimply-timeline-edit",
  "shrimply-trust-core",
+ "tempfile",
  "tracing",
  "uuid",
 ]

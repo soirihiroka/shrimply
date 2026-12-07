@@ -8,11 +8,28 @@ pub use shrimply_project_service::catalog::{
 };
 use shrimply_project_types::CanvasSize;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 
 use crate::editor::project_menu::Action;
 
+mod crash_dump;
+pub use crash_dump::{EDITOR_STOPPED_HEADING, EditorExit, EditorProcess, SHOW_DUMP_LABEL};
+
 const PROJECT_DIALOG_ENV: &str = "SHRIMPLY_LAUNCH_PROJECT_DIALOG";
+const EDITOR_CHILD_ENV: &str = "SHRIMPLY_EDITOR_CHILD";
+
+pub fn is_editor_child() -> bool {
+    std::env::var_os(EDITOR_CHILD_ENV).is_some()
+}
+
+pub fn launch_requested_editor() -> Option<Result<EditorProcess, String>> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    (!args.is_empty()).then(|| {
+        launch(|command| {
+            command.args(args);
+        })
+    })
+}
 
 pub fn requested_project_dialog() -> Option<Action> {
     Action::from_id(&std::env::var(PROJECT_DIALOG_ENV).ok()?)
@@ -298,34 +315,35 @@ fn check_project_file(path: &Path) -> Result<(), String> {
     Err(format!("Project does not exist: {}", path.display()))
 }
 
-pub fn launch_editor(path: &Path) -> Result<Child, String> {
+pub fn launch_editor(path: &Path) -> Result<EditorProcess, String> {
     check_project_file(path)?;
-    launch(path, None)
+    launch(|command| {
+        command.arg(path);
+    })
 }
 
-pub fn launch_listed_project(entry: &ProjectEntry) -> Result<Child, String> {
+pub fn launch_listed_project(entry: &ProjectEntry) -> Result<EditorProcess, String> {
     let path = entry.destination(None)?;
     match &entry.remote {
-        Some(remote) => launch(&path, Some(remote)),
+        Some(remote) => launch(|command| {
+            command
+                .arg(&path)
+                .arg("--join")
+                .arg(&remote.server)
+                .arg(remote.project_id.to_string());
+        }),
         None => launch_editor(&path),
     }
 }
 
-fn launch(
-    path: &Path,
-    remote: Option<&shrimply_project_service::ProjectLink>,
-) -> Result<Child, String> {
+fn launch(configure: impl FnOnce(&mut Command)) -> Result<EditorProcess, String> {
     let editor = std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
     let mut command = Command::new(&editor);
-    command.arg(path).env_remove(PROJECT_DIALOG_ENV);
-    if let Some(link) = remote {
-        command
-            .arg("--join")
-            .arg(&link.server)
-            .arg(link.project_id.to_string());
-    }
     command
-        .spawn()
+        .env_remove(PROJECT_DIALOG_ENV)
+        .env(EDITOR_CHILD_ENV, "1");
+    configure(&mut command);
+    EditorProcess::spawn(command)
         .map_err(|error| format!("could not launch {}: {error}", editor.display()))
 }
 

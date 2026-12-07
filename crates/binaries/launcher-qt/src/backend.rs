@@ -3,7 +3,6 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QStringList, QUrl, QVariant};
 use shrimply_cross_ui_core::launcher::{self, Launcher, ProjectLocation};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -39,6 +38,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestedProjectDialog"]
         fn requested_project_dialog(self: &LauncherBackend) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "openRequestedEditor"]
+        fn open_requested_editor(self: Pin<&mut LauncherBackend>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "selectSource"]
@@ -103,6 +106,10 @@ pub mod qobject {
         #[cxx_name = "editorCanceled"]
         fn editor_canceled(self: Pin<&mut LauncherBackend>);
 
+        #[qsignal]
+        #[cxx_name = "editorStopped"]
+        fn editor_stopped(self: Pin<&mut LauncherBackend>, message: QString, dump: QUrl);
+
     }
 
     impl cxx_qt::Initialize for LauncherBackend {}
@@ -128,6 +135,14 @@ impl cxx_qt::Initialize for qobject::LauncherBackend {
 }
 
 impl qobject::LauncherBackend {
+    pub fn open_requested_editor(self: Pin<&mut Self>) -> bool {
+        if let Some(editor) = launcher::launch_requested_editor() {
+            self.start_editor(editor);
+            return true;
+        }
+        false
+    }
+
     pub fn text(&self, key: &QString) -> QString {
         shrimply_i18n_qt::text(&key.to_string())
     }
@@ -215,7 +230,7 @@ impl qobject::LauncherBackend {
     fn open_project_async(
         self: Pin<&mut Self>,
         heading: &'static str,
-        operation: impl FnOnce() -> Result<Child, String> + Send + 'static,
+        operation: impl FnOnce() -> Result<launcher::EditorProcess, String> + Send + 'static,
     ) {
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
@@ -379,8 +394,8 @@ impl qobject::LauncherBackend {
             .show_error(shrimply_i18n_qt::text(heading), QString::from(body));
     }
 
-    fn start_editor(mut self: Pin<&mut Self>, editor: Result<Child, String>) {
-        let mut editor = match editor {
+    fn start_editor(mut self: Pin<&mut Self>, editor: Result<launcher::EditorProcess, String>) {
+        let editor = match editor {
             Ok(editor) => editor,
             Err(error) => {
                 self.emit_error("Could not start editor", &error);
@@ -390,23 +405,27 @@ impl qobject::LauncherBackend {
         let qt_thread = self.qt_thread();
         self.as_mut().editor_started();
         std::thread::spawn(move || match editor.wait() {
-            Ok(status)
-                if status.code() == Some(i32::from(launcher::EDITOR_OPEN_CANCELED_EXIT_CODE)) =>
-            {
+            Ok(launcher::EditorExit::Canceled) => {
                 let _ = qt_thread.queue(|backend| backend.editor_canceled());
             }
-            Ok(status) if status.success() => {
+            Ok(launcher::EditorExit::Closed) => {
                 qt_thread
                     .queue(|backend| backend.editor_finished())
                     .expect("Qt launcher should still exist while the editor is running");
             }
-            Ok(status) => {
-                eprintln!("editor exited with {status}");
-                std::process::exit(status.code().unwrap_or(1).clamp(1, 255));
+            Ok(launcher::EditorExit::Stopped { message, dump }) => {
+                let _ = qt_thread.queue(move |backend| {
+                    backend.editor_stopped(
+                        QString::from(message),
+                        dump.as_deref().map_or_else(QUrl::default, local_url),
+                    );
+                });
             }
             Err(error) => {
-                eprintln!("could not wait for editor: {error}");
-                std::process::exit(1);
+                let _ = qt_thread.queue(move |mut backend| {
+                    backend.as_mut().editor_canceled();
+                    backend.emit_error("Could not wait for editor", &error.to_string());
+                });
             }
         });
     }
