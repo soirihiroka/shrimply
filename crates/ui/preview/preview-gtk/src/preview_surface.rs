@@ -904,13 +904,7 @@ fn attach_input(preview: &PreviewController) {
             }) {
                 sequence_moved.set(true);
             }
-            let (was_guide, was_text) = {
-                let state = state.borrow();
-                (
-                    state.surface.guides_active(),
-                    state.surface.selecting_text(),
-                )
-            };
+            let was_guide = state.borrow().surface.guides_active();
             if !was_guide && sequence_moved.get() && !samples.is_empty() {
                 if samples.last().copied() != Some(input.sample) {
                     samples.push(input.sample);
@@ -935,8 +929,7 @@ fn attach_input(preview: &PreviewController) {
             };
             dispatch_pointer(dispatch, PointerEvent::End(provider_input));
             if !was_guide
-                && !was_text
-                && sequence_button.get() == 1
+                && sequence_inspect.get()
                 && !sequence_moved.get()
                 && input.modifiers == Modifiers::NONE
             {

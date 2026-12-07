@@ -135,7 +135,10 @@ impl Surface {
                 {
                     self.core.sequence = PointerSequence::Text;
                     self.core.frame_pending = true;
-                    Some(PreviewResponse::handled().redraw())
+                    Some(PreviewResponse {
+                        cursor: CursorUpdate::Set(Cursor::Text),
+                        ..PreviewResponse::handled().redraw()
+                    })
                 } else {
                     None
                 }

@@ -602,7 +602,7 @@ impl Surface {
         {
             return Ok(response);
         }
-        // Give a visible editor control first refusal without starting a drag.
+        // Give editing handles priority while allowing text to take precedence over a clip's move area.
         let provider_hover = match event {
             PointerEvent::Hover(input) | PointerEvent::Begin(input)
                 if self.core.provider.is_some()
@@ -616,7 +616,8 @@ impl Surface {
             }
             _ => None,
         };
-        if !provider_hover.is_some_and(|hover| hover.handled)
+        if !provider_hover
+            .is_some_and(|hover| hover.handled && hover.cursor != CursorUpdate::Set(Cursor::Move))
             && let Some(text) = self.text_pointer(clock, layout, event)
         {
             if let Some(hover) = provider_hover {
