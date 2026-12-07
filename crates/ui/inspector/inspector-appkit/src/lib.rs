@@ -233,7 +233,10 @@ impl Inspector {
         if shrimply_inspector_ffi::poll(&self.state.controller) {
             self.state.dirty.set(true);
         }
-        let errors = shrimply_inspector_core::manim_parameters::take_scene_errors();
+        let mut errors = shrimply_inspector_core::manim_parameters::take_scene_errors();
+        if let Some(Err(error)) = self.state.controller.poll_bin_import() {
+            errors.push(error);
+        }
         if self.view().window().is_none() || self.view().isHiddenOrHasHiddenAncestor() {
             editing::finish(self.view());
             return errors;

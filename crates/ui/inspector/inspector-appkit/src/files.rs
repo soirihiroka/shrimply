@@ -1,6 +1,7 @@
 use block2::RcBlock;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
-use objc2_foundation::{MainThreadMarker, NSArray, NSString};
+use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use shrimply_inspector_core::{InspectorControlAction, file_selection::FileSelection};
 
@@ -14,15 +15,21 @@ pub(super) fn select(
 ) {
     context.end_editing();
     let context = context.clone();
-    choose(
+    choose_url(
         selection,
         move |result| {
-            let result = result.and_then(|path| {
-                path.map_or(Ok(()), |path| {
-                    context
+            let result = result.and_then(|url| {
+                if action == InspectorControlAction::AddBinFile {
+                    return context
                         .controller
-                        .set_control_file(&context.target, action, &path)
-                })
+                        .add_bin_files(vec![shrimply_components_appkit::ScopedUrl::new(url)?]);
+                }
+                let path = url
+                    .to_file_path()
+                    .ok_or("selected inspector file has no local path")?;
+                context
+                    .controller
+                    .set_control_file(&context.target, action, &path)
             });
             context.refresh(result);
         },
@@ -33,6 +40,24 @@ pub(super) fn select(
 pub(super) fn choose(
     selection: FileSelection,
     on_selected: impl Fn(Result<Option<std::path::PathBuf>, String>) + 'static,
+    mtm: MainThreadMarker,
+) {
+    choose_url(
+        selection,
+        move |url| {
+            on_selected(url.and_then(|url| {
+                url.to_file_path()
+                    .map(Some)
+                    .ok_or_else(|| "selected inspector file has no local path".into())
+            }));
+        },
+        mtm,
+    );
+}
+
+fn choose_url(
+    selection: FileSelection,
+    on_selected: impl Fn(Result<Retained<NSURL>, String>) + 'static,
     mtm: MainThreadMarker,
 ) {
     let panel = NSOpenPanel::openPanel(mtm);
@@ -66,9 +91,7 @@ pub(super) fn choose(
         }
         let result = selected_panel
             .URL()
-            .and_then(|url| url.to_file_path())
-            .ok_or_else(|| "selected inspector file has no local path".to_string())
-            .map(Some);
+            .ok_or_else(|| "selected inspector file has no local path".into());
         on_selected(result);
     });
     if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
