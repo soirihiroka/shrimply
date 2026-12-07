@@ -1,7 +1,8 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, define_class, msg_send, runtime::NSObjectProtocol};
 use objc2_app_kit::{
-    NSColor, NSControlSize, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSView,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor, NSControlSize,
+    NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 use std::cell::Cell;
@@ -104,6 +105,19 @@ impl ActivityIndicator {
 
     pub fn set_tint(&self, color: Option<&NSColor>) {
         self.icon.setContentTintColor(color);
+    }
+
+    pub fn set_on_accent(&self, on_accent: bool) {
+        let spinner = self.spinner.view();
+        if spinner.appearance().is_some() == on_accent {
+            return;
+        }
+        // Dark Aqua gives the native spinner a light foreground over the selected fill.
+        let appearance = on_accent.then(|| {
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua })
+                .expect("standard dark appearance")
+        });
+        spinner.setAppearance(appearance.as_deref());
     }
 
     pub fn set_busy(&self, busy: bool) {

@@ -217,6 +217,7 @@ impl CanvasView {
                 preview
                     .text_indicator
                     .set_tint(preview.text_selection.contentTintColor().as_deref());
+                preview.text_indicator.set_on_accent(text.enabled);
                 preview.text_indicator.set_busy(text.recognizing);
             }
         }
