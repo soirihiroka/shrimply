@@ -16,8 +16,8 @@ use objc2_app_kit::{
     NSViewController,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSize,
-    NSString, NSTimer,
+    MainThreadMarker, NSCopying, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSRectEdge,
+    NSSize, NSString, NSTimer,
 };
 use panko::Color;
 use std::cell::RefCell;
@@ -1917,4 +1917,10 @@ pub fn symbol(name: &str, label: &str) -> Retained<NSImage> {
         Some(&NSString::from_str(label)),
     )
     .unwrap_or_else(|| panic!("macOS must provide the {name} system symbol"))
+}
+
+pub fn sized_symbol(name: &str, label: &str, size: f64) -> Retained<NSImage> {
+    let image = symbol(name, label).copy();
+    image.setSize(NSSize::new(size, size));
+    image
 }

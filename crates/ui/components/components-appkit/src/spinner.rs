@@ -2,7 +2,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadOnly, define_class, msg_send, runtime::NSObjectProtocol};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor, NSControlSize,
-    NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSView,
+    NSImageScaling, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 use std::cell::Cell;
@@ -71,10 +71,19 @@ pub struct ActivityIndicator {
 }
 
 impl ActivityIndicator {
-    pub fn new(name: &str, label: &str, size: f64, mtm: MainThreadMarker) -> Self {
+    pub fn new(
+        name: &str,
+        label: &str,
+        icon_size: f64,
+        spinner_size: f64,
+        mtm: MainThreadMarker,
+    ) -> Self {
         let view: Retained<ActivityIndicatorView> =
             unsafe { msg_send![ActivityIndicatorView::alloc(mtm), initWithFrame: NSRect::ZERO] };
-        let icon = NSImageView::imageViewWithImage(&crate::symbol(name, label), mtm);
+        let icon =
+            NSImageView::imageViewWithImage(&crate::sized_symbol(name, label, icon_size), mtm);
+        icon.setImageScaling(NSImageScaling::ScaleNone);
+        let size = icon_size.max(spinner_size);
         view.widthAnchor()
             .constraintEqualToConstant(size)
             .setActive(true);
@@ -82,13 +91,13 @@ impl ActivityIndicator {
             .constraintEqualToConstant(size)
             .setActive(true);
         for constraint in [
-            icon.widthAnchor().constraintEqualToConstant(size),
-            icon.heightAnchor().constraintEqualToConstant(size),
+            icon.widthAnchor().constraintEqualToConstant(icon_size),
+            icon.heightAnchor().constraintEqualToConstant(icon_size),
         ] {
             constraint.setActive(true);
         }
         center_in(&view, &icon);
-        let spinner = Spinner::with_size(Some(size), mtm);
+        let spinner = Spinner::with_size(Some(spinner_size), mtm);
         spinner.view().setHidden(true);
         center_in(&view, spinner.view());
         Self {

@@ -19,7 +19,6 @@ System requirements:
 - GPU: NVIDIA (Turing–Blackwell) | AMD or Intel with Vulkan 1.3 (Linux GTK) | Apple Silicon GPU
 - OS: Fedora 44 or equivalent | macOS 15+ | Windows 10+ (Community support)
 - CPU: X86-64 (Linux/Windows) | Apple Silicon (macOS)
-- Display environment: Wayland is required for Linux
 
 For Android requirements and platform-specific installation steps, see
 [Editor Installation](docs/source/editor/install.md).

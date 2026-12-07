@@ -1,6 +1,7 @@
 import QtCore
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Dialogs
 import QtQuick.Effects
 import QtQuick.Layouts
@@ -549,121 +550,190 @@ DesktopWindow {
 
                             Layout.fillHeight: true
                             Layout.preferredWidth: 44
+                            leftPadding: 0
+                            rightPadding: 0
+                            topPadding: 4
+                            bottomPadding: 4
 
-                            ColumnLayout {
-                                id: previewToolColumn
+                            contentItem: Flickable {
+                                clip: true
+                                contentWidth: width
+                                contentHeight: previewToolColumn.height
+                                flickableDirection: Flickable.VerticalFlick
+                                boundsBehavior: Flickable.StopAtBounds
 
-                                readonly property int statusTextPixelSize: Math.round(Qt.application.font.pixelSize * 0.75)
+                                Column {
+                                    id: previewToolColumn
 
-                                anchors.top: parent.top
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                Item {
-                                    id: previewStatus
-                                    Layout.alignment: Qt.AlignHCenter
-                                    implicitWidth: 32
-                                    implicitHeight: 32
-                                    Accessible.role: Accessible.StaticText
-                                    Accessible.name: backend.previewStatus
-                                    ToolTip.visible: statusHover.hovered
-                                    ToolTip.text: backend.previewStatus
-                                    HoverHandler { id: statusHover }
-                                    ActivityIndicator {
-                                        anchors.centerIn: parent
-                                        iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
-                                        foreground: previewToolbar.palette.windowText
-                                        busy: backend.previewLoading
+                                    readonly property int statusTextPixelSize: Qt.application.font.pixelSize > 0
+                                        ? Math.round(Qt.application.font.pixelSize * 0.75) : 10
+                                    readonly property int slotSize: 32
+                                    readonly property int iconSize: 16
+
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    spacing: 5
+
+                                    component PreviewRailShape: Rectangle {
+                                        implicitWidth: previewToolColumn.slotSize
+                                        implicitHeight: implicitWidth
+                                        radius: 8
                                     }
-                                }
-                                ToolButton {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: previewStatus.implicitHeight
-                                    text: backend.frameRateLabel
-                                    Accessible.name: backend.translate("Performance")
-                                    checkable: true
-                                    Binding on checked { value: backend.performanceInspector }
-                                    onClicked: backend.togglePerformanceInspector()
-                                    font.family: backend.fixedFontFamily
-                                    font.pixelSize: previewToolColumn.statusTextPixelSize
-                                    ToolTip.visible: fpsHover.hovered
-                                    ToolTip.text: backend.translate("Frame rate")
-                                    HoverHandler { id: fpsHover }
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: previewStatus.implicitHeight
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: backend.playbackSpeedLabel
-                                    font.family: backend.fixedFontFamily
-                                    font.pixelSize: previewToolColumn.statusTextPixelSize
-                                    ToolTip.visible: speedHover.hovered
-                                    ToolTip.text: backend.translate("Playback speed")
-                                    HoverHandler { id: speedHover }
-                                }
-                                ToolButton {
-                                    icon.source: "qrc:/shrimply/icons/ruler-angled-symbolic.svg"
-                                    text: backend.translate("Guides")
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    checked: previewLoader.item ? previewLoader.item.guidesVisible : false
-                                    onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
-                                }
-                                ToolButton {
-                                    id: ocrToggle
-                                    readonly property bool recognizing: previewLoader.item?.recognizingText ?? false
-                                    visible: previewLoader.item ? previewLoader.item.textSelectionAvailable : false
-                                    text: backend.translate(recognizing ? "Recognizing preview text…" : "Text Selection")
-                                    icon.source: "qrc:/shrimply/icons/scanner-symbolic.svg"
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
-                                    onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
-                                    Binding {
-                                        target: ocrToggle.contentItem
-                                        property: "opacity"
-                                        value: 0
-                                        when: ocrToggle.recognizing
+
+                                    component PreviewRailText: Label {
+                                        font.family: backend.fixedFontFamily
+                                        font.pixelSize: previewToolColumn.statusTextPixelSize
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit
+                                        minimumPixelSize: 8
                                     }
-                                    ActivityIndicator {
-                                        anchors.centerIn: ocrToggle.contentItem
-                                        foreground: ocrToggle.contentItem?.color ?? ocrToggle.palette.buttonText
-                                        busy: ocrToggle.recognizing
-                                        visible: busy
+
+                                    component PreviewRailDivider: ToolSeparator {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        orientation: Qt.Horizontal
+                                        width: previewToolColumn.slotSize
                                     }
-                                }
-                                ToolSeparator {}
-                                ToolButton {
-                                    icon.source: "qrc:/shrimply/icons/document-edit-symbolic.svg"
-                                    text: backend.translate("Pen")
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    Binding on checked { value: previewLoader.item ? previewLoader.item.penToolActive : false }
-                                    onClicked: if (checked && previewLoader.item) previewLoader.item.selectPenTool()
-                                }
-                                ToolButton {
-                                    icon.source: "qrc:/shrimply/icons/fill-tool-symbolic.svg"
-                                    text: backend.translate("Fill")
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    Binding on checked { value: previewLoader.item ? previewLoader.item.fillToolActive : false }
-                                    onClicked: if (checked && previewLoader.item) previewLoader.item.selectFillTool()
-                                }
-                                ToolButton {
-                                    icon.source: "qrc:/shrimply/icons/move-tool-symbolic.svg"
-                                    text: backend.translate("Transform")
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    Binding on checked { value: previewLoader.item ? previewLoader.item.transformToolActive : false }
-                                    onClicked: if (checked && previewLoader.item) previewLoader.item.selectTransformTool()
-                                }
-                                ToolButton {
-                                    icon.source: "qrc:/shrimply/icons/eraser-symbolic.svg"
-                                    text: backend.translate("Eraser")
-                                    display: AbstractButton.IconOnly
-                                    checkable: true
-                                    Binding on checked { value: previewLoader.item ? previewLoader.item.eraserToolActive : false }
-                                    onClicked: if (previewLoader.item) previewLoader.item.eraserToolActive = checked
+
+                                    component PreviewRailReadout: Basic.Control {
+                                        id: readout
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: implicitBackgroundWidth
+                                        height: implicitBackgroundHeight
+                                        padding: 0
+                                        Accessible.role: Accessible.StaticText
+                                        background: PreviewRailShape { color: readout.palette.button }
+                                    }
+
+                                    component PreviewRailButton: Basic.ToolButton {
+                                        id: railButton
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: implicitBackgroundWidth
+                                        height: implicitBackgroundHeight
+                                        padding: 0
+                                        icon.width: previewToolColumn.iconSize
+                                        icon.height: previewToolColumn.iconSize
+                                        palette.buttonText: checked ? previewToolbar.palette.highlightedText : previewToolbar.palette.buttonText
+                                        icon.color: palette.buttonText
+                                        background: PreviewRailShape {
+                                            color: railButton.checked ? railButton.palette.highlight
+                                                : railButton.down || railButton.hovered ? railButton.palette.midlight : railButton.palette.button
+                                            border.width: railButton.visualFocus ? 1 : 0
+                                            border.color: railButton.checked ? railButton.palette.highlightedText : railButton.palette.highlight
+                                        }
+                                    }
+
+                                    PreviewRailReadout {
+                                        Accessible.name: backend.previewStatus
+                                        ToolTip.visible: statusHover.hovered
+                                        ToolTip.text: backend.previewStatus
+                                        HoverHandler { id: statusHover }
+                                        contentItem: Item {
+                                            ActivityIndicator {
+                                                anchors.centerIn: parent
+                                                width: implicitWidth
+                                                height: implicitHeight
+                                                iconSize: previewToolColumn.iconSize
+                                                iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
+                                                foreground: previewToolbar.palette.buttonText
+                                                busy: backend.previewLoading
+                                            }
+                                        }
+                                    }
+                                    PreviewRailButton {
+                                        id: fpsButton
+                                        text: backend.frameRateLabel
+                                        Accessible.name: backend.translate("Performance")
+                                        checkable: true
+                                        Binding on checked { value: backend.performanceInspector }
+                                        onClicked: backend.togglePerformanceInspector()
+                                        ToolTip.visible: fpsHover.hovered
+                                        ToolTip.text: backend.translate("Frame rate")
+                                        HoverHandler { id: fpsHover }
+                                        contentItem: PreviewRailText {
+                                            text: fpsButton.text
+                                            color: fpsButton.palette.buttonText
+                                        }
+                                    }
+                                    PreviewRailReadout {
+                                        Accessible.name: backend.translate("Playback speed") + " " + backend.playbackSpeedLabel
+                                        ToolTip.visible: speedHover.hovered
+                                        ToolTip.text: backend.translate("Playback speed")
+                                        HoverHandler { id: speedHover }
+                                        contentItem: PreviewRailText {
+                                            text: backend.playbackSpeedLabel
+                                            color: previewToolbar.palette.buttonText
+                                        }
+                                    }
+                                    PreviewRailDivider {}
+                                    PreviewRailButton {
+                                        icon.source: "qrc:/shrimply/icons/ruler-angled-symbolic.svg"
+                                        text: backend.translate("Guides")
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        checked: previewLoader.item ? previewLoader.item.guidesVisible : false
+                                        onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
+                                    }
+                                    PreviewRailButton {
+                                        id: ocrToggle
+                                        readonly property bool recognizing: previewLoader.item?.recognizingText ?? false
+                                        visible: previewLoader.item ? previewLoader.item.textSelectionAvailable : false
+                                        text: backend.translate(recognizing ? "Recognizing preview text…" : "Text Selection")
+                                        icon.source: "qrc:/shrimply/icons/scanner-symbolic.svg"
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
+                                        onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
+                                        Binding {
+                                            target: ocrToggle.contentItem
+                                            property: "opacity"
+                                            value: 0
+                                            when: ocrToggle.recognizing
+                                        }
+                                        ActivityIndicator {
+                                            anchors.centerIn: ocrToggle
+                                            width: ocrToggle.icon.width
+                                            height: ocrToggle.icon.height
+                                            iconSize: ocrToggle.icon.width
+                                            foreground: ocrToggle.palette.buttonText
+                                            busy: ocrToggle.recognizing
+                                            visible: busy
+                                        }
+                                    }
+                                    PreviewRailDivider {}
+                                    PreviewRailButton {
+                                        icon.source: "qrc:/shrimply/icons/document-edit-symbolic.svg"
+                                        text: backend.translate("Pen")
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        Binding on checked { value: previewLoader.item ? previewLoader.item.penToolActive : false }
+                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectPenTool()
+                                    }
+                                    PreviewRailButton {
+                                        icon.source: "qrc:/shrimply/icons/fill-tool-symbolic.svg"
+                                        text: backend.translate("Fill")
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        Binding on checked { value: previewLoader.item ? previewLoader.item.fillToolActive : false }
+                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectFillTool()
+                                    }
+                                    PreviewRailButton {
+                                        icon.source: "qrc:/shrimply/icons/move-tool-symbolic.svg"
+                                        text: backend.translate("Transform")
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        Binding on checked { value: previewLoader.item ? previewLoader.item.transformToolActive : false }
+                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectTransformTool()
+                                    }
+                                    PreviewRailButton {
+                                        icon.source: "qrc:/shrimply/icons/eraser-symbolic.svg"
+                                        text: backend.translate("Eraser")
+                                        display: AbstractButton.IconOnly
+                                        checkable: true
+                                        Binding on checked { value: previewLoader.item ? previewLoader.item.eraserToolActive : false }
+                                        onClicked: if (previewLoader.item) previewLoader.item.eraserToolActive = checked
+                                    }
                                 }
                             }
                         }

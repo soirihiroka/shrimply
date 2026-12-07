@@ -3,18 +3,25 @@ use objc2::DefinedClass;
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSColor, NSFont, NSLayoutAttribute, NSLayoutConstraint,
-    NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSSlider, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+    NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSImageScaling,
+    NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
+    NSLayoutPriorityDefaultLow, NSScrollView, NSScrollerStyle, NSSlider, NSSplitViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSStackViewDistribution,
+    NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
-use shrimply_components_appkit::{ActivityIndicator, EffectRole, EffectView};
+use shrimply_components_appkit::{
+    ActivityIndicator, EffectRole, EffectView, ScrollingColumn, sized_symbol,
+};
 use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
 use shrimply_preview_render_core::playback::toolbar;
 
-const PREVIEW_ACTIVITY_ICON_SIZE: f64 = 16.0;
+const PREVIEW_TOOL_ICON_SIZE: f64 = toolbar::SIDE_CONTROL_ICON_SIZE as f64;
+const PREVIEW_TOOL_SPINNER_SIZE: f64 = toolbar::SIDE_CONTROL_SPINNER_SIZE as f64;
+const PREVIEW_TOOL_SIZE: f64 = BUTTON_SIZE;
+const PREVIEW_RAIL_WIDTH: f64 = TOOLBAR_WIDTH;
+const PREVIEW_FPS_MAX_FONT_SIZE: f64 = 10.0;
 const SOLID_SELECTION_CORNER_RADIUS: f64 = 7.0;
 
 pub const WINDOW_SIZE: NSSize = NSSize::new(1280.0, 800.0);
@@ -42,7 +49,7 @@ pub struct Layout {
     pub preview_layout: Retained<NSStackView>,
     pub viewer: Retained<NSStackView>,
     pub preview_host: Retained<NSView>,
-    pub preview_tools: Retained<NSStackView>,
+    pub preview_tools: Retained<NSScrollView>,
     pub playbar: Retained<NSView>,
     pub fullscreen_button: Retained<NSButton>,
     pub controls_overlay: EffectView,
@@ -74,14 +81,41 @@ pub fn button(icon: &str, label: &str, mtm: MainThreadMarker) -> Retained<NSButt
     button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
     button.setToolTip(Some(&NSString::from_str(label)));
     button.setEnabled(false);
+    square(&button, BUTTON_SIZE);
     button
-        .widthAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
-    button
-        .heightAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
+}
+
+fn square(view: &NSView, size: f64) {
+    for constraint in [
+        view.widthAnchor().constraintEqualToConstant(size),
+        view.heightAnchor().constraintEqualToConstant(size),
+    ] {
+        constraint.setActive(true);
+    }
+}
+
+fn append_preview_tool(rail: &NSStackView, view: &NSView) {
+    view.setTranslatesAutoresizingMaskIntoConstraints(false);
+    square(view, PREVIEW_TOOL_SIZE);
+    rail.addArrangedSubview(view);
+}
+
+fn preview_toggle(
+    rail: &NSStackView,
+    icon: Option<&str>,
+    label: &str,
+    mtm: MainThreadMarker,
+) -> Retained<NSButton> {
+    let button = NSButton::new(mtm);
+    button.setImagePosition(NSCellImagePosition::ImageOnly);
+    button.setImageScaling(NSImageScaling::ScaleNone);
+    if let Some(icon) = icon {
+        button.setImage(Some(&sized_symbol(icon, label, PREVIEW_TOOL_ICON_SIZE)));
+    }
+    button.setToolTip(Some(&NSString::from_str(label)));
+    button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+    set_toggle_selected(&button, false, ToggleStyle::Solid);
+    append_preview_tool(rail, &button);
     button
 }
 
@@ -196,39 +230,28 @@ pub fn build(editor: &Editor) -> Layout {
     );
 
     // GTK: preview tools on the left, playback strip directly below the viewer.
-    let preview_tools = stack(true, mtm);
+    let preview_controls = stack(true, mtm);
     let preview_tools_hidden = !shrimply_editor_state::preferences::snapshot(&session.preferences)
         .preview_controls_visible;
-    preview_tools.setSpacing(GAP);
-    preview_tools.setAlignment(NSLayoutAttribute::CenterX);
-    preview_tools
-        .widthAnchor()
-        .constraintEqualToConstant(TOOLBAR_WIDTH)
-        .setActive(true);
-    preview_tools.setEdgeInsets(NSEdgeInsets {
+    preview_controls.setSpacing(GAP);
+    preview_controls.setAlignment(NSLayoutAttribute::CenterX);
+    preview_controls.setEdgeInsets(NSEdgeInsets {
         top: GAP,
         left: GAP,
         bottom: GAP,
         right: GAP,
     });
     let loading_status = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
-    loading_status
-        .widthAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
-    loading_status
-        .heightAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
     let loading_indicator = ActivityIndicator::new(
         toolbar::READY_ICON,
         "Preview ready",
-        PREVIEW_ACTIVITY_ICON_SIZE,
+        PREVIEW_TOOL_ICON_SIZE,
+        PREVIEW_TOOL_SPINNER_SIZE,
         mtm,
     );
     loading_indicator.set_tint(Some(&NSColor::secondaryLabelColor()));
     loading_indicator.mount(&loading_status);
-    preview_tools.addArrangedSubview(&loading_status);
+    append_preview_tool(&preview_controls, &loading_status);
     let frame_rate = unsafe {
         NSButton::buttonWithTitle_target_action(
             &NSString::from_str("--"),
@@ -237,47 +260,52 @@ pub fn build(editor: &Editor) -> Layout {
             mtm,
         )
     };
-    frame_rate.setBordered(false);
+    frame_rate.setAlignment(NSTextAlignment::Center);
     frame_rate.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
-        NSFont::systemFontSize(),
+        NSFont::smallSystemFontSize().min(PREVIEW_FPS_MAX_FONT_SIZE),
         unsafe { objc2_app_kit::NSFontWeightRegular },
     )));
     frame_rate.setToolTip(Some(&NSString::from_str("Performance")));
-    frame_rate
-        .heightAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
-    preview_tools.addArrangedSubview(&frame_rate);
+    set_toggle_selected(&frame_rate, false, ToggleStyle::Solid);
+    append_preview_tool(&preview_controls, &frame_rate);
     let speed = NSTextField::labelWithString(&NSString::from_str("x1"), mtm);
     speed.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    speed.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-    speed
-        .heightAnchor()
-        .constraintEqualToConstant(BUTTON_SIZE)
-        .setActive(true);
+    speed.setAlignment(NSTextAlignment::Center);
     speed.setToolTip(Some(&NSString::from_str("Playback speed")));
-    preview_tools.addArrangedSubview(&speed);
-    let guides = button(toolbar::GUIDE_ICON, "Guides", mtm);
-    guides.setBordered(false);
-    guides.setEnabled(true);
-    guides.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
-    preview_tools.addArrangedSubview(&guides);
+    let speed_slot = shrimply_components_appkit::row_stack(0.0, mtm);
+    speed_slot.addArrangedSubview(&speed);
+    append_preview_tool(&preview_controls, &speed_slot);
+    let divider = NSBox::new(mtm);
+    divider.setBoxType(NSBoxType::Separator);
+    divider.setTranslatesAutoresizingMaskIntoConstraints(false);
+    for constraint in [
+        divider
+            .widthAnchor()
+            .constraintEqualToConstant(PREVIEW_TOOL_SIZE),
+        divider.heightAnchor().constraintEqualToConstant(1.0),
+    ] {
+        constraint.setActive(true);
+    }
+    preview_controls.addArrangedSubview(&divider);
+    let guides = preview_toggle(&preview_controls, Some(toolbar::GUIDE_ICON), "Guides", mtm);
     let text_selection_label = shrimply_i18n::text(toolbar::TEXT_SELECTION_LABEL);
-    let text_selection = button(toolbar::TEXT_SELECTION_ICON, &text_selection_label, mtm);
-    text_selection.setBordered(false);
-    text_selection.setEnabled(true);
-    text_selection.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+    let text_selection = preview_toggle(&preview_controls, None, &text_selection_label, mtm);
     text_selection.setHidden(true);
-    preview_tools.addArrangedSubview(&text_selection);
     let text_indicator = ActivityIndicator::new(
         toolbar::TEXT_SELECTION_ICON,
         &text_selection_label,
-        PREVIEW_ACTIVITY_ICON_SIZE,
+        PREVIEW_TOOL_ICON_SIZE,
+        PREVIEW_TOOL_SPINNER_SIZE,
         mtm,
     );
-    text_selection.setImage(None);
     text_indicator.mount(&text_selection);
-    preview_tools.addArrangedSubview(&NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO));
+    let preview_tools = Retained::from(ScrollingColumn::new(&preview_controls, mtm).view());
+    preview_tools.setScrollerStyle(NSScrollerStyle::Overlay);
+    preview_tools.setDrawsBackground(false);
+    preview_tools
+        .widthAnchor()
+        .constraintEqualToConstant(PREVIEW_RAIL_WIDTH)
+        .setActive(true);
     let viewer = stack(false, mtm);
     viewer.addArrangedSubview(&preview_tools);
     let preview_canvas = canvas::new(
@@ -332,15 +360,12 @@ pub fn build(editor: &Editor) -> Layout {
             "Next drawing onion skin",
         ),
     ]) {
-        let button = button(icon, label, mtm);
-        button.setEnabled(true);
-        button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+        let button = preview_toggle(&preview_controls, Some(icon), label, mtm);
         button.setTag(tool as isize);
         unsafe {
             button.setTarget(Some(&*preview_canvas));
             button.setAction(Some(sel!(changePaintTool:)));
         }
-        preview_tools.addArrangedSubview(&button);
         preview_canvas.register_paint_tool(tool, button);
     }
 

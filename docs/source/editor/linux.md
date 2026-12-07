@@ -2,7 +2,7 @@
 
 ## Requirements
 
-* **OS & display**: x86_64 Linux (Fedora 44 or equivalent) running **Wayland**.
+* x86_64 Linux (Fedora 44 or equivalent).
 * **GPU**: a Vulkan 1.3 driver and an OpenGL driver that can present textures
   shared from Vulkan. On AMD Radeon, use Mesa RADV for Vulkan and RadeonSI for
   OpenGL and VA-API. On Intel, use the Vulkan, OpenGL, and VA-API drivers for your GPU.
