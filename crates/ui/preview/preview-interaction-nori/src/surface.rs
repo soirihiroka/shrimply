@@ -14,7 +14,9 @@ pub use shrimply_preview_provider_nori::{
     PointerEvent, PointerInput, PointerSample, PointerTool, PreviewCanvas, PreviewExtensionKey,
     PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
 };
-use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
+use shrimply_project_document::project::{
+    ITEM_PREVIEW_FACET, ItemAddress, PreviewGuides, Project, Time, VideoItemContent,
+};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
 
 use crate::{
@@ -616,10 +618,20 @@ impl Surface {
             }
             _ => None,
         };
-        if !provider_hover
-            .is_some_and(|hover| hover.handled && hover.cursor != CursorUpdate::Set(Cursor::Move))
-            && let Some(text) = self.text_pointer(clock, layout, event)
-        {
+        let over_edit_control = provider_hover.is_some_and(|hover| {
+            hover.handled
+                && !(hover.cursor == CursorUpdate::Set(Cursor::Move)
+                    && self.core.provider.as_ref().is_some_and(|provider| {
+                        provider.target.facet() == ITEM_PREVIEW_FACET
+                            && project.video_item(&provider.item).is_some_and(|item| {
+                                !matches!(
+                                    item.content,
+                                    VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+                                )
+                            })
+                    }))
+        });
+        if !over_edit_control && let Some(text) = self.text_pointer(clock, layout, event) {
             if let Some(hover) = provider_hover {
                 response.merge(hover);
             }
