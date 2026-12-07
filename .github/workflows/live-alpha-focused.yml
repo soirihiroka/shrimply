@@ -1,0 +1,27 @@
+name: Focused live alpha codec smoke
+on:
+  push:
+    branches: [codex/live-alpha-focused]
+permissions:
+  contents: read
+jobs:
+  stream:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+      - name: Install packaged FFmpeg and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
+      - name: Round trip color and alpha using the software codec
+        run: |
+          make --no-print-directory -f Makefile -f - verify-live-alpha <<'MAKE'
+          .PHONY: verify-live-alpha
+          verify-live-alpha:
+          	$(CARGO) test --locked -p shrimply-video-recording --no-default-features --features stream --test live_alpha
+          MAKE
