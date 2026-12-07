@@ -95,7 +95,16 @@ impl Runtime {
     }
 
     pub fn clear_preview_text(&mut self) -> bool {
-        self.preview_interaction.clear_text_selection()
+        let cleared = self.preview_interaction.clear_text_selection();
+        if self
+            .preview_context
+            .as_ref()
+            .is_some_and(|menu| menu.content.is_text())
+        {
+            self.preview_context = None;
+            return true;
+        }
+        cleared
     }
 
     fn preview_paint_controls(&self) -> Value {
@@ -407,7 +416,20 @@ pub(super) struct Menu {
     serial: u64,
     point: panko::Vec2,
     touch: bool,
-    text: bool,
+    content: MenuContent,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum MenuContent {
+    Preview,
+    Text,
+    TouchText,
+}
+
+impl MenuContent {
+    fn is_text(self) -> bool {
+        self != Self::Preview
+    }
 }
 
 impl Runtime {
@@ -415,7 +437,26 @@ impl Runtime {
         let Some(menu) = &self.preview_context else {
             return Value::Null;
         };
-        let items = if menu.text {
+        let touch_selection = if menu.content == MenuContent::TouchText {
+            let Some(project) = self.backend.shared_project() else {
+                return Value::Null;
+            };
+            let configuration = self.preview_configuration(self.preview_size);
+            let layout = self
+                .preview_interaction
+                .layout(&project.borrow(), configuration);
+            let Some(bounds) = self
+                .preview_interaction
+                .touch_text_bounds(self.preview_clock(), layout)
+            else {
+                return Value::Null;
+            };
+            json!({"bounds":[bounds.min.x,bounds.min.y,bounds.max.x,bounds.max.y],
+                "touch_active":self.preview_interaction.touch_active()})
+        } else {
+            Value::Null
+        };
+        let items = if menu.content.is_text() {
             [
                 (shrimply_preview_render_core::playback::toolbar::COPY_TEXT_LABEL, "copy-text"),
                 (shrimply_preview_render_core::playback::toolbar::CREATE_SELECTION_LABEL, "create-selection"),
@@ -431,7 +472,7 @@ impl Runtime {
             json!({"label":item.label,"checked":item.checked,"enabled":enabled,"command":{"op":"preview_context_action","project_path":self.backend.path(),"serial":menu.serial,"action":item.action.id()}})
         }).collect::<Vec<_>>()
         };
-        json!({"serial":menu.serial,"bottom_sheet":shrimply_components_core::layout::menu_uses_bottom_sheet(if menu.touch {"touch"} else {"pointer"}),"x":menu.point.x,"y":menu.point.y,"items":items,"dismiss":{"op":"preview_context_dismiss","project_path":self.backend.path(),"serial":menu.serial}})
+        json!({"serial":menu.serial,"bottom_sheet":shrimply_components_core::layout::menu_uses_bottom_sheet(if menu.touch {"touch"} else {"pointer"}),"x":menu.point.x,"y":menu.point.y,"items":items,"touch_selection":touch_selection,"dismiss":{"op":"preview_context_dismiss","project_path":self.backend.path(),"serial":menu.serial}})
     }
 
     pub fn show_preview_context(&mut self, point: panko::Vec2, touch: bool) {
@@ -441,11 +482,6 @@ impl Runtime {
             self.error = Some(error);
             return;
         }
-        self.context_menu = None;
-        self.context_serial = self
-            .context_serial
-            .checked_add(1)
-            .expect("preview context serial overflow");
         let configuration = self.preview_configuration(self.preview_size);
         let clock = self.preview_clock();
         let text = self.backend.shared_project().is_some_and(|project| {
@@ -455,26 +491,59 @@ impl Runtime {
             self.preview_interaction
                 .select_text_context(clock, layout, point)
         });
+        self.open_preview_context(
+            point,
+            touch,
+            if text {
+                MenuContent::Text
+            } else {
+                MenuContent::Preview
+            },
+        );
+    }
+
+    fn open_preview_context(&mut self, point: panko::Vec2, touch: bool, content: MenuContent) {
+        self.context_menu = None;
+        self.context_serial = self
+            .context_serial
+            .checked_add(1)
+            .expect("preview context serial overflow");
         self.preview_context = Some(Menu {
             serial: self.context_serial,
             point,
             touch,
-            text,
+            content,
         });
     }
 
     pub(super) fn preview_context_request(&mut self, request: &Value) -> Result<Value, String> {
+        let serial = request["serial"].as_u64();
+        if request["op"] == "preview_context_dismiss"
+            && self
+                .preview_context
+                .as_ref()
+                .is_none_or(|menu| serial != Some(menu.serial))
+        {
+            return Ok(self.preview_controls());
+        }
         let menu = self
             .preview_context
             .as_ref()
             .ok_or("Preview menu is closed")?;
-        if request["serial"].as_u64() != Some(menu.serial) {
+        if serial != Some(menu.serial) {
             return Err("Preview menu changed; open it again".into());
         }
-        if request["op"] == "preview_context_action" && menu.text {
+        let touch_selection = menu.content == MenuContent::TouchText;
+        if request["op"] == "preview_context_action" && menu.content.is_text() {
             self.preview_context = None;
             return match request["action"].as_str() {
-                Some("copy-text") => Ok(json!({"clipboard_text":self.preview_selected_text()})),
+                Some("copy-text") => {
+                    let text = self.preview_selected_text();
+                    if touch_selection {
+                        self.clear_preview_text();
+                    }
+                    Ok(json!({"clipboard_text":text}))
+                }
                 Some("create-selection") => self.create_preview_selection(),
                 _ => Err("Preview text action is unavailable".into()),
             };
@@ -496,6 +565,9 @@ impl Runtime {
             }
         }
         self.preview_context = None;
+        if touch_selection {
+            self.clear_preview_text();
+        }
         Ok(self.preview_controls())
     }
 
@@ -526,8 +598,33 @@ impl Runtime {
         if !self.foreground {
             return false;
         }
-        if let Some(point) = self.preview_interaction.poll_context() {
-            self.show_preview_context(point, true);
+        if self.preview_interaction.touch_waiting_long_press()
+            && let Some(project) = self.backend.shared_project()
+        {
+            let clock = self.preview_clock();
+            let configuration = self.preview_configuration(self.preview_size);
+            let long_press =
+                self.preview_interaction
+                    .poll_touch_text(&project.borrow(), clock, configuration);
+            if let Some((point, text)) = long_press {
+                if text {
+                    self.open_preview_context(point, true, MenuContent::TouchText);
+                } else if let Err(error) = self.cancel_preview_edit() {
+                    self.error = Some(error);
+                } else {
+                    self.clear_preview_text();
+                    self.open_preview_context(point, true, MenuContent::Preview);
+                }
+                return true;
+            }
+        }
+        if self
+            .preview_context
+            .as_ref()
+            .is_some_and(|menu| menu.content == MenuContent::TouchText)
+            && !self.preview_has_selected_text()
+        {
+            self.preview_context = None;
             return true;
         }
         false
