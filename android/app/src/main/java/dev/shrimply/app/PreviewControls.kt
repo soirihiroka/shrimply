@@ -1,8 +1,13 @@
 package dev.shrimply.app
 
+import android.graphics.Rect
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.View
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
@@ -22,8 +27,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -33,6 +41,7 @@ import org.json.JSONObject
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 internal val ColorScheme.previewBackground: Color get() = surfaceContainerLowest
 
@@ -153,7 +162,7 @@ private fun PreviewPaintControls(paint: JSONObject, size: androidx.compose.ui.un
 
 /** Native widgets display Rust's menu contract without interpreting its actions. */
 @Composable
-internal fun PreviewContextMenu(timeline: TimelineSession) {
+internal fun BoxScope.PreviewContextMenu(timeline: TimelineSession) {
     val snapshot by timeline.snapshot
     val menu = snapshot.optJSONObject("preview_context")
     val scope = rememberCoroutineScope()
@@ -164,7 +173,12 @@ internal fun PreviewContextMenu(timeline: TimelineSession) {
             copyPreviewText(context, timeline.request(command))
         } catch (error: Exception) { failure = error.message }
     } }
-    if (menu != null) AdaptiveMenu(expanded = true, bottomSheet = menu.getBoolean("bottom_sheet"),
+    val touchSelection = menu?.optJSONObject("touch_selection")
+    if (menu != null && touchSelection != null) {
+        if (!touchSelection.getBoolean("touch_active")) {
+            TouchTextActions(menu, touchSelection, send)
+        }
+    } else if (menu != null) AdaptiveMenu(expanded = true, bottomSheet = menu.getBoolean("bottom_sheet"),
         dismiss = { send(menu.getJSONObject("dismiss")) }, atPoint = true,
         offset = DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp)) {
         val items = menu.getJSONArray("items")
@@ -177,6 +191,73 @@ internal fun PreviewContextMenu(timeline: TimelineSession) {
     }
     failure?.let { message -> AlertDialog(onDismissRequest = { failure = null }, text = { Text(message) },
         confirmButton = { TextButton(onClick = { failure = null }) { Text(snapshot.getJSONObject("preview_controls").getString("close_label")) } }) }
+}
+
+@Composable
+private fun BoxScope.TouchTextActions(menu: JSONObject, selection: JSONObject, send: (JSONObject) -> Unit) {
+    val view = LocalView.current
+    val density = LocalDensity.current.density
+    val currentSend by rememberUpdatedState(send)
+    val bounds = selection.getJSONArray("bounds")
+    var origin by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    Box(Modifier.matchParentSize().onGloballyPositioned { coordinates ->
+        val viewPosition = IntArray(2)
+        view.getLocationInWindow(viewPosition)
+        origin = coordinates.positionInWindow() - androidx.compose.ui.geometry.Offset(
+            viewPosition[0].toFloat(), viewPosition[1].toFloat(),
+        )
+    })
+    val position = origin ?: return
+    val rect = Rect(
+        (position.x + bounds.getDouble(0) * density).roundToInt(),
+        (position.y + bounds.getDouble(1) * density).roundToInt(),
+        (position.x + bounds.getDouble(2) * density).roundToInt(),
+        (position.y + bounds.getDouble(3) * density).roundToInt(),
+    )
+    val currentRect by rememberUpdatedState(rect)
+    val serial = menu.getLong("serial")
+    var actionMode by remember(view, serial) { mutableStateOf<ActionMode?>(null) }
+    DisposableEffect(view, serial) {
+        val items = menu.getJSONArray("items")
+        var disposing = false
+        var actionSent = false
+        val mode = view.startActionMode(object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, actions: Menu): Boolean {
+                for (index in 0 until items.length()) {
+                    val item = items.getJSONObject(index)
+                    actions.add(Menu.NONE, index, index, item.getString("label")).apply {
+                        isEnabled = item.getBoolean("enabled")
+                        setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    }
+                }
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, actions: Menu): Boolean = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (!actionSent) {
+                    actionSent = true
+                    currentSend(items.getJSONObject(item.itemId).getJSONObject("command"))
+                }
+                return true
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                outRect.set(currentRect)
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (!disposing && !actionSent) currentSend(menu.getJSONObject("dismiss"))
+            }
+        }, ActionMode.TYPE_FLOATING)
+        actionMode = mode
+        onDispose {
+            disposing = true
+            mode?.finish()
+        }
+    }
+    LaunchedEffect(actionMode, rect) { actionMode?.invalidateContentRect() }
 }
 
 private fun copyPreviewText(context: android.content.Context, result: JSONObject) {

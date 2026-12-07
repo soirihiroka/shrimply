@@ -528,6 +528,12 @@ impl Surface {
             response.merge(self.pointer_leave(project));
             return Ok(response);
         }
+        if let PointerEvent::Begin(input) = event
+            && self.begin_text_handle(clock, layout, input)
+        {
+            response.merge(PreviewResponse::handled());
+            return Ok(response);
+        }
         let was_guide_cursor = self.guides.cursor() != GuideCursor::Default;
         let guide = match event {
             PointerEvent::Begin(input)
@@ -609,11 +615,6 @@ impl Surface {
             return Ok(response);
         }
         if let PointerEvent::Begin(input) = event
-            && !layout.clip_rect.contains(input.sample.position)
-        {
-            return Ok(response);
-        }
-        if let PointerEvent::Begin(input) = event
             && input.button == PointerButton::Secondary
             && self.core.sequence == PointerSequence::Idle
             && self.text_at(clock, layout, input.sample.position)
@@ -624,6 +625,11 @@ impl Surface {
         if let Some(text) = self.text_pointer(clock, layout, event) {
             self.apply_cursor(text.cursor);
             response.merge(text);
+            return Ok(response);
+        }
+        if let PointerEvent::Begin(input) = event
+            && !layout.clip_rect.contains(input.sample.position)
+        {
             return Ok(response);
         }
         let mut provider = self.core.pointer(project, &self.expressions, event);
@@ -938,11 +944,15 @@ impl Surface {
             retiring.context.viewport = layout.viewport;
         }
         self.core.draw(canvas, &self.expressions);
-        if let Some(selection) = self.recognized_text(clock) {
+        let selection = self.recognized_text(clock);
+        if let Some(selection) = selection {
             selection.draw(canvas, layout.viewport, configuration.text_selection_color);
         }
         after_controls(canvas);
         canvas.restore();
+        if let Some(selection) = selection {
+            selection.draw_handles(canvas, layout, configuration.text_selection_color);
+        }
     }
 }
 

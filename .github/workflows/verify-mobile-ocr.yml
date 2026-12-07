@@ -1,0 +1,20 @@
+name: Mobile OCR gesture regression
+on:
+  push:
+    branches: [verify/mobile-ocr-gestures-20261207T082404Z]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - name: Exercise native touch packets and both range handles
+        run: make -f Makefile -f .github/verify-mobile-ocr.mk verify-mobile-ocr

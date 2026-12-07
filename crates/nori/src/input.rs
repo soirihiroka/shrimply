@@ -96,15 +96,29 @@ impl TouchInput {
     }
 
     pub fn poll_long_press(&mut self) -> Option<Vec2> {
+        self.poll_long_press_with(|_| false)
+    }
+
+    /// Keep forwarding moves and the release when the long press starts a drag.
+    pub fn poll_long_press_with(
+        &mut self,
+        continue_drag: impl FnOnce(Vec2) -> bool,
+    ) -> Option<Vec2> {
         if let TouchMode::Single {
             origin,
-            pressed: false,
+            ref mut pressed,
             began,
             ..
         } = self.mode
+            && !*pressed
             && began.elapsed() >= LONG_PRESS_DELAY
         {
-            self.mode = TouchMode::AwaitLift;
+            self.tap = None;
+            if continue_drag(origin) {
+                *pressed = true;
+            } else {
+                self.mode = TouchMode::AwaitLift;
+            }
             return Some(origin);
         }
         None

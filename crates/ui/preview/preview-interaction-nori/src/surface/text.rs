@@ -67,12 +67,69 @@ impl Surface {
         let selected = self
             .text
             .selection_mut(clock)
-            .is_some_and(|selection| selection.context_at(layout.viewport, point));
+            .is_some_and(|selection| selection.context_at(layout.viewport, point, false));
         if selected {
             self.finish_text_press();
             self.core.frame_pending = true;
         }
         selected
+    }
+
+    pub fn poll_touch_text(
+        &mut self,
+        project: &Project,
+        clock: Clock,
+        configuration: Configuration,
+    ) -> Option<(Vec2, bool)> {
+        self.synchronize_history();
+        let layout = self.layout(project, configuration);
+        let can_select = !self.text_selection_blocked() && self.is_idle();
+        let mut selected = false;
+        let point = self.touch.poll_long_press_with(|point| {
+            selected = can_select
+                && self.text.selection_mut(clock).is_some_and(|selection| {
+                    selection.grab_handle(layout, point)
+                        || inside_text_preview(layout, point)
+                            && selection.context_at(layout.viewport, point, true)
+                });
+            selected
+        })?;
+        if selected {
+            self.core.sequence = PointerSequence::Text;
+            self.core.frame_pending = true;
+        }
+        Some((point, selected))
+    }
+
+    pub fn touch_text_bounds(&self, clock: Clock, layout: Layout) -> Option<Rect> {
+        self.recognized_text(clock)?.touch_bounds(layout)
+    }
+
+    pub fn touch_active(&self) -> bool {
+        self.touch.active()
+    }
+
+    pub fn touch_waiting_long_press(&self) -> bool {
+        self.touch.waiting_long_press()
+    }
+
+    pub(super) fn begin_text_handle(
+        &mut self,
+        clock: Clock,
+        layout: Layout,
+        input: PointerInput,
+    ) -> bool {
+        if input.tool != PointerTool::Touch || !self.is_idle() || self.text_selection_blocked() {
+            return false;
+        }
+        let grabbed = self
+            .text
+            .selection_mut(clock)
+            .is_some_and(|selection| selection.grab_handle(layout, input.sample.position));
+        if grabbed {
+            self.core.sequence = PointerSequence::Text;
+        }
+        grabbed
     }
 
     pub fn selecting_text(&self) -> bool {
@@ -119,11 +176,16 @@ impl Surface {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
                     if text_input(input) =>
                 {
-                    if matches!(event, PointerEvent::End(_)) {
+                    let end = matches!(event, PointerEvent::End(_));
+                    if end {
                         self.core.sequence = PointerSequence::Idle;
                     }
                     selection.is_some_and(|selection| {
-                        selection.extend(layout.viewport, input.sample.position)
+                        let redraw = selection.extend(layout.viewport, input.sample.position);
+                        if end {
+                            selection.finish_handle_drag();
+                        }
+                        redraw
                     })
                 }
                 PointerEvent::Cancel => {
@@ -160,11 +222,15 @@ impl Surface {
                         || input.modifiers == Modifiers::SHIFT) =>
             {
                 let extend = input.modifiers == Modifiers::SHIFT;
-                if input.tool == PointerTool::Touch
-                    && selection.contains_selection(layout.viewport, input.sample.position)
-                {
-                    self.core.sequence = PointerSequence::Text;
-                    return Some(PreviewResponse::handled());
+                if input.tool == PointerTool::Touch {
+                    if selection.has_touch_handles() {
+                        self.core.frame_pending |= selection.clear();
+                        return None;
+                    }
+                    if selection.contains_selection(layout.viewport, input.sample.position) {
+                        self.core.sequence = PointerSequence::Text;
+                        return Some(PreviewResponse::handled());
+                    }
                 }
                 let had_selection = !extend && selection.clear();
                 self.core.frame_pending |= had_selection;
@@ -193,4 +259,113 @@ impl Surface {
 
 fn inside_text_preview(layout: Layout, point: Vec2) -> bool {
     layout.clip_rect.contains(point) && layout.viewport.content_rect.contains(point)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shrimply_components_nori::input::TouchPhase;
+    use shrimply_compute_client::ocr::{Line, Token};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    #[test]
+    fn touch_long_press_and_both_ocr_handles() {
+        let mut project = Project::default();
+        let items = selection_state::new();
+        let mut surface = Surface::new(&items);
+        let clock = Clock {
+            revision: 1,
+            position: Time::ZERO,
+            moving: false,
+        };
+        let configuration = Configuration {
+            size: Vec2::new(400.0, 240.0),
+            padding: 0,
+            guides_visible: false,
+            fullscreen: false,
+            snap_enabled: false,
+            snap_radius: 0.0,
+            navigation_enabled: true,
+            text_selection_color: Color::<u8>::from(Color::<f32>::WHITE),
+        };
+        surface.set_ocr_enabled(true);
+        surface.set_text_frame(Some(Frame {
+            position: clock.position,
+            revision: clock.revision,
+            latest_revision: Rc::new(Cell::new(clock.revision)),
+            capture: Arc::new(|| Err("fixture already recognized".into())),
+        }));
+        surface.text.set_test_lines(vec![Line {
+            row: 0,
+            quad: [[0.2, 0.4], [0.8, 0.4], [0.8, 0.6], [0.2, 0.6]],
+            tokens: "hello world"
+                .chars()
+                .enumerate()
+                .map(|(index, ch)| Token {
+                    text: ch.to_string(),
+                    start: (index as f32 + 0.1) / 11.0,
+                    end: (index as f32 + 0.8) / 11.0,
+                })
+                .collect(),
+        }]);
+        let layout = surface.layout(&project, configuration);
+        let screen = |x, y| {
+            layout
+                .viewport
+                .canvas_point_to_screen(Vec2::new(x, y) * layout.viewport.canvas_size)
+        };
+        let word = screen(0.30, 0.50);
+        let mut touch = |surface: &mut Surface, id, point, phase| {
+            surface
+                .touch(
+                    &mut project,
+                    None,
+                    clock,
+                    configuration,
+                    &[TouchChange { id, point, phase }],
+                )
+                .unwrap();
+        };
+        touch(&mut surface, 1, word, TouchPhase::Begin);
+        assert!(!surface.recognized_text(clock).unwrap().has_selection());
+        std::thread::sleep(Duration::from_millis(520));
+        assert_eq!(
+            surface.poll_touch_text(&Project::default(), clock, configuration),
+            Some((word, true))
+        );
+        assert_eq!(
+            surface.recognized_text(clock).unwrap().text().as_deref(),
+            Some("hello")
+        );
+        touch(&mut surface, 1, word, TouchPhase::End);
+        let bounds = surface.touch_text_bounds(clock, layout).unwrap();
+        let right = bounds.max + Vec2::new(4.2, 9.0);
+        touch(&mut surface, 2, right, TouchPhase::Begin);
+        touch(&mut surface, 2, right, TouchPhase::End);
+        assert_eq!(
+            surface.recognized_text(clock).unwrap().text().as_deref(),
+            Some("hello")
+        );
+        let farther = Vec2::new(screen(0.82, 0.6).x + 4.2, right.y);
+        touch(&mut surface, 3, right, TouchPhase::Begin);
+        touch(&mut surface, 3, farther, TouchPhase::Move);
+        touch(&mut surface, 3, farther, TouchPhase::End);
+        assert_eq!(
+            surface.recognized_text(clock).unwrap().text().as_deref(),
+            Some("hello world")
+        );
+        let left = Vec2::new(bounds.min.x - 4.2, right.y);
+        let closer = left + Vec2::new((screen(0.8, 0.6).x - screen(0.2, 0.6).x) * 2.0 / 11.0, 0.0);
+        touch(&mut surface, 4, left, TouchPhase::Begin);
+        touch(&mut surface, 4, closer, TouchPhase::Move);
+        touch(&mut surface, 4, closer, TouchPhase::End);
+        assert_eq!(
+            surface.recognized_text(clock).unwrap().text().as_deref(),
+            Some("llo world")
+        );
+        let away = screen(0.5, 0.15);
+        touch(&mut surface, 5, away, TouchPhase::Begin);
+        touch(&mut surface, 5, away, TouchPhase::End);
+        assert!(surface.touch_text_bounds(clock, layout).is_none());
+    }
 }
