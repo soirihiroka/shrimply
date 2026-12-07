@@ -60,7 +60,8 @@ pub(crate) struct PendingDownload {
     batch: crate::import_queue::BatchId,
 }
 
-pub use shrimply_editing_api::imports::{PROJECT_FILE_DRAG_MIME, dragged_bin_file};
+pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
+use shrimply_editing_api::imports::dragged_bin_file;
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
@@ -232,14 +233,20 @@ impl crate::scene::Scene {
         self.perform_external_drop(content, None).map(drop)
     }
 
-    pub fn drop_project_file(&mut self, path: &str, point: Vec2) -> Result<(), String> {
+    pub fn drop_project_file(
+        &mut self,
+        payload: &str,
+        point: Vec2,
+    ) -> Result<crate::import_queue::BatchId, String> {
+        let path = dragged_bin_file(payload)
+            .ok_or("Invalid drag payload or file belongs to a different project")?;
         let destination = self.external_files_destination(Some(point))?;
-        let mut project = self.project.borrow().clone();
-        let result =
-            destination.insert_project_file(&mut project, path, self.default_visual_duration)?;
-        self.project.replace(project);
         self.clear_drop_preview();
-        crate::import::finish_track_import(&self.player, &self.selection, Ok(result))
+        Ok(self.external_imports.enqueue_project_file(
+            path,
+            destination,
+            self.default_visual_duration,
+        ))
     }
 
     pub fn enqueue_external_files(
@@ -302,8 +309,10 @@ impl crate::scene::Scene {
                     ExternalDropAction::Importing(started.batch)
                 });
             }
-            ExternalDrop::ProjectFile(path) => {
-                self.drop_project_file(&path, point.ok_or("Missing timeline drop position")?)?;
+            ExternalDrop::ProjectFile(payload) => {
+                return self
+                    .drop_project_file(&payload, point.ok_or("Missing timeline drop position")?)
+                    .map(ExternalDropAction::Importing);
             }
             ExternalDrop::Text(text) => {
                 if !self.insert_external_text(text, point) {
@@ -360,7 +369,8 @@ impl crate::scene::Scene {
         batch
     }
 
-    pub(crate) fn poll_external_content(&mut self) -> bool {
+    /// Finish accepted file drops even while the timeline surface is detached.
+    pub fn poll_external_content(&mut self) -> bool {
         let mut changed = false;
         if let Some(download) = self.external_downloads.front() {
             match download.receiver.try_recv() {
@@ -457,8 +467,10 @@ impl crate::scene::Scene {
         self.pending_errors.pop_front()
     }
 
-    pub fn take_external_import_event(&mut self) -> Option<ExternalImportEvent> {
-        self.external_import_events.pop_front()
+    pub fn drain_external_import_events(
+        &mut self,
+    ) -> impl Iterator<Item = ExternalImportEvent> + '_ {
+        self.external_import_events.drain(..)
     }
 
     pub fn take_source_deletion(&mut self) -> Option<crate::import_queue::SourceDeletion> {

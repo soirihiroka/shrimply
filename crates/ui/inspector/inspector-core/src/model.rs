@@ -255,6 +255,7 @@ pub struct InspectorController {
     pub(crate) video_generation_runtime: Rc<RefCell<crate::video_generation::Runtime>>,
     pub(crate) media_metadata: Rc<RefCell<crate::info::metadata::Metadata>>,
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
+    pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
     pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
@@ -322,6 +323,7 @@ impl InspectorController {
             video_generation_runtime: Rc::new(RefCell::new(Default::default())),
             media_metadata,
             visual_sources: Rc::new(RefCell::new(Default::default())),
+            bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),
             ebi_reflection: Rc::new(RefCell::new(Default::default())),
         }
