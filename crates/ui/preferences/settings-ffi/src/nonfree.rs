@@ -21,15 +21,23 @@ struct Offer {
     size: u64,
 }
 
+enum Task {
+    Fetch(Receiver<Result<Offer, String>>),
+    Install(Receiver<Result<(), String>>),
+}
+
 #[derive(Default)]
 pub(super) struct Settings {
-    task: Option<Receiver<Result<Option<Offer>, String>>>,
+    task: Option<Task>,
     offer: Option<Offer>,
 }
 
 impl Settings {
     pub(super) fn close(&mut self) {
         self.offer = None;
+        if matches!(self.task, Some(Task::Fetch(_))) {
+            self.task = None;
+        }
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -40,7 +48,12 @@ impl Settings {
         let Some(base) = packages::remote() else {
             return;
         };
-        if let Some(result) = self.task.as_ref().and_then(poll) {
+        let result = match self.task.as_ref() {
+            Some(Task::Fetch(task)) => poll(task).map(|result| result.map(Some)),
+            Some(Task::Install(task)) => poll(task).map(|result| result.map(|()| None)),
+            None => None,
+        };
+        if let Some(result) = result {
             self.task = None;
             match result {
                 Ok(Some(offer)) => {
@@ -159,12 +172,12 @@ impl Settings {
         match action {
             "desktop_codec_install" if self.task.is_none() && self.offer.is_none() => {
                 let codec = codec()?;
-                self.start(move || fetch_offer(&base, codec).map(Some));
+                self.task = Some(Task::Fetch(start(move || fetch_offer(&base, codec))));
             }
             "desktop_codec_cancel" => self.offer = None,
             "desktop_codec_accept" if self.task.is_none() => {
                 let offer = self.offer.take().ok_or("No codec agreement is open")?;
-                self.start(move || install(&base, offer).map(|()| None));
+                self.task = Some(Task::Install(start(move || install(&base, offer))));
             }
             "desktop_codec_enable" => {
                 let codec = codec()?;
@@ -184,14 +197,16 @@ impl Settings {
         }
         Ok(())
     }
+}
 
-    fn start(&mut self, work: impl FnOnce() -> Result<Option<Offer>, String> + Send + 'static) {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(work());
-        });
-        self.task = Some(receiver);
-    }
+fn start<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Receiver<Result<T, String>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver
 }
 
 fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {

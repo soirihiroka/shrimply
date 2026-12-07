@@ -419,7 +419,7 @@ DesktopWindow {
                 visible: row.kind === "toggle"
                 checked: row.modelData.selected === true
                 Accessible.name: row.modelData.label
-                onToggled: root.send(row.modelData.command)
+                onToggled: root.send(Object.assign({}, row.modelData.command, {value: checked}))
             }
             AdaptiveComboBox {
                 visible: row.kind === "choice"

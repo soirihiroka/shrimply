@@ -9,10 +9,10 @@ if [[ $# != 1 || ( -z "${RED_EULA:-}" && -z "${BRAW_EULA:-}" ) ]]; then
 fi
 
 source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-install -d -m700 "$1"
+mkdir -p -- "$1"
 output=$(cd -- "$1" && pwd)
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/shrimply/vendor-sdk"
-install -d -m700 "$cache"
+mkdir -p -- "$cache"
 scratch=$(mktemp -d "$cache/build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 build=(flatpak run --arch=x86_64 --unshare=network --command=make
@@ -38,7 +38,7 @@ fetch_sdk() {
     local encrypted=
     if [[ -n "${SDK_ENCRYPTED_CACHE_DIR:-}" ]]; then
         : "${SDK_CACHE_KEY:?Missing SDK cache key}"
-        install -d -m700 "$SDK_ENCRYPTED_CACHE_DIR" "$scratch/gnupg"
+        mkdir -p -- "$SDK_ENCRYPTED_CACHE_DIR" "$scratch/gnupg"
         encrypted="$SDK_ENCRYPTED_CACHE_DIR/$sha256.gpg"
         if [[ ! -f "$archive" && -f "$encrypted" ]]; then
             if gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
@@ -64,7 +64,7 @@ fetch_sdk() {
         gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
             --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --compress-algo none \
             --output "$scratch/encrypted" --symmetric "$archive" <<< "$SDK_CACHE_KEY"
-        install -m600 "$scratch/encrypted" "$encrypted"
+        cp -- "$scratch/encrypted" "$encrypted"
     fi
 }
 
@@ -110,7 +110,7 @@ if [[ -n "${RED_EULA:-}" ]]; then
     red_sdk="$scratch/red-sdk/R3DSDKv9_2_1"
     stage="$scratch/r3d"
     adapter_build="$scratch/red-adapter"
-    install -d "$stage/RED"
+    mkdir -p -- "$stage/RED"
     if [[ "${OS:-}" == Windows_NT ]]; then
         package_name=r3d-windows-x86_64
         platform=win
@@ -136,11 +136,11 @@ if [[ -n "${RED_EULA:-}" ]]; then
             make -C "$source" red-cuda-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
         fi
     fi
-    install -m755 "$adapter_build/$adapter" "$stage/$adapter"
+    cp -- "$adapter_build/$adapter" "$stage/$adapter"
     for library in "${libraries[@]}"; do
-        install -m755 "$red_sdk/Redistributable/$platform/$library" "$stage/RED/$library"
+        cp -- "$red_sdk/Redistributable/$platform/$library" "$stage/RED/$library"
     done
-    install -m644 "$source/LICENSE" "$stage/LICENSE"
+    cp -- "$source/LICENSE" "$stage/LICENSE"
     package "$package_name" "$stage" "$RED_EULA"
 fi
 

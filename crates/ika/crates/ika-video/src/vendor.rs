@@ -263,12 +263,14 @@ impl VendorSession {
             }
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if shrimply_codec_ipc::packages::remote().is_some()
+        if let Some(base) = shrimply_codec_ipc::packages::remote()
             && let Some(package) = shrimply_codec_ipc::packages::Codec::for_extension(&codec)
             && let Some(directory) = provider.parent()
         {
             let (variable, runtime) = package.runtime();
-            command.env(variable, directory.join(runtime));
+            command
+                .env("SHRIMPLY_CODEC_PACKAGES", base)
+                .env(variable, directory.join(runtime));
         }
         let shared = || {
             let node = NodeBuilder::new()

@@ -8,6 +8,7 @@ CARGO ?= cargo
 NVCC ?= nvcc
 
 ifeq ($(OS),Windows_NT)
+SHELL := bash.exe
 CXX := cl.exe
 MSVC_HOST := $(if $(filter arm64,$(VSCMD_ARG_HOST_ARCH)),arm64,x64)
 MSVC_TARGET := $(if $(filter arm64,$(VSCMD_ARG_TGT_ARCH)),arm64,x64)
@@ -51,7 +52,7 @@ worker: red-worker braw-worker
 
 red-worker braw-worker: | $(BUILD)
 	+$(BUILD_ENV) $(CARGO) build --locked --release --bin "shrimply-$@" --manifest-path worker/Cargo.toml --target-dir "$(WORKER_TARGET_DIR)" $(if $(WORKER_PLATFORM),--target $(WORKER_PLATFORM))
-	install -m755 "$(WORKER_TARGET_DIR)/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/shrimply-$@$(WORKER_SUFFIX)" "$(BUILD)/shrimply-$@$(WORKER_SUFFIX)"
+	cp "$(WORKER_TARGET_DIR)/$(if $(WORKER_PLATFORM),$(WORKER_PLATFORM)/)release/shrimply-$@$(WORKER_SUFFIX)" "$(BUILD)/shrimply-$@$(WORKER_SUFFIX)"
 
 braw: braw-worker braw-adapter
 

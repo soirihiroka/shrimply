@@ -387,8 +387,8 @@ impl SettingsWindow {
             chrome::install_toolbar(&layout.window, chrome::WindowRole::Settings, Some(self));
         }
         self.resize_navigation();
-        self.refresh();
         layout.window.makeKeyAndOrderFront(None);
+        self.refresh();
         let mut timer = self.ivars().timer.borrow_mut();
         if timer.is_none() {
             *timer = Some(unsafe {
