@@ -76,6 +76,7 @@ jobs:
           contents="${MACOS_APP}/Contents"
           mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
           install -m 755 target/release/shrimply "${contents}/MacOS/shrimply"
+          install -m 755 target/nonfree-codec/shrimply-red-worker "${contents}/MacOS/shrimply-red-worker"
           install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
           uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
             "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
@@ -86,6 +87,7 @@ jobs:
           install -m 644 vendor/rubberband/COPYING "${contents}/Resources/licenses/Rubber-Band.txt"
           install -m 644 vendor/libvpx/LICENSE "${contents}/Resources/licenses/libvpx.txt"
           install -m 644 vendor/libvpx/PATENTS "${contents}/Resources/licenses/libvpx-PATENTS.txt"
+          install -m 644 vendor/nonfree-codec/LICENSE "${contents}/Resources/licenses/Nonfree-Codec-Worker.txt"
           install -m 644 crates/panko/src/css/LICENSE "${contents}/Resources/licenses/GTK-Pango-Color.txt"
           install -m 644 crates/panko/src/css/NOTICE "${contents}/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
           install -m 644 crates/panko/crates/panko-media/LICENSE-FunDSP "${contents}/Resources/licenses/FunDSP.txt"
@@ -147,6 +149,11 @@ jobs:
           codesign --verify --deep --strict "${MACOS_APP}"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${contents}/Info.plist")" = "shrimply"
           test "$(lipo -archs "${contents}/MacOS/shrimply")" = "arm64"
+          test "$(lipo -archs "${contents}/MacOS/shrimply-red-worker")" = "arm64"
+          status=0
+          message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || status=$?
+          test "$status" = 1
+          printf '%s\n' "$message" | grep -F 'This worker cannot decode the requested codec'
           env PATH=/usr/bin:/bin "${contents}/MacOS/shrimply" --version |
             grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
           env PATH=/usr/bin:/bin "${contents}/MacOS/uv" --version

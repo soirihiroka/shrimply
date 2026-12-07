@@ -19,7 +19,7 @@ uuid = { workspace = true, features = ["v4"] }
 shrimply-components-core = { workspace = true, features = ["copilot"] }
 shrimply-path-core.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 reqwest = { workspace = true, features = ["default", "blocking"] }
 sha2.workspace = true
 shrimply-codec-ipc = { path = "../../../../vendor/nonfree-codec/codec-ipc" }

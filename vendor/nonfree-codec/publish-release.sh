@@ -2,14 +2,15 @@
 set -euo pipefail
 
 output=$1
+package=$2
 : "${CODEC_RELEASE:?}" "${GITHUB_SHA:?}" "${GITHUB_SERVER_URL:?}" "${GITHUB_REPOSITORY:?}"
 
-catalog="$output/r3d.json"
+catalog="$output/$package.json"
 hash=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$catalog")
 size=$(jq -er '.size | select(type == "number" and . > 0 and . <= 134217728)' "$catalog")
 jq -e '.agreement | select(test("\\S") and (startswith("Internal build verification only.") | not))' \
     "$catalog" >/dev/null
-archive="$output/r3d-$hash.zip"
+archive="$output/$package-$hash.zip"
 test "$(stat -c %s -- "$archive")" = "$size"
 printf '%s  %s\n' "$hash" "$archive" | sha256sum --check --status
 # The installer displays the same terms that ship in the archive.
@@ -18,7 +19,7 @@ jq -ej '.agreement' "$catalog" | cmp - <(unzip -p "$archive" END-USER-LICENSE.tx
 if ! release=$(gh release view "$CODEC_RELEASE" --json isDraft,assets); then
     gh release create "$CODEC_RELEASE" --target "$GITHUB_SHA" --draft --latest=false \
         --title "Shrimply Nonfree Codecs" \
-        --notes "Optional Linux x86-64 codec downloads for Shrimply. Install through Settings → Integrations → Nonfree Codecs to review the applicable end-user agreement."
+        --notes "Optional codec downloads for Shrimply. Install through Settings → Integrations → Nonfree Codecs to review the applicable end-user agreement."
     release='{"isDraft":true,"assets":[]}'
 fi
 
@@ -32,22 +33,22 @@ else
         <<< "$zip_asset" >/dev/null || { echo "Existing RED archive failed digest verification" >&2; exit 1; }
 fi
 
-current=$(jq -c '.assets[] | select(.name == "r3d.json")' <<< "$release")
+current=$(jq -c --arg name "${catalog##*/}" '.assets[] | select(.name == $name)' <<< "$release")
 catalog_hash=$(sha256sum "$catalog" | cut -d ' ' -f 1)
 if [[ -z "$current" ]]; then
     gh release upload "$CODEC_RELEASE" "$catalog"
 elif [[ $(jq -r '.digest' <<< "$current") != "sha256:$catalog_hash" ]]; then
     # Upload the replacement before moving the current catalog out of the way.
-    pending="$output/r3d-$catalog_hash.pending.json"
+    pending="$output/$package-$catalog_hash.pending.json"
     cp -- "$catalog" "$pending"
     gh release upload "$CODEC_RELEASE" "$pending" --clobber
     pending_url=$(gh release view "$CODEC_RELEASE" --json assets |
         jq -er --arg name "${pending##*/}" --arg digest "sha256:$catalog_hash" \
             '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest) | .apiUrl')
     current_url=$(jq -er '.apiUrl' <<< "$current")
-    gh api --method PATCH "$current_url" -f "name=r3d-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}.previous.json" >/dev/null
-    if ! gh api --method PATCH "$pending_url" -f name=r3d.json >/dev/null; then
-        gh api --method PATCH "$current_url" -f name=r3d.json >/dev/null
+    gh api --method PATCH "$current_url" -f "name=$package-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}.previous.json" >/dev/null
+    if ! gh api --method PATCH "$pending_url" -f "name=${catalog##*/}" >/dev/null; then
+        gh api --method PATCH "$current_url" -f "name=${catalog##*/}" >/dev/null
         exit 1
     fi
     gh api --method DELETE "$current_url"

@@ -15,7 +15,7 @@ pub(super) enum Acceleration {
 
 #[derive(Default)]
 pub(super) struct Settings {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     nonfree: super::nonfree::Settings,
     #[cfg(target_os = "linux")]
     pub(super) acceleration: Option<Acceleration>,
@@ -29,7 +29,7 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn close(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.nonfree.close();
         if let Some(login) = self.copilot_login.take() {
             super::copilot::cancel_login(login);
@@ -38,7 +38,7 @@ impl Settings {
     }
 
     pub(super) fn pending(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.nonfree.pending() {
             return true;
         }
@@ -46,7 +46,7 @@ impl Settings {
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.nonfree.decorate(document);
         if let Some(result) = self.blender.as_ref().and_then(poll) {
             self.blender = None;
@@ -190,7 +190,7 @@ impl Settings {
         path: Option<&Path>,
     ) -> Result<(), String> {
         match request["action"].as_str() {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Some(action) if action.starts_with("desktop_codec_") => {
                 self.nonfree.apply(action, request)?;
             }

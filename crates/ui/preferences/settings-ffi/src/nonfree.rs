@@ -79,7 +79,9 @@ impl Settings {
             return;
         };
         let busy = self.task.is_some() || self.offer.is_some();
-        let controls = Codec::ALL.map(|codec| {
+        let mut controls: Vec<_> = Codec::ALL.into_iter().filter(|codec| {
+            cfg!(target_os = "linux") || *codec == Codec::Red
+        }).map(|codec| {
             let installed = codec.installed();
             let enabled = !busy && codec.directory().is_some() && (installed || !base.is_empty());
             if codec == Codec::Blackmagic {
@@ -133,8 +135,7 @@ impl Settings {
                     "command": {"action": "desktop_codec_install", "codec": codec.extension()}
                 })
             }
-        });
-        let mut controls = controls.to_vec();
+        }).collect();
         if self.task.is_some() {
             controls.push(json!({"widget": "loading", "label": text("Preparing codec…")}));
         }
@@ -218,7 +219,7 @@ fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 fn fetch_offer(base: &str, codec: Codec) -> Result<Offer, String> {
     let bytes = download(
-        &format!("{base}/{}.json", codec.extension()),
+        &format!("{base}/{}.json", codec.download_name()),
         MAX_METADATA_BYTES,
     )?;
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -244,7 +245,11 @@ fn fetch_offer(base: &str, codec: Codec) -> Result<Offer, String> {
 
 fn install(base: &str, offer: Offer) -> Result<(), String> {
     let bytes = download(
-        &format!("{base}/{}-{}.zip", offer.codec.extension(), offer.checksum),
+        &format!(
+            "{base}/{}-{}.zip",
+            offer.codec.download_name(),
+            offer.checksum
+        ),
         offer.size,
     )?;
     let checksum: String = Sha256::digest(&bytes)

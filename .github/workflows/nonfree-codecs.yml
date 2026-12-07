@@ -28,18 +28,51 @@ concurrency:
   queue: max
 
 jobs:
-  release:
+  build:
     if: github.repository == 'soirihiroka/shrimply' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            package: r3d
+          - runner: macos-26
+            package: r3d-macos-arm64
+          - runner: windows-2022
+            package: r3d-windows-x86_64
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     env:
       TZ: UTC
-      CODEC_RELEASE: nonfree-codecs-v1
+      PYTHON: python
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Prepare native tools
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            work=$(cygpath -u "$RUNNER_TEMP")
+          else
+            work=$RUNNER_TEMP
+          fi
+          if [[ "$RUNNER_OS" == macOS ]] && ! command -v gpg >/dev/null; then
+            brew install gnupg
+          fi
+          printf 'CODEC_WORK=%s\n' "$work" >> "$GITHUB_ENV"
 
       - name: Check RED build and publishing inputs
         id: plan
@@ -50,7 +83,7 @@ jobs:
         run: |
           umask 077
           : "${RED_SDK_URL:?Configure RED_SDK_URL to build RED.}"
-          terms="$RUNNER_TEMP/r3d-agreement.txt"
+          terms="$CODEC_WORK/r3d-agreement.txt"
           if [[ "$OPERATION" != verify && "$RED_CODEC_EULA" =~ [^[:space:]] ]]; then
             printf '%s\n' "$RED_CODEC_EULA" > "$terms"
             echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -64,6 +97,7 @@ jobs:
           echo "RED_EULA=$terms" >> "$GITHUB_ENV"
 
       - name: Install CUDA compiler and GNOME SDK
+        if: runner.os == 'Linux'
         run: |
           curl --fail --silent --show-error --location \
             https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb \
@@ -80,7 +114,7 @@ jobs:
           SDK_CACHE_KEY: ${{ secrets.NONFREE_SDK_CACHE_KEY }}
         run: |
           : "${SDK_CACHE_KEY:?Missing NONFREE_SDK_CACHE_KEY secret}"
-          fingerprint="$(printf '%s' "$SDK_CACHE_KEY" | sha256sum | cut -c1-16)"
+          fingerprint="$(printf '%s' "$SDK_CACHE_KEY" | python -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')"
           echo "id=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore encrypted SDK archives
@@ -89,28 +123,45 @@ jobs:
         with:
           mode: restore
           scope: nonfree-sdk-encrypted
-          key: v1-red-9.2.1-${{ steps.sdk-cache-key.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: v1-red-9.2.1-${{ steps.sdk-cache-key.outputs.id }}-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-prefix: v1-red-9.2.1-${{ steps.sdk-cache-key.outputs.id }}-
           root: ${{ runner.temp }}/vendor-sdk-encrypted
 
       - name: Build the RED decoder
         id: build
         env:
-          NVCC: /usr/local/cuda-12.9/bin/nvcc
           RED_SDK_URL: ${{ secrets.RED_SDK_URL }}
           SDK_CACHE_KEY: ${{ secrets.NONFREE_SDK_CACHE_KEY }}
         run: |
           umask 077
-          export XDG_CACHE_HOME="$RUNNER_TEMP/vendor-sdk-local"
-          export SDK_ENCRYPTED_CACHE_DIR="$RUNNER_TEMP/vendor-sdk-encrypted"
+          export XDG_CACHE_HOME="$CODEC_WORK/vendor-sdk-local"
+          export SDK_ENCRYPTED_CACHE_DIR="$CODEC_WORK/vendor-sdk-encrypted"
           mkdir -p "$SDK_ENCRYPTED_CACHE_DIR"
           cache_digest() {
-            find "$SDK_ENCRYPTED_CACHE_DIR" -maxdepth 1 -type f -name '*.gpg' -print0 |
-              sort -z | xargs -0 -r sha256sum | sha256sum
+            python - "$SDK_ENCRYPTED_CACHE_DIR" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import sys
+
+          digest = hashlib.sha256()
+          for path in sorted(Path(sys.argv[1]).glob("*.gpg")):
+              with path.open("rb") as archive:
+                  digest.update(hashlib.file_digest(archive, "sha256").digest())
+          print(digest.hexdigest())
+          PY
           }
           before_cache="$(cache_digest)"
-          bash vendor/nonfree-codec/build-release.sh "$RUNNER_TEMP/shrimply-codecs"
-          unzip -Z1 "$RUNNER_TEMP/shrimply-codecs"/r3d-*.zip libshrimply-red-cuda.so
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export NVCC=/usr/local/cuda-12.9/bin/nvcc
+          fi
+          bash vendor/nonfree-codec/build-release.sh "$CODEC_WORK/shrimply-codecs"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            unzip -Z1 "$CODEC_WORK/shrimply-codecs"/r3d-*.zip libshrimply-red-cuda.so
+          else
+            make -C vendor/nonfree-codec red-worker "BUILD=$CODEC_WORK/red-worker"
+            python vendor/nonfree-codec/verify-red-package.py \
+              "$CODEC_WORK/shrimply-codecs" "${{ matrix.package }}" "$CODEC_WORK/red-worker"
+          fi
           if [[ "$(cache_digest)" != "$before_cache" ]]; then
             echo "cache-updated=true" >> "$GITHUB_OUTPUT"
           fi
@@ -125,8 +176,37 @@ jobs:
           root: ${{ runner.temp }}/vendor-sdk-encrypted
           paths: '*.gpg'
 
-      - name: Publish and verify public codec downloads
+      - name: Upload verified codec package
         if: steps.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codec-${{ matrix.package }}
+          path: ${{ runner.temp }}/shrimply-codecs/
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: codec-r3d*
+          path: codecs
+          merge-multiple: true
+      - name: Publish and verify public codec downloads
         env:
+          CODEC_RELEASE: nonfree-codecs-v1
           GH_TOKEN: ${{ github.token }}
-        run: bash vendor/nonfree-codec/publish-release.sh "$RUNNER_TEMP/shrimply-codecs"
+        run: |
+          export TZ=UTC
+          for package in r3d r3d-macos-arm64 r3d-windows-x86_64; do
+            bash vendor/nonfree-codec/publish-release.sh codecs "$package"
+          done
+          gh release edit "$CODEC_RELEASE" --notes "Optional RED R3D decoder downloads for Linux x86-64, Apple Silicon macOS, and Windows x86-64. In Shrimply, open Settings → Integrations → Nonfree Codecs to review the agreement and install."

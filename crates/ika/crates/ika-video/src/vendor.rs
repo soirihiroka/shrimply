@@ -142,9 +142,16 @@ fn worker_executable(codec: &str) -> Option<PathBuf> {
         "braw" => "SHRIMPLY_BRAW_WORKER",
         _ => return None,
     };
-    std::env::var_os(variable)
+    let worker = std::env::var_os(variable)
         .or_else(|| std::env::var_os("SHRIMPLY_CODEC_WORKER"))
-        .map(PathBuf::from)
+        .map(PathBuf::from);
+    #[cfg(any(target_os = "macos", windows))]
+    let worker = worker.or_else(|| {
+        (codec == "r3d")
+            .then(shrimply_codec_ipc::packages::bundled_red_worker)
+            .flatten()
+    });
+    worker
 }
 
 impl VendorSession {
@@ -255,7 +262,7 @@ impl VendorSession {
                 command.env_remove("SHRIMPLY_RED_PREVIEW");
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if shrimply_codec_ipc::packages::remote().is_some()
             && let Some(package) = shrimply_codec_ipc::packages::Codec::for_extension(&codec)
             && let Some(directory) = provider.parent()

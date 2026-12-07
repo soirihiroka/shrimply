@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSStepper, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
     NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
     NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
-    NSTextField, NSTextFieldBezelStyle, NSToolbar, NSToolbarDelegate, NSToolbarItem,
+    NSTextField, NSTextFieldBezelStyle, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarItem,
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
     NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
 };
@@ -547,7 +547,52 @@ impl SettingsWindow {
             .borrow_mut()
             .snapshot(&self.ivars().store);
         self.render(&document);
+        self.show_action_dialog(&document["async_dialog"]);
         self.refresh_copilot(&document["copilot_login"]);
+    }
+
+    fn show_action_dialog(&self, dialog: &Value) {
+        if !dialog.is_object()
+            || !self
+                .ivars()
+                .layout
+                .get()
+                .expect("settings layout")
+                .window
+                .isVisible()
+        {
+            return;
+        }
+        let mtm = self.mtm();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(string(&dialog["title"])));
+        let body = NSString::from_str(string(&dialog["body"]));
+        if dialog["layout"] == "document" {
+            let scroll = NSTextView::scrollableTextView(mtm);
+            scroll.setFrameSize(NSSize::new(500.0, 320.0));
+            let view = scroll
+                .documentView()
+                .and_then(|view| view.downcast::<NSTextView>().ok())
+                .expect("scrollable document text view");
+            view.setEditable(false);
+            view.setTextContainerInset(NSSize::new(10.0, 10.0));
+            view.setString(&body);
+            alert.setAccessoryView(Some(&scroll));
+        } else {
+            alert.setInformativeText(&body);
+        }
+        let choices = items(&dialog["choices"]);
+        for choice in choices {
+            alert.addButtonWithTitle(&NSString::from_str(string(&choice["label"])));
+        }
+        alert.addButtonWithTitle(&NSString::from_str(string(&dialog["close_label"])));
+        let index = usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).ok();
+        let command = index
+            .and_then(|index| choices.get(index))
+            .map_or(&dialog["command"], |choice| &choice["command"]);
+        if command.is_object() {
+            self.apply(command);
+        }
     }
 
     fn refresh_copilot(&self, state: &Value) {
@@ -1256,14 +1301,8 @@ impl SettingsWindow {
             }
             self.apply(&command);
         }
-        if let Some(dialog) = document["dialog"].as_object() {
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(string(&dialog["title"])));
-            alert.setInformativeText(&NSString::from_str(string(&dialog["body"])));
-            alert.addButtonWithTitle(&NSString::from_str(string(&dialog["close_label"])));
-            alert.runModal();
-            self.apply(&dialog["command"]);
-        }
+        self.show_action_dialog(&document["dialog"]);
+        self.show_action_dialog(&document["async_dialog"]);
     }
 }
 

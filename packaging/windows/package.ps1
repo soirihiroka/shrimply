@@ -40,6 +40,9 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 $source = Join-Path $release "shrimply.exe"
 if (!(Test-Path $source)) { throw "Missing release executable: $source" }
 Copy-Item $source $stage
+& make -C (Join-Path $root "vendor/nonfree-codec") red-worker
+if ($LASTEXITCODE -ne 0) { throw "Could not build the RED decoder worker" }
+Copy-Item (Join-Path $root "target/nonfree-codec/shrimply-red-worker.exe") $stage
 foreach ($qmlDir in @(
     "crates/binaries/launcher-qt/qml"
     "crates/binaries/editor-qt/qml"
@@ -95,6 +98,7 @@ foreach ($license in @(
     @{ Source = "vendor/pocketsphinx/MODEL-LICENSE"; Name = "PocketSphinx-model.txt" },
     @{ Source = "vendor/rhubarb-lip-sync/LICENSE"; Name = "Rhubarb-Lip-Sync.txt" },
     @{ Source = "vendor/vision/LICENSE"; Name = "OpenCV-Vision.txt" },
+    @{ Source = "vendor/nonfree-codec/LICENSE"; Name = "Nonfree-Codec-Worker.txt" },
     @{ Source = "vendor/rubberband/COPYING"; Name = "Rubber-Band.txt" },
     @{ Source = "crates/panko/src/css/LICENSE"; Name = "GTK-Pango-Color.txt" },
     @{ Source = "crates/panko/src/css/NOTICE"; Name = "GTK-Pango-Color-NOTICE.txt" },

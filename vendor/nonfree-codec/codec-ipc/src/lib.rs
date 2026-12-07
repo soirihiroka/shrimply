@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod packages;
 
 pub type VideoService = ipc_threadsafe::Service;
@@ -19,7 +19,7 @@ pub const FRAME_PADDING: usize = 64;
 
 pub fn provider_path(worker: &Path, codec: &str) -> Option<PathBuf> {
     let library = provider_library(codec)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if packages::remote().is_some() {
         let package = packages::Codec::for_extension(codec).filter(|codec| codec.enabled())?;
         return Some(package.directory()?.join(library));

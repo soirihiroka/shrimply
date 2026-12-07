@@ -3,7 +3,7 @@
 pub mod copilot;
 #[cfg(not(target_os = "android"))]
 mod desktop;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod nonfree;
 mod project_servers;
 mod trust;

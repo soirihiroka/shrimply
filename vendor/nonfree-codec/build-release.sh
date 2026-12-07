@@ -9,14 +9,28 @@ if [[ $# != 1 || ( -z "${RED_EULA:-}" && -z "${BRAW_EULA:-}" ) ]]; then
 fi
 
 source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-output=$(realpath -m -- "$1")
+install -d -m700 "$1"
+output=$(cd -- "$1" && pwd)
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/shrimply/vendor-sdk"
-install -d -m700 "$output" "$cache"
+install -d -m700 "$cache"
 scratch=$(mktemp -d "$cache/build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 build=(flatpak run --arch=x86_64 --unshare=network --command=make
     --filesystem="$scratch" --filesystem="$source:ro")
 sdk=(org.gnome.Sdk//51 -C "$source")
+python=${PYTHON:-python3}
+
+verify_sdk() {
+    "$python" - "$@" <<'PY'
+import hashlib
+import sys
+
+path, expected = sys.argv[1:]
+with open(path, "rb") as archive:
+    if hashlib.file_digest(archive, "sha256").hexdigest() != expected:
+        sys.exit("The SDK archive did not match the pinned checksum")
+PY
+}
 
 fetch_sdk() {
     local url=$1 sha256=$2 archive=$3
@@ -30,7 +44,7 @@ fetch_sdk() {
             if gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
                 --no-symkey-cache --passphrase-fd 0 --output "$scratch/decrypted" \
                 --decrypt "$encrypted" <<< "$SDK_CACHE_KEY" &&
-                printf '%s  %s\n' "$sha256" "$scratch/decrypted" | sha256sum --check --status; then
+                verify_sdk "$scratch/decrypted" "$sha256"; then
                 mv -- "$scratch/decrypted" "$archive"
                 echo "Restored verified SDK archive from encrypted cache"
             else
@@ -42,10 +56,10 @@ fetch_sdk() {
         echo "Downloading SDK archive"
         curl --fail --show-error --silent --location --retry 3 --proto '=https' --proto-redir '=https' \
             "$url" --output "$scratch/download"
-        printf '%s  %s\n' "$sha256" "$scratch/download" | sha256sum --check --status
+        verify_sdk "$scratch/download" "$sha256"
         mv -- "$scratch/download" "$archive"
     fi
-    printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status
+    verify_sdk "$archive" "$sha256"
     if [[ -n "$encrypted" && ! -f "$encrypted" ]]; then
         gpg --homedir "$scratch/gnupg" --batch --yes --pinentry-mode loopback \
             --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --compress-algo none \
@@ -55,7 +69,7 @@ fetch_sdk() {
 }
 
 package() {
-    python3 - "$1" "$2" "$3" "$output" <<'PY'
+    "$python" - "$1" "$2" "$3" "$output" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -95,18 +109,39 @@ if [[ -n "${RED_EULA:-}" ]]; then
     unzip -q "$red_archive" -d "$scratch/red-sdk"
     red_sdk="$scratch/red-sdk/R3DSDKv9_2_1"
     stage="$scratch/r3d"
+    adapter_build="$scratch/red-adapter"
     install -d "$stage/RED"
-    "${build[@]}" "${sdk[@]}" red-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
-    for library in REDR3D-x64.so REDDecoder-x64.so REDCuda-x64.so REDOpenCL-x64.so; do
-        install -m755 "$red_sdk/Redistributable/linux/$library" "$stage/RED/$library"
-    done
-    if [[ -n "${RED_CUDA_ADAPTER:-}" ]]; then
-        install -m755 "$RED_CUDA_ADAPTER" "$stage/libshrimply-red-cuda.so"
-    elif [[ -n "${NVCC:-}" ]]; then
-        make -C "$source" red-cuda-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
+    if [[ "${OS:-}" == Windows_NT ]]; then
+        package_name=r3d-windows-x86_64
+        platform=win
+        adapter=shrimply-red.dll
+        libraries=(REDR3D-x64.dll REDDecoder-x64.dll REDCuda-x64.dll REDOpenCL-x64.dll)
+        make -C "$source" red-adapter "BUILD=$adapter_build" "RED_SDK=$red_sdk"
+    elif [[ $(uname -s) == Darwin ]]; then
+        test "$(uname -m)" = arm64
+        package_name=r3d-macos-arm64
+        platform=mac
+        adapter=libshrimply-red.dylib
+        libraries=(REDR3D.dylib REDDecoder.dylib REDMetal.dylib REDOpenCL.dylib)
+        MACOSX_DEPLOYMENT_TARGET=15.0 make -C "$source" red-adapter "BUILD=$adapter_build" "RED_SDK=$red_sdk"
+    else
+        package_name=r3d
+        platform=linux
+        adapter=libshrimply-red.so
+        libraries=(REDR3D-x64.so REDDecoder-x64.so REDCuda-x64.so REDOpenCL-x64.so)
+        "${build[@]}" "${sdk[@]}" red-adapter "BUILD=$adapter_build" "RED_SDK=$red_sdk"
+        if [[ -n "${RED_CUDA_ADAPTER:-}" ]]; then
+            install -m755 "$RED_CUDA_ADAPTER" "$stage/libshrimply-red-cuda.so"
+        elif [[ -n "${NVCC:-}" ]]; then
+            make -C "$source" red-cuda-adapter "BUILD=$stage" "RED_SDK=$red_sdk"
+        fi
     fi
+    install -m755 "$adapter_build/$adapter" "$stage/$adapter"
+    for library in "${libraries[@]}"; do
+        install -m755 "$red_sdk/Redistributable/$platform/$library" "$stage/RED/$library"
+    done
     install -m644 "$source/LICENSE" "$stage/LICENSE"
-    package r3d "$stage" "$RED_EULA"
+    package "$package_name" "$stage" "$RED_EULA"
 fi
 
 if [[ -n "${BRAW_EULA:-}" ]]; then
