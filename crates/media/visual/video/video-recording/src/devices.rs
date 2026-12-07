@@ -32,9 +32,7 @@ pub(crate) fn screen_device_descriptor() -> LiveDeviceDescriptor {
             auto_feature_id: None,
             read_only: false,
         },
-    ];
-    if cfg!(windows) {
-        features.push(DeviceFeatureDescriptor {
+        DeviceFeatureDescriptor {
             id: "capture_alpha".into(),
             label: "Capture Alpha".into(),
             kind: DeviceFeatureKind::Bool { default: false },
@@ -42,8 +40,8 @@ pub(crate) fn screen_device_descriptor() -> LiveDeviceDescriptor {
             keyframeable: false,
             auto_feature_id: None,
             read_only: false,
-        });
-    }
+        },
+    ];
     features.push(fps_choice_descriptor(&[]));
     LiveDeviceDescriptor {
         id: SCREEN_DEVICE_ID.into(),

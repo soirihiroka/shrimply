@@ -22,11 +22,23 @@ impl RgbFrameConverter {
         if self.format != Pixel::RGBA {
             return Err("RGBA packing requires an RGBA converter".into());
         }
-        if source.format() == Pixel::RGBA {
+        let mut pixels = if source.format() == Pixel::RGBA {
             pack_rgba(source, rotation)
         } else {
             pack_rgba(&self.convert(source)?, rotation)
+        }?;
+        if unsafe { (*source.as_ptr()).alpha_mode } == sys::AVAlphaMode::AVALPHA_MODE_PREMULTIPLIED
+        {
+            for [r, g, b, alpha] in pixels.as_chunks_mut::<4>().0 {
+                if (1..255).contains(alpha) {
+                    let alpha = u16::from(*alpha);
+                    for channel in [r, g, b] {
+                        *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
         }
+        Ok(pixels)
     }
 
     pub fn convert(&mut self, source: &Video) -> Result<Video, String> {

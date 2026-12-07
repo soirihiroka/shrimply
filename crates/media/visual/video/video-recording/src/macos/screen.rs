@@ -117,6 +117,9 @@ impl PickerDelegate {
             configuration.setMinimumFrameInterval(CMTime::new(denominator, numerator));
             configuration.setPixelFormat(kCVPixelFormatType_32BGRA);
             configuration.setShowsCursor(config.show_cursor);
+            if config.capture_alpha {
+                configuration.setShouldBeOpaque(false);
+            }
             SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
@@ -191,12 +194,16 @@ impl LiveScreenSession {
         })
     }
 
-    pub fn begin_recording(&self, _: Fraction) {
+    pub fn begin_recording(&self, fps: Fraction) {
         let state = self.delegate.ivars();
         let mut capture = state.capture.borrow_mut();
         let Some(capture) = capture.as_mut() else {
             return;
         };
+        if state.config.capture_alpha {
+            state.output.begin_alpha_recording(fps);
+            return;
+        }
         let started = (|| {
             let url = state.output.output_url("mp4")?;
             let configuration = unsafe { SCRecordingOutputConfiguration::new() };
@@ -220,6 +227,10 @@ impl LiveScreenSession {
 
     pub fn stop_recording(&self) {
         let state = self.delegate.ivars();
+        if state.config.capture_alpha {
+            CaptureOutput::stop_alpha_recording(&state.output);
+            return;
+        }
         let mut capture = state.capture.borrow_mut();
         if let Some(capture) = capture.as_mut()
             && let Some(recording) = capture.recording.take()
@@ -234,6 +245,7 @@ impl LiveScreenSession {
     pub fn stop(&self) {
         if let Some(capture) = self.delegate.ivars().capture.borrow_mut().take() {
             let output = self.delegate.ivars().output.clone();
+            CaptureOutput::stop_alpha_recording(&output);
             let completion = RcBlock::new(move |_: *mut NSError| {
                 let _ = &output;
             });
