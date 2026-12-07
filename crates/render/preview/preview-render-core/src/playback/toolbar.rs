@@ -30,6 +30,7 @@ pub struct SideRail {
     pub radius: i32,
     pub icon_size: i32,
     pub spinner_size: i32,
+    pub fps_font_size: i32,
     pub slots: [RailSlot; 6],
 }
 
@@ -44,6 +45,7 @@ impl SideRail {
         radius: 8,
         icon_size: 16,
         spinner_size: 16,
+        fps_font_size: 10,
         slots: [
             RailSlot::Status,
             RailSlot::FrameRate,
@@ -82,7 +84,7 @@ impl SideRail {
     }
 }
 
-pub const READY_ICON: &str = "check-plain-symbolic";
+pub const READY_ICON: &str = "object-select-symbolic";
 pub const GUIDE_ICON: &str = "ruler-angled-symbolic";
 pub const PLAY_ICON: &str = "media-playback-start-symbolic";
 pub const PAUSE_ICON: &str = "media-playback-pause-symbolic";

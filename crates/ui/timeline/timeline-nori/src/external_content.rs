@@ -23,6 +23,18 @@ pub enum ExternalDrop {
     Text(String),
     ImageUrl(String),
     Mask(String),
+    NativeImage,
+    NativeFiles,
+    ImageBytes(Vec<u8>),
+}
+
+impl ExternalDrop {
+    pub fn plain_text(text: String) -> Self {
+        match classify_external_text(text) {
+            ExternalText::Text(text) => Self::Text(text),
+            ExternalText::ImageUrl(url) => Self::ImageUrl(url),
+        }
+    }
 }
 
 pub enum ExternalDropAction {
@@ -60,8 +72,9 @@ pub(crate) struct PendingDownload {
     batch: crate::import_queue::BatchId,
 }
 
+pub const MASK_DRAG_MIME: &str = "application/x-shrimply-mask-modifier";
 pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
-use shrimply_editing_api::imports::dragged_bin_file;
+use shrimply_editing_api::imports::dragged_bin_files;
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
@@ -190,7 +203,32 @@ pub struct TextPreview {
 }
 
 impl crate::scene::Scene {
-    pub fn update_external_files_preview(&mut self, paths: &[PathBuf], point: Vec2) -> bool {
+    pub fn preview_external_drop(&mut self, content: Option<ExternalDrop>, point: Vec2) -> bool {
+        match content {
+            Some(ExternalDrop::Files(paths)) => self.update_external_files_preview(&paths, point),
+            Some(ExternalDrop::ProjectFile(payload)) => {
+                self.update_project_file_preview(&payload, point)
+            }
+            Some(ExternalDrop::Text(text)) => self.update_text_drop_preview(text, point),
+            other => {
+                self.clear_drop_preview();
+                match other {
+                    Some(ExternalDrop::Mask(mask)) => mask
+                        .parse()
+                        .is_ok_and(|id| self.mask_drop_target(id, point)),
+                    Some(
+                        ExternalDrop::ImageUrl(_)
+                        | ExternalDrop::NativeImage
+                        | ExternalDrop::ImageBytes(_)
+                        | ExternalDrop::NativeFiles,
+                    ) => self.external_drop_target(point),
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    fn update_external_files_preview(&mut self, paths: &[PathBuf], point: Vec2) -> bool {
         if validate_dropped_files(paths).is_err() {
             self.clear_drop_preview();
             return false;
@@ -202,15 +240,13 @@ impl crate::scene::Scene {
         self.update_drop_preview(path.clone(), point)
     }
 
-    fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
+    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
             Some(point) => {
                 let start = crate::math::time_at_x(self.view(), point.x.into());
                 crate::import_queue::Placement {
                     start: self.snap_repository.snap(start).unwrap_or(start),
-                    target: crate::items::NewItemTarget::AtY(
-                        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y,
-                    ),
+                    target: crate::items::NewItemTarget::AtY(self.external_drop_y(point)),
                     collision: self.drag_collision_mode,
                 }
             }
@@ -222,31 +258,36 @@ impl crate::scene::Scene {
         }
     }
 
+    pub(crate) fn external_drop_y(&self, point: Vec2) -> f64 {
+        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y
+    }
+
     pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
         if text == crate::TIMELINE_CLIPBOARD_MARKER {
             return self.paste_context_clipboard();
         }
-        let content = match classify_external_text(text) {
-            ExternalText::Text(text) => ExternalDrop::Text(text),
-            ExternalText::ImageUrl(url) => ExternalDrop::ImageUrl(url),
-        };
-        self.perform_external_drop(content, None).map(drop)
+        self.perform_external_drop(ExternalDrop::plain_text(text), None)
+            .map(drop)
     }
 
-    pub fn drop_project_file(
+    fn drop_project_files(
         &mut self,
         payload: &str,
         point: Vec2,
     ) -> Result<crate::import_queue::BatchId, String> {
-        let (project_path, path) = dragged_bin_file(payload)
-            .ok_or("Invalid drag payload or file belongs to a different project")?;
+        let files = dragged_bin_files(payload);
+        let preparation = files.as_ref().and_then(|(project_path, paths)| {
+            self.take_project_file_inspection(project_path, paths)
+        });
+        let (project_path, paths) =
+            files.ok_or("Invalid drag payload or files belong to a different project")?;
         let destination = self.external_files_destination(Some(point))?;
-        self.clear_drop_preview();
-        Ok(self.external_imports.enqueue_project_file(
+        Ok(self.external_imports.enqueue_project_files(
             project_path,
-            path,
+            paths,
             destination,
             self.default_visual_duration,
+            preparation,
         ))
     }
 
@@ -268,7 +309,7 @@ impl crate::scene::Scene {
         &self,
         point: Option<Vec2>,
     ) -> Result<crate::import_queue::Destination, String> {
-        if point.is_some_and(|point| !self.external_drop_target(point)) {
+        if point.is_some_and(|point| !self.drop_surface_target(point)) {
             return Err("files cannot be inserted at this timeline position".into());
         }
         crate::import_queue::destination(&self.project.borrow(), self.external_placement(point))
@@ -296,7 +337,26 @@ impl crate::scene::Scene {
         content: ExternalDrop,
         point: Option<Vec2>,
     ) -> Result<ExternalDropAction, String> {
+        let result = self.insert_external_drop(content, point);
+        self.clear_drop_preview();
+        result
+    }
+
+    fn insert_external_drop(
+        &mut self,
+        content: ExternalDrop,
+        point: Option<Vec2>,
+    ) -> Result<ExternalDropAction, String> {
         match content {
+            ExternalDrop::NativeImage | ExternalDrop::NativeFiles => {
+                return Err("Missing native data for the drop".into());
+            }
+            ExternalDrop::ImageBytes(bytes) => {
+                let destination = self.external_files_destination(point)?;
+                let file = OwnedFile::new(store_clipboard_image(&bytes)?);
+                let import = self.enqueue_external_owned_files(vec![file], destination)?;
+                return Ok(ExternalDropAction::Importing(import.batch));
+            }
             ExternalDrop::Files(paths) => {
                 let started = self.enqueue_external_files(paths, point)?;
                 return Ok(if started.needs_remux {
@@ -309,7 +369,7 @@ impl crate::scene::Scene {
             }
             ExternalDrop::ProjectFile(payload) => {
                 return self
-                    .drop_project_file(&payload, point.ok_or("Missing timeline drop position")?)
+                    .drop_project_files(&payload, point.ok_or("Missing timeline drop position")?)
                     .map(ExternalDropAction::Importing);
             }
             ExternalDrop::Text(text) => {
@@ -418,7 +478,9 @@ impl crate::scene::Scene {
             }
         }
         loop {
-            let completion = self.external_imports.poll(&mut self.project.borrow_mut());
+            let completion = self
+                .external_imports
+                .poll(&mut self.project.borrow_mut(), self.wake.as_ref());
             let Some(completion) = completion else {
                 break;
             };

@@ -4,34 +4,47 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use shrimply_components_gtk::ui::I18nAlertDialogExt;
+use shrimply_components_gtk::{drag_drop::ProjectFileDrag, ui::I18nAlertDialogExt};
 
 use super::TimelineRuntime;
 use super::interaction::show_error_dialog;
 
+use shrimply_timeline_nori::external_content::ExternalDrop;
+
 pub(super) enum Content {
     Text(String),
     Files(Vec<PathBuf>),
+    ProjectFile(String),
+    Mask(String),
     Image(glib::Bytes),
     Texture(gdk::Texture),
     Url(String),
-}
-
-impl Content {
-    pub(super) fn label(&self) -> &'static str {
-        match self {
-            Self::Text(_) => "text",
-            Self::Files(_) => "file",
-            Self::Image(_) | Self::Texture(_) => "image",
-            Self::Url(_) => "URL",
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Origin {
     Clipboard,
     Drop,
+    Hover,
+}
+
+impl Content {
+    pub(super) fn normalize(self, origin: Origin) -> Result<ExternalDrop, String> {
+        Ok(match self {
+            Self::Text(text) => ExternalDrop::plain_text(text),
+            Self::ProjectFile(payload) => ExternalDrop::ProjectFile(payload),
+            Self::Mask(mask) => ExternalDrop::Mask(mask),
+            Self::Url(url) => ExternalDrop::ImageUrl(url),
+            Self::Files(paths) => ExternalDrop::Files(stage_clipboard_paths(paths, origin)?),
+            Self::Image(_) | Self::Texture(_) if matches!(origin, Origin::Hover) => {
+                ExternalDrop::NativeImage
+            }
+            Self::Image(bytes) => ExternalDrop::ImageBytes(bytes.as_ref().to_vec()),
+            Self::Texture(texture) => {
+                ExternalDrop::ImageBytes(texture.save_to_png_bytes().as_ref().to_vec())
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -51,19 +64,7 @@ pub(super) fn insert(
         Placement::Playhead => None,
         Placement::Timeline { x, y } => Some(super::vec2(x as f32, y as f32)),
     };
-    let content = match content {
-        Content::Text(text) => {
-            Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
-        }
-        Content::Image(bytes) => stage_clipboard_image(&bytes),
-        Content::Texture(texture) => stage_clipboard_image(&texture.save_to_png_bytes()),
-        Content::Files(paths) => stage_clipboard_paths(paths, origin)
-            .map(shrimply_timeline_nori::external_content::ExternalDrop::Files),
-        Content::Url(url) => {
-            Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
-        }
-    };
-    let result = content.and_then(|content| {
+    let result = content.normalize(origin).and_then(|content| {
         runtime
             .borrow_mut()
             .scene
@@ -161,15 +162,8 @@ pub(super) fn confirm_source_deletion(
     );
 }
 
-fn stage_clipboard_image(
-    bytes: &[u8],
-) -> Result<shrimply_timeline_nori::external_content::ExternalDrop, String> {
-    use shrimply_timeline_nori::external_content::{ExternalDrop, store_clipboard_image};
-    store_clipboard_image(bytes).map(|path| ExternalDrop::Files(vec![path]))
-}
-
 fn stage_clipboard_paths(paths: Vec<PathBuf>, origin: Origin) -> Result<Vec<PathBuf>, String> {
-    if matches!(origin, Origin::Drop) {
+    if !matches!(origin, Origin::Clipboard) {
         return Ok(paths);
     }
     paths
@@ -192,13 +186,17 @@ pub(super) fn from_value(value: &glib::Value) -> Option<Content> {
                 .ok()
                 .and_then(|file| content_from_files([file]))
         })
-        .or_else(|| value.get::<gdk::Texture>().ok().map(Content::Texture))
         .or_else(|| {
             value
-                .get::<glib::Bytes>()
+                .get::<ProjectFileDrag>()
                 .ok()
-                .and_then(|bytes| std::str::from_utf8(bytes.as_ref()).ok().map(str::to_owned))
-                .map(content_from_text)
+                .map(|payload| Content::ProjectFile(payload.0))
+        })
+        .or_else(|| value.get::<gdk::Texture>().ok().map(Content::Texture))
+        .or_else(|| {
+            let bytes = value.get::<glib::Bytes>().ok()?;
+            let text = std::str::from_utf8(bytes.as_ref()).ok()?.to_owned();
+            Some(Content::Mask(text))
         })
         .or_else(|| value.get::<String>().ok().map(content_from_text))
 }
@@ -228,10 +226,7 @@ pub(super) fn content_from_text(text: String) -> Content {
     if !paths.is_empty() {
         return Content::Files(paths);
     }
-    match shrimply_timeline_nori::external_content::classify_external_text(text) {
-        shrimply_timeline_nori::external_content::ExternalText::Text(text) => Content::Text(text),
-        shrimply_timeline_nori::external_content::ExternalText::ImageUrl(url) => Content::Url(url),
-    }
+    Content::Text(text)
 }
 
 pub(super) fn supported_uri_paths(text: &str) -> Vec<PathBuf> {

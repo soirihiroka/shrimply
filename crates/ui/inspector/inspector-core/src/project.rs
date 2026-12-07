@@ -15,20 +15,6 @@ use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
 };
 
-fn indexed_media_project(project: &Project) -> Result<Cow<'_, Project>, String> {
-    if project
-        .timeline_assets()
-        .iter()
-        .any(|asset| asset.project_path().is_none())
-    {
-        let mut indexed = project.clone();
-        indexed.index_assets()?;
-        Ok(Cow::Owned(indexed))
-    } else {
-        Ok(Cow::Borrowed(project))
-    }
-}
-
 pub(crate) fn media_bin(project: &Project) -> InspectorSection {
     use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
 
@@ -40,7 +26,7 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
             .action(InspectorControlAction::CreateEbiBinFile)
             .action_style(ActionButtonStyle::Flat),
     ];
-    let project = indexed_media_project(project).unwrap_or(Cow::Borrowed(project));
+    let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
     let mut paths = project
         .asset_files
         .keys()
@@ -89,16 +75,12 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
                 .into_owned(),
             ),
         };
-        let mut control = if insertable {
-            InspectorControl::new(ControlKind::Action, path, path)
-                .action(InspectorControlAction::InsertBinFile)
-                .action_style(ActionButtonStyle::Flat)
-                .drag_payload(shrimply_editing_api::imports::bin_drag_payload(path))
-        } else {
-            InspectorControl::new(ControlKind::ReadOnly, path, path)
-                .value(if available { "" } else { "Unavailable" })
-                .read_only()
-        };
+        let mut control = InspectorControl::new(ControlKind::ReadOnly, path, path)
+            .value(if available { "" } else { "Unavailable" })
+            .read_only();
+        if insertable {
+            control = control.drag_payload(imports::bin_drag_payload(path));
+        }
         control.prefix_icon = icon.into();
         if project.text_files.get(path).is_some() {
             control.media_access = Some(("padlock2-open-symbolic", "Read/write"));
@@ -160,7 +142,6 @@ fn verify_media_file(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BinAction {
     Add,
-    Insert,
     Replace,
 }
 
@@ -192,7 +173,7 @@ impl BinImports {
 impl crate::InspectorController {
     pub fn media_file_properties(&self, path: &str) -> Result<MediaFileProperties, String> {
         let project = self.project.borrow();
-        let project = indexed_media_project(&project)?;
+        let project = project.indexed_assets()?;
         let identity = media_file_identity(&project, path)?;
         let rename_token =
             serde_json::to_string(&(project::active_project_path(), path, &identity))
@@ -275,7 +256,7 @@ impl crate::InspectorController {
         }
         let project = {
             let project = self.project.borrow();
-            indexed_media_project(&project)?.into_owned()
+            project.indexed_assets()?.into_owned()
         };
         verify_media_file(&project, &path, &identity)?;
         if path == new_path {
@@ -390,7 +371,6 @@ impl crate::InspectorController {
                     edit,
                     match action {
                         BinAction::Add => "Add to Media Bin",
-                        BinAction::Insert => "Insert project file",
                         BinAction::Replace => "Replace project file source",
                     },
                     action != BinAction::Add,
@@ -418,32 +398,6 @@ impl crate::InspectorController {
     pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {
         let prepared = imports::new_bin_ebi(self.project.borrow().clone())?;
         self.commit_bin_edit(prepared, "New Ebi File", false)
-    }
-
-    pub(crate) fn insert_bin_file(&self, path: String) {
-        let position = crate::model::player_snapshot(&self.player_state).position;
-        let scope = shrimply_timeline_edit::selection_state::active_scope(&self.selection_state);
-        self.bin_imports.borrow_mut().queue(
-            BinAction::Insert,
-            Box::new(move |mut project, _, duration| {
-                project.index_assets()?;
-                let source = imports::BinFileStamp::new(&project, path.clone());
-                let frame = position.as_frame(project.fps);
-                imports::approve_bin_inspection(&project, &path)?;
-                let edit = imports::insert_bin_file(
-                    project,
-                    &path,
-                    imports::BinFilePlacement {
-                        frame,
-                        scope,
-                        target: None,
-                        collision: Default::default(),
-                    },
-                    duration,
-                )?;
-                Ok((edit, vec![source]))
-            }),
-        );
     }
 
     fn bin_default_duration(&self) -> Time {

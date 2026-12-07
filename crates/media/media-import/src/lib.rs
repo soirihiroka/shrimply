@@ -124,11 +124,21 @@ pub struct MediaInfo {
     pub caption_cues: Vec<VttCue>,
 }
 
+#[derive(Default)]
 pub struct ImportResult {
     pub selection: Vec<ItemKey>,
     pub video: bool,
     pub audio: bool,
     pub captions: bool,
+}
+
+impl ImportResult {
+    pub fn append(&mut self, next: Self) {
+        self.selection.extend(next.selection);
+        self.video |= next.video;
+        self.audio |= next.audio;
+        self.captions |= next.captions;
+    }
 }
 
 pub fn approve_inspection(path: &Path) -> Result<(), String> {

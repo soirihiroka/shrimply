@@ -4,11 +4,13 @@
 )]
 
 use core::pin::Pin;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QColor, QMap, QMapPair_QString_QVariant, QString, QStringList, QUrl, QVariant};
 use shrimply_inspector_core::InspectorTarget;
+use shrimply_inspector_ffi::MediaBinSelection;
 
 use crate::item::{InspectorAction, InspectorListItem};
 use crate::list::{InspectorDocument, InspectorListState};
@@ -1019,6 +1021,24 @@ pub(crate) mod qobject {
         fn media_bin_matches(self: &InspectorBackend, row: i32, query: QString) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "mediaBinSelect"]
+        fn media_bin_select(
+            self: Pin<&mut InspectorBackend>,
+            row: i32,
+            query: &QString,
+            extend: bool,
+            additive: bool,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "mediaBinSelected"]
+        fn media_bin_selected(self: &InspectorBackend, row: i32) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "mediaBinDragPayload"]
+        fn media_bin_drag_payload(self: &InspectorBackend, row: i32, query: &QString) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "triggerControlAction"]
         fn trigger_control_action(
             self: Pin<&mut InspectorBackend>,
@@ -1082,6 +1102,8 @@ pub struct InspectorBackendRust {
     scroll_position: f64,
     title: QString,
     document: Option<InspectorDocument>,
+    media_bin_project: Option<std::path::PathBuf>,
+    media_bin_selection: RefCell<MediaBinSelection>,
     project_dialog: bool,
     list_state: InspectorListState,
     stabilization_generating: Option<bool>,

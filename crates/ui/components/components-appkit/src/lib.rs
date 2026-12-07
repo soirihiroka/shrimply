@@ -14,7 +14,7 @@ mod inspector;
 pub mod menu;
 mod number_picker;
 mod scoped_url;
-pub use scoped_url::ScopedUrl;
+pub use scoped_url::{ScopedUrl, pasteboard_file_urls};
 mod scrolling;
 mod spinner;
 mod text_input;
