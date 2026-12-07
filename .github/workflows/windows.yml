@@ -84,6 +84,9 @@ jobs:
           if (!(Test-Path .\dist\shrimply-windows-x86_64\shrimply-red-worker.exe)) {
             throw "The Windows package is missing the RED decoder worker"
           }
+          if (!(Test-Path .\dist\shrimply-windows-x86_64\shrimply-braw-worker.exe)) {
+            throw "The Windows package is missing the Blackmagic RAW decoder worker"
+          }
           $version = & .\dist\shrimply-windows-x86_64\shrimply.exe --version
           $hash = $env:GITHUB_SHA.Substring(0, 7)
           if ($LASTEXITCODE -ne 0 -or $version -notmatch "^shrimply dev-.+-\($hash\)$") {

@@ -146,11 +146,8 @@ fn worker_executable(codec: &str) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("SHRIMPLY_CODEC_WORKER"))
         .map(PathBuf::from);
     #[cfg(any(target_os = "macos", windows))]
-    let worker = worker.or_else(|| {
-        (codec == "r3d")
-            .then(shrimply_codec_ipc::packages::bundled_red_worker)
-            .flatten()
-    });
+    let worker = worker
+        .or_else(|| shrimply_codec_ipc::packages::Codec::for_extension(codec)?.bundled_worker());
     worker
 }
 

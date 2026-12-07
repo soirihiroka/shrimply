@@ -1,0 +1,79 @@
+name: Blackmagic RAW codec builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'soirihiroka/shrimply'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            sdk: Linux
+            package: braw
+            adapter: libshrimply-braw.so
+            worker: shrimply-braw-worker
+          - runner: windows-2022
+            sdk: Win
+            package: braw-windows-x86_64
+            adapter: shrimply-braw.dll
+            worker: shrimply-braw-worker.exe
+          - runner: macos-26
+            sdk: Mac
+            package: braw-macos-arm64
+            adapter: libshrimply-braw.dylib
+            worker: shrimply-braw-worker
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Build the SDK adapter and worker
+        env:
+          BRAW_HEADERS: ${{ runner.os == 'Linux' && secrets.BRAW_6_LINUX_BUILD_HEADERS || secrets.BRAW_6_NATIVE_BUILD_HEADERS }}
+          SDK_PLATFORM: ${{ matrix.sdk }}
+          ADAPTER: ${{ matrix.adapter }}
+          WORKER: ${{ matrix.worker }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${BRAW_HEADERS:?Configure the Blackmagic RAW SDK headers for this runner.}"
+          sdk_dir="$RUNNER_TEMP/braw-sdk"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sdk_dir="$(cygpath -m "$RUNNER_TEMP")/braw-sdk"
+            export LIBCLANG_PATH='C:\Program Files\LLVM\bin'
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+            export MACOSX_DEPLOYMENT_TARGET=15.0
+          fi
+          python3 -c 'import base64,io,os,sys,zipfile; zipfile.ZipFile(io.BytesIO(base64.b64decode(os.environ["BRAW_HEADERS"]))).extractall(sys.argv[1])' "$sdk_dir"
+          unset BRAW_HEADERS
+          make -C vendor/nonfree-codec braw BRAW_HEADERS="$sdk_dir/$SDK_PLATFORM/Include" BUILD="$GITHUB_WORKSPACE/braw-build"
+          mkdir braw-artifact
+          cp "braw-build/$ADAPTER" "braw-build/$WORKER" braw-artifact/
+          file braw-artifact/*
+          status=0
+          message=$(braw-artifact/"$WORKER" verify r3d missing 2>&1) || status=$?
+          test "$status" = 1
+          printf '%s\n' "$message" | grep -F 'This worker cannot decode the requested codec'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: adapter-${{ matrix.package }}
+          path: braw-artifact/
+          if-no-files-found: error

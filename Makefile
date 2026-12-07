@@ -210,10 +210,11 @@ appkit-icon:
 ifeq ($(HOST_OS),Darwin)
 build: appkit-ffmpeg appkit-icon
 	$(APPKIT_BUILD_ENV) $(CARGO) build -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) --bins
-	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec red-worker
+	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
 	mkdir -p "$(APPKIT_APP)/Contents/MacOS" "$(APPKIT_APP)/Contents/Resources/licenses"
 	cp $(CARGO_TARGET_DIR)/debug/$(BIN_NAME) "$(APPKIT_APP)/Contents/MacOS/$(BIN_NAME)"
-	cp target/nonfree-codec/shrimply-red-worker "$(APPKIT_APP)/Contents/MacOS/"
+	cp target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker \
+		"$(APPKIT_APP)/Contents/MacOS/"
 	cp "$(APPKIT_FFMPEG)/install/bin/ffmpeg" "$(APPKIT_APP)/Contents/MacOS/shrimply-ffmpeg"
 	uv run --no-project --python 3.13 python packaging/macos/info-plist.py "$(APPKIT_APP)/Contents/Info.plist"
 	cp "$(APPKIT_ICON_DIR)/Assets.car" "$(APPKIT_ICON_DIR)/Shrimply.icns" "$(APPKIT_APP)/Contents/Resources/"
@@ -234,7 +235,7 @@ endif
 
 appkit-release: appkit-ffmpeg appkit-icon
 	@test "$$(uname -s)" = Darwin || { echo "AppKit release requires macOS" >&2; exit 1; }
-	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec red-worker
+	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
 	$(APPKIT_BUILD_ENV) RUSTFLAGS="" CARGO_TERM_COLOR=always MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(CARGO) build --release -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) --bins
 
 appkit-check: appkit-ffmpeg

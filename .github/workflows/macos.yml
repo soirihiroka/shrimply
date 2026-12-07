@@ -77,6 +77,7 @@ jobs:
           mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
           install -m 755 target/release/shrimply "${contents}/MacOS/shrimply"
           install -m 755 target/nonfree-codec/shrimply-red-worker "${contents}/MacOS/shrimply-red-worker"
+          install -m 755 target/nonfree-codec/shrimply-braw-worker "${contents}/MacOS/shrimply-braw-worker"
           install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
           uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
             "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
@@ -150,6 +151,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${contents}/Info.plist")" = "shrimply"
           test "$(lipo -archs "${contents}/MacOS/shrimply")" = "arm64"
           test "$(lipo -archs "${contents}/MacOS/shrimply-red-worker")" = "arm64"
+          test "$(lipo -archs "${contents}/MacOS/shrimply-braw-worker")" = "arm64"
           status=0
           message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || status=$?
           test "$status" = 1
