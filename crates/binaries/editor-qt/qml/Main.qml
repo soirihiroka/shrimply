@@ -449,23 +449,11 @@ DesktopWindow {
                                     ToolTip.visible: statusHover.hovered
                                     ToolTip.text: backend.previewStatus
                                     HoverHandler { id: statusHover }
-                                    ToolButton {
-                                        anchors.fill: parent
-                                        visible: !backend.previewLoading
-                                        enabled: false
-                                        background: null
-                                        icon.source: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
-                                        icon.width: 16
-                                        icon.height: 16
-                                        icon.color: palette.windowText
-                                        display: AbstractButton.IconOnly
-                                    }
-                                    BusyIndicator {
+                                    ActivityIndicator {
                                         anchors.centerIn: parent
-                                        width: 24
-                                        height: 24
-                                        visible: running
-                                        running: backend.previewLoading
+                                        iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
+                                        iconColor: palette.windowText
+                                        busy: backend.previewLoading
                                     }
                                 }
                                 Label {
@@ -501,21 +489,19 @@ DesktopWindow {
                                     onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
                                 }
                                 ToolButton {
+                                    id: ocrToggle
                                     visible: previewLoader.item ? previewLoader.item.textSelectionAvailable : false
-                                    icon.source: previewLoader.item && previewLoader.item.recognizingText
-                                        ? "" : "qrc:/shrimply/icons/scanner-symbolic.svg"
                                     text: backend.translate(previewLoader.item && previewLoader.item.recognizingText
                                         ? "Recognizing preview text…" : "Text Selection")
                                     display: AbstractButton.IconOnly
                                     checkable: true
                                     Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
                                     onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
-                                    BusyIndicator {
-                                        anchors.centerIn: parent
-                                        width: 18
-                                        height: 18
-                                        visible: running
-                                        running: previewLoader.item ? previewLoader.item.recognizingText : false
+                                    contentItem: ActivityIndicator {
+                                        iconSource: "qrc:/shrimply/icons/scanner-symbolic.svg"
+                                        iconColor: ocrToggle.palette.buttonText
+                                        busy: previewLoader.item ? previewLoader.item.recognizingText : false
+                                        rotateIcon: true
                                     }
                                 }
                                 ToolSeparator {}

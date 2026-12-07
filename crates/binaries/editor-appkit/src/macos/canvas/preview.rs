@@ -17,10 +17,9 @@ pub struct State {
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
     text_selection: Retained<objc2_app_kit::NSButton>,
-    text_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
+    text_indicator: shrimply_components_appkit::ActivityIndicator,
     pub guide_button: Option<Retained<objc2_app_kit::NSButton>>,
-    pub loading_done: Option<Retained<objc2_app_kit::NSButton>>,
-    pub loading_spinner: Option<Retained<objc2_app_kit::NSProgressIndicator>>,
+    loading_indicator: shrimply_components_appkit::ActivityIndicator,
     pub frame_rate_label: Option<Retained<objc2_app_kit::NSTextField>>,
     pub cursor_hidden: bool,
     pub last_sample: Option<shrimply_preview_provider_nori::PointerSample>,
@@ -32,9 +31,8 @@ impl State {
     pub fn new(
         guide_button: Retained<objc2_app_kit::NSButton>,
         text_selection: Retained<objc2_app_kit::NSButton>,
-        text_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
-        loading_done: Retained<objc2_app_kit::NSButton>,
-        loading_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
+        text_indicator: shrimply_components_appkit::ActivityIndicator,
+        loading_indicator: shrimply_components_appkit::ActivityIndicator,
         frame_rate_label: Retained<objc2_app_kit::NSTextField>,
         session: &EditorSession,
     ) -> Self {
@@ -62,10 +60,9 @@ impl State {
             fullscreen: false,
             caption_bottom_inset: 0.0,
             text_selection,
-            text_spinner,
+            text_indicator,
             guide_button: Some(guide_button),
-            loading_done: Some(loading_done),
-            loading_spinner: Some(loading_spinner),
+            loading_indicator,
             frame_rate_label: Some(frame_rate_label),
             cursor_hidden: false,
             last_sample: None,
@@ -101,26 +98,7 @@ impl State {
         if field.stringValue() != label {
             field.setStringValue(&label);
         }
-        let visible = toolbar.loading;
-        let spinner = self
-            .loading_spinner
-            .as_ref()
-            .expect("preview loading spinner installed");
-        let done = self
-            .loading_done
-            .as_ref()
-            .expect("preview loading indicator installed");
-        if spinner.isHidden() == visible {
-            spinner.setHidden(!visible);
-            done.setHidden(visible);
-            unsafe {
-                if visible {
-                    spinner.startAnimation(None);
-                } else {
-                    spinner.stopAnimation(None);
-                }
-            }
-        }
+        self.loading_indicator.set_busy(toolbar.loading);
     }
 
     pub fn sync_guides(&mut self, visible: bool) {
@@ -236,16 +214,10 @@ impl CanvasView {
                     text.enabled,
                     crate::macos::layout::ToggleStyle::Solid,
                 );
-                if preview.text_spinner.isHidden() == text.recognizing {
-                    preview.text_spinner.setHidden(!text.recognizing);
-                    unsafe {
-                        if text.recognizing {
-                            preview.text_spinner.startAnimation(None);
-                        } else {
-                            preview.text_spinner.stopAnimation(None);
-                        }
-                    }
-                }
+                preview
+                    .text_indicator
+                    .set_tint(preview.text_selection.contentTintColor().as_deref());
+                preview.text_indicator.set_busy(text.recognizing);
             }
         }
         if let Some(error) = update.errors.into_iter().next_back() {

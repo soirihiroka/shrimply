@@ -49,13 +49,12 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
     Surface(modifier.width(size), color = MaterialTheme.colorScheme.previewBackground) {
         Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-                if (controls.getBoolean("loading") || pendingOperation != null) {
-                    CircularProgressIndicator(Modifier.size(16.dp).semantics {
-                        contentDescription = pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status")
-                    }, strokeWidth = 2.dp)
-                } else {
-                    Icon(iconVector("check-plain-symbolic"), controls.getString("status"), Modifier.size(16.dp))
-                }
+                val loading = controls.getBoolean("loading") || pendingOperation != null
+                ActivityIndicator(
+                    controls.getString("status_icon"),
+                    pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status"),
+                    busy = loading,
+                )
             }
             Box(Modifier.size(size).semantics { contentDescription = controls.getString("frame_rate_label") }, contentAlignment = Alignment.Center) {
                 Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
@@ -81,13 +80,13 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                         catch (error: Exception) { failure = error.message }
                     }
                 }, modifier = Modifier.size(size)) {
-                    if (text.getBoolean("recognizing")) {
-                        CircularProgressIndicator(Modifier.size(16.dp).semantics {
-                            contentDescription = text.getString("recognizing_label")
-                        }, strokeWidth = 2.dp)
-                    } else {
-                        Icon(iconVector(text.getString("icon")), text.getString("label"), Modifier.size(16.dp))
-                    }
+                    val recognizing = text.getBoolean("recognizing")
+                    ActivityIndicator(
+                        text.getString("icon"),
+                        text.getString(if (recognizing) "recognizing_label" else "label"),
+                        busy = recognizing,
+                        rotateIcon = true,
+                    )
                 }
             }
             controls.optJSONObject("paint")?.let { paint ->

@@ -1,5 +1,6 @@
 use super::*;
 use shrimply_components_gtk::tr;
+use shrimply_components_gtk::ui::{ActivityIndicator, ActivityStyle};
 use shrimply_preview_interaction_nori::ocr::Status;
 use shrimply_preview_render_core::playback::toolbar;
 
@@ -8,17 +9,14 @@ const TOOLTIP: &str = "Select text from settled frames using the configured comp
 pub(crate) fn button(
     preview: &PreviewController,
     preferences: &preferences_store::SharedPreferences,
-) -> gtk::ToggleButton {
+) -> (gtk::ToggleButton, ActivityIndicator) {
     let button = crate::preview_toolbar_toggle();
-    let face = gtk::Stack::new();
-    face.add_named(
-        &gtk::Image::from_icon_name(toolbar::TEXT_SELECTION_ICON),
-        Some("scanner"),
+    let indicator = ActivityIndicator::new(
+        toolbar::TEXT_SELECTION_ICON,
+        crate::PREVIEW_ACTIVITY_ICON_SIZE,
+        ActivityStyle::RotateIcon,
     );
-    let spinner = gtk::Spinner::new();
-    spinner.set_size_request(16, 16);
-    face.add_named(&spinner, Some("recognizing"));
-    button.set_child(Some(&face));
+    button.set_child(Some(indicator.widget()));
     button.update_property(&[gtk::accessible::Property::Label(
         tr!(toolbar::TEXT_SELECTION_LABEL).as_ref(),
     )]);
@@ -26,13 +24,14 @@ pub(crate) fn button(
     button.set_active(preferences_store::snapshot(preferences).preview_ocr_enabled);
     let weak = preview.weak();
     let store = preferences.clone();
+    let toggled_indicator = indicator.clone();
     button.connect_toggled(move |button| {
         preferences_store::set_preview_ocr_enabled(&store, button.is_active());
         let saved = preferences_store::snapshot(&store).preview_ocr_enabled;
         if button.is_active() != saved {
             button.set_active(saved);
         } else if let Some(preview) = weak() {
-            preview.update_text_button(button);
+            preview.update_text_button(button, &toggled_indicator);
         }
     });
     let synced_button = button.downgrade();
@@ -43,11 +42,15 @@ pub(crate) fn button(
             button.set_active(snapshot.preview_ocr_enabled);
         }
     });
-    button
+    (button, indicator)
 }
 
 impl PreviewController {
-    pub(crate) fn update_text_button(&self, button: &gtk::ToggleButton) {
+    pub(crate) fn update_text_button(
+        &self,
+        button: &gtk::ToggleButton,
+        indicator: &ActivityIndicator,
+    ) {
         let state = self.state.borrow();
         let toolbar = state.media.text_selection_toolbar();
         button.set_visible(toolbar.available);
@@ -55,23 +58,7 @@ impl PreviewController {
         if !enabled && state.surface.cursor() == shrimply_preview_provider_nori::Cursor::Text {
             self.area.set_cursor_from_name(None);
         }
-        let face = button
-            .child()
-            .and_downcast::<gtk::Stack>()
-            .expect("text selection button stack");
-        let spinner = face
-            .child_by_name("recognizing")
-            .and_downcast::<gtk::Spinner>()
-            .expect("text selection spinner");
-        let recognizing = enabled && toolbar.recognizing;
-        if spinner.is_spinning() != recognizing {
-            spinner.set_spinning(recognizing);
-            face.set_visible_child_name(if recognizing {
-                "recognizing"
-            } else {
-                "scanner"
-            });
-        }
+        indicator.set_busy(enabled && toolbar.recognizing);
         let text = if enabled {
             match state.surface.text_status() {
                 Status::Waiting => tr!("Waiting for a settled frame…"),

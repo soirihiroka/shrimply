@@ -49,12 +49,13 @@ use crate::timeline::renderer::vec2;
 use adw::prelude::AdwDialogExt;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use shrimply_components_gtk::ui::{ActivityIndicator, ActivityStyle};
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preview_runtime::VideoEvent;
 
 use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
-const LOADING_SPINNER_SIZE: i32 = 16;
+const PREVIEW_ACTIVITY_ICON_SIZE: i32 = 16;
 const PREVIEW_FULLSCREEN_ICON: &str = "arrows-pointing-outward-symbolic";
 const PREVIEW_TOOLBAR_ICON_SIZE: i32 = 20;
 
@@ -222,40 +223,24 @@ fn player(
     left_bar_divider.set_margin_start(0);
     left_bar_divider.set_margin_end(0);
 
-    let loading_spinner = adw::Spinner::new();
-    loading_spinner.set_size_request(LOADING_SPINNER_SIZE, LOADING_SPINNER_SIZE);
-    loading_spinner.set_visible(false);
-    loading_spinner.set_can_target(false);
-    loading_spinner.set_halign(gtk::Align::Center);
-    loading_spinner.set_valign(gtk::Align::Center);
-    let loading_done_icon = gtk::Image::from_icon_name(preview_toolbar::READY_ICON);
-    loading_done_icon.set_size_request(LOADING_SPINNER_SIZE, LOADING_SPINNER_SIZE);
-    loading_done_icon.set_pixel_size(LOADING_SPINNER_SIZE);
-    loading_done_icon.set_halign(gtk::Align::Center);
-    loading_done_icon.set_valign(gtk::Align::Center);
-    let loading_done_button = gtk::Button::new();
-    loading_done_button.set_child(Some(&loading_done_icon));
-    loading_done_button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-    loading_done_button.set_sensitive(false);
-    loading_done_button.set_can_focus(false);
-    loading_done_button.add_css_class("flat");
-    loading_done_button.set_valign(gtk::Align::Center);
-    loading_done_button.set_halign(gtk::Align::Center);
-    let loading_indicator = gtk::Stack::new();
-    loading_indicator.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-    loading_indicator.set_halign(gtk::Align::Center);
-    loading_indicator.set_valign(gtk::Align::Start);
-    loading_indicator.set_margin_top(0);
-    loading_indicator.set_vexpand(false);
-    loading_indicator.add_named(&loading_spinner, Some("loading"));
-    loading_indicator.add_named(&loading_done_button, Some("done"));
-    loading_indicator.set_visible_child_name("done");
-    left_bar.append(&loading_indicator);
+    let loading_indicator = ActivityIndicator::new(
+        preview_toolbar::READY_ICON,
+        PREVIEW_ACTIVITY_ICON_SIZE,
+        ActivityStyle::Spinner,
+    );
+    let loading_status = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    loading_status.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
+    loading_status.set_halign(gtk::Align::Center);
+    loading_status.set_valign(gtk::Align::Start);
+    loading_status.set_can_target(false);
+    loading_indicator.widget().set_vexpand(true);
+    loading_status.append(loading_indicator.widget());
+    left_bar.append(&loading_status);
     left_bar.append(&frame_rate_button);
     left_bar.append(&playback_speed_label);
     left_bar.append(&left_bar_divider);
     left_bar.append(&guide_button);
-    let ocr_button = preview_surface::ocr::button(&video_surface, &preferences);
+    let (ocr_button, ocr_indicator) = preview_surface::ocr::button(&video_surface, &preferences);
     left_bar.append(&ocr_button);
     let paint_tools = paint_toolbar::new(
         project.clone(),
@@ -326,11 +311,11 @@ fn player(
         PreviewFramePumpWidgets {
             preview_area: preview_area.clone(),
             video_surface: video_surface.clone(),
-            loading_spinner: loading_spinner.clone(),
-            loading_indicator: loading_indicator.clone(),
+            loading_indicator,
             frame_rate_label: frame_rate_label.clone(),
             playbar_seek: playbar_seek.clone(),
             ocr_button,
+            ocr_indicator,
         },
         player_state.clone(),
     );
@@ -414,22 +399,22 @@ fn player(
 struct PreviewFramePumpWidgets {
     preview_area: gtk::Overlay,
     video_surface: PreviewController,
-    loading_spinner: adw::Spinner,
-    loading_indicator: gtk::Stack,
+    loading_indicator: ActivityIndicator,
     frame_rate_label: gtk::Label,
     playbar_seek: Rc<transport::PlaybarSeek>,
     ocr_button: gtk::ToggleButton,
+    ocr_indicator: ActivityIndicator,
 }
 
 fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlayerState) {
     let PreviewFramePumpWidgets {
         preview_area,
         video_surface,
-        loading_spinner,
         loading_indicator,
         frame_rate_label,
         playbar_seek,
         ocr_button,
+        ocr_indicator,
     } = widgets;
     preview_area.add_tick_callback(move |_, _| {
         playbar_seek.flush(&player_state);
@@ -440,12 +425,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
         if update.toolbar_changed {
             let toolbar = video_surface.toolbar();
             frame_rate_label.set_label(&toolbar.frame_rate);
-            loading_spinner.set_visible(toolbar.loading);
-            loading_indicator.set_visible_child_name(if toolbar.loading {
-                "loading"
-            } else {
-                "done"
-            });
+            loading_indicator.set_busy(toolbar.loading);
         }
 
         if let Some(event) = update.visual {
@@ -468,7 +448,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
             }
         }
 
-        video_surface.update_text_button(&ocr_button);
+        video_surface.update_text_button(&ocr_button, &ocr_indicator);
         glib::ControlFlow::Continue
     });
 }

@@ -4,16 +4,15 @@ use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSFont, NSLayoutAttribute, NSLayoutConstraint,
-    NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSSlider, NSSplitViewController, NSSplitViewDividerStyle,
-    NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTextField,
+    NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSSlider, NSSplitViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSStackViewDistribution, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
-use shrimply_components_appkit::{EffectRole, EffectView};
+use shrimply_components_appkit::{ActivityIndicator, ActivityStyle, EffectRole, EffectView};
 
-const PREVIEW_LOADING_INDICATOR_SIZE: f64 = 16.0;
+const PREVIEW_ACTIVITY_ICON_SIZE: f64 = 16.0;
 const SOLID_SELECTION_CORNER_RADIUS: f64 = 7.0;
 
 pub const WINDOW_SIZE: NSSize = NSSize::new(1280.0, 800.0);
@@ -219,44 +218,15 @@ pub fn build(editor: &Editor) -> Layout {
         .heightAnchor()
         .constraintEqualToConstant(BUTTON_SIZE)
         .setActive(true);
-    let loading_done = button(
+    let loading_indicator = ActivityIndicator::new(
         shrimply_preview_render_core::playback::toolbar::READY_ICON,
         "Preview ready",
+        PREVIEW_ACTIVITY_ICON_SIZE,
+        ActivityStyle::Spinner,
         mtm,
     );
-    loading_done.setBordered(false);
-    loading_done.setTranslatesAutoresizingMaskIntoConstraints(false);
-    loading_status.addSubview(&loading_done);
-    let loading_spinner =
-        NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), NSRect::ZERO);
-    loading_spinner.setStyle(NSProgressIndicatorStyle::Spinning);
-    loading_spinner.setIndeterminate(true);
-    loading_spinner.setDisplayedWhenStopped(false);
-    loading_spinner.setHidden(true);
-    loading_spinner.setTranslatesAutoresizingMaskIntoConstraints(false);
-    loading_status.addSubview(&loading_spinner);
-    for constraint in [
-        loading_done
-            .centerXAnchor()
-            .constraintEqualToAnchor(&loading_status.centerXAnchor()),
-        loading_done
-            .centerYAnchor()
-            .constraintEqualToAnchor(&loading_status.centerYAnchor()),
-        loading_spinner
-            .centerXAnchor()
-            .constraintEqualToAnchor(&loading_status.centerXAnchor()),
-        loading_spinner
-            .centerYAnchor()
-            .constraintEqualToAnchor(&loading_status.centerYAnchor()),
-        loading_spinner
-            .widthAnchor()
-            .constraintEqualToConstant(PREVIEW_LOADING_INDICATOR_SIZE),
-        loading_spinner
-            .heightAnchor()
-            .constraintEqualToConstant(PREVIEW_LOADING_INDICATOR_SIZE),
-    ] {
-        constraint.setActive(true);
-    }
+    loading_indicator.set_tint(Some(&NSColor::secondaryLabelColor()));
+    loading_indicator.mount(&loading_status);
     preview_tools.addArrangedSubview(&loading_status);
     let [frame_rate, speed] = ["--", "x1"].map(|text| {
         let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -291,23 +261,16 @@ pub fn build(editor: &Editor) -> Layout {
     text_selection.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     text_selection.setHidden(true);
     preview_tools.addArrangedSubview(&text_selection);
-    let text_spinner =
-        NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), NSRect::ZERO);
-    text_spinner.setStyle(objc2_app_kit::NSProgressIndicatorStyle::Spinning);
-    text_spinner.setIndeterminate(true);
-    text_spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
-    text_spinner.setHidden(true);
-    for constraint in [
-        text_spinner
-            .widthAnchor()
-            .constraintEqualToConstant(BUTTON_SIZE),
-        text_spinner
-            .heightAnchor()
-            .constraintEqualToConstant(BUTTON_SIZE),
-    ] {
-        constraint.setActive(true);
-    }
-    preview_tools.addArrangedSubview(&text_spinner);
+    let text_indicator = ActivityIndicator::new(
+        shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_ICON,
+        shrimply_i18n::text(shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_LABEL)
+            .as_ref(),
+        PREVIEW_ACTIVITY_ICON_SIZE,
+        ActivityStyle::RotateIcon,
+        mtm,
+    );
+    text_selection.setImage(None);
+    text_indicator.mount(&text_selection);
     preview_tools.addArrangedSubview(&NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO));
     let viewer = stack(false, mtm);
     viewer.addArrangedSubview(&preview_tools);
@@ -315,9 +278,8 @@ pub fn build(editor: &Editor) -> Layout {
         canvas::Content::Preview(Box::new(canvas::preview::State::new(
             guides.clone(),
             text_selection.clone(),
-            text_spinner,
-            loading_done,
-            loading_spinner,
+            text_indicator,
+            loading_indicator,
             frame_rate,
             session,
         ))),

@@ -1,3 +1,4 @@
+mod activity_indicator;
 mod code_editor_surface;
 mod color_picker;
 mod color_swatch;
@@ -24,6 +25,7 @@ mod tabs;
 mod tag_editor;
 mod tag_pill;
 
+pub use activity_indicator::{ActivityIndicator, ActivityStyle};
 pub use code_editor_surface::{EXPRESSION_FORMAT_ACTION, code_editor_surface};
 pub use color_picker::{
     ColorPicker, ColorPickerBuilder, ColorPickerHandle, ColorPickerParts, WeakColorPickerHandle,
