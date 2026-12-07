@@ -132,6 +132,17 @@ impl Runtime {
                 .drop_project_file(payload, point)?;
             return Ok(json!({}));
         }
+        if operation == "file_drop_project_preview" {
+            let scene = self.timeline.as_mut().ok_or("Open a project first")?;
+            if let (Some(payload), Some(point)) =
+                (request["payload"].as_str(), drop_point(request)?)
+            {
+                scene.update_project_file_preview(payload, point);
+            } else {
+                scene.clear_drop_preview();
+            }
+            return Ok(json!({}));
+        }
         let session = self.file_drop.as_ref().ok_or("The file drop is closed")?;
         if request["id"].as_str() != Some(session.id.as_str()) {
             return Err("The file drop changed; drop the files again".into());

@@ -7,6 +7,7 @@ pub mod canvas {
 pub mod about;
 pub mod cursor;
 pub mod desktop_open;
+pub mod drag_drop;
 pub mod export_feedback;
 pub mod file_picker;
 pub mod icons;
