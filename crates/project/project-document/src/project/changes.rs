@@ -80,15 +80,35 @@ impl ProjectChanges {
     }
 
     fn apply_inner(&self, project: &Project, retry: bool) -> Result<Project, ChangeError> {
-        let mut candidate =
+        let apply = |mut value: Value| {
+            for change in &self.changes {
+                change.apply(&mut value, retry)?;
+            }
+            Ok(value)
+        };
+        let candidate =
             shared_value(project).map_err(|error| ChangeError::Invalid(error.to_string()))?;
-        for change in &self.changes {
-            change.apply(&mut candidate, retry)?;
-        }
+        let candidate = match apply(candidate) {
+            Err(error @ ChangeError::Conflict(_)) if !project.asset_files.is_empty() => {
+                // A queued pre-manifest edit may still compare backing paths in the timeline.
+                let mut legacy = project.clone();
+                legacy.clear_view_state();
+                legacy.visit_timeline_assets_mut(|asset| {
+                    if asset.project_path().is_some() {
+                        *asset = super::Asset::new(asset.path());
+                    }
+                });
+                let legacy = serde_json::to_value(legacy)
+                    .map_err(|error| ChangeError::Invalid(error.to_string()))?;
+                apply(legacy).map_err(|_| error)?
+            }
+            result => result?,
+        };
         let mut candidate: Project = serde_json::from_value(candidate)
             .map_err(|error| ChangeError::Invalid(error.to_string()))?;
         candidate.copy_view_state_from(project);
         candidate.inherit_asset_readers(project);
+        candidate.index_assets().map_err(ChangeError::Invalid)?;
         candidate.validate().map_err(ChangeError::Invalid)?;
         Ok(candidate)
     }
@@ -97,6 +117,9 @@ impl ProjectChanges {
 fn shared_value(project: &Project) -> Result<Value, serde_json::Error> {
     let mut project = project.clone();
     project.clear_view_state();
+    project
+        .index_assets()
+        .map_err(|error| serde_json::Error::io(std::io::Error::other(error)))?;
     serde_json::to_value(project)
 }
 

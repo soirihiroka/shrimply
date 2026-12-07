@@ -4,6 +4,26 @@ use shrimply_inspector_ffi as document;
 use shrimply_player_core as player;
 
 impl Runtime {
+    pub(super) fn project_settings_dialog(&mut self, request: &Value) -> Result<Value, String> {
+        let controller = self
+            .project_inspector
+            .clone()
+            .ok_or("Open a project first")?;
+        let build = || document::document(&controller, |_| None, "", "");
+        if request["close"] == true {
+            controller.discard_project_settings();
+            return Ok(Value::Null);
+        }
+        if request["command"].is_object() {
+            document::remote::apply(&controller, &build(), &request["command"])?;
+            self.inspector_stamp = None;
+            self.timeline_changed()?;
+        }
+        let mut model = document::remote::snapshot(&build());
+        model["categories"][0]["selected"] = serde_json::json!(true);
+        Ok(model)
+    }
+
     pub fn poll_inspector(&mut self) -> bool {
         if !self.foreground
             || self.preview_interaction.active()
@@ -191,6 +211,7 @@ impl Runtime {
             .inspector_document
             .as_ref()
             .ok_or("open the inspector first")?;
+        let media_bin = document.target == shrimply_inspector_core::InspectorTarget::MediaBin;
         let mut command = request["command"].clone();
         document::remote::validate_file_command(controller, document, &command)?;
         let staged = self.backend.stage_picked_file(request, source)?;
@@ -205,6 +226,9 @@ impl Runtime {
             self.backend
                 .discard_staged(&staged, inspected.as_ref().ok())
                 .map_err(|cleanup| format!("{error}; {cleanup}"))?;
+        } else if media_bin {
+            self.backend
+                .discard_staged(&staged, inspected.as_ref().ok())?;
         }
         result
     }

@@ -24,11 +24,23 @@ pub(crate) fn write_packet(
 }
 
 pub fn snapshot_assets(project: &Project) -> Result<Vec<AssetSnapshot>, String> {
-    project
-        .assets()
+    let mut assets = project
+        .timeline_assets()
         .into_iter()
         .map(|asset| asset.snapshot())
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if project
+        .video_items()
+        .any(|item| item.project_text_path().is_some())
+    {
+        assets.extend(
+            project
+                .asset_files
+                .values()
+                .filter_map(|asset| asset.snapshot().ok()),
+        );
+    }
+    Ok(assets)
 }
 
 pub fn ensure_assets_current(assets: &[AssetSnapshot]) -> Result<(), String> {

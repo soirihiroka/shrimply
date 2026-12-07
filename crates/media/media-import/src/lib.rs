@@ -247,7 +247,7 @@ pub fn inspect_project_ebi(
     asset.bind_reader(bytes.len() as u64, move || {
         Ok(Box::new(std::io::Cursor::new(bytes.clone())))
     });
-    let sources = ebi_lang::TextSources(project.text_files.snapshot());
+    let sources = project.project_sources();
     inspect_ebi(
         asset.snapshot()?,
         entry,
@@ -258,6 +258,54 @@ pub fn inspect_project_ebi(
     )
 }
 
+pub fn inspect_ebi_bundle(
+    source: &Path,
+    root: &Path,
+    canvas_size: CanvasSize,
+    default_duration: Time,
+) -> Result<(MediaInfo, Vec<String>), String> {
+    let entry = source
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is outside the Ebi import root", source.display()))?
+        .to_str()
+        .ok_or("Ebi source path must be UTF-8")?
+        .replace('\\', "/");
+    let sources = ebi_lang::FileSources::new(root)?;
+    let snapshot = Asset::new(source).snapshot()?;
+    let mut engine = ebi_engine(canvas_size);
+    let prepared = engine
+        .prepare(&entry, &sources, &Default::default())
+        .or_else(|error| {
+            if error.code != "S138" {
+                return Err(error);
+            }
+            engine.available_duration = Some(default_duration.seconds);
+            engine.prepare(&entry, &sources, &Default::default())
+        })
+        .map_err(|error| error.to_string())?;
+    let mut paths: Vec<_> = prepared
+        .dependencies
+        .keys()
+        .map(|path| ebi_lang::source::dependency_path(path))
+        .filter(|path| shrimply_project_document::project::validate_text_path(path).is_ok())
+        .map(str::to_owned)
+        .collect();
+    paths.push(entry.clone());
+    paths.sort();
+    paths.dedup();
+    let report =
+        ebi_lang::DurationReport::from_prepared(prepared).map_err(|error| error.to_string())?;
+    let info = ebi_info(
+        snapshot,
+        &entry,
+        canvas_size,
+        default_duration,
+        true,
+        report,
+    )?;
+    Ok((info, paths))
+}
+
 fn inspect_ebi(
     snapshot: AssetSnapshot,
     entry: &str,
@@ -266,9 +314,7 @@ fn inspect_ebi(
     default_visual_duration: Time,
     project_owned: bool,
 ) -> Result<MediaInfo, String> {
-    let mut engine = ebi_lang::Engine::default();
-    engine.viewport.width = canvas_size.width.max(1);
-    engine.viewport.height = canvas_size.height.max(1);
+    let mut engine = ebi_engine(canvas_size);
     let report = engine
         .duration(entry, sources, &Default::default())
         .or_else(|error| {
@@ -279,6 +325,31 @@ fn inspect_ebi(
             engine.duration(entry, sources, &Default::default())
         })
         .map_err(|error| error.to_string())?;
+    ebi_info(
+        snapshot,
+        entry,
+        canvas_size,
+        default_visual_duration,
+        project_owned,
+        report,
+    )
+}
+
+fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
+    let mut engine = ebi_lang::Engine::default();
+    engine.viewport.width = canvas_size.width.max(1);
+    engine.viewport.height = canvas_size.height.max(1);
+    engine
+}
+
+fn ebi_info(
+    snapshot: AssetSnapshot,
+    entry: &str,
+    canvas_size: CanvasSize,
+    default_visual_duration: Time,
+    project_owned: bool,
+    report: ebi_lang::DurationReport,
+) -> Result<MediaInfo, String> {
     snapshot.verify_current()?;
     let duration = Time {
         seconds: if report.indefinite {
@@ -326,7 +397,14 @@ pub fn inspect(
     canvas_size: CanvasSize,
     default_visual_duration: Time,
 ) -> Result<MediaInfo, String> {
-    let source = Asset::new(path);
+    inspect_asset(Asset::new(path), canvas_size, default_visual_duration)
+}
+
+pub fn inspect_asset(
+    source: Asset,
+    canvas_size: CanvasSize,
+    default_visual_duration: Time,
+) -> Result<MediaInfo, String> {
     let snapshot = source.snapshot()?;
     let path = snapshot.path();
     let file_kind = file_kind(path).ok_or_else(|| "unsupported file type".to_string())?;
@@ -581,19 +659,6 @@ pub fn apply_media_to_tracks(
     }
 }
 
-pub fn apply_vtt_to_tracks(
-    project: &mut Project,
-    path: &Path,
-    track_indices: &[usize],
-    start: Time,
-) -> Result<ImportResult, String> {
-    let cues = parse_vtt(path)?;
-    if cues.is_empty() {
-        return Err(format!("{} has no VTT cues", path.display()));
-    }
-    apply_vtt_cues_to_tracks(project, &cues, track_indices, start)
-}
-
 pub fn apply_vtt_cues_to_tracks(
     project: &mut Project,
     cues: &[VttCue],
@@ -661,11 +726,8 @@ pub fn apply_vtt_cues_to_tracks(
     })
 }
 
-pub fn vtt_ranges(path: &Path) -> Result<Vec<(Time, Time)>, String> {
-    Ok(parse_vtt(path)?
-        .into_iter()
-        .map(|cue| (cue.start, cue.end))
-        .collect())
+pub fn vtt_ranges(cues: &[VttCue]) -> Vec<(Time, Time)> {
+    cues.iter().map(|cue| (cue.start, cue.end)).collect()
 }
 
 fn apply_video_to_tracks(
@@ -903,12 +965,6 @@ pub struct VttCue {
     start: Time,
     end: Time,
     text: String,
-}
-
-fn parse_vtt(path: &Path) -> Result<Vec<VttCue>, String> {
-    let contents = fs::read_to_string(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(parse_vtt_contents(&contents))
 }
 
 fn parse_vtt_contents(contents: &str) -> Vec<VttCue> {

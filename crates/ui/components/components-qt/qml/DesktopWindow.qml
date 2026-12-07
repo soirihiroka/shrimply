@@ -12,6 +12,7 @@ ApplicationWindow {
     property bool extendContentIntoHeader: false
     property bool immersive: false
     property alias headerControls: controls.data
+    property Component headerTitle
     readonly property bool windowsChrome: Qt.platform.os === "windows" && !immersive
     readonly property bool clientChrome: Qt.platform.os === "linux" && !immersive
     readonly property bool integratedChrome: windowsChrome || clientChrome
@@ -69,11 +70,16 @@ ApplicationWindow {
                 Label {
                     id: titleLabel
                     anchors.fill: parent
-                    visible: root.integratedChrome && !root.extendContentIntoHeader
+                    visible: !root.headerTitle && root.integratedChrome && !root.extendContentIntoHeader
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     text: root.title
                     textFormat: Text.PlainText
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: root.showHeader && root.headerTitle !== null
+                    sourceComponent: root.headerTitle
                 }
                 DragHandler {
                     enabled: root.clientChrome

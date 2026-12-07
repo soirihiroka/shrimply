@@ -53,6 +53,37 @@ mod tests {
     use crate::project::{Time, VisualItem, VisualTrack};
 
     #[test]
+    fn indexes_existing_media_and_preserves_virtual_paths_on_round_trip() {
+        use crate::project::{AudioItem, AudioTrack};
+
+        let mut project = Project {
+            format_version: 33,
+            ..Project::default()
+        };
+        project.audio_tracks.push(AudioTrack {
+            items: ["card-a", "card-b"]
+                .map(|folder| {
+                    let mut item = AudioItem::builder(Time::ZERO, Time::from_seconds(1)).build();
+                    item.file = Path::new(folder).join("sound.wav").into();
+                    item
+                })
+                .into(),
+            ..Default::default()
+        });
+        let migrated = decode_shrimp(&encode_shrimp(&project).unwrap()).unwrap();
+        let reloaded = decode_shrimp(&encode_shrimp(&migrated).unwrap()).unwrap();
+        assert_eq!(reloaded.asset_files.len(), 2);
+        for (item, (folder, path)) in reloaded.audio_tracks[0].items.iter().zip([
+            ("card-a", "media/sound.wav"),
+            ("card-b", "media/sound-2.wav"),
+        ]) {
+            assert_eq!(item.file.project_path(), Some(path));
+            assert_eq!(item.file.path(), Path::new(folder).join("sound.wav"));
+            assert_eq!(reloaded.asset_files[path].path(), item.file.path());
+        }
+    }
+
+    #[test]
     fn loads_saved_projects_with_the_retired_vector_strategy() {
         let mut project = Project::default();
         let item = VisualItem::shape_item(project.canvas_size, Time::ZERO, Time::from_seconds(1));

@@ -175,6 +175,7 @@ pub fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
     NSArray::from_slice(&[
         ns_string!("inspector"),
         ns_string!("timeline"),
+        ns_string!("project-title"),
         unsafe { NSToolbarFlexibleSpaceItemIdentifier },
         ns_string!("export"),
         ns_string!("project-options"),
@@ -183,6 +184,17 @@ pub fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
 
 pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<NSToolbarItem>> {
     let identifier_name = identifier.to_string();
+    if identifier_name == "project-title" {
+        let title = editor
+            .ivars()
+            .project_title
+            .get_or_init(|| super::project_chrome::Title::new(editor));
+        let item =
+            NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(editor.mtm()), identifier);
+        item.setView(Some(&title.view));
+        item.setLabel(ns_string!("Project"));
+        return Some(item);
+    }
     let menu = match identifier_name.as_str() {
         "export" => Some(("Export", "square.and.arrow.up", export_menu(editor))),
         "project-options" => Some((

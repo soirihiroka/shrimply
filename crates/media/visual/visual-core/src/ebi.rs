@@ -8,15 +8,15 @@ use ebi_runtime::{
 };
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{
-    CanvasSize, TextFiles, Time, VideoItem, VideoItemContent, generated_source_time_with_extent,
-    generated_time_viewport,
+    CanvasSize, ProjectSources, Time, VideoItem, VideoItemContent,
+    generated_source_time_with_extent, generated_time_viewport,
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub fn managed_files<'a>(
     item: &VideoItem,
-    files: Option<&'a TextFiles>,
-) -> Result<Option<&'a TextFiles>, String> {
+    files: Option<&'a ProjectSources>,
+) -> Result<Option<&'a ProjectSources>, String> {
     if item.project_text_path().is_some() {
         return files
             .map(Some)
@@ -27,14 +27,14 @@ pub fn managed_files<'a>(
 
 fn open_runtime(
     path: &Path,
-    files: Option<&TextFiles>,
+    files: Option<&ProjectSources>,
     viewport: Viewport,
 ) -> Result<Runtime, String> {
     if let Some(files) = files {
         let entry = path.to_str().ok_or("Ebi project paths must be UTF-8")?;
-        return Runtime::with_text_sources(
+        return Runtime::with_project_files(
             entry.into(),
-            ebi_runtime::ebi_lang::TextSources(files.snapshot()),
+            files.clone(),
             viewport,
             Default::default(),
         );
@@ -61,7 +61,7 @@ mod tests;
 pub struct Source {
     file: Asset,
     project_file: Option<String>,
-    project_files: Option<TextFiles>,
+    project_files: Option<ProjectSources>,
     parameters: BTreeMap<String, serde_json::Value>,
     runtime: Runtime,
     observation: Arc<ebi_runtime::Observation>,
@@ -92,7 +92,7 @@ impl Source {
     pub fn for_project(
         item: &VideoItem,
         viewport: ebi_core::Viewport,
-        files: Option<&TextFiles>,
+        files: Option<&ProjectSources>,
     ) -> Result<Self, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
@@ -183,7 +183,7 @@ impl Source {
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         strict: bool,
-        files: Option<&TextFiles>,
+        files: Option<&ProjectSources>,
     ) -> Result<Status, String> {
         self.inspection = None;
         if !strict {
@@ -209,8 +209,7 @@ impl Source {
         }
         if self.project_files.as_ref() != files {
             if let Some(files) = files {
-                self.runtime
-                    .set_text_sources(ebi_runtime::ebi_lang::TextSources(files.snapshot()))?;
+                self.runtime.set_project_files(files.clone())?;
             }
             self.project_files = files.cloned();
             self.export = None;
