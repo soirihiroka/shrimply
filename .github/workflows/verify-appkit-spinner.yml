@@ -1,0 +1,24 @@
+name: AppKit OCR spinner contrast
+on:
+  push:
+    branches: [verify/appkit-spinner-color-20261207T060054Z]
+permissions:
+  contents: read
+jobs:
+  native-render:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Render the 16-point AppKit spinners on blue
+        run: swift .github/verify-appkit-spinner.swift
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: appkit-spinner-colors
+          path: |
+            selected.png
+            unselected.png
+          if-no-files-found: ignore
