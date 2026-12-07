@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import java.io.File
+import java.time.Duration
 import java.time.Instant
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -71,8 +72,9 @@ internal object CrashDumps {
             return Dump(exit.timestamp, summary, file)
         }
         val config = File(context.filesDir, "config")
+        val traceWindow = exit.timestamp - Duration.ofMinutes(1).toMillis()..exit.timestamp
         val pending = listOf(File(config, "managed-crash-${exit.pid}.txt"), File(config, "native-crash-${exit.pid}.txt"))
-            .filter { it.isFile && it.lastModified() <= exit.timestamp }
+            .filter { it.isFile && it.lastModified() in traceWindow }
         val trace = if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) runCatching {
             exit.traceInputStream?.use { it.readNBytes(DUMP_LIMIT + 1).takeIf { bytes -> bytes.size <= DUMP_LIMIT } }
         }.getOrNull() else null
