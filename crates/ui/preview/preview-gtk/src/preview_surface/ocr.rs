@@ -63,6 +63,9 @@ impl PreviewController {
                 Status::Waiting => tr!("Waiting for a settled frame…"),
                 Status::Recognizing => tr!(toolbar::RECOGNIZING_TEXT_LABEL),
                 Status::Empty => tr!("No text recognized in this frame"),
+                Status::Ready if state.surface.text_selection_blocked() => {
+                    tr!("Deselect timeline items to select text.")
+                }
                 Status::Ready => tr!("Drag to select text. Right-click for options."),
                 Status::Error(error) => error.into(),
             }
@@ -85,8 +88,7 @@ impl PreviewController {
     }
 
     pub(crate) fn clear_ocr_selection(&self) {
-        let clock = current_clock(&self.player_state);
-        if self.state.borrow_mut().surface.clear_text_selection(clock) {
+        if self.state.borrow_mut().surface.clear_text_selection() {
             self.area.queue_render();
         }
     }

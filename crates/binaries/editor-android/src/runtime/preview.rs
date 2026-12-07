@@ -95,8 +95,7 @@ impl Runtime {
     }
 
     pub fn clear_preview_text(&mut self) -> bool {
-        let clock = self.preview_clock();
-        self.preview_interaction.clear_text_selection(clock)
+        self.preview_interaction.clear_text_selection()
     }
 
     fn preview_paint_controls(&self) -> Value {

@@ -113,6 +113,8 @@ impl Runtime {
         let backend = ProjectBackend::new(move || notify(), mirror_listener)?;
         let status =
             serde_json::to_string(&backend.snapshot()?).map_err(|error| error.to_string())?;
+        let preview_interaction =
+            shrimply_preview_interaction_nori::surface::Surface::new(backend.selection.clone());
         Ok(Self {
             backend,
             #[cfg(target_os = "android")]
@@ -138,7 +140,7 @@ impl Runtime {
             framegraphs: Default::default(),
             graph_dirty: true,
             preferences_ui: Default::default(),
-            preview_interaction: Default::default(),
+            preview_interaction,
             preview_size: panko::Vec2::ZERO,
             preview_density: 1.0,
             preview_context: None,
@@ -700,7 +702,9 @@ impl Runtime {
             self.discard_video_recording();
             self.framegraphs.clear();
             self.graph_dirty = true;
-            self.preview_interaction = Default::default();
+            self.preview_interaction = shrimply_preview_interaction_nori::surface::Surface::new(
+                self.backend.selection.clone(),
+            );
             self.preview_context = None;
         }
         let (duration, frame_rate, position) = {

@@ -541,7 +541,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             server.poll();
             text.available = server.available;
             with_surface(&mut |surface| {
-                surface.set_text_selection(text.available && text.enabled);
+                surface.set_ocr_enabled(text.available && text.enabled);
                 surface.poll_text(
                     Clock {
                         revision: player.revision,

@@ -18,7 +18,7 @@ pub struct TrackAddressGap {
     pub end: Time,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct SelectionState {
     selected_item_addresses: Vec<ItemAddress>,
     focused_item_address: Option<ItemAddress>,
@@ -64,21 +64,7 @@ pub fn restore(state: &SharedSelectionState, snapshot: SelectionSnapshot) {
 }
 
 pub fn new() -> SharedSelectionState {
-    Rc::new(RefCell::new(SelectionState {
-        selected_item_addresses: Vec::new(),
-        focused_item_address: None,
-        legacy_selected_items: Vec::new(),
-        legacy_focused_item: None,
-        active_scope: SequenceScopeId::root(),
-        focused_transition: None,
-        selected_track_addresses: Vec::new(),
-        focused_track_address: None,
-        legacy_selected_tracks: Vec::new(),
-        legacy_focused_track: None,
-        selected_gap_address: None,
-        legacy_selected_gap: None,
-        listeners: Vec::new(),
-    }))
+    Default::default()
 }
 
 pub fn connect_named(
@@ -98,6 +84,11 @@ pub fn focused_item(state: &SharedSelectionState) -> Option<SelectedItem> {
 
 pub fn selected_items(state: &SharedSelectionState) -> Vec<SelectedItem> {
     state.borrow().legacy_selected_items.clone()
+}
+
+pub fn has_selected_items(state: &SharedSelectionState) -> bool {
+    let state = state.borrow();
+    !state.selected_item_addresses.is_empty() || !state.legacy_selected_items.is_empty()
 }
 
 pub fn focused_nested_item(state: &SharedSelectionState) -> Option<ItemAddress> {

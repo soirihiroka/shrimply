@@ -135,9 +135,11 @@ impl State {
         }
     }
 
-    pub fn clear_selection(&mut self) {
+    pub fn clear_selection(&mut self) -> bool {
         if let Recognition::Done(Ok(selection)) = &mut self.recognition {
-            selection.clear();
+            selection.clear()
+        } else {
+            false
         }
     }
 }
@@ -466,4 +468,11 @@ fn merge_graphemes(tokens: &mut Vec<ocr::Token>) {
         }
     }
     *tokens = merged;
+}
+
+#[cfg(test)]
+impl State {
+    pub(crate) fn supply_recognition_for_test(&mut self, lines: Vec<ocr::Line>) {
+        self.recognition = Recognition::Done(Ok(Selection::new(lines)));
+    }
 }

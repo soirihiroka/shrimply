@@ -1,0 +1,20 @@
+name: OCR item selection behavior
+on:
+  push:
+    branches: [verify/ocr-item-gate-20261207T063908Z]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - name: Exercise the shared preview controller
+        run: make -f Makefile -f .github/verify-ocr.mk verify-ocr-item-gate
