@@ -271,8 +271,8 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         val arguments = if (request.getBoolean("write")) {
             clipboard.setPrimaryClip(ClipData.newPlainText("", marker))
             emptyArray()
-        } else arrayOf<Pair<String, Any>>("clipboard_marker" to
-            (clipboard.primaryClip?.let { it.itemCount > 0 && it.getItemAt(0).text?.toString() == marker } == true))
+        } else arrayOf<Pair<String, Any>>("clipboard_text" to
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty())
         command(request.getJSONObject("command").getString("op"), arguments)
     }
     if (clipboardRequest != null) return

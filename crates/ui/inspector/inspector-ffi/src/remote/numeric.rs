@@ -1,7 +1,7 @@
 //! Retained control edits shared by native inspector bridges.
 use std::collections::HashMap;
 
-use panko_core::{Fraction, fraction_as_f64};
+use panko_core::{Fraction, fraction_as_f64, fraction_scaled_integer};
 use serde_json::{Value, json};
 use shrimply_components_core::number::{self, NumberConfig, NumberDrag};
 use shrimply_i18n::text;
@@ -45,7 +45,7 @@ struct Edit {
     touch: bool,
     drag: Option<NumberDrag>,
     values: Vec<Fraction>,
-    transaction: InspectorEditTransaction,
+    transaction: Option<InspectorEditTransaction>,
 }
 
 fn key(request: &Value) -> String {
@@ -311,7 +311,13 @@ impl Interaction {
 
     pub fn cancel(&mut self, controller: &InspectorController) -> Result<(), String> {
         if let Some(edit) = self.active.take() {
-            edit.transaction.cancel(controller)?;
+            if let Some(transaction) = edit.transaction {
+                transaction.cancel(controller)?;
+            } else if self.sessions.get(&edit.serial).is_some_and(|session| {
+                session.history_revision == shrimply_project_document::project::history_revision()
+            }) {
+                stage_dimensions(controller, &values(&edit.control)?)?;
+            }
         }
         Ok(())
     }
@@ -471,17 +477,19 @@ impl Interaction {
     }
 
     pub fn finish(&mut self, controller: &InspectorController) -> Result<(), String> {
-        if let Some(mut edit) = self.active.take() {
+        if let Some(edit) = self.active.take()
+            && let Some(mut transaction) = edit.transaction
+        {
             let revision = shrimply_project_document::project::history_revision();
             let commit = |controller: &InspectorController| {
                 controller.commit_basic_control(&edit.target, &edit.control)
             };
             if edit.detached {
-                edit.transaction.apply_retained(controller, commit)?;
+                transaction.apply_retained(controller, commit)?;
             } else {
-                edit.transaction.apply(controller, commit)?;
+                transaction.apply(controller, commit)?;
             }
-            edit.transaction.finish(controller)?;
+            transaction.finish(controller)?;
             self.advance_sessions(revision);
         }
         Ok(())
@@ -621,7 +629,9 @@ impl Interaction {
                 touch: request["touch"].as_bool().unwrap_or(false),
                 drag: (event == "begin").then(|| NumberDrag::begin(current[axis])),
                 values: current.clone(),
-                transaction: controller.begin_control_edit(target)?,
+                transaction: (request["field"] != "resolution")
+                    .then(|| controller.begin_control_edit(target))
+                    .transpose()?,
             });
         } else if self.active.as_ref().is_none_or(|edit| edit.key != key) {
             if matches!(event, "move" | "end" | "cancel" | "commit") {
@@ -816,11 +826,27 @@ fn apply_value(
             )
         }
     };
-    if edit.detached {
-        edit.transaction.apply_retained(controller, write)?;
+    if let Some(transaction) = edit.transaction.as_mut() {
+        if edit.detached {
+            transaction.apply_retained(controller, write)?;
+        } else {
+            transaction.apply(controller, write)?;
+        }
     } else {
-        edit.transaction.apply(controller, write)?;
+        stage_dimensions(controller, &values)?;
     }
     edit.values = values;
     Ok(())
+}
+
+fn stage_dimensions(controller: &InspectorController, values: &[Fraction]) -> Result<(), String> {
+    let [width, height] = values else {
+        return Err("Resolution requires two dimensions".into());
+    };
+    let dimension = |value| {
+        u32::try_from(fraction_scaled_integer(value, 1)).map_err(|_| "Invalid project dimension")
+    };
+    controller
+        .stage_project_dimensions(dimension(*width)?, dimension(*height)?)
+        .map(drop)
 }

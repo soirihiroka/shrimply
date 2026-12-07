@@ -166,7 +166,7 @@ DesktopWindow {
                 ToolButton {
                     anchors.fill: parent
                     visible: !titleControl.editing
-                    text: backend.projectTitle
+                    text: backend.projectName
                     Accessible.name: backend.translate("Rename project")
                     onClicked: {
                         nameField.text = backend.projectName
@@ -183,6 +183,32 @@ DesktopWindow {
                     onAccepted: titleControl.finish(true)
                     onActiveFocusChanged: if (!activeFocus) titleControl.finish(true)
                     Keys.onEscapePressed: titleControl.finish(false)
+                }
+                BusyIndicator {
+                    anchors.right: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 28
+                    height: 28
+                    visible: backend.projectSaving
+                    running: visible
+                    Accessible.name: backend.translate("Saving")
+                }
+                ToolButton {
+                    anchors.right: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: backend.projectSaveError.length > 0
+                    icon.source: "qrc:/shrimply/icons/dialog-error-symbolic.svg"
+                    display: AbstractButton.IconOnly
+                    text: backend.translate("Save failed")
+                    onClicked: saveError.open()
+                }
+                Dialog {
+                    id: saveError
+                    title: backend.translate("Save failed")
+                    standardButtons: Dialog.Close
+                    parent: Overlay.overlay
+                    anchors.centerIn: parent
+                    Label { text: backend.projectSaveError; wrapMode: Text.Wrap; width: 360 }
                 }
                 ToolButton {
                     anchors.left: parent.right
@@ -554,6 +580,8 @@ DesktopWindow {
                                     Layout.preferredHeight: previewStatus.implicitHeight
                                     text: backend.frameRateLabel
                                     Accessible.name: backend.translate("Performance")
+                                    checkable: true
+                                    Binding on checked { value: backend.performanceInspector }
                                     onClicked: backend.togglePerformanceInspector()
                                     font.family: backend.fixedFontFamily
                                     font.pixelSize: previewToolColumn.statusTextPixelSize
@@ -855,7 +883,21 @@ DesktopWindow {
                     Layout.fillHeight: true
                     active: backend.ready
                     sourceComponent: Component {
-                        TimelineSurface { anchors.fill: parent; focus: true }
+                        TimelineSurface {
+                            id: timelineSurface
+                            anchors.fill: parent
+                            focus: true
+                            DropArea {
+                                anchors.fill: parent
+                                readonly property string projectMime: "application/x-shrimply-project-file"
+                                onEntered: function(drag) { drag.accepted = drag.formats.includes(projectMime) }
+                                onDropped: function(drop) {
+                                    if (drop.formats.includes(projectMime)
+                                            && timelineSurface.dropProjectFile(drop.getDataAsString(projectMime), drop.x, drop.y))
+                                        drop.accept(Qt.CopyAction)
+                                }
+                            }
+                        }
                     }
                 }
 

@@ -12,6 +12,8 @@ Item {
     required property Item categoryBarParent
     property bool compactCategories: false
     property bool projectDialog: false
+    readonly property var mediaBinActions: root.refreshed(backend.mediaBinActions())
+    readonly property bool mediaBin: mediaBinActions.length > 0
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
     signal error(string body)
@@ -59,7 +61,7 @@ Item {
 
     RowLayout {
         parent: root.categoryBarParent
-        visible: backend.ready
+        visible: backend.ready && !root.mediaBin
         spacing: 2
 
         ButtonGroup { id: categories }
@@ -88,10 +90,58 @@ Item {
         }
     }
 
+    DropArea {
+        anchors.fill: parent
+        enabled: root.mediaBin
+        z: 1
+        onEntered: function(drag) { drag.accepted = drag.hasUrls }
+        onDropped: function(drop) {
+            if (drop.hasUrls && backend.dropMediaBinFiles(drop.urls.map(url => url.toString())))
+                drop.accept(Qt.CopyAction)
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         visible: backend.ready
         spacing: 0
+
+        RowLayout {
+            visible: root.mediaBin
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 8
+            Layout.topMargin: 4
+            TextField {
+                id: fileSearch
+                Layout.fillWidth: true
+                placeholderText: ComponentTranslations.text("Search files")
+                selectByMouse: true
+            }
+            ToolButton {
+                id: addFiles
+                icon.source: root.iconUrl("plus-symbolic")
+                display: AbstractButton.IconOnly
+                text: ComponentTranslations.text("Add to Media Bin")
+                ToolTip.visible: hovered
+                ToolTip.text: text
+                onClicked: fileActions.popup(addFiles, 0, addFiles.height)
+                Menu {
+                    id: fileActions
+                    Instantiator {
+                        model: root.mediaBinActions
+                        delegate: MenuItem {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            onTriggered: backend.triggerControlAction(0, 0, index)
+                        }
+                        onObjectAdded: function(index, object) { fileActions.insertItem(index, object) }
+                        onObjectRemoved: function(index, object) { fileActions.removeItem(object) }
+                    }
+                }
+            }
+        }
 
         ScrollView {
             id: inspectorScroll
@@ -102,6 +152,12 @@ Item {
             topPadding: 4
             bottomPadding: 12
             contentWidth: availableWidth
+
+            TapHandler {
+                enabled: root.mediaBin
+                acceptedButtons: Qt.RightButton
+                onTapped: fileActions.popup()
+            }
 
             Connections {
                 target: backend
@@ -341,6 +397,8 @@ Item {
                     }
                     visible: !inlineRowTail && root.refreshed(
                         backend.controlVisible(categoryIndex, itemIndex, index))
+                        && (!root.mediaBin || (index >= root.mediaBinActions.length
+                            && root.refreshed(backend.mediaBinMatches(index, fileSearch.text))))
                     enabled: kind === InspectorBackend.ReadOnly
                         || kind === InspectorBackend.Selector
                         || kind === InspectorBackend.Performance
@@ -353,6 +411,7 @@ Item {
                         ? sensitive : editable && sensitive
                     Layout.fillWidth: true
                     sourceComponent: inlineRowTail ? null
+                        : root.mediaBin ? (visible ? mediaFileControl : null)
                         : kind === InspectorBackend.Boolean ? booleanControl
                         : kind === InspectorBackend.Number ? numberControl
                         : kind === InspectorBackend.Fraction ? fractionControl
@@ -2137,6 +2196,57 @@ Item {
                                     controlLoader.itemIndex, controlLoader.index, value)
                             }
                             onExpressionCommitted: controlLoader.commit()
+                        }
+                    }
+                    Component {
+                        id: mediaFileControl
+                        ItemDelegate {
+                            id: mediaFile
+                            readonly property bool insertable: controlLoader.kind === InspectorBackend.Action
+                            readonly property string source: root.refreshed(backend.controlTooltip(0, 0, controlLoader.index))
+                            readonly property string dragPayload: root.refreshed(
+                                backend.controlDragPayload(0, 0, controlLoader.index))
+                            Drag.active: fileDrag.active
+                            Drag.dragType: Drag.Automatic
+                            Drag.supportedActions: Qt.CopyAction
+                            Drag.mimeData: ({ "application/x-shrimply-project-file": dragPayload })
+                            DragHandler {
+                                id: fileDrag
+                                enabled: mediaFile.dragPayload.length > 0
+                                target: null
+                            }
+                            highlighted: insertable && hovered
+                            ToolTip.visible: hovered && source.length > 0
+                            ToolTip.text: source
+                            onClicked: {
+                                if (insertable)
+                                    backend.triggerControlAction(controlLoader.categoryIndex,
+                                        controlLoader.itemIndex, controlLoader.index)
+                            }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                Image {
+                                    readonly property string name: root.refreshed(backend.controlPrefixIcon(0, 0, controlLoader.index))
+                                    visible: name.length > 0
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                    source: root.iconUrl(name)
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Label {
+                                        text: controlLoader.label
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Label {
+                                        visible: !mediaFile.insertable && text.length > 0
+                                        text: controlLoader.value
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
                         }
                     }
                     Component {

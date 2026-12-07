@@ -1,5 +1,8 @@
 package dev.shrimply.app
 
+import android.content.ClipData
+import androidx.compose.foundation.draganddrop.dragAndDropSource
+import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
@@ -15,8 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -24,9 +25,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -34,7 +38,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -42,16 +45,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,11 +61,63 @@ internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { ge
 /** Render localized Rust widget descriptions and forward their opaque commands. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled: Boolean, command: (Array<out Pair<String, Any>>) -> Unit, modifier: Modifier, selectFile: (JSONObject) -> Unit) {
+internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled: Boolean, command: (Array<out Pair<String, Any>>) -> Unit, modifier: Modifier, numericRequest: (suspend (JSONObject) -> JSONObject)? = null,
+    selectFile: (JSONObject) -> Unit) {
     val categories = document?.optJSONArray("categories")?.objects().orEmpty()
     val category = categories.firstOrNull { it.getBoolean("selected") }
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
+    val bin = document?.optJSONObject("media_bin")
+    var mediaQuery by rememberSaveable(timeline.identity) { mutableStateOf("") }
+    var showMediaActions by remember { mutableStateOf(false) }
+    var matchingFiles by remember { mutableStateOf<Set<String>?>(null) }
+    val paths = bin?.optJSONArray("paths")?.toString()
+    LaunchedEffect(timeline.identity, mediaQuery, paths) {
+        matchingFiles = if (mediaQuery.isBlank() || bin == null) null else try {
+            val result = timeline.request(JSONObject().put("op", "media_bin_search").put("query", mediaQuery))
+                .getJSONArray("paths")
+            (0 until result.length()).map(result::getString).toSet()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+    val contextMenu = if (bin == null) Modifier else Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                    showMediaActions = true
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+    }
     Column(modifier.clipToBounds()) {
+        if (bin != null) Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val searchLabel = bin.getString("search_label")
+            var focused by remember { mutableStateOf(false) }
+            InspectorInput(Modifier.weight(1f), enabled, focused = focused) {
+                TextInput(mediaQuery, { mediaQuery = it }, enabled, searchLabel,
+                    Modifier.weight(1f).onFocusChanged { focused = it.isFocused }, placeholder = searchLabel)
+            }
+            Box {
+                IconButton(onClick = { showMediaActions = true }, enabled = enabled) {
+                    Icon(iconVector("plus-symbolic"), bin.getString("add_label"), Modifier.size(16.dp))
+                }
+                DropdownMenu(expanded = showMediaActions, onDismissRequest = { showMediaActions = false }) {
+                    bin.getJSONArray("actions").objects().forEach { action ->
+                        DropdownMenuItem(text = { Text(action.getString("label")) },
+                            enabled = enabled && action.getBoolean("enabled"),
+                            onClick = {
+                                showMediaActions = false
+                                if (action.getString("widget") == "file") selectFile(action)
+                                else send(action.getJSONObject("command"))
+                            })
+                    }
+                }
+            }
+        }
         if (categories.size > 1) BoxWithConstraints(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         ) {
@@ -82,12 +132,14 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize().clipToBounds(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+        LazyColumn(Modifier.fillMaxSize().clipToBounds().then(contextMenu), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             category?.getJSONArray("items")?.objects()?.forEachIndexed { index, section ->
                 val id = section.getString("id")
                 val card = section.getBoolean("card")
                 val expanded = section.optBoolean("expanded", true)
-                val controls = if (expanded) section.getJSONArray("controls").objects() else emptyList()
+                val controls = if (expanded) section.getJSONArray("controls").objects().filter { control ->
+                    bin == null || mediaQuery.isBlank() || matchingFiles?.contains(control.optString("media_path")) != false
+                } else emptyList()
                 if (index > 0) item(key = "$id/gap", contentType = "gap") { Spacer(Modifier.height(8.dp)) }
                 if (card) item(key = "$id/header", contentType = "header") {
                     Card(Modifier.fillMaxWidth().animateItem(),
@@ -103,9 +155,9 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                             bottomEnd = if (row == controls.lastIndex) MaterialTheme.shapes.medium.bottomEnd else CornerSize(0.dp)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                         Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = if (row == controls.lastIndex) 12.dp else 4.dp)) {
-                            InspectorControl(timeline, control, enabled, send, selectFile)
+                            InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
                         }
-                    } else Box(Modifier.padding(vertical = 2.dp)) { InspectorControl(timeline, control, enabled, send, selectFile) }
+                    } else Box(Modifier.padding(vertical = 2.dp)) { InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest) }
                 }
             }
         }
@@ -119,6 +171,37 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                     TextButton(onClick = close) { Text(picker.getString("close_label")) }
                 }
                 FontPreferences(picker, enabled && !picker.getBoolean("busy"), send)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediaFileRow(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
+    val icon = control.getString("media_icon")
+    val source = control.getString("media_source")
+    val tooltip = rememberTooltipState()
+    val insert = control.optJSONObject("command")
+    val action = if (insert == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button) { send(insert) }
+    val payload = control.getString("media_drag")
+    val drag = if (!enabled || payload.isEmpty()) Modifier else Modifier.dragAndDropSource(transferData = {
+        DragAndDropTransferData(clipData = ClipData("", arrayOf(projectFileDragMime), ClipData.Item(payload)))
+    })
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (icon.isNotEmpty()) Box(Modifier.size(24.dp).then(drag), contentAlignment = Alignment.Center) {
+            Icon(iconVector(icon), if (payload.isEmpty()) null else tr("Drag file to timeline"), Modifier.size(16.dp))
+        }
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = { PlainTooltip { Text(source) } },
+            state = tooltip, enableUserInput = source.isNotEmpty(), modifier = Modifier.weight(1f),
+        ) {
+            Column(Modifier.fillMaxWidth().then(action).heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
+                Text(control.getString("label"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val detail = control.optString("display")
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -180,13 +263,17 @@ private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONO
 }
 
 @Composable
-internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null, discover: (suspend (JSONObject) -> JSONObject)? = null) {
+internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null, discover: (suspend (JSONObject) -> JSONObject)? = null, numericRequest: (suspend (JSONObject) -> JSONObject)? = null) {
     val title = control.getString("label")
     val label = if (control.optBoolean("wide")) "" else title
     val summary = control.getString("subtitle")
     val active = enabled && control.getBoolean("enabled")
     val editable = active && control.getBoolean("editable")
     val widget = control.getString("widget")
+    if (control.has("media_path")) {
+        MediaFileRow(control, active, send)
+        return
+    }
     var editor by remember { mutableStateOf<JSONObject?>(null) }
     var confirmation by remember { mutableStateOf<JSONObject?>(null) }
     val toggles = control.optJSONArray("toggles")?.objects().orEmpty()
@@ -225,7 +312,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             "group" -> {
                 val children: @Composable ColumnScope.() -> Unit = {
                     control.getJSONArray("controls").objects().forEach { child ->
-                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover) }
+                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover, numericRequest) }
                     }
                 }
                 if (settings) {
@@ -364,7 +451,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                 if (widget == "loading") LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             "color" -> ColorInput(control, editable, send, trailing)
-            "number" -> NumberInput(timeline, control, active, trailing, send)
+            "number" -> NumberInput(timeline, control, active, trailing, send, numericRequest)
             "font" -> {
                 val open = { send(control.getJSONObject("command")) }
                 if (settings) SettingsRow(label, control.getString("display"), editable,
@@ -447,11 +534,11 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
         }
         InspectorField(label) { modifier ->
             InspectorInput(modifier, enabled, focused = editing) {
-                InspectorTextEntry(
+                TextInput(
                     value = if (editing || submitOnly) draft else value, onValueChange = { draft = it },
                     enabled = enabled, description = editor.getString("title"), multiline = multiline,
                     placeholder = field.optString("placeholder"),
-                    modifier = Modifier.onFocusChanged {
+                    modifier = Modifier.weight(1f).onFocusChanged {
                         if (!submitOnly) {
                             if (it.isFocused && !editing) {
                                 initial = value
@@ -472,47 +559,6 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
             }
         }
     }
-}
-
-@Composable
-private fun RowScope.InspectorTextEntry(
-    value: String, onValueChange: (String) -> Unit, enabled: Boolean, description: String,
-    modifier: Modifier = Modifier, multiline: Boolean = false, placeholder: String = "",
-    onEscape: (() -> Unit)? = null, onSubmit: () -> Unit,
-) {
-    val style = MaterialTheme.typography.bodyMedium
-    BasicTextField(
-        value = value, onValueChange = onValueChange, enabled = enabled,
-        modifier = Modifier.weight(1f).padding(vertical = 6.dp)
-            .semantics { contentDescription = description }
-            .then(modifier)
-            .onPreviewKeyEvent {
-                val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
-                when {
-                    enter && (!multiline || it.isCtrlPressed) -> {
-                        if (it.type == KeyEventType.KeyDown) onSubmit()
-                        true
-                    }
-                    it.key == Key.Escape && onEscape != null -> {
-                        if (it.type == KeyEventType.KeyDown) onEscape()
-                        true
-                    }
-                    else -> false
-                }
-            },
-        textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        singleLine = !multiline, maxLines = if (multiline) 8 else 1,
-        keyboardOptions = KeyboardOptions(imeAction = if (multiline) ImeAction.Default else ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-        decorationBox = { inner ->
-            Box(contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                inner()
-            }
-        },
-    )
 }
 
 /** Preserve the outgoing child during collapse; descriptor updates do not restart the animation. */
