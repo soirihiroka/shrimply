@@ -3,7 +3,7 @@ on:
   push:
     branches: [verify/ocr-item-gate-20261207T063908Z]
 permissions:
-  contents: read
+  contents: write
 jobs:
   verify:
     runs-on: macos-26

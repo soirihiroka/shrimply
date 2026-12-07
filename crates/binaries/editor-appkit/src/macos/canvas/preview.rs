@@ -55,7 +55,7 @@ impl State {
             presentation_view: None,
             startup: startup.expect("Metal preview worker spawned"),
             presented_revision: None,
-            surface: Surface::new(session.selection_state.clone()),
+            surface: Surface::new(&session.selection_state),
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,

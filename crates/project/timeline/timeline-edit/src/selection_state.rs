@@ -18,7 +18,7 @@ pub struct TrackAddressGap {
     pub end: Time,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SelectionState {
     selected_item_addresses: Vec<ItemAddress>,
     focused_item_address: Option<ItemAddress>,
@@ -64,7 +64,21 @@ pub fn restore(state: &SharedSelectionState, snapshot: SelectionSnapshot) {
 }
 
 pub fn new() -> SharedSelectionState {
-    Default::default()
+    Rc::new(RefCell::new(SelectionState {
+        selected_item_addresses: Vec::new(),
+        focused_item_address: None,
+        legacy_selected_items: Vec::new(),
+        legacy_focused_item: None,
+        active_scope: SequenceScopeId::root(),
+        focused_transition: None,
+        selected_track_addresses: Vec::new(),
+        focused_track_address: None,
+        legacy_selected_tracks: Vec::new(),
+        legacy_focused_track: None,
+        selected_gap_address: None,
+        legacy_selected_gap: None,
+        listeners: Vec::new(),
+    }))
 }
 
 pub fn connect_named(

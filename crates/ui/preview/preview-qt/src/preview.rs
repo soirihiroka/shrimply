@@ -52,7 +52,7 @@ impl ToolkitPreview {
         preview_focus::connect_named(&preview_focus, "Qt preview provider focus", move || {
             focus_invalidated.set(true);
         });
-        let surface = Surface::new(selection_state.clone());
+        let surface = Surface::new(&selection_state);
         Ok(Self {
             project,
             player_state,

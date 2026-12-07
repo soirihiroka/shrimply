@@ -32,7 +32,9 @@ impl Surface {
     }
 
     pub fn text_selection_blocked(&self) -> bool {
-        selection_state::has_selected_items(&self.selection_state)
+        self.selection_state
+            .upgrade()
+            .is_some_and(|state| selection_state::has_selected_items(&state))
     }
 
     pub(super) fn sync_text_selection(&mut self) {
@@ -208,7 +210,7 @@ mod tests {
             item_index: 0,
         };
         selection_state::set_selected_items(&items, vec![clip], Some(clip));
-        let mut surface = Surface::new(items.clone());
+        let mut surface = Surface::new(&items);
         let clock = Clock {
             revision: 1,
             position: Time::ZERO,

@@ -1,6 +1,7 @@
 //! Toolkit-independent preview lifecycle, controls, guides, navigation, and GPU overlays.
 use std::{
     cell::RefCell,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -16,7 +17,7 @@ pub use shrimply_preview_provider_nori::{
 };
 use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
-use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
+use shrimply_timeline_edit::selection_state::{self, SelectionState, SharedSelectionState};
 
 use crate::{
     captions::{self, CaptionAppearance},
@@ -188,7 +189,7 @@ struct Stamp {
 pub struct Surface {
     core: Controller,
     text: crate::ocr::State,
-    selection_state: SharedSelectionState,
+    selection_state: Weak<RefCell<SelectionState>>,
     expressions: RefCell<TransformExpressionCache>,
     audio: FrameAudioAnalysis,
     audio_revision: u64,
@@ -206,9 +207,9 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(selection_state: SharedSelectionState) -> Self {
+    pub fn new(selection_state: &SharedSelectionState) -> Self {
         Self {
-            selection_state,
+            selection_state: Rc::downgrade(selection_state),
             ..Self::default()
         }
     }
@@ -768,6 +769,9 @@ impl Surface {
         }
         response.redraw |= self.guides.pointer_cancel(&mut project.preview_guides);
         self.navigation.cancel();
+        if self.cursor == Cursor::Text && response.cursor == CursorUpdate::Keep {
+            response.cursor = CursorUpdate::Clear;
+        }
         self.cursor = Cursor::Default;
         self.core.frame_pending |= response.redraw;
         response
