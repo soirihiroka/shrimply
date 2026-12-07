@@ -199,7 +199,22 @@ impl qobject::InspectorBackend {
             .or_else(|| crate::resolved_transform(&document.target));
         let revision = self.revision().wrapping_add(1);
         let document_revision = self.document_revision().wrapping_add(1);
-        self.as_mut().rust_mut().document = Some(document);
+        let mut backend = self.as_mut().rust_mut();
+        let media_bin_project = (document.target == InspectorTarget::MediaBin)
+            .then(shrimply_project_document::project::active_project_path);
+        if backend.media_bin_project != media_bin_project {
+            *backend.media_bin_selection.get_mut() = MediaBinSelection::default();
+            backend.media_bin_project = media_bin_project;
+        } else if backend.media_bin_project.is_some()
+            && let Some((_, files)) =
+                shrimply_inspector_ffi::media_bin_controls(&document.categories)
+        {
+            backend
+                .media_bin_selection
+                .get_mut()
+                .retain(files.iter().map(|file| file.path.as_str()));
+        }
+        backend.document = Some(document);
         self.as_mut().rust_mut().analysis_controls = analysis_controls;
         self.as_mut().rust_mut().resolved_transform = resolved_transform;
         self.as_mut().rust_mut().transform_live = transform_live;
@@ -251,12 +266,14 @@ impl qobject::InspectorBackend {
         crate::keyframe_snapping().1
     }
 
-    pub fn media_bin_actions(&self) -> QStringList {
-        self.rust()
-            .document
-            .as_ref()
-            .filter(|document| document.target == crate::InspectorTarget::MediaBin)
+    fn media_bin_controls(&self) -> Option<(&[InspectorControl], &[InspectorControl])> {
+        self.document()
+            .filter(|document| document.target == InspectorTarget::MediaBin)
             .and_then(|document| shrimply_inspector_ffi::media_bin_controls(&document.categories))
+    }
+
+    pub fn media_bin_actions(&self) -> QStringList {
+        self.media_bin_controls()
             .into_iter()
             .flat_map(|(actions, _)| actions)
             .map(|control| shrimply_i18n_qt::text(&control.label))
@@ -283,6 +300,72 @@ impl qobject::InspectorBackend {
         self.control(0, 0, row).is_some_and(|control| {
             shrimply_inspector_ffi::media_bin_matches(&control.path, &query.to_string())
         })
+    }
+
+    fn visible_media_files<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> impl Iterator<Item = &'a InspectorControl> {
+        self.media_bin_controls()
+            .into_iter()
+            .flat_map(|(_, files)| files)
+            .filter(move |file| {
+                file.visible
+                    && !file.path.is_empty()
+                    && shrimply_inspector_ffi::media_bin_matches(&file.path, query)
+            })
+    }
+
+    pub fn media_bin_select(
+        self: Pin<&mut Self>,
+        row: i32,
+        query: &QString,
+        extend: bool,
+        additive: bool,
+    ) {
+        let Some(control) = self.control(0, 0, row) else {
+            return;
+        };
+        let query = query.to_string();
+        let paths: Vec<_> = self
+            .visible_media_files(&query)
+            .map(|file| file.path.as_str())
+            .collect();
+        self.rust().media_bin_selection.borrow_mut().select(
+            &control.path,
+            &paths,
+            extend,
+            additive,
+        );
+        let revision = self.revision().wrapping_add(1);
+        self.set_revision(revision);
+    }
+
+    pub fn media_bin_selected(&self, row: i32) -> bool {
+        self.control(0, 0, row).is_some_and(|control| {
+            self.rust()
+                .media_bin_selection
+                .borrow()
+                .contains(&control.path)
+        })
+    }
+
+    pub fn media_bin_drag_payload(&self, row: i32, query: &QString) -> QString {
+        let Some(control) = self
+            .control(0, 0, row)
+            .filter(|control| !control.drag_payload.is_empty())
+        else {
+            return QString::default();
+        };
+        let query = query.to_string();
+        let rows = self
+            .visible_media_files(&query)
+            .map(|file| (file.path.as_str(), file.drag_payload.as_str()));
+        self.rust()
+            .media_bin_selection
+            .borrow()
+            .drag_payload(&control.path, rows)
+            .map_or_else(QString::default, QString::from)
     }
 
     pub fn media_file_actions(&self) -> QString {

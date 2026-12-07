@@ -85,6 +85,92 @@ pub fn media_bin_matches(path: &str, query: &str) -> bool {
     path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
 }
 
+#[derive(Default)]
+pub struct MediaBinSelection {
+    paths: std::collections::HashSet<String>,
+    anchor: Option<String>,
+}
+
+impl MediaBinSelection {
+    pub fn select(&mut self, path: &str, visible: &[&str], extend: bool, additive: bool) {
+        let Some(index) = visible.iter().position(|row| *row == path) else {
+            return;
+        };
+        if extend {
+            let anchor_index = self
+                .anchor
+                .as_deref()
+                .and_then(|anchor| visible.iter().position(|row| *row == anchor))
+                .unwrap_or(index);
+            self.anchor = Some(visible[anchor_index].to_owned());
+            if !additive {
+                self.paths.clear();
+            }
+            let range = anchor_index.min(index)..=anchor_index.max(index);
+            self.paths
+                .extend(visible[range].iter().map(|row| (*row).to_owned()));
+            return;
+        }
+        if !additive {
+            self.paths.clear();
+        }
+        if !additive || !self.paths.remove(path) {
+            self.paths.insert(path.to_owned());
+        }
+        self.anchor = Some(path.to_owned());
+    }
+
+    pub fn retain<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        let paths: std::collections::HashSet<_> = paths.into_iter().collect();
+        self.paths.retain(|path| paths.contains(path.as_str()));
+        if self
+            .anchor
+            .as_deref()
+            .is_some_and(|path| !paths.contains(path))
+        {
+            self.anchor = None;
+        }
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.paths.contains(path)
+    }
+
+    pub fn group_payload<'a>(
+        &self,
+        rows: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Option<String> {
+        media_bin_drag_payload(
+            rows.into_iter()
+                .filter_map(|(path, payload)| self.contains(path).then_some(payload)),
+        )
+    }
+
+    pub fn drag_payload<'a>(
+        &self,
+        path: &str,
+        rows: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Option<String> {
+        if self.contains(path) {
+            self.group_payload(rows)
+        } else {
+            media_bin_drag_payload(
+                rows.into_iter()
+                    .filter_map(|(row, payload)| (row == path).then_some(payload)),
+            )
+        }
+    }
+}
+
+pub fn media_bin_drag_payload<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let payloads: Vec<_> = rows.into_iter().filter(|row| !row.is_empty()).collect();
+    match payloads.as_slice() {
+        [] => None,
+        [row] => Some((*row).to_owned()),
+        _ => serde_json::to_string(&payloads).ok(),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum MediaFileAction {
     Rename,
@@ -116,10 +202,12 @@ pub fn media_file_actions() -> Value {
     Value::Array(
         MediaFileAction::ALL
             .into_iter()
-            .map(|action| serde_json::json!({
-                "id": action.id(),
-                "label": shrimply_i18n::text(action.label()),
-            }))
+            .map(|action| {
+                serde_json::json!({
+                    "id": action.id(),
+                    "label": shrimply_i18n::text(action.label()),
+                })
+            })
             .collect(),
     )
 }

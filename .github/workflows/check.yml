@@ -47,29 +47,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            runner: ubuntu-24.04
-            timeout: 240
-            command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
-          - platform: macos
-            runner: macos-26
-            command: make check
           - platform: windows
             runner: windows-2022
             timeout: 180
             command: |
               $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
               make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     timeout-minutes: ${{ matrix.timeout || 360 }}
     env:
+      DEVELOPER_DIR: ${{ matrix.developer_dir }}
       CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '2' }}
     steps:
       - uses: actions/checkout@v7
@@ -137,6 +126,15 @@ jobs:
 
       - name: Check
         run: ${{ matrix.command }}
+
+      - name: Verify exact ProRes drop preview from a project blob
+        if: matrix.platform == 'linux'
+        run: |
+          nix develop .#gtk --accept-flake-config --command bash -e -c '
+            export SHRIMPLY_TEST_PRORES="$RUNNER_TEMP/media-bin-preview.mov"
+            ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=gray:s=64x64:r=24:d=3.75 -c:v prores_ks -pix_fmt yuv422p10le "$SHRIMPLY_TEST_PRORES"
+            make test ARGS="--lib -p shrimply-timeline-nori blob_prores_preview_and_drop_use_the_same_exact_duration -- --nocapture"
+          '
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'

@@ -129,7 +129,12 @@ impl Runtime {
             self.timeline
                 .as_mut()
                 .ok_or("Open a project first")?
-                .drop_project_file(payload, point)?;
+                .perform_external_drop(
+                    shrimply_timeline_nori::external_content::ExternalDrop::ProjectFile(
+                        payload.to_owned(),
+                    ),
+                    Some(point),
+                )?;
             return Ok(json!({}));
         }
         let session = self.file_drop.as_ref().ok_or("The file drop is closed")?;

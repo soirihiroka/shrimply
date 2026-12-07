@@ -1,7 +1,23 @@
 use std::path::{Path, PathBuf};
 
-use objc2::rc::Retained;
-use objc2_foundation::NSURL;
+use objc2::{ClassType, rc::Retained};
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::{NSArray, NSURL};
+
+pub fn pasteboard_file_urls(pasteboard: &NSPasteboard) -> Vec<Retained<NSURL>> {
+    // NSURL lets AppKit perform percent decoding and preserve file-system paths.
+    unsafe {
+        pasteboard.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), None)
+    }
+    .map(|objects| {
+        objects
+            .iter()
+            .filter_map(|object| object.downcast::<NSURL>().ok())
+            .filter(|url| url.isFileURL())
+            .collect()
+    })
+    .unwrap_or_default()
+}
 
 pub struct ScopedUrl {
     url: Retained<NSURL>,

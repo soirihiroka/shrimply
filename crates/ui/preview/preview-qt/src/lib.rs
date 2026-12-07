@@ -22,8 +22,10 @@ use std::rc::Rc;
 
 use panko::Color;
 use shrimply_cross_ui_core::editor::EditorSession;
-use shrimply_timeline_qt::{ContextMenuControl, ContextMenuRequest, TIMELINE_CLIPBOARD_MARKER};
-use shrimply_timeline_qt::{RenderedVideoFrame, ToolkitPointerButton, ToolkitTimeline};
+use shrimply_timeline_qt::{
+    ContextMenuControl, ContextMenuRequest, ExternalDrop, RenderedVideoFrame,
+    TIMELINE_CLIPBOARD_MARKER, ToolkitPointerButton, ToolkitTimeline, TrackFileImport,
+};
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -399,54 +401,74 @@ pub unsafe extern "C" fn shrimply_qt_timeline_import_track_file(
     path: *const u8,
     length: usize,
 ) -> u8 {
-    const ERROR: u8 = 0;
-    const STARTED: u8 = 1;
-    const CONFIRM_REMUX: u8 = 2;
     let path = unsafe { std::slice::from_raw_parts(path, length) };
     let path = String::from_utf8_lossy(path);
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return ERROR;
+            return 0;
         };
-        match surfaces
+        let result = surfaces
             .timeline
-            .import_track_file(PathBuf::from(path.as_ref()))
-        {
-            Ok(shrimply_timeline_qt::TrackFileImport::Started) => STARTED,
-            Ok(shrimply_timeline_qt::TrackFileImport::ConfirmRemux) => CONFIRM_REMUX,
-            Err(error) => {
-                surfaces.context_action_error = error;
-                ERROR
-            }
-        }
+            .import_track_file(PathBuf::from(path.as_ref()));
+        file_import_result(result, &mut surfaces.context_action_error)
     })
+}
+
+fn file_import_result(result: Result<TrackFileImport, String>, error: &mut String) -> u8 {
+    match result {
+        Ok(result) => result as u8,
+        Err(message) => {
+            *error = message;
+            0
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
 /// # Safety
 ///
-/// `payload` must point to `length` readable bytes.
-pub unsafe extern "C" fn shrimply_qt_timeline_drop_project_file(
+/// `payload` must point to `length` readable bytes when `length` is nonzero.
+pub unsafe extern "C" fn shrimply_qt_timeline_external_drop(
+    kind: u8,
     payload: *const u8,
     length: usize,
     x: f32,
     y: f32,
-) -> bool {
-    let payload = unsafe { std::slice::from_raw_parts(payload, length) };
-    let Ok(payload) = std::str::from_utf8(payload) else {
-        return false;
+    commit: bool,
+) -> u8 {
+    let payload = if length == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(payload, length) }
     };
+    let text = || std::str::from_utf8(payload).ok();
+    let content = match kind {
+        1 => text().map(|payload| ExternalDrop::ProjectFile(payload.to_owned())),
+        2 => {
+            text().map(|paths| ExternalDrop::Files(paths.split('\0').map(PathBuf::from).collect()))
+        }
+        3 => text().map(|text| ExternalDrop::plain_text(text.to_owned())),
+        4 if commit => Some(ExternalDrop::ImageBytes(payload.to_vec())),
+        4 => Some(ExternalDrop::NativeImage),
+        5 => text().map(|payload| ExternalDrop::Mask(payload.to_owned())),
+        _ => None,
+    };
+    let point = vec2(x, y);
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return false;
+            return 0;
         };
-        match surfaces.timeline.drop_project_file(payload, x, y) {
-            Ok(()) => true,
-            Err(error) => {
-                surfaces.context_action_error = error;
-                false
-            }
+        if !commit {
+            return u8::from(surfaces.timeline.preview_external_drop(content, point));
         }
+        let result = match content {
+            Some(content) => surfaces.timeline.drop_external(content, point),
+            None => {
+                surfaces.timeline.preview_external_drop(None, point);
+                Err("The timeline drop could not be read".into())
+            }
+        };
+        file_import_result(result, &mut surfaces.context_action_error)
     })
 }
 
