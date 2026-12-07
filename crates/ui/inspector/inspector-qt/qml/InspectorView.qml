@@ -2140,31 +2140,31 @@ Item {
                     Component {
                         id: actionControl
                         Loader {
+                            id: actionLoader
                             Layout.fillWidth: true
+                            readonly property var presentation: root.refreshed(backend.controlActionPresentation(
+                                controlLoader.categoryIndex, controlLoader.itemIndex, controlLoader.index))
+                            readonly property string dragPayload: root.refreshed(backend.controlDragPayload(
+                                controlLoader.categoryIndex, controlLoader.itemIndex, controlLoader.index))
                             readonly property bool iconOnlyRow:
                                 controlLoader.label.length > 0
-                                && controlLoader.prefixIcon().length > 0
-                                && backend.controlHasAction(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex,
-                                    controlLoader.index)
-                                && backend.controlDragPayload(
-                                    controlLoader.categoryIndex,
-                                    controlLoader.itemIndex,
-                                    controlLoader.index).length === 0
+                                && presentation.iconOnly
+                                && !!presentation.icon
+                                && dragPayload.length === 0
                             sourceComponent: iconOnlyRow ? labeledIconAction
                                 : controlLoader.label.length === 0
-                                    && controlLoader.prefixIcon().length > 0
+                                    && !!presentation.icon
+                                    && dragPayload.length === 0
                                 ? flatActionButton : labeledActionButton
                             Component {
                                 id: flatActionButton
                                 ProgressButton {
-                                    text: ComponentTranslations.text(controlLoader.value)
+                                    text: actionLoader.presentation.label || ""
+                                    enabled: actionLoader.presentation.enabled === true
                                     flat: true
-                                    icon.source: root.iconUrl(controlLoader.prefixIcon())
-                                    ToolTip.visible: hovered
-                                        && controlLoader.tooltip().length > 0
-                                    ToolTip.text: controlLoader.tooltip()
+                                    icon.source: root.iconUrl(actionLoader.presentation.icon || "")
+                                    ToolTip.visible: hovered && !!actionLoader.presentation.tooltip
+                                    ToolTip.text: actionLoader.presentation.tooltip || ""
                                     onClicked: backend.triggerControlAction(
                                         controlLoader.categoryIndex,
                                         controlLoader.itemIndex, controlLoader.index)
@@ -2178,11 +2178,12 @@ Item {
                                         Item { Layout.fillWidth: true }
                                         ToolButton {
                                             flat: true
-                                            icon.source: root.iconUrl(controlLoader.prefixIcon())
+                                            enabled: actionLoader.presentation.enabled === true
+                                            icon.source: root.iconUrl(actionLoader.presentation.icon || "")
                                             display: AbstractButton.IconOnly
-                                            ToolTip.visible: hovered
-                                                && controlLoader.tooltip().length > 0
-                                            ToolTip.text: controlLoader.tooltip()
+                                            Accessible.name: actionLoader.presentation.label || controlLoader.label
+                                            ToolTip.visible: hovered && !!actionLoader.presentation.tooltip
+                                            ToolTip.text: actionLoader.presentation.tooltip || ""
                                             onClicked: backend.triggerControlAction(
                                                 controlLoader.categoryIndex,
                                                 controlLoader.itemIndex,
@@ -2199,15 +2200,12 @@ Item {
                                         controlLoader.categoryIndex,
                                         controlLoader.itemIndex, controlLoader.index))
                                     RowLayout {
-                                        id: actionRow
                                         Layout.fillWidth: true
-                                        readonly property string dragPayload: backend.controlDragPayload(
-                                            controlLoader.categoryIndex,
-                                            controlLoader.itemIndex, controlLoader.index)
                                         ProgressButton {
                                             id: actionButton
-                                            text: ComponentTranslations.text(controlLoader.value)
-                                            icon.source: root.iconUrl(controlLoader.prefixIcon())
+                                            text: actionLoader.presentation.label || ""
+                                            enabled: actionLoader.presentation.enabled === true
+                                            icon.source: root.iconUrl(actionLoader.presentation.icon || "")
                                             progressState: backend.controlBusy(
                                                 controlLoader.categoryIndex,
                                                 controlLoader.itemIndex,
@@ -2218,17 +2216,16 @@ Item {
                                             Drag.active: actionDrag.active
                                             Drag.dragType: Drag.Automatic
                                             Drag.supportedActions: Qt.CopyAction
-                                            Drag.mimeData: ({ "text/plain": actionRow.dragPayload })
+                                            Drag.mimeData: ({ "text/plain": actionLoader.dragPayload })
                                             DragHandler {
                                                 id: actionDrag
-                                                enabled: actionRow.dragPayload.length > 0
+                                                enabled: actionLoader.dragPayload.length > 0
                                                 target: null
                                             }
-                                            ToolTip.visible: hovered
-                                                && controlLoader.tooltip().length > 0
-                                            ToolTip.text: controlLoader.tooltip()
+                                            ToolTip.visible: hovered && !!actionLoader.presentation.tooltip
+                                            ToolTip.text: actionLoader.presentation.tooltip || ""
                                             onClicked: {
-                                                if (actionRow.dragPayload.length === 0)
+                                                if (actionLoader.dragPayload.length === 0)
                                                     backend.triggerControlAction(
                                                         controlLoader.categoryIndex,
                                                         controlLoader.itemIndex,

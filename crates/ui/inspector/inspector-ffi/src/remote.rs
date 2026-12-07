@@ -1,5 +1,6 @@
 //! Presentation and commands for native hosts that cannot retain Rust controls.
 //! Handles resolve against the current document, including its stable selection.
+use crate::control::TimelineToggle;
 use crate::{InspectorDocument, InspectorItem, InspectorListItem};
 use serde_json::{Value, json};
 use shrimply_i18n::text;
@@ -362,6 +363,12 @@ fn apply_control(
     if !control.editable {
         return Err("inspector control is read-only".into());
     }
+    if let Some(toggle) = TimelineToggle::from_action(action) {
+        let enabled = request["enabled"]
+            .as_bool()
+            .ok_or("timeline toggle requires a boolean")?;
+        return toggle.apply(controller, target, control, enabled);
+    }
     match action {
         "value" => {
             let value = request["value"]
@@ -425,19 +432,6 @@ fn apply_control(
                 controller.discard_project_settings();
             }
             return Ok(());
-        }
-        "keyframes" | "expression" | "automatic" => {
-            if control.timeline_path.is_none() {
-                return Err("control has no timeline".into());
-            }
-            let enabled = request["enabled"]
-                .as_bool()
-                .ok_or("timeline toggle requires a boolean")?;
-            return match action {
-                "keyframes" => controller.set_control_keyframes(target, control, enabled),
-                "expression" => controller.set_control_expression(target, control, enabled),
-                _ => controller.set_control_auto(target, control, enabled),
-            };
         }
         _ => return Err("unknown inspector control action".into()),
     }

@@ -1,4 +1,5 @@
 use super::*;
+use shrimply_inspector_ffi::control::{self as shared, TimelineToggle};
 
 impl qobject::InspectorBackend {
     pub fn poll_analysis_control(mut self: Pin<&mut Self>, category: i32, item: i32, control: i32) {
@@ -638,9 +639,8 @@ impl qobject::InspectorBackend {
 
     pub fn control_tooltip(&self, category: i32, item: i32, control: i32) -> QString {
         self.control(category, item, control)
-            .map_or_else(QString::default, |control| {
-                shrimply_i18n_qt::text(&control.tooltip)
-            })
+            .and_then(shared::tooltip)
+            .map_or_else(QString::default, shrimply_i18n_qt::text)
     }
 
     pub fn control_progress_button(
@@ -994,6 +994,36 @@ impl qobject::InspectorBackend {
             })
     }
 
+    pub fn control_action_presentation(
+        &self,
+        category: i32,
+        item: i32,
+        control: i32,
+    ) -> QMap<QMapPair_QString_QVariant> {
+        let Some(model) = self.control(category, item, control).map(shared::action) else {
+            return QMap::default();
+        };
+        [
+            (
+                "label",
+                QVariant::from(&shrimply_i18n_qt::text(model.label)),
+            ),
+            (
+                "tooltip",
+                QVariant::from(&shrimply_i18n_qt::text(model.tooltip)),
+            ),
+            (
+                "icon",
+                QVariant::from(&QString::from(model.icon.unwrap_or_default())),
+            ),
+            ("iconOnly", QVariant::from(&model.icon_only)),
+            ("enabled", QVariant::from(&model.enabled)),
+        ]
+        .into_iter()
+        .map(|(key, value)| (QString::from(key), value))
+        .collect()
+    }
+
     pub fn control_has_action(&self, category: i32, item: i32, control: i32) -> bool {
         self.control(category, item, control)
             .is_some_and(|control| control.action.is_some())
@@ -1080,10 +1110,8 @@ impl qobject::InspectorBackend {
     pub fn control_choice_labels(&self, category: i32, item: i32, control: i32) -> QStringList {
         self.control(category, item, control)
             .map(|control| {
-                control
-                    .labels
-                    .iter()
-                    .map(|label| shrimply_i18n_qt::text(label))
+                shared::choices(control)
+                    .map(|choice| QString::from(choice.label.as_str()))
                     .collect()
             })
             .unwrap_or_default()
@@ -1305,18 +1333,20 @@ impl qobject::InspectorBackend {
 
     pub fn control_keyframes(&self, category: i32, item: i32, control: i32) -> bool {
         self.control(category, item, control)
-            .is_some_and(|control| control.layered.keyframes)
+            .and_then(|control| TimelineToggle::Keyframes.presentation(control))
+            .is_some_and(|toggle| toggle.selected)
     }
 
     pub fn control_auto(&self, category: i32, item: i32, control: i32) -> i32 {
         self.control(category, item, control)
-            .and_then(|control| control.automatic)
-            .map_or(-1, i32::from)
+            .and_then(|control| TimelineToggle::Automatic.presentation(control))
+            .map_or(-1, |toggle| i32::from(toggle.selected))
     }
 
     pub fn control_expression(&self, category: i32, item: i32, control: i32) -> bool {
         self.control(category, item, control)
-            .is_some_and(|control| control.layered.expression)
+            .and_then(|control| TimelineToggle::Expression.presentation(control))
+            .is_some_and(|toggle| toggle.selected)
     }
 
     pub fn control_expression_source(&self, category: i32, item: i32, control: i32) -> QString {

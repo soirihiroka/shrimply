@@ -1,4 +1,5 @@
 //! Localized native-widget descriptions. Toolkit bridges do not classify inspector controls.
+use crate::control::{self as shared, TimelineToggle};
 use serde_json::{Value, json};
 use shrimply_i18n::text;
 use shrimply_inspector_core::{ControlKind, InspectorControl};
@@ -11,11 +12,7 @@ fn editor(control: &InspectorControl, command: Value, expression: bool) -> Value
     } else {
         control.components.clone()
     };
-    let multiline = expression
-        || matches!(
-            control.kind,
-            ControlKind::MultilineText | ControlKind::LayeredText
-        );
+    let multiline = expression || shared::stacked_editor(control);
     let keyboard = if expression
         || matches!(
             control.kind,
@@ -91,7 +88,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
         control.components.join(" × ")
     };
     let mut result = json!({"id":id,"widget":widget,"label":text(&control.label),"subtitle":text(&control.subtitle),
-        "tooltip":text(&control.tooltip),"enabled":control.sensitive,"editable":editable,"display":display});
+        "tooltip":shared::tooltip(control).map(text).unwrap_or_default(),"enabled":control.sensitive,"editable":editable,"display":display});
     match widget {
         "color" => {
             let source = if control.components.is_empty() {
@@ -132,10 +129,11 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             result["error"] = json!(text("Artwork format is not supported."));
         }
         "number" => {
-            if let Some(automatic) = control.automatic {
-                let mut toggle = command("automatic");
-                toggle["enabled"] = json!(!automatic);
-                result["automatic"] = json!({"checked":automatic,"enabled":control.editable,"label":text("Auto"),"icon":if automatic {"padlock2-open-symbolic"} else {"padlock2-symbolic"},"command":toggle});
+            let automatic = TimelineToggle::Automatic;
+            if let Some(toggle) = automatic.presentation(control) {
+                let mut next = command(automatic.action());
+                next["enabled"] = json!(!toggle.selected);
+                result["automatic"] = json!({"checked":toggle.selected,"enabled":toggle.enabled,"label":text(toggle.name),"icon":toggle.icon,"command":next});
             }
             let mut number = super::numeric::presentation(
                 control,
@@ -156,15 +154,10 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             result["command"] = next;
         }
         "choice" => {
-            let labels: Vec<_> = control
-                .labels
+            let choices: Vec<_> = shared::choices(control).collect();
+            let selected = choices
                 .iter()
-                .map(|label| text(label).into_owned())
-                .collect();
-            let selected = control
-                .values
-                .iter()
-                .position(|value| value == &control.value);
+                .position(|choice| choice.value == control.value);
             let button = matches!(
                 control.kind,
                 ControlKind::AudioModifierMenu | ControlKind::VisualModifierMenu
@@ -183,19 +176,16 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
                 String::new()
             } else {
                 selected
-                    .and_then(|index| labels.get(index))
-                    .cloned()
+                    .map(|index| choices[index].label.clone())
                     .unwrap_or_default()
             });
             result["choices"] = json!(
-                control
-                    .values
-                    .iter()
-                    .zip(labels)
-                    .map(|(value, label)| {
+                choices
+                    .into_iter()
+                    .map(|choice| {
                         let mut next = command("value");
-                        next["value"] = json!(value);
-                        json!({"label":label,"command":next})
+                        next["value"] = json!(choice.value);
+                        json!({"label":choice.label,"command":next})
                     })
                     .collect::<Vec<_>>()
             );
@@ -217,15 +207,16 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             }
         }
         "button" => {
-            result["enabled"] = json!(control.sensitive && control.action_sensitive);
+            let model = shared::action(control);
+            result["label"] = json!(text(model.label));
+            result["tooltip"] = json!(text(model.tooltip));
+            result["icon"] = json!(model.icon);
+            result["enabled"] = json!(model.enabled);
             if let Some(selection) = control.action.and_then(|action| action.file_selection()) {
                 result["widget"] = json!("file");
                 result["display"] = json!("");
-                result["choose_label"] = json!(text(if control.value.is_empty() {
-                    &control.label
-                } else {
-                    &control.value
-                }));
+                result["label"] = json!(text(&control.label));
+                result["choose_label"] = json!(text(model.label));
                 result["mime"] = json!("*/*");
                 result["extensions"] = json!(selection.extensions);
                 result["command"] = command("file");
@@ -237,35 +228,17 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
         "live_rows" => result["resource"] = live_rows(),
         _ => {}
     }
-    if matches!(
-        control.kind,
-        K::MultilineText | K::LayeredText | K::LayeredDrawing
-    ) {
+    if shared::stacked_editor(control) {
         result["wide"] = json!(true);
     }
-    if control.timeline_path.is_some() {
+    if TimelineToggle::Keyframes.presentation(control).is_some() {
         result["toggles"] = json!(
-            [
-                (
-                    "Keyframes",
-                    "keyframes",
-                    shrimply_components_core::layered::KEYFRAMES_ICON,
-                    control.layered.keyframes
-                ),
-                (
-                    "Expression",
-                    "expression",
-                    shrimply_components_core::layered::EXPRESSION_ICON,
-                    control.layered.expression
-                )
-            ]
-            .into_iter()
-            .map(|(label, action, icon, active)| {
-                let mut next = command(action);
-                next["enabled"] = json!(!active);
-                json!({"label":text(label),"icon":icon,"selected":active,"command":next,"editable":control.editable && control.sensitive})
-            })
-            .collect::<Vec<_>>()
+            TimelineToggle::ANIMATION.into_iter().filter_map(|action| {
+                let toggle = action.presentation(control)?;
+                let mut next = command(action.action());
+                next["enabled"] = json!(!toggle.selected);
+                Some(json!({"label":text(toggle.name),"icon":toggle.icon,"selected":toggle.selected,"command":next,"editable":toggle.enabled}))
+            }).collect::<Vec<_>>()
         );
         result["reveal_duration_ms"] = json!(shrimply_components_core::layered::REVEAL_DURATION_MS);
         if control.layered.expression {

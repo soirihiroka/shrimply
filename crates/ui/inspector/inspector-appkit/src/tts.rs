@@ -319,7 +319,7 @@ fn append_field(
                 let removed = editor.clone();
                 let removed_key = key.clone();
                 let remove = ActionButton::symbol(
-                    "minus.circle",
+                    "list-remove-symbolic",
                     shrimply_i18n::text(tts::REMOVE_ROW_LABEL).as_ref(),
                     move || {
                         removed.edit(&removed_key, TtsInputEdit::RemoveTableRow(row_index));
@@ -383,7 +383,7 @@ fn audio(
         column_append_intrinsic(column, &path_label);
         let reveal_path = path.clone();
         let reveal = ActionButton::symbol(
-            "folder",
+            "folder-open-symbolic",
             shrimply_i18n::text(tts::REVEAL_AUDIO_LABEL).as_ref(),
             move || {
                 if let Some(url) = NSURL::from_file_path(&reveal_path) {
@@ -397,7 +397,7 @@ fn audio(
         let cleared = editor.clone();
         let key = key.to_string();
         let clear = ActionButton::symbol(
-            "xmark",
+            "edit-clear-symbolic",
             shrimply_i18n::text(tts::CLEAR_AUDIO_LABEL).as_ref(),
             move || {
                 cleared.edit(&key, TtsInputEdit::Audio(None));

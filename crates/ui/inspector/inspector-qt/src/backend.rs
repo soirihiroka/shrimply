@@ -508,6 +508,14 @@ pub(crate) mod qobject {
             control: i32,
         ) -> QString;
         #[qinvokable]
+        #[cxx_name = "controlActionPresentation"]
+        fn control_action_presentation(
+            self: &InspectorBackend,
+            category: i32,
+            item: i32,
+            control: i32,
+        ) -> QMap<QMapPair_QString_QVariant>;
+        #[qinvokable]
         #[cxx_name = "controlHasAction"]
         fn control_has_action(
             self: &InspectorBackend,

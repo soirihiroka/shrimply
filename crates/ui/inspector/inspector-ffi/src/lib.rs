@@ -2,6 +2,7 @@ mod audio;
 mod audio_generator;
 mod audio_modifiers;
 mod caption;
+pub mod control;
 mod metadata;
 mod modifiers;
 mod project;

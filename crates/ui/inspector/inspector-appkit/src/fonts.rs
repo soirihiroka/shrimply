@@ -1,8 +1,10 @@
 use super::control::Context;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSCellImagePosition, NSImage, NSTextField, NSView};
+use objc2_app_kit::{NSCellImagePosition, NSTextField, NSView};
 use objc2_foundation::{MainThreadMarker, NSString};
-use shrimply_components_appkit::{ActionButton, column_append_intrinsic, column_stack, row_stack};
+use shrimply_components_appkit::{
+    ActionButton, bundled_symbol, column_append_intrinsic, column_stack, row_stack,
+};
 use shrimply_inspector_core::{InspectorControl, font_selector::FamilyEdit};
 use shrimply_project_document::project::FontFamily;
 
@@ -31,11 +33,9 @@ pub(super) fn view(
             mtm,
         );
         if matches!(family, FontFamily::GoogleFonts { .. }) {
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str("cloud"),
-                Some(&NSString::from_str("Google Fonts")),
-            );
-            button.view().setImage(image.as_deref());
+            button
+                .view()
+                .setImage(Some(&bundled_symbol("cloud-symbolic", "Google Fonts")));
             button
                 .view()
                 .setImagePosition(NSCellImagePosition::ImageLeading);
@@ -44,18 +44,23 @@ pub(super) fn view(
         row.addArrangedSubview(&NSView::new(mtm));
         for (symbol, label, enabled, edit) in [
             (
-                "chevron.up",
+                "go-up-symbolic",
                 "Move font up",
                 index > 0,
                 FamilyEdit::Move { index, offset: -1 },
             ),
             (
-                "chevron.down",
+                "go-down-symbolic",
                 "Move font down",
                 index + 1 < families.len(),
                 FamilyEdit::Move { index, offset: 1 },
             ),
-            ("trash", "Remove font", true, FamilyEdit::Remove(index)),
+            (
+                "user-trash-symbolic",
+                "Remove font",
+                true,
+                FamilyEdit::Remove(index),
+            ),
         ] {
             let context = context.clone();
             let control = control.clone();

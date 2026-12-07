@@ -124,13 +124,8 @@ pub(super) fn expanded_cards(mtm: objc2_foundation::MainThreadMarker) {
     let mut rows = Vec::new();
     for (label, editor) in editors {
         let suffix = row_stack(6.0, mtm);
-        let keyframe = ActionButton::symbol("stopwatch", "Keyframes", || {}, mtm);
-        let expression = ActionButton::symbol(
-            "chevron.left.forwardslash.chevron.right",
-            "Expression",
-            || {},
-            mtm,
-        );
+        let keyframe = ActionButton::symbol("stopwatch-symbolic", "Keyframes", || {}, mtm);
+        let expression = ActionButton::symbol("code-symbolic", "Expression", || {}, mtm);
         suffix.addArrangedSubview(keyframe.view());
         suffix.addArrangedSubview(expression.view());
         let row = control_row_with_suffix(label, &editor, Some(&suffix), mtm);
