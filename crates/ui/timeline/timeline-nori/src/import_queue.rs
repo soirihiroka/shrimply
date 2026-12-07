@@ -5,6 +5,7 @@ use crate::{
     items::NewItemTarget,
     project::{self, Asset, AssetOrigin, AssetSnapshot, CanvasSize, Project, Time},
 };
+use shrimply_editing_api::imports::{self, ImportPreparation};
 use shrimply_resource_pipeline::{CancelToken, Event, Subscription, TryNext};
 use shrimply_timeline_edit::{TrackKey, TrackKind, selection_state};
 use std::{
@@ -68,62 +69,6 @@ pub struct Destination {
     collision: DragCollisionMode,
 }
 
-impl Destination {
-    pub(super) fn insert_project_file(
-        self,
-        project: &mut Project,
-        path: &str,
-        default_duration: Time,
-    ) -> Result<(import::ImportResult, Time), String> {
-        use shrimply_editing_api::{
-            imports::{BinFilePlacement, insert_bin_file, inspect_bin_file},
-            protocol::CollisionBehavior,
-        };
-        let result = if import::file_kind(std::path::Path::new(path)) == Some(import::FileKind::Vtt)
-        {
-            let Target::Timeline(target) = self.target else {
-                return Err("A project-file drop needs a timeline destination".into());
-            };
-            let target = target.filter(|track| track.kind() == project::ItemKind::Caption);
-            let collision = match self.collision {
-                DragCollisionMode::Overwrite if target.is_some() => CollisionBehavior::Overwrite,
-                DragCollisionMode::Block => CollisionBehavior::Reject,
-                _ => CollisionBehavior::NewTrack,
-            };
-            let frame = self.start.as_frame(project.fps);
-            *project = insert_bin_file(
-                std::mem::take(project),
-                path,
-                BinFilePlacement {
-                    frame,
-                    scope: project::SequenceScopeId::root(),
-                    target,
-                    collision,
-                },
-                default_duration,
-            )?
-            .commit("Insert project file")?;
-            import::ImportResult {
-                selection: Vec::new(),
-                video: false,
-                audio: false,
-                captions: true,
-            }
-        } else {
-            let info = inspect_bin_file(project, path, default_duration)?;
-            let (result, _) =
-                apply_pending(project, &self.target, self.start, self.collision, &info)?;
-            if !result.video && !result.audio {
-                return Err("The file cannot be inserted at this timeline position".into());
-            }
-            project.index_assets()?;
-            project::commit_edit_checked(project, "Insert project file")?;
-            result
-        };
-        Ok((result, project.duration()))
-    }
-}
-
 pub fn destination(project: &Project, placement: Placement) -> Result<Destination, String> {
     let track = match placement.target {
         NewItemTarget::Automatic => None,
@@ -174,6 +119,13 @@ enum Phase {
         inspections: Vec<Inspection>,
         owned_files: Vec<OwnedFile>,
         source_deletions: Vec<SourceDeletion>,
+    },
+    ProjectFile {
+        path: String,
+        canvas_size: CanvasSize,
+        sources: project::ProjectSources,
+        preparation: ImportPreparation<import::MediaInfo>,
+        info: Option<Box<import::MediaInfo>>,
     },
     Failed {
         sources: Vec<PathBuf>,
@@ -259,6 +211,13 @@ impl Phase {
     fn poll(&mut self) -> Option<Result<(), String>> {
         match self {
             Self::Pending { .. } => return None,
+            Self::ProjectFile {
+                preparation, info, ..
+            } => {
+                return preparation
+                    .poll()
+                    .map(|result| result.map(|result| *info = Some(Box::new(result))));
+            }
             Self::Failed { error, .. } => return Some(Err(error.clone())),
             Self::Remuxing {
                 job,
@@ -309,6 +268,37 @@ impl Phase {
 }
 
 impl ImportQueue {
+    pub fn enqueue_project_file(
+        &mut self,
+        project: &Project,
+        path: &str,
+        destination: Destination,
+        default_duration: Time,
+    ) -> Result<BatchId, String> {
+        let snapshot = project.clone();
+        let source = path.to_owned();
+        let preparation = ImportPreparation::start(move || {
+            imports::approve_bin_inspection(&snapshot, &source)?;
+            imports::inspect_bin_file(&snapshot, &source, default_duration)
+        })?;
+        let batch = self.reserve_batch();
+        self.push(PendingBatch {
+            batch,
+            target: destination.target,
+            start: destination.start,
+            collision: destination.collision,
+            origin: AssetOrigin::Imported,
+            phase: Phase::ProjectFile {
+                path: path.to_owned(),
+                canvas_size: project.canvas_size,
+                sources: project.project_sources(),
+                preparation,
+                info: None,
+            },
+        });
+        Ok(batch)
+    }
+
     pub fn enqueue(
         &mut self,
         paths: impl IntoIterator<Item = PathBuf>,
@@ -549,6 +539,42 @@ impl ImportQueue {
                     result: Err(prepared.expect_err("remux cannot complete before inspection")),
                 });
             }
+            Phase::ProjectFile {
+                path,
+                canvas_size,
+                sources,
+                info,
+                ..
+            } => {
+                let result = prepared.and_then(|()| {
+                    let info = info.expect("completed inspection has media info");
+                    let current = project.project_sources();
+                    if canvas_size != project.canvas_size
+                        || current.asset_revision != sources.asset_revision
+                        || (info.project_file.is_some() && current != sources)
+                        || current.assets.get(&path) != sources.assets.get(&path)
+                    {
+                        return Err(
+                            "The project media changed during inspection. Drop the file again."
+                                .into(),
+                        );
+                    }
+                    let mut candidate = project.clone();
+                    let result =
+                        apply_project_file(&mut candidate, &target, start, collision, &info)?;
+                    candidate.index_assets()?;
+                    project::commit_edit_checked(&candidate, "Insert project file")?;
+                    let duration = candidate.duration();
+                    *project = candidate;
+                    Ok((result, duration))
+                });
+                return Some(Completion {
+                    batch,
+                    paths: Vec::new(),
+                    cancelled: false,
+                    result,
+                });
+            }
             Phase::Pending { .. } => unreachable!("unconfirmed import cannot complete"),
         };
         let paths = inspections
@@ -637,6 +663,43 @@ impl ImportQueue {
     pub fn take_source_deletion(&mut self) -> Option<SourceDeletion> {
         self.source_deletions.pop_front()
     }
+}
+
+fn apply_project_file(
+    project: &mut Project,
+    target: &Target,
+    start: Time,
+    collision: DragCollisionMode,
+    info: &import::MediaInfo,
+) -> Result<import::ImportResult, String> {
+    if info.caption_cues.is_empty() {
+        let (result, _) = apply_pending(project, target, start, collision, info)?;
+        if !result.video && !result.audio {
+            return Err("The file cannot be inserted at this timeline position".into());
+        }
+        return Ok(result);
+    }
+    use shrimply_editing_api::protocol::CollisionBehavior;
+    let Target::Timeline(target) = target else {
+        unreachable!("project-file imports use a timeline drop destination");
+    };
+    let target = target
+        .as_ref()
+        .filter(|track| track.kind() == project::ItemKind::Caption)
+        .cloned();
+    let collision = match collision {
+        DragCollisionMode::Overwrite if target.is_some() => CollisionBehavior::Overwrite,
+        DragCollisionMode::Block => CollisionBehavior::Reject,
+        _ => CollisionBehavior::NewTrack,
+    };
+    info.snapshot.ensure_current()?;
+    imports::insert_bin_captions(project, info, start, target, collision)?;
+    Ok(import::ImportResult {
+        selection: Vec::new(),
+        video: false,
+        audio: false,
+        captions: true,
+    })
 }
 
 fn apply_pending(

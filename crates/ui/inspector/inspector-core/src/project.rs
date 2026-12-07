@@ -1,6 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
-use shrimply_project_document::project::{CanvasSize, Project, Time};
+use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
+
+use shrimply_project_document::project::{CanvasSize, Project, ProjectChanges, Time};
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
@@ -122,45 +127,129 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
     InspectorSection { controls }
 }
 
+type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<PreparedEdit, String> + Send>;
+type PreparedBinEdit = ImportPreparation<(PreparedEdit, ProjectChanges)>;
+
+#[derive(Default)]
+pub(crate) struct BinImports {
+    project_path: Option<PathBuf>,
+    queued: VecDeque<(bool, BinEdit)>,
+    active: Option<(bool, PreparedBinEdit)>,
+}
+
+impl BinImports {
+    fn queue(&mut self, timeline: bool, prepare: BinEdit) {
+        let path = shrimply_project_document::project::active_project_path();
+        if self.project_path.as_ref() != Some(&path) {
+            *self = Self {
+                project_path: Some(path),
+                ..Self::default()
+            };
+        }
+        self.queued.push_back((timeline, prepare));
+    }
+}
+
 impl crate::InspectorController {
-    pub(crate) fn add_bin_file(&self, path: &std::path::Path) -> Result<(), String> {
-        self.add_bin_files(&[path])
+    pub fn add_bin_files<S: AsRef<Path> + Send + 'static>(
+        &self,
+        files: Vec<S>,
+    ) -> Result<(), String> {
+        self.add_bin_files_from(move || Ok(files))
     }
 
-    pub fn add_bin_files(&self, paths: &[impl AsRef<std::path::Path>]) -> Result<(), String> {
+    pub fn add_bin_files_from<S: AsRef<Path> + Send + 'static>(
+        &self,
+        files: impl FnOnce() -> Result<Vec<S>, String> + Send + 'static,
+    ) -> Result<(), String> {
         if self.target() != crate::InspectorTarget::MediaBin {
-            return Err("Open the Media Bin before dropping files".into());
+            return Err("Open the Media Bin before importing files".into());
         }
-        let prepared = shrimply_editing_api::imports::add_bin_files(
-            self.project.borrow().clone(),
-            paths,
-            &shrimply_project_document::project::active_project_path(),
-            self.bin_default_duration(),
-        )?;
-        self.commit_bin_edit(prepared, "Add to Media Bin", false)
+        self.bin_imports.borrow_mut().queue(
+            false,
+            Box::new(move |project, path, duration| {
+                imports::add_bin_files(project, &files()?, path, duration)
+            }),
+        );
+        Ok(())
+    }
+
+    pub fn poll_bin_import(&self) -> Option<Result<(), String>> {
+        if self.control_edit.borrow().strong_count() != 0 {
+            return None;
+        }
+        let mut imports = self.bin_imports.borrow_mut();
+        let path = imports.project_path.clone()?;
+        if path != shrimply_project_document::project::active_project_path() {
+            *imports = BinImports::default();
+            return None;
+        }
+        if let Some((timeline, active)) = &imports.active {
+            let result = active.poll()?;
+            let timeline = *timeline;
+            imports.active = None;
+            drop(imports);
+            let result = result.and_then(|(mut edit, changes)| {
+                {
+                    let project = self.project.borrow();
+                    edit.project = changes.apply(&project).map_err(|error| error.to_string())?;
+                    edit.project.asset_source_revision = project.asset_source_revision;
+                }
+                self.commit_bin_edit(
+                    edit,
+                    if timeline {
+                        "Insert project file"
+                    } else {
+                        "Add to Media Bin"
+                    },
+                    timeline,
+                )
+            });
+            return Some(result);
+        }
+        let (timeline, prepare) = imports.queued.pop_front()?;
+        let project = self.project.borrow().clone();
+        let duration = self.bin_default_duration();
+        match ImportPreparation::start(move || {
+            let edit = prepare(project.clone(), &path, duration)?;
+            let changes = ProjectChanges::between(&project, &edit.project)
+                .map_err(|error| error.to_string())?;
+            Ok((edit, changes))
+        }) {
+            Ok(active) => {
+                imports.active = Some((timeline, active));
+                None
+            }
+            Err(error) => Some(Err(error)),
+        }
     }
 
     pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {
-        let prepared = shrimply_editing_api::imports::new_bin_ebi(self.project.borrow().clone())?;
+        let prepared = imports::new_bin_ebi(self.project.borrow().clone())?;
         self.commit_bin_edit(prepared, "New Ebi File", false)
     }
 
-    pub(crate) fn insert_bin_file(&self, path: &str) -> Result<(), String> {
-        let candidate = self.project.borrow().clone();
-        let playhead = crate::model::player_snapshot(&self.player_state).position;
-        let frame = playhead.as_frame(candidate.fps);
-        let prepared = shrimply_editing_api::imports::insert_bin_file(
-            candidate,
-            path,
-            shrimply_editing_api::imports::BinFilePlacement {
-                frame,
-                scope: shrimply_timeline_edit::selection_state::active_scope(&self.selection_state),
-                target: None,
-                collision: Default::default(),
-            },
-            self.bin_default_duration(),
-        )?;
-        self.commit_bin_edit(prepared, "Insert project file", true)
+    pub(crate) fn insert_bin_file(&self, path: String) {
+        let position = crate::model::player_snapshot(&self.player_state).position;
+        let scope = shrimply_timeline_edit::selection_state::active_scope(&self.selection_state);
+        self.bin_imports.borrow_mut().queue(
+            true,
+            Box::new(move |project, _, duration| {
+                let frame = position.as_frame(project.fps);
+                imports::approve_bin_inspection(&project, &path)?;
+                imports::insert_bin_file(
+                    project,
+                    &path,
+                    imports::BinFilePlacement {
+                        frame,
+                        scope,
+                        target: None,
+                        collision: Default::default(),
+                    },
+                    duration,
+                )
+            }),
+        );
     }
 
     fn bin_default_duration(&self) -> Time {
