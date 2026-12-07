@@ -161,7 +161,7 @@ fn update_preview(
     match value.and_then(external_content::from_value) {
         Some(Content::Text(text)) => runtime.scene.update_text_drop_preview(text, point),
         Some(Content::Files(paths)) => runtime.scene.update_external_files_preview(&paths, point),
-        Some(Content::Texture(_)) | Some(Content::Url(_)) => {
+        Some(Content::Image(_) | Content::Texture(_) | Content::Url(_)) => {
             runtime.scene.clear_drop_preview();
             runtime.scene.external_drop_target(point)
         }

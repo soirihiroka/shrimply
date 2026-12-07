@@ -1,6 +1,7 @@
 //! Portable image decoding, independent of presentation or GPU state.
 
 use crate::Raster;
+use image::ImageFormat;
 
 pub mod animation;
 mod gif;
@@ -10,8 +11,31 @@ mod raster;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 67_108_864;
+pub const RASTER_EXTENSIONS: &[&str] = &[
+    "png", "avif", "bmp", "cur", "dds", "exr", "ff", "gif", "hdr", "heic", "heif", "hif", "ico",
+    "jfif", "jpeg", "jpg", "jxl", "pam", "pbm", "pgm", "pnm", "ppm", "tga", "tif", "tiff", "webp",
+];
 const COLOR_WORKING_BYTES_PER_PIXEL: usize = 48;
 const MAX_SOURCE_COPIES: usize = 4;
+
+enum Format {
+    Raster(ImageFormat),
+    JpegXl,
+    Gif,
+    Heif,
+}
+
+fn detect(bytes: &[u8]) -> Option<Format> {
+    if jxl::recognizes(bytes) {
+        Some(Format::JpegXl)
+    } else if gif::recognizes(bytes) {
+        Some(Format::Gif)
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        Some(Format::Heif)
+    } else {
+        raster::format(bytes).map(Format::Raster)
+    }
+}
 
 /// Conservative working-byte estimate when the caller only has encoded media and its size.
 pub fn estimated_working_bytes([width, height]: [u32; 2], source_bytes: usize) -> Option<usize> {
@@ -101,30 +125,53 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Option<Raster>, String>
 /// Decode a still image or the default frame of a supported image sequence.
 pub fn decode_with_limits(bytes: &[u8], limits: DecodeLimits) -> Result<Option<Raster>, String> {
     limits.check_source(bytes)?;
-    if jxl::recognizes(bytes) {
-        return jxl::JpegXl::open(bytes, limits.reserve_source(bytes, 1)?)?
-            .frame(0)
-            .map(Some);
+    match detect(bytes) {
+        Some(Format::Raster(format)) => raster::decode(bytes, format, limits),
+        Some(Format::JpegXl) => {
+            jxl::JpegXl::open(bytes, limits.reserve_source(bytes, 1)?)?.frame(0)
+        }
+        Some(Format::Gif) => gif::Gif::first_frame(bytes, limits.reserve_source(bytes, 3)?),
+        Some(Format::Heif) => heif::Heif::open(bytes, limits.reserve_source(bytes, 2)?)?.decode(),
+        None => return Ok(None),
     }
-    if let Some(format) = raster::format(bytes) {
-        return raster::decode(bytes, format, limits).map(Some);
-    }
-    if gif::recognizes(bytes) {
-        return gif::Gif::first_frame(bytes, limits.reserve_source(bytes, 3)?).map(Some);
-    }
-    if bytes.get(4..8) == Some(b"ftyp") {
-        return heif::decode(bytes, limits.reserve_source(bytes, 2)?).map(Some);
-    }
-    Ok(None)
+    .map(Some)
+}
+
+/// Identify a supported raster by its header and return a filename extension.
+pub fn probe_extension(bytes: &[u8]) -> Result<Option<&'static str>, String> {
+    let limits = DecodeLimits::default();
+    limits.check_source(bytes)?;
+    let extension = match detect(bytes) {
+        Some(Format::Raster(format)) => {
+            raster::dimensions(bytes, format, limits)?;
+            raster::extension(bytes, format)
+        }
+        Some(Format::JpegXl) => {
+            jxl::JpegXl::header(bytes, limits.reserve_source(bytes, 1)?)?;
+            "jxl"
+        }
+        Some(Format::Gif) => {
+            gif::screen(bytes, limits)?;
+            "gif"
+        }
+        Some(Format::Heif) => {
+            let image = heif::Heif::open(bytes, limits.reserve_source(bytes, 2)?)?;
+            image.dimensions()?;
+            image.extension()
+        }
+        None => return Ok(None),
+    };
+    Ok(Some(extension))
 }
 
 /// Read raster dimensions for layout without allocating decoded pixel buffers.
 /// Returns None if the source needs a full decode or is unrecognized.
 pub fn probe_dimensions(bytes: &[u8], limits: DecodeLimits) -> Result<Option<[u32; 2]>, String> {
     limits.check_source(bytes)?;
-    raster::format(bytes)
-        .map(|format| raster::dimensions(bytes, format, limits))
-        .transpose()
+    match detect(bytes) {
+        Some(Format::Raster(format)) => raster::dimensions(bytes, format, limits).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// Encode tightly packed RGBA as JPEG, preserving RGB channels regardless of alpha.

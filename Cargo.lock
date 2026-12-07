@@ -9951,7 +9951,6 @@ dependencies = [
  "async-channel",
  "hashbrown 0.17.2",
  "ika",
- "imagesize",
  "lyon_path",
  "nori",
  "panko",

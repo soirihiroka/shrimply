@@ -23,7 +23,7 @@ impl JpegXl {
         Ok(decoder)
     }
 
-    fn header(bytes: &[u8], limits: DecodeLimits) -> Result<(Self, &[u8]), String> {
+    pub(super) fn header(bytes: &[u8], limits: DecodeLimits) -> Result<(Self, &[u8]), String> {
         if bytes.len() > super::MAX_SOURCE_BYTES {
             return Err("JPEG XL exceeds the image source byte budget".into());
         }

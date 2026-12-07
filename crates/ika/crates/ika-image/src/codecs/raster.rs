@@ -4,12 +4,22 @@ use crate::{PixelData, Raster, RgbProfile};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use std::io::Cursor;
 
+const CUR_HEADER: &[u8] = b"\0\0\x02\0";
+
 pub(super) fn format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"#?RGBE") {
         return Some(ImageFormat::Hdr);
     }
     if matches!(bytes.get(..4), Some(b"II+\0" | b"MM\0+")) {
         return Some(ImageFormat::Tiff);
+    }
+    if bytes.starts_with(CUR_HEADER)
+        && let Some(count) = bytes.get(4..6).and_then(|count| count.try_into().ok())
+    {
+        let count = usize::from(u16::from_le_bytes(count));
+        if count > 0 && bytes.len() > 6 + count * 16 {
+            return Some(ImageFormat::Ico);
+        }
     }
     match image::guess_format(bytes) {
         Ok(
@@ -27,6 +37,19 @@ pub(super) fn format(bytes: &[u8]) -> Option<ImageFormat> {
         ) => Some(format),
         Err(_) if tga_header(bytes) => Some(ImageFormat::Tga),
         _ => None,
+    }
+}
+
+pub(super) fn extension(bytes: &[u8], format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Ico if bytes.starts_with(CUR_HEADER) => "cur",
+        ImageFormat::Pnm => match bytes[1] {
+            b'1' | b'4' => "pbm",
+            b'2' | b'5' => "pgm",
+            b'3' | b'6' => "ppm",
+            _ => "pam",
+        },
+        _ => format.extensions_str()[0],
     }
 }
 

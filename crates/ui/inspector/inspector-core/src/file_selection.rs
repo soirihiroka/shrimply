@@ -24,16 +24,11 @@ impl InspectorControlAction {
             },
             Self::SelectScene3dEnvironment => FileSelection {
                 title: "Select environment image",
-                extensions: &[
-                    "png", "jpg", "jpeg", "webp", "avif", "heic", "heif", "jxl", "hdr", "exr",
-                ],
+                extensions: ika::image::codecs::RASTER_EXTENSIONS,
             },
             Self::SelectPaintTexture { .. } => FileSelection {
                 title: "Select paint texture",
-                extensions: &[
-                    "png", "jpg", "jpeg", "webp", "avif", "heic", "heif", "jxl", "gif", "bmp",
-                    "tif", "tiff",
-                ],
+                extensions: ika::image::codecs::RASTER_EXTENSIONS,
             },
             _ => return None,
         })

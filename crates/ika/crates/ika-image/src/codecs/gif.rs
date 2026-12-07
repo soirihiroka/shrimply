@@ -82,6 +82,19 @@ fn word(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
 
+const SCREEN_END: usize = 13;
+
+pub(super) fn screen(bytes: &[u8], limits: DecodeLimits) -> Result<([u32; 2], u8), String> {
+    if !recognizes(bytes) {
+        return Err("Invalid GIF source".into());
+    }
+    let screen = bytes.get(6..SCREEN_END).ok_or("Incomplete GIF header")?;
+    let size = [u32::from(word(screen, 0)), u32::from(word(screen, 2))];
+    // The canvas, frame indices, and output copy can coexist.
+    limits.check_size(size, 16)?;
+    Ok((size, screen[4]))
+}
+
 impl Gif {
     pub(super) fn open(bytes: &[u8]) -> Result<Animation, String> {
         let gif = Self::parse(bytes, DecodeLimits::default(), true)?;
@@ -102,15 +115,15 @@ impl Gif {
     }
 
     fn parse(bytes: &[u8], limits: DecodeLimits, animated: bool) -> Result<Self, String> {
-        if bytes.len() > super::MAX_SOURCE_BYTES || !recognizes(bytes) {
-            return Err("Invalid or oversized GIF source".into());
+        if bytes.len() > super::MAX_SOURCE_BYTES {
+            return Err("GIF exceeds the image source byte budget".into());
         }
-        let mut input = Cursor { bytes, offset: 6 };
-        let screen = input.take(7)?;
-        let size = [u32::from(word(screen, 0)), u32::from(word(screen, 2))];
-        // The canvas, frame indices, and output copy can coexist.
-        limits.check_size(size, 16)?;
-        let global = input.palette(screen[4])?;
+        let (size, flags) = screen(bytes, limits)?;
+        let mut input = Cursor {
+            bytes,
+            offset: SCREEN_END,
+        };
+        let global = input.palette(flags)?;
         let mut frames = Vec::new();
         let mut control = Control::default();
         loop {

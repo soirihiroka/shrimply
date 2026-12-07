@@ -12,7 +12,6 @@ async-channel.workspace = true
 serde_json.workspace = true
 shrimply-process-reporting = { workspace = true }
 hashbrown.workspace = true
-imagesize.workspace = true
 shrimply-property-model = { workspace = true }
 panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor"] }
@@ -39,6 +38,6 @@ shrimply-cross-ui-theme = { workspace = true }
 shrimply-i18n = { workspace = true }
 tracing.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
-ika = { workspace = true, features = ["draw", "scene", "icon-draw"] }
+ika = { workspace = true, features = ["draw", "scene", "icon-draw", "media"] }
 lyon_path = "1"
 shrimply-timeline-snap = { workspace = true }
