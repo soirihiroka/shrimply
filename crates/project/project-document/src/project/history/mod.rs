@@ -11,6 +11,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,7 @@ thread_local! {
     static ACTIVE_SESSION: RefCell<Option<ActiveSession>> = const { RefCell::new(None) };
     static HISTORY_REVISION: Cell<u64> = const { Cell::new(0) };
     static PROVISIONAL_EDIT: Cell<bool> = const { Cell::new(false) };
+    static PROVISIONAL_GESTURE: RefCell<Weak<ProvisionalGesture>> = const { RefCell::new(Weak::new()) };
 }
 
 struct ActiveSession {
@@ -367,6 +369,38 @@ pub fn activate_project(mut prepared: PreparedProject) -> Project {
     );
     tracing::info!(path = %prepared.path.display(), "Activated project");
     project
+}
+
+/// Owns an in-progress gesture whose preview has not been committed to history.
+pub struct ProvisionalGesture {
+    path: PathBuf,
+    revision: u64,
+}
+
+impl ProvisionalGesture {
+    pub fn is_current(&self) -> bool {
+        self.revision == history_revision() && self.path == active_project_path()
+    }
+}
+
+pub fn provisional_gesture_active() -> bool {
+    PROVISIONAL_GESTURE.with_borrow(|gesture| {
+        gesture
+            .upgrade()
+            .is_some_and(|gesture| gesture.is_current())
+    })
+}
+
+pub fn begin_provisional_gesture() -> Option<Rc<ProvisionalGesture>> {
+    if provisional_gesture_active() {
+        return None;
+    }
+    let gesture = Rc::new(ProvisionalGesture {
+        path: active_project_path(),
+        revision: history_revision(),
+    });
+    PROVISIONAL_GESTURE.replace(Rc::downgrade(&gesture));
+    Some(gesture)
 }
 
 /// Preview a synchronous inspector mutation without advancing autosave or history.

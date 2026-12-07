@@ -264,13 +264,12 @@ impl qobject::InspectorBackend {
     }
 
     pub fn media_bin_access(&self, row: i32) -> QMap<QMapPair_QString_QVariant> {
-        let Some(access) = self
+        let Some((icon, label)) = self
             .control(0, 0, row)
             .and_then(|control| control.media_access)
         else {
             return QMap::default();
         };
-        let (icon, label) = access.presentation();
         [
             ("icon", QString::from(icon)),
             ("label", shrimply_i18n_qt::text(label)),
@@ -284,6 +283,22 @@ impl qobject::InspectorBackend {
         self.control(0, 0, row).is_some_and(|control| {
             shrimply_inspector_ffi::media_bin_matches(&control.path, &query.to_string())
         })
+    }
+
+    pub fn media_file_properties(&self, row: i32) -> QString {
+        let result = self
+            .control(0, 0, row)
+            .ok_or_else(|| "Project file is unavailable".to_owned())
+            .and_then(|control| {
+                crate::with_controller(|controller| {
+                    shrimply_inspector_ffi::media_file_properties(controller, &control.path)
+                })
+            });
+        QString::from(
+            result
+                .unwrap_or_else(|error| serde_json::json!({"error": error}))
+                .to_string(),
+        )
     }
 
     pub fn category_keys(&self) -> QStringList {

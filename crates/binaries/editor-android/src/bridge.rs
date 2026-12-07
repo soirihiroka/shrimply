@@ -631,6 +631,10 @@ fn run_project(
         changed |= runtime.poll_preview_input();
         meter_animating = audio_meter.update(runtime.take_audio_peaks(), Instant::now());
         if let Some(scene) = runtime.timeline.as_mut() {
+            if runtime.foreground {
+                changed |= scene.poll_external_content();
+            }
+            drop(scene.drain_external_import_events());
             timeline_dirty |= meter_animating && scene.audio_monitor_progress() > 0.0;
             if runtime.foreground && viewport.visible && viewport.width > 0 && viewport.height > 0 {
                 let size = shrimply_components_nori::canvas::vec2(

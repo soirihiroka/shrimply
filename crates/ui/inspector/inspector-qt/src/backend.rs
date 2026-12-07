@@ -990,6 +990,27 @@ pub(crate) mod qobject {
         fn media_bin_access(self: &InspectorBackend, row: i32) -> QMap_QString_QVariant;
 
         #[qinvokable]
+        #[cxx_name = "mediaFileProperties"]
+        fn media_file_properties(self: &InspectorBackend, row: i32) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "renameMediaFile"]
+        fn rename_media_file(
+            self: &InspectorBackend,
+            rename_token: &QString,
+            new_path: &QString,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "replaceMediaFile"]
+        fn replace_media_file(
+            self: &InspectorBackend,
+            rename_token: &QString,
+            source: &QString,
+            use_blob: bool,
+        ) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "mediaBinMatches"]
         fn media_bin_matches(self: &InspectorBackend, row: i32, query: QString) -> bool;
 

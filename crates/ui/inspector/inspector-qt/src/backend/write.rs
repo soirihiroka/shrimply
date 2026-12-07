@@ -90,12 +90,43 @@ impl qobject::InspectorBackend {
                     .ok_or_else(|| "Only local files can be added to the Media Bin".to_owned())
             })
             .collect::<Result<Vec<_>, _>>()
-            .and_then(|paths| {
-                crate::with_controller(|controller| controller.add_bin_files(&paths))
-            });
+            .and_then(|paths| crate::with_controller(|controller| controller.add_bin_files(paths)));
         let accepted = result.is_ok();
         self.as_mut().finish(result);
         accepted
+    }
+
+    pub fn rename_media_file(&self, rename_token: &QString, new_path: &QString) -> QString {
+        match crate::with_controller(|controller| {
+            controller.rename_media_file(&rename_token.to_string(), &new_path.to_string())
+        }) {
+            Ok(()) => {
+                crate::mark_dirty();
+                QString::default()
+            }
+            Err(error) => QString::from(error),
+        }
+    }
+
+    pub fn replace_media_file(
+        &self,
+        rename_token: &QString,
+        source: &QString,
+        use_blob: bool,
+    ) -> QString {
+        let rename_token = rename_token.to_string();
+        let result = crate::with_controller(|controller| {
+            if use_blob {
+                controller.replace_media_file_with_blob(&rename_token, &source.to_string())
+            } else {
+                let path = QUrl::from(source)
+                    .to_local_file()
+                    .map(|path| std::path::PathBuf::from(path.to_string()))
+                    .ok_or("Choose a local replacement file")?;
+                controller.replace_media_file_from(&rename_token, move || Ok(path))
+            }
+        });
+        result.err().map_or_else(QString::default, QString::from)
     }
 
     pub fn trigger_control_action(

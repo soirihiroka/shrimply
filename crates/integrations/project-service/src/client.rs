@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     error::Error as _,
     fmt,
     fs::File,
@@ -14,8 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, stream};
 use reqwest::{Url, blocking::Client, header};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-use shrimply_project_document::project::{Project, decode_shrimp};
+use serde_value::Value;
+use shrimply_project_document::project::{Project, decode_shared_document, decode_shrimp};
 use shrimply_project_protocol::{
     DEFAULT_HTTP_PORT, LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame,
     LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary,
@@ -43,6 +44,7 @@ use crate::{MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 type RpcClient = rpc::project_service_client::ProjectServiceClient<Channel>;
+type Document = BTreeMap<String, Value>;
 
 #[derive(Debug)]
 pub enum RequestError {
@@ -536,7 +538,7 @@ impl ProjectClient {
     ) -> Result<SyncResponse, RequestError> {
         let request = self.request(project_value(id, request)?)?;
         let reply = call(self.rpc(false).sync(request))?;
-        let reply: shrimply_project_protocol::SyncResponse<Value, crate::Presence> =
+        let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
             decode_payload(&reply.msgpack)?;
         Ok(SyncResponse {
             version: reply.version.map(decode_version).transpose()?,
@@ -923,30 +925,22 @@ fn decode_document(value: rpc::Document) -> Result<ProjectVersion, RequestError>
 }
 
 fn decode_version(
-    version: shrimply_project_protocol::ProjectVersion<Value>,
+    version: shrimply_project_protocol::ProjectVersion<Document>,
 ) -> Result<ProjectVersion, RequestError> {
-    let value = std::sync::Arc::unwrap_or_clone(version.project);
-    let project: Project = if let Some(legacy) = value.get(LEGACY_CHECKPOINT_FIELD) {
+    let document = Arc::unwrap_or_clone(version.project);
+    let project = if let Some(legacy) = document.get(LEGACY_CHECKPOINT_FIELD) {
+        let Value::String(legacy) = legacy else {
+            return Err(RequestError::InvalidProject(
+                "invalid legacy project checkpoint".into(),
+            ));
+        };
         let bytes = STANDARD
-            .decode(legacy.as_str().ok_or_else(|| {
-                RequestError::InvalidProject("invalid legacy project checkpoint".into())
-            })?)
+            .decode(legacy)
             .map_err(|error| RequestError::InvalidProject(error.to_string()))?;
         decode_shrimp(&bytes).map_err(RequestError::InvalidProject)?
-    } else if value
-        .get("format_version")
-        .and_then(Value::as_u64)
-        .is_some_and(|version| {
-            version != u64::from(shrimply_project_document::project::PROJECT_FORMAT_VERSION)
-        })
-    {
-        shrimply_project_document::project::decode_project_payload(&encode_payload(&value)?)
-            .map_err(RequestError::InvalidProject)?
     } else {
-        serde_json::from_value(value)
-            .map_err(|error| RequestError::InvalidProject(error.to_string()))?
+        decode_shared_document(document).map_err(RequestError::InvalidProject)?
     };
-    let project = project.upgrade_recorded_controls();
     project.validate().map_err(RequestError::InvalidProject)?;
     Ok(ProjectVersion {
         revision: version.revision,
