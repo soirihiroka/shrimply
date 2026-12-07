@@ -8,7 +8,7 @@ Windows is currently community-supported.
 * **GPU**: a compatible NVIDIA GPU (Turing through Blackwell; GTX 900+ may
   work) with up-to-date NVIDIA drivers.
 
-## Installation
+## Install
 
 Download the Windows ZIP from [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
 extract it, and run `shrimply.exe`.

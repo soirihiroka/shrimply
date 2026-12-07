@@ -72,6 +72,22 @@ impl Runtime {
         Ok(serde_json::json!({"paths": paths}))
     }
 
+    pub(super) fn media_file_properties(&self, request: &Value) -> Result<Value, String> {
+        let controller = self.inspector.as_ref().ok_or("Open a project first")?;
+        let path = request["path"].as_str().ok_or("Choose a project file")?;
+        document::media_file_properties(controller, path)
+    }
+
+    pub(super) fn rename_media_file(&mut self, request: &Value) -> Result<Value, String> {
+        let controller = self.inspector.as_ref().ok_or("Open a project first")?;
+        let token = request["rename_token"].as_str().ok_or("Choose a project file")?;
+        let new_path = request["new_path"].as_str().ok_or("Enter a project file path")?;
+        controller.rename_media_file(token, new_path)?;
+        self.inspector_stamp = None;
+        self.timeline_changed()?;
+        Ok(serde_json::json!({}))
+    }
+
     pub fn poll_inspector(&mut self) -> bool {
         if !self.foreground
             || self.preview_interaction.active()
@@ -90,6 +106,16 @@ impl Runtime {
         self.inspector_polled_at = std::time::Instant::now();
         let revision = player::snapshot(&self.player).revision;
         let mut changed = self.inspector.as_ref().is_some_and(document::poll);
+        if let Some(result) = self
+            .inspector
+            .as_ref()
+            .and_then(|controller| controller.poll_bin_import())
+        {
+            if let Err(error) = result {
+                self.error = Some(error);
+            }
+            changed = true;
+        }
         changed |= self.inspector_visible
             && self
                 .inspector_document
@@ -268,6 +294,10 @@ impl Runtime {
         let media_bin = document.target == shrimply_inspector_core::InspectorTarget::MediaBin;
         let mut command = request["command"].clone();
         document::remote::validate_file_command(controller, document, &command)?;
+        if media_bin {
+            self.queue_bin_inputs(vec![super::file_drop::BinInput::new(request, source)?])?;
+            return self.backend.snapshot();
+        }
         let staged = self.backend.stage_picked_file(request, source)?;
         let inspected = shrimply_asset::Asset::new(&staged.path).snapshot();
         let result = (|| {
@@ -280,9 +310,6 @@ impl Runtime {
             self.backend
                 .discard_staged(&staged, inspected.as_ref().ok())
                 .map_err(|cleanup| format!("{error}; {cleanup}"))?;
-        } else if media_bin {
-            self.backend
-                .discard_staged(&staged, inspected.as_ref().ok())?;
         }
         result
     }

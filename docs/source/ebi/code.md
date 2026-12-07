@@ -64,7 +64,7 @@ The preview follows a Vim editing sequence. `v` starts a characterwise selection
 
 Give inline source a `lang` and pass it as `code={source}` or as a literal XML
 body. Use `src="file.py"` to load a file relative to the scene source.
-Fixed dimensions let you [scroll](scrolling.md) or [wrap long lines](text-wrapping.md).
+Fixed dimensions let you [scroll](elements/box.md#scrolling) or [wrap long lines](elements/text.md).
 
 A `Code` defaults to monospace. `Text` defaults to sans-serif.
 

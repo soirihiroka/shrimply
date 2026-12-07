@@ -108,6 +108,39 @@ impl Project {
         Ok(())
     }
 
+    pub fn rename_project_file(&mut self, from: &str, to: &str) -> Result<(), String> {
+        validate_text_path(to)?;
+        let text = self.text_files.get(from);
+        if text.is_none() && !self.asset_files.contains_key(from) {
+            return Err(format!("Project file {from:?} no longer exists"));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if self.asset_files.keys().map(String::as_str)
+            .chain(self.text_files.iter().map(|(path, _)| path))
+            .any(|path| path != from && paths_overlap(path, to))
+        {
+            return Err(format!("Project path {to:?} is already in use"));
+        }
+        if let Some(text) = text {
+            return self.move_text_file(from, to.to_owned(), &super::text_digest(text));
+        }
+        let files = Arc::make_mut(&mut self.asset_files);
+        let asset = files.remove(from).expect("located project file");
+        files.insert(to.to_owned(), asset);
+        let origins = Arc::make_mut(&mut self.asset_origins);
+        if let Some(origin) = origins.remove(from) {
+            origins.insert(to.to_owned(), origin);
+        }
+        self.visit_timeline_assets_mut(|asset| {
+            if asset.project_path() == Some(from) {
+                *asset = asset.clone().with_project_path(to);
+            }
+        });
+        Ok(())
+    }
+
     pub fn project_path_conflicts(&self, path: &str) -> bool {
         conflicts(&self.asset_files, &self.text_files, path)
     }

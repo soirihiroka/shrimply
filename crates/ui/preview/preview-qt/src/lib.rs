@@ -570,6 +570,10 @@ pub extern "C" fn shrimply_qt_render_audio_meter(
     })
 }
 
+pub fn poll_timeline_imports() -> Option<String> {
+    SURFACES.with_borrow_mut(|surfaces| surfaces.as_mut()?.timeline.poll_external_imports())
+}
+
 pub fn preview_toolbar() -> toolbar::Presentation {
     SURFACES.with_borrow(|surfaces| {
         surfaces

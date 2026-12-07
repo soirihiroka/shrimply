@@ -65,11 +65,39 @@ pub fn media_bin_controls(
     let [InspectorListItem::Flat(section)] = category.items.as_slice() else {
         return None;
     };
-    section.controls.split_at_checked(2)
+    let actions = section
+        .controls
+        .iter()
+        .take_while(|control| {
+            matches!(
+                control.action,
+                Some(
+                    shrimply_inspector_core::InspectorControlAction::AddBinFile
+                        | shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile
+                )
+            )
+        })
+        .count();
+    Some(section.controls.split_at(actions))
 }
 
 pub fn media_bin_matches(path: &str, query: &str) -> bool {
     path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
+}
+
+pub fn media_file_properties(controller: &InspectorController, path: &str) -> Result<Value, String> {
+    let properties = controller.media_file_properties(path)?;
+    let utf16_offset = |byte| properties.path[..byte].encode_utf16().count();
+    let fields: Vec<_> = properties.fields.into_iter().map(|(label, value)| {
+        serde_json::json!({"label": shrimply_i18n::text(label), "value": value})
+    }).collect();
+    Ok(serde_json::json!({
+        "path": properties.path,
+        "selection_start": utf16_offset(properties.selection.start),
+        "selection_end": utf16_offset(properties.selection.end),
+        "fields": fields,
+        "rename_token": properties.rename_token,
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq)]

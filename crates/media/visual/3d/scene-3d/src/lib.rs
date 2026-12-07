@@ -3,7 +3,7 @@ mod obj;
 
 use panko::Vec3;
 use serde::{Deserialize, Serialize};
-use shrimply_asset::Asset;
+use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_property_model::Color;
 use shrimply_property_model::timeline_value::*;
 pub use shrimply_transform_3d::{
@@ -13,8 +13,27 @@ pub use shrimply_transform_3d::{
     TrackingSettings, Transform3D, VGGT_SLAM_TRACKING_MODEL, focal_length_mm, vertical_fov_degrees,
 };
 
-pub use glb::{GlbError, load_glb};
-pub use obj::{MeshMaterial, ObjError, ObjMesh, TextureAtlas, TextureMapping, load_obj, parse_obj};
+pub use obj::{MeshMaterial, ObjError, ObjMesh, TextureAtlas, TextureMapping, parse_obj};
+
+pub fn load_model(asset: &AssetSnapshot) -> Result<ObjMesh, String> {
+    let path = asset.path();
+    let mesh = if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+    {
+        glb::load_glb(asset).map_err(|error| error.to_string())
+    } else {
+        asset
+            .open_reader()
+            .map_err(|error| error.to_string())
+            .and_then(|reader| {
+                parse_obj(std::io::BufReader::new(reader)).map_err(|error| error.to_string())
+            })
+    }
+    .map_err(|error| format!("could not load {}: {error}", path.display()))?;
+    asset.verify_current()?;
+    Ok(mesh)
+}
 
 pub const DEFAULT_CAMERA_VERTICAL_FOV_DEGREES: f32 = 50.0;
 pub const DEFAULT_CAMERA_FRAMING_MARGIN: f32 = 1.1;

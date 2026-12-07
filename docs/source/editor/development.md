@@ -51,3 +51,9 @@ Initialize the submodules before building the experimental editor package.
 ```console
 $ docker buildx build --target export --output type=local,dest=dist/stage .
 ```
+
+## Licensing
+
+Shrimply is licensed under the GNU General Public License, version 3 or later.
+For nonfree GPU SDKs and optional camera RAW codec workers, see
+[Nonfree Codecs and Licenses](integrations/nonfree-codecs.md).

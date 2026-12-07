@@ -442,6 +442,14 @@ impl qobject::EditorBackend {
     pub fn poll(mut self: Pin<&mut Self>) {
         #[cfg(windows)]
         self.as_mut().poll_gpu_preflight();
+        if let Some(Err(error)) = shrimply_inspector_qt::poll_bin_import() {
+            self.as_mut()
+                .emit_error("Could not import project media", &error);
+        }
+        if let Some(error) = shrimply_preview_qt::poll_timeline_imports() {
+            self.as_mut()
+                .emit_error("Timeline operation failed", &error);
+        }
         for error in shrimply_trust_core::poll_edits() {
             self.as_mut().emit_error("Could not change source", &error);
         }

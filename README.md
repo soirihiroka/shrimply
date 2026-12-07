@@ -63,7 +63,7 @@ SDK](https://developer.nvidia.com/designworks/optix/download), [Optical Flow
 SDK](https://developer.nvidia.com/optical-flow-sdk), and [Video Codec
 SDK](https://developer.nvidia.com/video-codec-sdk), as well as separately
 licensed model weights. Those components retain their own license terms; see
-the [license documentation](docs/source/extra/licenses.md) and
+the [license documentation](docs/source/licenses.md) and
 [third-party notices](THIRDPARTY.md) for details.
 
 ## Star History

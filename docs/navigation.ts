@@ -1,61 +1,148 @@
 const platformPages = ["editor/linux", "editor/macos", "editor/windows", "editor/android"];
-const mediaGuides = ["editor/blender", "editor/kdenlive-import", "editor/manim"];
-const computeFeatures = [
-  "compute/transcription", "compute/text-to-speech", "compute/video-segmentation",
-  "compute/voice-conversion", "compute/camera-tracking", "compute/video-generation",
+const legacyComputeFeatures = [
+  "transcription", "text-to-speech", "video-segmentation",
+  "voice-conversion", "camera-tracking", "video-generation",
 ];
-const extraPages = ["extra/licenses", "extra/security", "extra/development"];
 
 export const sections = [
-  { title: "Editor", pages: ["editor/install", "editor/index", "editor/media", "editor/modifiers", "editor/export", "editor/cli", "editor/development"] },
-  { title: "Compute", pages: ["compute/install", ...computeFeatures, "compute/development"] },
-  { title: "Collaboration", pages: ["collaboration/install", "collaboration/index", "collaboration/development"] },
-  { title: "Ebi", pages: [
-    "ebi/quickstart", "ebi/language-basics", "ebi/advanced-language",
-    "ebi/components", "ebi/expressions", "ebi/cli", "ebi/presenter", "ebi/editor-setup", "ebi/development",
-  ] },
-  { title: "Extra", pages: extraPages },
+  {
+    title: "Editor",
+    pages: ["editor/install", "editor/index", "editor/import", "editor/integrations", "editor/development"],
+  },
+  {
+    title: "Ebi",
+    pages: [
+      "ebi/quickstart", "ebi/syntax", "ebi/variables", "ebi/functions", "ebi/types",
+      "ebi/elements", "ebi/animation", "ebi/expressions",
+      "ebi/cli", "ebi/presenter", "ebi/editor-setup", "ebi/development",
+    ],
+  },
+  {
+    title: "Compute Server",
+    pages: ["compute-server/install", "compute-server/index", "compute-server/licenses", "compute-server/development"],
+  },
+  {
+    title: "Project Server",
+    pages: ["project-server/install", "project-server/index", "project-server/development"],
+  },
+  {
+    title: "Project",
+    pages: ["contributing", "licenses"],
+  },
 ];
 
 export const children: Record<string, string[]> = {
   "editor/install": platformPages,
-  "editor/media": mediaGuides,
-  "ebi/language-basics": ["ebi/language", "ebi/functions", "ebi/signals"],
-  "ebi/advanced-language": ["ebi/dataframes", "ebi/queries", "ebi/shaders"],
-  "ebi/expressions": ["ebi/from-after-effects", "ebi/lip-sync"],
-  "ebi/editor-setup": ["ebi/editor-setup/vscode", "ebi/editor-setup/zed", "ebi/editor-setup/neovim", "ebi/editor-setup/language-server"],
-  "ebi/components": [
-    "ebi/layout", "ebi/shapes", "ebi/scene-3d", "ebi/charts", "ebi/text-wrapping", "ebi/images-and-textures", "ebi/video",
-    "ebi/layout-and-animation", "ebi/curves", "ebi/colors",
-    "ebi/scrolling", "ebi/code", "ebi/tex",
+  "editor/import": ["editor/import/kdenlive"],
+  "editor/integrations": [
+    "editor/integrations/blender",
+    "editor/integrations/manim",
+    "editor/integrations/nonfree-codecs",
+    "editor/integrations/copilot",
+    "editor/cli",
   ],
-  "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/plot", "ebi/charts/flow-fields", "ebi/charts/vector-fields", "ebi/charts/distributions"],
-  "ebi/images-and-textures": [
-    "ebi/images-and-textures/remote-images",
-    "ebi/images-and-textures/filters",
-    "ebi/images-and-textures/masks-and-layers",
+  "ebi/types": [
+    "ebi/types/collections",
+    "ebi/types/dataframes-and-sql",
+    "ebi/types/colors",
+    "ebi/types/curves",
+    "ebi/types/textures",
+  ],
+  "ebi/elements": [
+    "ebi/elements/box",
+    "ebi/elements/text",
+    "ebi/elements/shapes",
+    "ebi/elements/media",
+    "ebi/code",
+    "ebi/elements/tex",
+    "ebi/elements/charts",
+    "ebi/elements/scene-3d",
+  ],
+  "ebi/elements/charts": [
+    "ebi/elements/charts/functions-and-data",
+    "ebi/elements/charts/distributions",
+    "ebi/elements/charts/3d-plots",
+  ],
+  "ebi/expressions": ["ebi/lip-sync", "ebi/from-after-effects"],
+  "ebi/editor-setup": [
+    "ebi/editor-setup/vscode",
+    "ebi/editor-setup/zed",
+    "ebi/editor-setup/neovim",
+    "ebi/editor-setup/language-server",
   ],
 };
 
-export const movedPages = new Map([
+export const movedPages = new Map<string, string>([
   ["getting-started", "index"],
   ["guides/editor", "editor/index"],
   ["integrations/cli", "editor/cli"],
   ["editor/build-from-source", "editor/development"],
-  ["server/index", "compute/install"],
-  ["compute/index", "compute/install"],
+  ["editor/media", "editor/index"],
+  ["editor/modifiers", "editor/index"],
+  ["editor/export", "editor/index"],
+  ["guides/media", "editor/index"],
+  ["guides/modifiers", "editor/index"],
+  ["guides/export", "editor/index"],
+  ["editor/blender", "editor/integrations/blender"],
+  ["guides/blender", "editor/integrations/blender"],
+  ["editor/manim", "editor/integrations/manim"],
+  ["guides/manim", "editor/integrations/manim"],
+  ["editor/kdenlive-import", "editor/import/kdenlive"],
+  ["guides/kdenlive-import", "editor/import/kdenlive"],
+  ...platformPages.map((page): [string, string] => [page.split("/")[1], page]),
+  ["server/index", "compute-server/install"],
+  ["compute/index", "compute-server/install"],
+  ["compute/install", "compute-server/install"],
+  ["compute/development", "compute-server/development"],
+  ...legacyComputeFeatures.flatMap((feature): [string, string][] => [
+    ["compute/" + feature, "compute-server/index"],
+    ["server/" + feature, "compute-server/index"],
+  ]),
+  ["collaboration/install", "project-server/install"],
+  ["collaboration/index", "project-server/index"],
+  ["collaboration/development", "project-server/development"],
   ["ebi/index", "ebi/quickstart"],
+  ["ebi/language-basics", "ebi/syntax"],
+  ["ebi/language", "ebi/syntax"],
+  ["ebi/signals", "ebi/variables"],
+  ["ebi/advanced-language", "ebi/types/dataframes-and-sql"],
+  ["ebi/dataframes", "ebi/types/dataframes-and-sql"],
+  ["ebi/queries", "ebi/types/dataframes-and-sql"],
+  ["ebi/data-and-charts", "ebi/types/dataframes-and-sql"],
+  ["ebi/shaders", "ebi/functions"],
+  ["ebi/colors", "ebi/types/colors"],
+  ["ebi/curves", "ebi/types/curves"],
+  ["ebi/images-and-textures", "ebi/types/textures"],
+  ["ebi/images-and-textures/remote-images", "ebi/types/textures"],
+  ["ebi/images-and-textures/filters", "ebi/types/textures"],
+  ["ebi/images-and-textures/masks-and-layers", "ebi/types/textures"],
+  ["ebi/components", "ebi/elements"],
+  ["ebi/layout", "ebi/elements/box"],
+  ["ebi/scrolling", "ebi/elements/box"],
+  ["ebi/text-wrapping", "ebi/elements/text"],
+  ["ebi/shapes", "ebi/elements/shapes"],
+  ["ebi/video", "ebi/elements/media"],
   ["ebi/code-view", "ebi/code"],
+  ["ebi/tex", "ebi/elements/tex"],
+  ["ebi/charts", "ebi/elements/charts"],
+  ["ebi/charts/functions-and-data", "ebi/elements/charts/functions-and-data"],
+  ["ebi/charts/distributions", "ebi/elements/charts/distributions"],
+  ["ebi/charts/plot", "ebi/elements/charts/3d-plots"],
+  ["ebi/charts/3d-plots", "ebi/elements/charts/3d-plots"],
+  ["ebi/charts/flow-fields", "ebi/elements/charts/3d-plots"],
+  ["ebi/charts/vector-fields", "ebi/elements/charts/3d-plots"],
+  ["ebi/scene-3d", "ebi/elements/scene-3d"],
+  ["ebi/layout-and-animation", "ebi/animation"],
   ["ebi/editor-and-presenter", "ebi/presenter"],
-  ["ebi/data-and-charts", "ebi/queries"],
-  ["ebi/charts/3d-plots", "ebi/charts/plot"],
-  ...[...platformPages, ...extraPages].map((page) => [page.split("/")[1], page]),
-  ...[
-    "editor/media", "editor/modifiers", "editor/export", ...mediaGuides,
-    "ebi/expressions", ...children["ebi/expressions"],
-  ].map((page) => ["guides/" + page.split("/")[1], page]),
-  ...computeFeatures.map((page) => [page.replace(/^compute\//, "server/"), page]),
-] as [string, string][]);
+  ["guides/expressions", "ebi/expressions"],
+  ["guides/from-after-effects", "ebi/from-after-effects"],
+  ["guides/lip-sync", "ebi/lip-sync"],
+  ["extra/licenses", "licenses"],
+  ["extra/security", "editor/integrations"],
+  ["security", "editor/integrations"],
+  ["extra/development", "contributing"],
+  ["development", "contributing"],
+]);
 
 export function pageTree(id: string): string[] {
   return [id, ...(children[id] ?? []).flatMap(pageTree)];

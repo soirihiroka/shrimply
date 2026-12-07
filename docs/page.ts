@@ -154,7 +154,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
         <h2>Project</h2>
         <ul>
           <li><a href="${repository}">GitHub</a></li>
-          <li><a href="${hostedDocsUrl("extra/licenses.html")}">Licenses</a></li>
+          <li><a href="${hostedDocsUrl("licenses.html")}">Licenses</a></li>
         </ul>
       </section>
     </nav>
@@ -170,7 +170,7 @@ function Layout({ id, title, html, headings, pages, searchIndex, previous, next 
   const pageTitle = (page: string) => escape(page === "index" ? "Home" : pages.get(page)!.title);
   const link = (page: string) => {
     const label = page.endsWith("/install") ? "Installation"
-      : page.endsWith("/development") && page !== "extra/development" ? "Development"
+      : page.endsWith("/development") ? "Development"
       : pageTitle(page);
     return template`<a href="${pageUrl(page)}"${id === page ? ' aria-current="page"' : ""}>${label}</a>`;
   };

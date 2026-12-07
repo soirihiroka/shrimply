@@ -650,7 +650,7 @@ kbd, .guilabel { display: inline-block; font-family: inherit; font-weight: 650; 
 
 .table-scroll { margin: 1rem 0; }
 td img:not(.action-icon) { max-width: none; }
-[data-page="editor/kdenlive-import"] table:has(th:nth-child(3)) :is(th, td):nth-child(2) { white-space: nowrap; }
+[data-page="editor/import/kdenlive"] table:has(th:nth-child(3)) :is(th, td):nth-child(2) { white-space: nowrap; }
 
 .code-comparison {
   display: grid;

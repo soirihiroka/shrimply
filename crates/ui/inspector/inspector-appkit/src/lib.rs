@@ -2,6 +2,7 @@
 
 mod control;
 mod editing;
+mod file_properties;
 mod files;
 mod focus;
 pub mod font_picker;
@@ -219,6 +220,13 @@ impl Inspector {
         self.state.host.view()
     }
 
+    pub fn poll_bin_import(&self) -> Option<String> {
+        self.state
+            .controller
+            .poll_bin_import()
+            .and_then(Result::err)
+    }
+
     pub fn poll(&self, mtm: MainThreadMarker) -> Vec<String> {
         if self
             .state
@@ -417,9 +425,7 @@ impl State {
                 if !file.drag_payload.is_empty() {
                     drop.attach_source(&row, file.drag_payload.clone(), mtm);
                 }
-                unsafe { row.setMenu(Some(&menu)) };
-                let row = if let Some(access) = file.media_access {
-                    let (icon, label) = access.presentation();
+                let row = if let Some((icon, label)) = file.media_access {
                     let label = text(label);
                     let status = objc2_app_kit::NSImageView::imageViewWithImage(
                         &shrimply_components_appkit::symbol(icon, &label),
@@ -433,11 +439,13 @@ impl State {
                     let file_row = row_stack(6.0, mtm);
                     file_row.addArrangedSubview(&row);
                     file_row.addArrangedSubview(&status);
-                    unsafe { file_row.setMenu(Some(&menu)) };
                     Retained::into_super(file_row)
                 } else {
                     row
                 };
+                if !file.path.is_empty() {
+                    drop.attach_properties(&row, file.path.clone(), mtm);
+                }
                 column_append_intrinsic(&column, &row);
                 (file.path.clone(), row)
             })
@@ -479,26 +487,38 @@ impl State {
             mtm,
         );
         toolbar.addArrangedSubview(add.view());
-        let scroll = ScrollingColumn::new(&column, mtm);
-        unsafe {
-            column.setMenu(Some(&menu));
-            scroll.view().setMenu(Some(&menu));
-        }
-        self.visible_scroll.replace(Some(scroll.clone()));
-        let panel = column_stack(8.0, mtm);
-        column_append_intrinsic(&panel, &toolbar);
-        column_append(&panel, scroll.view());
-        let inset = inset(
-            &panel,
+        let horizontal_inset = NSEdgeInsets {
+            top: 0.0,
+            left: CONTENT_INSET,
+            bottom: 0.0,
+            right: CONTENT_INSET,
+        };
+        let files = inset(
+            &column,
             NSEdgeInsets {
-                top: CONTENT_INSET,
-                left: CONTENT_INSET,
                 bottom: CONTENT_INSET,
-                right: CONTENT_INSET,
+                ..horizontal_inset
             },
             mtm,
         );
-        column_append(&drop, &inset);
+        let scroll = ScrollingColumn::new(&files, mtm);
+        unsafe {
+            column.setMenu(Some(&menu));
+            scroll.view().setMenu(Some(&menu));
+            drop.setMenu(Some(&menu));
+        }
+        self.visible_scroll.replace(Some(scroll.clone()));
+        let toolbar = inset(
+            &toolbar,
+            NSEdgeInsets {
+                top: CONTENT_INSET,
+                ..horizontal_inset
+            },
+            mtm,
+        );
+        drop.setSpacing(8.0);
+        column_append_intrinsic(&drop, &toolbar);
+        column_append(&drop, scroll.view());
         drop.into_super().into_super()
     }
 

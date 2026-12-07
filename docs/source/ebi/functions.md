@@ -1,47 +1,22 @@
-# Functions and lists
+# Functions
 
-Give a function typed inputs and a return type, then call it by name.
+Give a function typed parameters and a return type, then call it by name or
+with [XML tag syntax](syntax.md#xml-tag-syntax).
 
 ```ebi-demo
 fn double(value: Number): Number { return value * 2 }
 double(21)
 ```
 
-## Call functions with XML
-
-An XML tag calls a function with named arguments. The function can return any type.
-
-```ebi-demo
-fn badge(numeric: Number, mode: "short" | "long", label: String, active: Bool): String {
-    return "{label} {numeric} {mode} {active}"
-}
-
-<badge numeric-1 mode-short label="Take" active />
-```
-
-- A bare `active` supplies `true`. Omitting a `Bool` argument supplies `false` in XML. Use `active={expression}` for a computed value.
-- A numeric argument can use `numeric-1`, `numeric--1` for negative values, or a unit such as `width-24pt`.
-- A string-literal choice can use `mode-short`. For an unrestricted `String`, write `label="Take"`.
-- Style utilities use the same parameter names. For example, `w-24` can supply a user-defined function's `width` argument in points.
-
-Put nested content between the tags to pass it as the `children` list. Plain text in an element list becomes a `Text` element. Use braces such as `{"hello"}` to pass a string value instead. Generic functions infer their type arguments from the arguments and children. A tag can also supply a type explicitly.
-
-```ebi-demo
-fn collect<T>(children: List<T>): List<T> { return children }
-fn identity<T>(value: T): T { return value }
-
-<collect>
-    <identity<Number> value-3 />
-    {4}
-</collect>
-```
+Generic functions support type parameter defaults (`<T = Data>`) and
+constraints (`<T: Numeric>`).
 
 ## Pure functions and capabilities
 
-Functions are pure by default: they read their arguments, immutable outer
-`let` values, and pure helpers. Local scratch mutation is allowed. Mutable
-parameters, live signals, external reads, and observable effects require
-explicit capabilities:
+Functions are pure by default: they can read their arguments, immutable outer
+`let` values, and pure helpers, and they can mutate local scratch variables.
+Reading or writing outer state, taking live signals, or performing external
+reads requires explicit capabilities on the declaration:
 
 ```ebi
 let offset = 2
@@ -53,59 +28,41 @@ fn<mut, ref> increment(): Unit { count = count + 1 }
 fn introduction(): Animation { return wait(2s) }
 ```
 
-* `mut` permits mutable parameters and observable writes.
-* `sig` permits live signal parameters and returns.
-* `ref` permits reading outer mutable/signal state or external resources.
+- `mut` permits mutable parameters and observable writes.
+- `sig` permits live signal parameters and signal returns.
+- `ref` permits reading outer mutable/signal state or external resources.
 
-Capabilities belong to function types (e.g., `fn (value: Number): Number` or
-`fn<ref> (): Number`). A caller must permit the capabilities its callees
-require. Regular boolean `assert(condition, message=...)` and read-only data
+Capabilities are part of a function's type (such as `fn (value: Number): Number`
+or `fn<ref> (): Number`), and a caller must permit every capability required by
+its callees. Boolean `assert(condition, message=...)` and read-only data
 queries are pure.
 
-## Random values
+## Signal parameters and returns
 
-`Random(seed=42)` gives you a reproducible source of random values. The
-seed defaults to 0. Seeds and sample indices are nonnegative 64-bit
-integers. Each method uses the index you give it, so you can sample in any
-order and still get the same results.
-
-```ebi-demo
-let rng = Random(seed = 42)
-let x = rng.number(0, min = -40%, max = 40%)
-let count = rng.integer(1, min = 1, max = 5)
-let visible = rng.chance(2, probability = 0.75)
-let direction = rng.choose(3, [-1, 1])
-{x=x, count=count, visible=visible, direction=direction}
-```
-
-`number` and `integer` include `min` and exclude `max`. With no bounds,
-`number` samples from 0 up to 1. Pass two bounds with the same unit to
-sample a percentage, duration, angle, or other unit directly. `integer`
-requires both bounds. `chance` accepts a probability from 0 to 1, and
-`choose` returns one element from a nonempty list or array.
-
-## Function documentation
-
-Put consecutive `#` or `##` comment lines immediately above a function
-declaration to document it. The language server shows the Markdown summary
-in hover, completion, and signature help. Use `@param` for an individual
-parameter, `@returns` for the result, and `@example` for example code.
+A regular parameter samples the current value at call time. Mark a parameter
+and return type with `sig` (and give the function the `<sig>` capability) to
+keep values live:
 
 ```ebi
-## Offset a position by the scene margin.
-## @param position - The original horizontal position.
-## @returns The position with the margin added.
-fn inset(position: Length): Length { return position + 8pt }
+fn<sig> twice(sig value: Number): sig Number {
+    return value * 2
+}
+
+mut count = 1
+sig doubled = twice(count)
+let saved = doubled
+count = 2
+assert(doubled == 4)
+assert(saved == 2)
 ```
 
-Write separate comments above overload clauses to describe their behavior.
-The language server also displays documentation for standard library
-functions, types, constants, and methods.
+A `sig` parameter also accepts constants. Write `: sig List<Number>` to return
+a live list.
 
 ## Anonymous functions
 
-Anonymous functions use the same typed parameter and return syntax and can
-capture lexical bindings:
+Anonymous functions use the same typed parameter and return syntax and capture
+lexical bindings:
 
 ```ebi-demo
 let double = fn (value: Number): Number { return value * 2 }
@@ -117,11 +74,11 @@ answers
 
 ## Partial application
 
-Supply one or more named arguments to a single-clause function and leave
-a required argument open to get a function for the remaining parameters.
-Ebi checks the supplied arguments against their declared types. If all
-required arguments are present, Ebi calls the function and uses defaults
-for any omitted optional arguments.
+Supply one or more named arguments to a single-clause function while leaving at
+least one required argument open to create a new function for the remaining
+parameters. Ebi type-checks the bound arguments immediately. Once all required
+arguments are supplied, Ebi calls the function and fills any omitted optional
+parameters with their defaults.
 
 ```ebi-demo
 fn shift(value: Number, offset: Number): Number {
@@ -134,17 +91,14 @@ let values = [1, 2, 3].map(operations.shift)
 values
 ```
 
-A partial call samples ordinary arguments when it binds them. A `sig`
-parameter keeps its input live. You can pass the resulting function to
-another function, return it, or put it in an immutable list or record.
-
-## Signal parameters and returns
-
-See [Signals](signals.md#signals-in-functions) for live parameters and return values.
+Ordinary bound arguments are sampled when the partial function is created,
+while bound `sig` parameters stay live. Partial functions can be passed as
+arguments, returned, stored in records or lists, or passed to
+[GPU functions](#gpu-functions).
 
 ## Guarded function clauses
 
-A function can have multiple disjoint clauses selected by literal strings or
+A function can declare multiple disjoint clauses selected by string literals or
 numeric refinements:
 
 ```ebi-demo
@@ -157,61 +111,106 @@ fn repetitions(count: Int >= 1): Duration { return count * 1s }
 delay("1s") + repetitions(3)
 ```
 
-`Int` is an integer refinement of `Number`. Comparisons use matching units
-(e.g., `Duration <= 1s`). Clause domains must be provably disjoint—overlap is
-an error rather than source-order priority.
+`Int` is an integer refinement of `Number`. Comparisons require matching units
+(such as `Duration <= 1s`). Clause domains must be provably disjoint—overlapping
+clauses are a compile error rather than resolved by source order.
 
-## List lengths in types
+## Function documentation
 
-`List<T, N>` describes exactly `N` elements. Omitting `N` or writing
-`_` leaves the length unspecified:
+Put consecutive `#` or `##` comment lines directly above a function declaration
+to document it. The language server renders the Markdown summary in hover,
+completion, and signature help. Use `@param` for parameters, `@returns` for the
+result, and `@example` for examples:
 
 ```ebi
-let values = [1, 2, 3]                 # List<Number, 3>
-let triple: List<Number, 3> = values
-let arbitrary: List<Number> = values
-let also_arbitrary: List<Number, _> = values
-type Pair<T> = List<T, 2>
+## Offset a position by the scene margin.
+## @param position - The original horizontal position.
+## @returns The position with the margin added.
+fn inset(position: Length): Length { return position + 8pt }
 ```
 
-The checker enforces known lengths in assignments, calls, returns, and typed
-reads. `map`, `scan`, `sort`, and
-`reverse` preserve length; `zip` takes the shorter length; `concat` adds
-lengths.
+Write separate doc comments above overload clauses to describe each clause.
 
-## Typed persistent-list operations
+## GPU functions
 
-List methods return new immutable lists and accept named, generic, guarded, or
-anonymous callbacks:
+An Ebi function that takes `ctx: ShaderContext` and returns a `Color` can run
+on the GPU per texel through `ShaderTexture` or `Material.shader`. Use
+[partial application](#partial-application) to bind uniforms and live `sig`
+parameters by name:
 
-```ebi-demo
-fn square(value: Number): Number { return value * value }
-fn positive(value: Number): Bool { return value > 0 }
-fn combine(total: Number, value: Number): Number { return total + value }
+```ebi-demo-open
+fn<sig> rings(ctx: ShaderContext, sig phase: Number, shadow: Color, tint: Color): Color {
+    let x = ctx.aspect * (2 * ctx.u - 1) - 0.26 * cos(phase)
+    let y = 2 * ctx.v - 1 - 0.26 * sin(phase)
+    let distance = hypot(x, y)
+    let wave = 0.5 + 0.5 * cos(20 * distance - 3 * phase)
+    let glow = wave * wave / (1 + 1.15 * distance * distance)
+    return Rgb(
+        lerp(shadow.to_rgb().red, tint.to_rgb().red, glow),
+        lerp(shadow.to_rgb().green, tint.to_rgb().green, glow),
+        lerp(shadow.to_rgb().blue, tint.to_rgb().blue, glow),
+    )
+}
 
-let values = [-2, 1, 3, 3]
-let squares = values.map(square)
-let positives = values.filter(positive)
-let total = values.fold(0, combine)
-let running = values.scan(0, combine)
-let distinct = values.sort().unique()
-let insertion = distinct.bisect_right(3)
-{squares=squares, positives=positives, total=total, running=running,
- distinct=distinct, insertion=insertion}
+fn<sig> plasma(ctx: ShaderContext, sig phase: Number): Color {
+    let x = ctx.aspect * (2 * ctx.u - 1)
+    let y = 2 * ctx.v - 1
+    let flow_x = x + 0.38 * sin(2 * y + 0.95 * cos(3 * x + phase))
+    let flow_y = y + 0.33 * cos(2.4 * x - 0.95 * sin(3 * y - phase))
+    let current = sin(3.8 * flow_x + 2.6 * flow_y + 1.4 * sin(2.7 * flow_y - phase))
+    let shear = cos(1.7 * flow_x - 4.6 * flow_y + 1.2 * sin(2.1 * flow_x + phase))
+    let seam = sin(4.5 * flow_y + 2.4 * flow_x + 1.6 * current)
+    let glow = 0.5 + 0.24 * current + 0.18 * shear + 0.08 * seam
+    let rim = 1 - abs(seam)
+    let hue = TAU * (0.56 + 0.89 * glow - 0.21 * shear)
+    let highlight = glow * glow * (0.6 * glow + 0.18 * rim * rim)
+    let chroma = 0.5 * glow * (1 - highlight)
+    return Rgb(
+        highlight + chroma * (1 + cos(hue)),
+        highlight + chroma * (1 + cos(hue - TAU / 3)),
+        highlight + chroma * (1 + cos(hue + TAU / 3)),
+    )
+}
+
+mut progress = 0
+sig phase = TAU * progress
+let ripple_shader = rings(phase = phase, shadow = Color("dark4"), tint = Color("blue1"))
+let plasma_shader = plasma(phase = phase)
+
+<Box w-full h-full p-14 gap-10 flex-row fill="#11141D">
+    <Box flex-1 h-full p-8 rounded-lg fill="#202638">
+        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = ripple_shader)}/>
+    </Box>
+    <Box flex-1 h-full p-8 rounded-lg fill="#302331">
+        <Image width={100%} height={100%} rounded src={ShaderTexture(shader = plasma_shader)}/>
+    </Box>
+</Box>
+animate(progress, to = 1, duration = 6s, ease = "linear")
 ```
 
-| Method | Behavior |
-| --- | --- |
-| `map(callback)` / `flat_map(callback)` | Transform each item; flat-map concatenates returned lists. |
-| `filter(callback)` | Keep items whose predicate returns true. |
-| `reduce(callback)` | Combine from the first item; an empty list is an error. |
-| `fold(initial, callback)` | Combine from an explicit initial value; empty input returns it. |
-| `scan(initial, callback)` | Return the accumulator after each item; output length equals input length. |
-| `any` / `all` / `find` / `position` | Short-circuit a predicate. `find` and `position` return `Option`. |
-| `enumerate()` / `zip(other)` | Return records `{index, value}` or `{left, right}`; `zip` stops at the shorter input. |
-| `take(count)` / `drop(count)` / `slice(start=..., end=..., step=...)` | Select sublists. Slicing uses the same bounds as `items[start:end:step]`. |
-| `reverse()` | Return reversed values without mutating the input. |
-| `sort(key=..., reverse=false)` | Stable sort; optional scalar keys are evaluated once per item. |
-| `unique(key=...)` | Keep each scalar key's first occurrence in input order. |
-| `bisect_left(value, lo=..., hi=...)` | Insertion position before equal keys in ascending sorted input. |
-| `bisect_right(value, lo=..., hi=...)` | Insertion position after equal keys in ascending sorted input. |
+### `ShaderContext` and supported subset
+
+- `ctx.u`, `ctx.v`, and `ctx.uv` give normalized coordinates from the top-left.
+- `ctx.resolution` gives the texture size in pixels, `ctx.aspect` is width
+  divided by height, and `ctx.dpi` gives the viewport DPI.
+- Bound arguments stay type-checked; bound `sig` parameters are sampled every
+  frame and update the GPU texture automatically.
+- Omit `size` on `ShaderTexture` to match the `Image` frame's pixel dimensions,
+  or pass `size` for a fixed-resolution [Texture](types/textures.md).
+- Supported bound input types: unitless `Number`, `Bool`, `Color`, and
+  fixed-size numeric lists.
+- Supported body constructs: arithmetic, comparisons, `let`, `if`, `return`,
+  constant list indexing, `Rgb`, literal `Color`, RGB channel reads, supported
+  math functions, and direct calls to pure helpers. GPU evaluation uses 32-bit
+  floats; return normalized finite color channels.
+
+### Export WGSL
+
+`shader_wgsl(shader = ripple_shader)` returns the generated WGSL compute source
+without running a GPU pass. A WebGPU host binds an RGBA8 storage texture at
+group 0 binding 0 and dispatches in 8×8 workgroups. Binding 1 is a read-only
+packed 32-bit float buffer starting with DPI followed by the bound arguments at
+the offsets named in the generated source (`Bool` uses 0/1; `Color` uses
+straight sRGBA channels).
+
+Continue with [Data Types](types.md).

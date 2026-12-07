@@ -1,4 +1,4 @@
-# Lip sync
+# Lip Sync
 
 `mouth()` matches a character's mouth to speech, using the shapes from
 [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync#mouth-shapes).

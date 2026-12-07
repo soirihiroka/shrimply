@@ -5,10 +5,11 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo,
-    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSGestureRecognizerState,
-    NSPanGestureRecognizer, NSPasteboardItem, NSPasteboardTypeFileURL, NSResponder, NSStackView,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSApplication, NSClickGestureRecognizer, NSDragOperation, NSDraggingContext,
+    NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSGestureRecognizer, NSGestureRecognizerState, NSPanGestureRecognizer, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPopover, NSResponder, NSStackView, NSUserInterfaceLayoutOrientation,
+    NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString, NSURL};
 use std::{cell::RefCell, collections::HashMap};
@@ -17,7 +18,8 @@ use super::control::Context;
 
 pub(super) struct MediaDropIvars {
     context: Context,
-    sources: RefCell<HashMap<usize, String>>,
+    gestures: RefCell<HashMap<usize, String>>,
+    properties: RefCell<Option<Retained<NSPopover>>>,
 }
 
 define_class!(
@@ -48,16 +50,10 @@ define_class!(
             }) else {
                 return false.into();
             };
-            let urls: Vec<_> = objects.iter().filter_map(|object| object.downcast::<NSURL>().ok())
-                .filter(|url| url.isFileURL()).collect();
-            let Some(paths) = urls.iter().map(|url| url.to_file_path()).collect::<Option<Vec<_>>>() else {
-                return false.into();
-            };
-            let scoped: Vec<_> = urls.iter().filter(|url| unsafe { url.startAccessingSecurityScopedResource() }).collect();
-            let result = self.ivars().context.controller.add_bin_files(&paths);
-            for url in scoped {
-                unsafe { url.stopAccessingSecurityScopedResource() };
-            }
+            let files = objects.iter().filter_map(|object| object.downcast::<NSURL>().ok())
+                .filter(|url| url.isFileURL()).map(shrimply_components_appkit::ScopedUrl::new)
+                .collect::<Result<Vec<_>, _>>();
+            let result = files.and_then(|files| self.ivars().context.controller.add_bin_files(files));
             let accepted = result.is_ok();
             self.ivars().context.refresh(result);
             accepted
@@ -80,8 +76,8 @@ define_class!(
             }
             let Some(view) = gesture.view() else { return };
             let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return };
-            let sources = self.ivars().sources.borrow();
-            let Some(payload) = sources.get(&(std::ptr::from_ref(gesture) as usize)) else { return };
+            let sources = self.ivars().gestures.borrow();
+            let Some(payload) = sources.get(&(std::ptr::from_ref(gesture.as_super()) as usize)) else { return };
             let pasteboard = NSPasteboardItem::new();
             if !pasteboard.setString_forType(&NSString::from_str(payload), &NSString::from_str(shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME)) {
                 return;
@@ -95,6 +91,24 @@ define_class!(
                 &NSArray::from_retained_slice(&[item]), &event, ProtocolObject::from_ref(self),
             );
         }
+
+        #[unsafe(method(showMediaFileProperties:))]
+        fn show_properties(&self, gesture: &NSClickGestureRecognizer) {
+            let Some(view) = gesture.view() else { return };
+            let gestures = self.ivars().gestures.borrow();
+            let Some(path) = gestures.get(&(std::ptr::from_ref(gesture.as_super()) as usize)) else { return };
+            if let Some(previous) = self.ivars().properties.take() {
+                previous.close();
+            }
+            let position = gesture.locationInView(Some(&view));
+            let context = &self.ivars().context;
+            match super::file_properties::show(&view, position, path, context, self.mtm()) {
+                Ok(popover) => {
+                    self.ivars().properties.replace(Some(popover));
+                }
+                Err(error) => context.finish(Err(error)),
+            }
+        }
     }
 );
 
@@ -102,7 +116,8 @@ impl MediaDrop {
     pub(super) fn new(context: Context, mtm: MainThreadMarker) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(MediaDropIvars {
             context,
-            sources: RefCell::new(HashMap::new()),
+            gestures: RefCell::new(HashMap::new()),
+            properties: RefCell::new(None),
         });
         let view: Retained<Self> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
         view.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -119,10 +134,28 @@ impl MediaDrop {
             )
         };
         gesture.setDelaysPrimaryMouseButtonEvents(true);
+        self.attach_gesture(view, &gesture, payload);
+    }
+
+    pub(super) fn attach_properties(&self, view: &NSView, path: String, mtm: MainThreadMarker) {
+        let gesture = unsafe {
+            NSClickGestureRecognizer::initWithTarget_action(
+                NSClickGestureRecognizer::alloc(mtm),
+                Some(self),
+                Some(sel!(showMediaFileProperties:)),
+            )
+        };
+        const SECONDARY_BUTTON: usize = 1 << 1;
+        gesture.setButtonMask(SECONDARY_BUTTON);
+        gesture.setDelaysSecondaryMouseButtonEvents(true);
+        self.attach_gesture(view, &gesture, path);
+    }
+
+    fn attach_gesture(&self, view: &NSView, gesture: &NSGestureRecognizer, value: String) {
         self.ivars()
-            .sources
+            .gestures
             .borrow_mut()
-            .insert(Retained::as_ptr(&gesture) as usize, payload);
-        view.addGestureRecognizer(&gesture);
+            .insert(std::ptr::from_ref(gesture) as usize, value);
+        view.addGestureRecognizer(gesture);
     }
 }

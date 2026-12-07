@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 #[test]
 fn shared_image_svg_and_caption_imports_use_canonical_metadata() {
@@ -112,22 +113,25 @@ fn shared_container_inspection_preserves_exact_time_and_does_not_invent_a_rate()
     wav.extend(b"data");
     wav.extend(data_bytes.to_le_bytes());
     wav.resize(wav.len() + data_bytes as usize, 0);
-    fs::write(&path, wav).unwrap();
-    let info = inspect(
-        path,
-        CanvasSize {
-            width: 1920,
-            height: 1080,
-        },
-        Time::from_seconds(3),
-    )
-    .unwrap();
-    assert_eq!(info.duration, Time::from_fraction(3, 2));
-    assert_eq!(info.video_fps, None);
-    let mut project = Project::default();
-    project.audio_tracks.push(Default::default());
-    apply_media_to_tracks(&mut project, &info, TrackKind::Audio, &[0], Time::ZERO).unwrap();
-    project.ensure_ids();
-    project.validate().unwrap();
-    assert_eq!(project.duration(), Time::from_fraction(3, 2));
+    fs::write(&path, &wav).unwrap();
+    let mut blob = Asset::new("blobs/source.wav");
+    let wav: Arc<[u8]> = wav.into();
+    blob.bind_reader(wav.len() as u64, move || {
+        Ok(Box::new(std::io::Cursor::new(wav.clone())))
+    });
+    let canvas = CanvasSize {
+        width: 1920,
+        height: 1080,
+    };
+    for asset in [Asset::new(path), blob] {
+        let info = inspect_asset(asset, canvas, Time::from_seconds(3)).unwrap();
+        assert_eq!(info.duration, Time::from_fraction(3, 2));
+        assert_eq!(info.video_fps, None);
+        let mut project = Project::default();
+        project.audio_tracks.push(Default::default());
+        apply_media_to_tracks(&mut project, &info, TrackKind::Audio, &[0], Time::ZERO).unwrap();
+        project.ensure_ids();
+        project.validate().unwrap();
+        assert_eq!(project.duration(), Time::from_fraction(3, 2));
+    }
 }
