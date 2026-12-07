@@ -124,12 +124,53 @@ enum Phase {
         project_path: PathBuf,
         path: String,
         default_duration: Time,
-        preparation: Option<ImportPreparation<(imports::BinFileStamp, import::MediaInfo)>>,
+        preparation: Option<ProjectFileInspection>,
     },
     Failed {
         sources: Vec<PathBuf>,
         error: String,
     },
+}
+
+type InspectedProjectFile = Result<(imports::BinFileStamp, import::MediaInfo), String>;
+
+pub(crate) enum ProjectFileInspection {
+    Pending(ImportPreparation<(imports::BinFileStamp, import::MediaInfo)>),
+    Ready(Box<InspectedProjectFile>),
+}
+
+impl ProjectFileInspection {
+    pub(crate) fn start(project: &Project, path: &str, duration: Time) -> Self {
+        let project = project.clone();
+        let path = path.to_owned();
+        match ImportPreparation::start(move || {
+            let project = project.indexed_assets()?;
+            let stamp = imports::BinFileStamp::new(&project, path.clone());
+            imports::approve_bin_inspection(&project, &path)?;
+            let info = imports::inspect_bin_file(&project, &path, duration)?;
+            Ok((stamp, info))
+        }) {
+            Ok(job) => Self::Pending(job),
+            Err(error) => Self::Ready(Box::new(Err(error))),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> bool {
+        if let Self::Pending(job) = self
+            && let Some(result) = job.poll()
+        {
+            *self = Self::Ready(Box::new(result));
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn info(&self) -> Option<&import::MediaInfo> {
+        match self {
+            Self::Ready(result) => (**result).as_ref().ok().map(|(_, info)| info),
+            _ => None,
+        }
+    }
 }
 
 struct RemuxJob {
@@ -269,6 +310,7 @@ impl ImportQueue {
         path: String,
         destination: Destination,
         default_duration: Time,
+        preparation: Option<ProjectFileInspection>,
     ) -> BatchId {
         let batch = self.reserve_batch();
         self.push(PendingBatch {
@@ -281,7 +323,7 @@ impl ImportQueue {
                 project_path,
                 path,
                 default_duration,
-                preparation: None,
+                preparation,
             },
         });
         batch
@@ -517,24 +559,17 @@ impl ImportQueue {
         {
             let result = if *project_path != project::active_project_path() {
                 Err("The project changed while the file drop was pending".into())
-            } else if let Some(preparation) = preparation {
-                preparation.poll()?
             } else {
-                let mut snapshot = project.clone();
-                let path = path.clone();
-                let duration = *default_duration;
-                match ImportPreparation::start(move || {
-                    snapshot.index_assets()?;
-                    let source = imports::BinFileStamp::new(&snapshot, path.clone());
-                    imports::approve_bin_inspection(&snapshot, &path)?;
-                    let info = imports::inspect_bin_file(&snapshot, &path, duration)?;
-                    Ok((source, info))
-                }) {
-                    Ok(job) => {
-                        *preparation = Some(job);
+                let inspection = preparation.get_or_insert_with(|| {
+                    ProjectFileInspection::start(project, path, *default_duration)
+                });
+                inspection.poll();
+                match preparation.take()? {
+                    ProjectFileInspection::Ready(result) => *result,
+                    pending => {
+                        *preparation = Some(pending);
                         return None;
                     }
-                    Err(error) => Err(error),
                 }
             };
             let PendingBatch {

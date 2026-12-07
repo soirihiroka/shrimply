@@ -1004,10 +1004,19 @@ DesktopWindow {
                             DropArea {
                                 anchors.fill: parent
                                 readonly property string projectMime: "application/x-shrimply-project-file"
-                                onEntered: function(drag) { drag.accepted = drag.formats.includes(projectMime) }
+                                function updatePreview(drag) {
+                                    const isProjectFile = drag.formats.includes(projectMime)
+                                    drag.accepted = isProjectFile
+                                    if (isProjectFile)
+                                        timelineSurface.projectFileDrag(drag.getDataAsString(projectMime), drag.x, drag.y, false)
+                                }
+
+                                onEntered: function(drag) { updatePreview(drag) }
+                                onPositionChanged: function(drag) { updatePreview(drag) }
+                                onExited: timelineSurface.projectFileDrag("", 0, 0, false)
                                 onDropped: function(drop) {
                                     if (drop.formats.includes(projectMime)
-                                            && timelineSurface.dropProjectFile(drop.getDataAsString(projectMime), drop.x, drop.y))
+                                            && timelineSurface.projectFileDrag(drop.getDataAsString(projectMime), drop.x, drop.y, true))
                                         drop.accept(Qt.CopyAction)
                                 }
                             }

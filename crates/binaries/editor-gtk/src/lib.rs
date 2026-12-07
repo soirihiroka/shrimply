@@ -1049,7 +1049,10 @@ fn header_bar(
 
     let leading = gtk::Stack::new();
     leading.set_width_request(34);
-    leading.add_named(&gtk::Box::new(gtk::Orientation::Horizontal, 0), Some("idle"));
+    leading.add_named(
+        &gtk::Box::new(gtk::Orientation::Horizontal, 0),
+        Some("idle"),
+    );
     let spinner = adw::Spinner::new();
     spinner.set_size_request(16, 16);
     spinner.set_halign(gtk::Align::Center);

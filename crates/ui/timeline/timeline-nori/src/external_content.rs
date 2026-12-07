@@ -202,7 +202,7 @@ impl crate::scene::Scene {
         self.update_drop_preview(path.clone(), point)
     }
 
-    fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
+    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
             Some(point) => {
                 let start = crate::math::time_at_x(self.view(), point.x.into());
@@ -238,15 +238,20 @@ impl crate::scene::Scene {
         payload: &str,
         point: Vec2,
     ) -> Result<crate::import_queue::BatchId, String> {
-        let (project_path, path) = dragged_bin_file(payload)
-            .ok_or("Invalid drag payload or file belongs to a different project")?;
-        let destination = self.external_files_destination(Some(point))?;
+        let file = dragged_bin_file(payload);
+        let preparation = file
+            .as_ref()
+            .and_then(|(project_path, path)| self.take_project_file_inspection(project_path, path));
         self.clear_drop_preview();
+        let (project_path, path) =
+            file.ok_or("Invalid drag payload or file belongs to a different project")?;
+        let destination = self.external_files_destination(Some(point))?;
         Ok(self.external_imports.enqueue_project_file(
             project_path,
             path,
             destination,
             self.default_visual_duration,
+            preparation,
         ))
     }
 

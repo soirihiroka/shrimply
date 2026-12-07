@@ -223,7 +223,7 @@ private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions
     })
     val path = control.getString("media_path")
     val projectPath = timeline.snapshot.value.optJSONObject("project")?.optString("path").orEmpty()
-    var menuPoint by remember(timeline.identity, projectPath, path) { mutableStateOf<Offset?>(null) }
+    var menuPoint by remember(timeline.identity, projectPath, path, enabled) { mutableStateOf<Offset?>(null) }
     val context = if (!enabled || path.isEmpty()) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Initial, projectPath to path) {
         menuPoint = it
     }
