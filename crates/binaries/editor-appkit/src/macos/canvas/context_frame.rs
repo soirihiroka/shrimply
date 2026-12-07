@@ -142,7 +142,7 @@ impl CanvasView {
                     );
                 }
             }
-            Destination::File(path, ScopedUrl::new(url))
+            Destination::File(path, ScopedUrl::new(url)?)
         } else {
             Destination::Clipboard
         };

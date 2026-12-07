@@ -14,7 +14,7 @@ pub(super) fn inspect(
 ) -> Result<MediaInfo, String> {
     let path = snapshot.path();
     let vendor = VideoDecoderSession::open_vendor(&snapshot, 0, None, None)?;
-    let input = match shrimply_media_info::demux::open(path) {
+    let input = match shrimply_media_info::demux::open_asset_with_interrupt(&snapshot, || false) {
         Ok(input) => Some(input),
         Err(_) if vendor.is_some() => None,
         Err(error) => return Err(format!("could not open {}: {error}", path.display())),

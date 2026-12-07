@@ -237,7 +237,6 @@ pub struct InspectorController {
     default_text_font: Rc<RefCell<Option<shrimply_property_model::FontFamily>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
-    pub(crate) control_edit: Rc<RefCell<std::rc::Weak<()>>>,
     pub(crate) expression_cache: Rc<RefCell<shrimply_project_evaluation::TransformExpressionCache>>,
     pub(crate) audio_sampler: Rc<RefCell<shrimply_audio_engine::streaming::FrameAudioSampler>>,
     pub(crate) analysis_transitions: Rc<RefCell<HashMap<AnalysisTransitionKey, u64>>>,
@@ -255,6 +254,7 @@ pub struct InspectorController {
     pub(crate) video_generation_runtime: Rc<RefCell<crate::video_generation::Runtime>>,
     pub(crate) media_metadata: Rc<RefCell<crate::info::metadata::Metadata>>,
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
+    pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
     pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
@@ -301,7 +301,6 @@ impl InspectorController {
             default_text_font: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
-            control_edit: Rc::default(),
             expression_cache: Rc::new(RefCell::new(Default::default())),
             audio_sampler: Rc::new(RefCell::new(
                 shrimply_audio_engine::streaming::FrameAudioSampler::preview(
@@ -322,6 +321,7 @@ impl InspectorController {
             video_generation_runtime: Rc::new(RefCell::new(Default::default())),
             media_metadata,
             visual_sources: Rc::new(RefCell::new(Default::default())),
+            bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),
             ebi_reflection: Rc::new(RefCell::new(Default::default())),
         }

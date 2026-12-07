@@ -397,7 +397,7 @@ pub struct InspectorControl {
     pub analysis: Option<AnalysisControlPresentation>,
     pub tts: Option<Box<crate::tts::EditorPresentation>>,
     pub project_settings: Option<Box<crate::project::SettingsPresentation>>,
-    pub media_access: Option<crate::project::MediaFileAccess>,
+    pub media_access: Option<(&'static str, &'static str)>,
     pub action: Option<InspectorControlAction>,
     pub action_sensitive: bool,
     pub action_style: ActionButtonStyle,

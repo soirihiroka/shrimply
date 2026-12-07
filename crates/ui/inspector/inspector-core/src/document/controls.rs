@@ -205,12 +205,16 @@ impl InspectorController {
             _ => {}
         }
         let action = control.action.ok_or("control has no action")?;
-        match action {
-            crate::InspectorControlAction::CreateEbiBinFile => return self.create_ebi_bin_file(),
-            crate::InspectorControlAction::InsertBinFile => {
-                return self.insert_bin_file(&control.path);
+        use crate::InspectorControlAction::{CreateEbiBinFile, InsertBinFile};
+        if matches!(action, CreateEbiBinFile | InsertBinFile) {
+            if *target != InspectorTarget::MediaBin || self.target() != *target {
+                return Err("The Media Bin is no longer selected".into());
             }
-            _ => {}
+            if action == CreateEbiBinFile {
+                return self.create_ebi_bin_file();
+            }
+            self.insert_bin_file(control.path.clone());
+            return Ok(());
         }
         if let Some(result) = self.activate_live_action(target, action) {
             return result;

@@ -44,7 +44,7 @@ pub(super) fn show(window: &NSWindow, session: &EditorSession) -> Result<(), Str
     let selected = url
         .to_file_path()
         .ok_or("Projects must be saved to a local file.")?;
-    let _scope = ScopedUrl::new(url);
+    let _scope = ScopedUrl::new(url)?;
     let path = with_project_extension(selected.clone());
     if path != selected && path.exists() {
         let alert = NSAlert::new(mtm);

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import dev.shrimply.components
 import dev.shrimply.inspector
@@ -38,6 +39,146 @@ Item {
         onShowError: function(body) { root.error(body) }
         onShowConfirmation: function(body) { root.confirmation(body) }
         onOpenPath: function(url) { Qt.openUrlExternally(url) }
+    }
+
+    Popup {
+        id: fileProperties
+        parent: Overlay.overlay
+        width: parent ? Math.min(320, parent.width - 2 * margins) : 320
+        margins: 8
+        padding: 12
+        focus: true
+        modal: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        property var file: null
+        property string failure: ""
+
+        function showAt(row, anchor, point) {
+            const selected = JSON.parse(backend.mediaFileProperties(row))
+            if (selected.error) {
+                root.error(selected.error)
+                return
+            }
+            file = selected
+            const location = anchor.mapToItem(parent, point.x, point.y)
+            x = location.x
+            y = location.y
+            open()
+        }
+
+        function save() {
+            if (!file || filePath.text.length === 0)
+                return
+            if (filePath.text !== file.path) {
+                failure = backend.renameMediaFile(file.rename_token, filePath.text)
+                if (failure.length !== 0)
+                    return
+            }
+            close()
+        }
+
+        function replace(token, source, useBlob) {
+            const error = backend.replaceMediaFile(token, source, useBlob)
+            if (file?.rename_token !== token) {
+                if (error.length > 0)
+                    root.error(error)
+            } else if (error.length > 0) {
+                failure = error
+            } else {
+                close()
+            }
+        }
+
+        onOpened: {
+            filePath.forceActiveFocus()
+            filePath.select(file.selection_start, file.selection_end)
+        }
+        onClosed: {
+            file = null
+            failure = ""
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 6
+            Label {
+                text: ComponentTranslations.text("Project Path")
+            }
+            SingleLineTextInput {
+                id: filePath
+                Layout.fillWidth: true
+                value: fileProperties.file?.path ?? ""
+                Accessible.name: ComponentTranslations.text("Project Path")
+                onAccepted: fileProperties.save()
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: fileProperties.failure
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: fileProperties.file?.fields ?? []
+                delegate: RowLayout {
+                    id: metadata
+                    required property var modelData
+                    Label { text: metadata.modelData.label }
+                    Label {
+                        Layout.fillWidth: true
+                        text: metadata.modelData.value
+                        elide: Text.ElideMiddle
+                        ToolTip.visible: metadataHover.hovered && truncated
+                        ToolTip.text: text
+                        HoverHandler { id: metadataHover }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    id: replaceSource
+                    text: ComponentTranslations.text("Replace Source")
+                    onClicked: {
+                        if (fileProperties.file.replacement_files === null) {
+                            replacementDialog.renameToken = fileProperties.file.rename_token
+                            replacementDialog.open()
+                        } else {
+                            replacementMenu.popup(replaceSource, 0, replaceSource.height)
+                        }
+                    }
+                    FileDialog {
+                        id: replacementDialog
+                        property string renameToken: ""
+                        title: replaceSource.text
+                        onAccepted: fileProperties.replace(renameToken, selectedFile.toString(), false)
+                    }
+                    Menu {
+                        id: replacementMenu
+                        readonly property var files: fileProperties.file?.replacement_files ?? []
+                        MenuItem {
+                            text: ComponentTranslations.text("No compatible project files")
+                            visible: replacementMenu.files.length === 0
+                            enabled: false
+                        }
+                        Instantiator {
+                            model: replacementMenu.files
+                            delegate: MenuItem {
+                                required property string modelData
+                                text: modelData
+                                onTriggered: fileProperties.replace(fileProperties.file.rename_token, modelData, true)
+                            }
+                            onObjectAdded: function(index, object) { replacementMenu.insertItem(index, object) }
+                            onObjectRemoved: function(index, object) { replacementMenu.removeItem(object) }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: ComponentTranslations.text("Save")
+                    enabled: filePath.text.length > 0
+                    onClicked: fileProperties.save()
+                }
+            }
+        }
     }
 
     Timer {
@@ -147,8 +288,8 @@ Item {
             id: inspectorScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            leftPadding: 16
-            rightPadding: 16
+            leftPadding: root.mediaBin ? 0 : 16
+            rightPadding: leftPadding
             topPadding: 4
             bottomPadding: 12
             contentWidth: availableWidth
@@ -156,7 +297,13 @@ Item {
             TapHandler {
                 enabled: root.mediaBin
                 acceptedButtons: Qt.RightButton
-                onTapped: fileActions.popup()
+                onTapped: function(eventPoint) {
+                    const position = eventPoint.position
+                    Qt.callLater(function() {
+                        if (!fileProperties.visible)
+                            fileActions.popup(inspectorScroll, position.x, position.y)
+                    })
+                }
             }
 
             Connections {
@@ -410,6 +557,8 @@ Item {
                         || kind === InspectorBackend.Analysis
                         ? sensitive : editable && sensitive
                     Layout.fillWidth: true
+                    Layout.leftMargin: root.mediaBin ? 16 : 0
+                    Layout.rightMargin: Layout.leftMargin
                     sourceComponent: inlineRowTail ? null
                         : root.mediaBin ? (visible ? mediaFileControl : null)
                         : kind === InspectorBackend.Boolean ? booleanControl
@@ -2214,6 +2363,14 @@ Item {
                                 id: fileDrag
                                 enabled: mediaFile.dragPayload.length > 0
                                 target: null
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: mediaFile.source.length > 0
+                                acceptedButtons: Qt.RightButton
+                                onClicked: function(mouse) {
+                                    fileProperties.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                }
                             }
                             readonly property var access: root.refreshed(backend.mediaBinAccess(controlLoader.index))
                             highlighted: insertable && hovered
