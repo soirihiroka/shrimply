@@ -1,0 +1,18 @@
+name: Verify Android crash dump
+on:
+  push:
+    branches: [verify/android-crash-dump]
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-android
+      - name: Check the Android native bridge, Kotlin, and lint
+        run: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
