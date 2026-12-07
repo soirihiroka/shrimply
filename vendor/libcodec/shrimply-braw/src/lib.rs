@@ -134,6 +134,8 @@ enum OutputKind {
 }
 
 #[cfg(feature = "wgpu")]
+type ParsedPacket<'a> = (FrameMetadata, &'a [u8], FrameHeader, [u32; 2], [u32; 2]);
+
 impl Decoder {
     /// Use an existing WebGPU device and queue so decoded textures stay on the GPU.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
@@ -330,7 +332,7 @@ impl Decoder {
         packet: &'a [u8],
         options: &DevelopOptions,
         kind: OutputKind,
-    ) -> Result<(FrameMetadata, &'a [u8], FrameHeader, [u32; 2], [u32; 2]), &'static str> {
+    ) -> Result<ParsedPacket<'a>, &'static str> {
         let (frame_meta, payload) = split_frame_packet(packet)?;
         let header = FrameHeader::parse(payload)?;
         let (crop_origin, [mut out_w, out_h]) =
