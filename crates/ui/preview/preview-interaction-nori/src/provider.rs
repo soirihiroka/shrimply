@@ -347,7 +347,7 @@ pub(crate) fn item_source_bounds(
             live_preview::item_frame(item.id)
         };
         if let Some(frame) = frame {
-            return frame.fitted_bounds(item.source_width, item.source_height);
+            return frame.bounds_in_clip(item.source_width, item.source_height);
         }
     }
     let size = if item.source_width > 0 && item.source_height > 0 {

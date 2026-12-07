@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,6 @@ struct SfuPublishBridge {
     demand: Arc<AtomicBool>,
     pick_epoch: Arc<AtomicU64>,
     last_handled_pick_epoch: u64,
-    capture_size: Arc<Mutex<Option<[u32; 2]>>>,
 }
 
 impl Drop for SfuPublishBridge {
@@ -638,16 +637,18 @@ impl LiveRecordingCoordinator {
                 });
                 match media {
                     LiveMediaKind::Video => {
+                        let is_screen = clip.live.source.is_screen();
                         desired_local_videos.insert(item_id);
                         self.ensure_local_video_session(
                             item_id,
                             VideoSessionKey {
-                                is_screen: clip.live.source.is_screen(),
+                                is_screen,
                                 device_id: descriptor.id.clone(),
                                 config: LiveVideoConfig::from_features(
                                     item_id,
                                     project.fps,
                                     &overrides,
+                                    is_screen,
                                 ),
                             },
                             overrides,
@@ -956,9 +957,6 @@ impl LiveRecordingCoordinator {
                     item_id,
                     LiveStreamKind::Video,
                 );
-                if let Some(publisher) = &entry.sfu {
-                    *publisher.capture_size.lock().expect("live capture size") = entry.capture_size;
-                }
             }
         }
     }
@@ -1072,10 +1070,6 @@ impl LiveRecordingCoordinator {
                             && matches!(pass.phase, RecordingPhase::Starting(_))
                         {
                             pass.phase = RecordingPhase::Capturing(Instant::now());
-                        }
-                        if let Some(publisher) = &entry.sfu {
-                            *publisher.capture_size.lock().expect("live capture size") =
-                                entry.capture_size;
                         }
                     }
                     Ok(LiveSessionEvent::Telemetry(values)) => {
@@ -1547,12 +1541,10 @@ fn maybe_spawn_sfu_publisher(
     let stop = Arc::new(AtomicBool::new(false));
     let demand = Arc::new(AtomicBool::new(false));
     let pick_epoch = Arc::new(AtomicU64::new(0));
-    let capture_size = Arc::new(Mutex::new(None));
 
     let worker_stop = stop.clone();
     let worker_demand = demand.clone();
     let worker_pick = pick_epoch.clone();
-    let worker_size = capture_size.clone();
     let host_id = local_host_id.to_owned();
     let host_name = mesh.local_host_name.clone();
 
@@ -1607,7 +1599,6 @@ fn maybe_spawn_sfu_publisher(
                         item_id,
                         publisher,
                         kind,
-                        worker_size.clone(),
                     ));
                 }
                 if control.keyframe_epoch > last_keyframe_epoch {
@@ -1642,7 +1633,6 @@ fn maybe_spawn_sfu_publisher(
         demand,
         pick_epoch,
         last_handled_pick_epoch: 0,
-        capture_size,
     })
 }
 
@@ -1660,7 +1650,6 @@ impl ActivePublishStream {
         item_id: Uuid,
         publisher: Uuid,
         kind: LiveStreamKind,
-        capture_size: Arc<Mutex<Option<[u32; 2]>>>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let force_keyframe = Arc::new(AtomicBool::new(false));
@@ -1679,17 +1668,18 @@ impl ActivePublishStream {
                 thread::spawn(move || {
                     let mut encoder: Option<LiveVideoEncoder> = None;
                     let mut allow_hardware = true;
-                    let mut last_dims = (0_u32, 0_u32);
+                    let mut last_format = ((0, 0), (0, 0));
                     let mut seq = 1_u64;
                     let start = Instant::now();
                     while !enc_stop.load(Ordering::Acquire) {
                         let packets = match frame_rx.recv_timeout(Duration::from_millis(16)) {
                             Ok(frame) => {
                                 let (w, h) = frame.dimensions();
-                                if encoder.is_none() || last_dims != (w, h) {
+                                let format = ((w, h), frame.display_dimensions());
+                                if encoder.is_none() || last_format != format {
                                     match LiveVideoEncoder::new(w, h, None, allow_hardware) {
                                         Ok(enc) => {
-                                            last_dims = (w, h);
+                                            last_format = format;
                                             encoder = Some(enc);
                                         }
                                         Err(error) => {
@@ -1730,11 +1720,8 @@ impl ActivePublishStream {
                                 break;
                             }
                         };
+                        let (_, (capture_width, capture_height)) = last_format;
                         for pkt in packets {
-                            let [capture_width, capture_height] = capture_size
-                                .lock()
-                                .expect("live capture size")
-                                .unwrap_or([last_dims.0, last_dims.1]);
                             let wire = LiveFrame {
                                 codec: pkt.codec.wire_id().into(),
                                 keyframe: pkt.keyframe,
@@ -1837,7 +1824,12 @@ fn spawn_remote_subscriber(
                     set_live_audio_peak_db(item_id, frame.peak_db);
                 } else if let Some(codec) = codec {
                     let dims = (frame.width, frame.height);
-                    let frame_format = (codec, dims);
+                    let capture_size = if frame.capture_width > 0 && frame.capture_height > 0 {
+                        Some((frame.capture_width, frame.capture_height))
+                    } else {
+                        None
+                    };
+                    let frame_format = (codec, dims, capture_size);
                     let discontinuous = last_sequence
                         .replace(frame.sequence)
                         .is_some_and(|sequence| sequence.wrapping_add(1) != frame.sequence);
@@ -1856,7 +1848,7 @@ fn spawn_remote_subscriber(
                         )
                         && let Some(preview) = preview
                     {
-                        preview.publish_rgba(w, h, rgba);
+                        preview.publish_rgba((w, h), capture_size.unwrap_or((w, h)), rgba);
                     }
                 }
             }

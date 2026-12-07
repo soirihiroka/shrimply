@@ -25,6 +25,7 @@ pub enum CapturedFrame {
     Pixels {
         width: u32,
         height: u32,
+        display_size: (u32, u32),
         stride: i32,
         format: PixelFormat,
         bytes: Arc<[u8]>,
@@ -33,6 +34,7 @@ pub enum CapturedFrame {
     Native {
         width: u32,
         height: u32,
+        display_size: (u32, u32),
         rotation: i32,
         image: Arc<dyn Any + Send + Sync>,
     },
@@ -48,14 +50,28 @@ impl CapturedFrame {
                 height,
                 rotation,
                 ..
-            } => {
-                if matches!(rotation, 90 | 270) {
-                    (height, width)
-                } else {
-                    (width, height)
-                }
-            }
+            } => oriented_dimensions((width, height), rotation),
         }
+    }
+
+    pub fn display_dimensions(&self) -> (u32, u32) {
+        match *self {
+            Self::Pixels { display_size, .. } => display_size,
+            #[cfg(target_os = "android")]
+            Self::Native {
+                display_size,
+                rotation,
+                ..
+            } => oriented_dimensions(display_size, rotation),
+        }
+    }
+}
+
+fn oriented_dimensions<T>((width, height): (T, T), rotation: i32) -> (T, T) {
+    if matches!(rotation.rem_euclid(360), 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
     }
 }
 
@@ -93,14 +109,11 @@ pub struct LivePreviewFrame {
 
 impl LivePreviewFrame {
     pub fn oriented_size(&self, size: Vec2) -> Vec2 {
-        if matches!(self.rotation_degrees.rem_euclid(360), 90 | 270) {
-            Vec2::new(size.y, size.x)
-        } else {
-            size
-        }
+        let (width, height) = oriented_dimensions((size.x, size.y), self.rotation_degrees);
+        Vec2::new(width, height)
     }
 
-    pub fn fitted_bounds(&self, width: u32, height: u32) -> Rect {
+    pub fn bounds_in_clip(&self, width: u32, height: u32) -> Rect {
         let display = self.oriented_size(
             Vec2::new(self.display_width as f32, self.display_height as f32).max(Vec2::ONE),
         );
@@ -109,7 +122,7 @@ impl LivePreviewFrame {
         } else {
             display
         };
-        Rect::from_center_size(clip * 0.5, display * (clip / display).min_element())
+        Rect::from_center_size(clip * 0.5, display)
     }
 }
 
@@ -260,6 +273,7 @@ pub fn register_tap(item_id: Uuid, tap: Weak<FrameTap>) {
                     tap(CapturedFrame::Pixels {
                         width: *width,
                         height: *height,
+                        display_size: (frame.display_width, frame.display_height),
                         stride,
                         format: PixelFormat::Rgba,
                         bytes: rgba.as_slice().into(),
@@ -270,6 +284,7 @@ pub fn register_tap(item_id: Uuid, tap: Weak<FrameTap>) {
             LivePreviewPixels::Native(image) => tap(CapturedFrame::Native {
                 width: *width,
                 height: *height,
+                display_size: (frame.display_width, frame.display_height),
                 rotation: frame.rotation_degrees,
                 image: image.clone(),
             }),
@@ -435,15 +450,20 @@ impl ItemCapture {
         notify(wakers);
     }
 
-    pub fn publish_rgba(self, width: u32, height: u32, rgba: Vec<u8>) {
+    pub fn publish_rgba(
+        self,
+        (width, height): (u32, u32),
+        (display_width, display_height): (u32, u32),
+        rgba: Vec<u8>,
+    ) {
         store_item_frame(
             self.item_id,
             self.serial,
             build_frame(
                 width,
                 height,
-                width,
-                height,
+                display_width,
+                display_height,
                 0,
                 LivePreviewPixels::Rgba(rgba),
             ),
@@ -484,8 +504,8 @@ impl ItemCapture {
     ))]
     pub(crate) fn publish(
         self,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        display_size: (u32, u32),
         stride: i32,
         format: PixelFormat,
         bytes: &[u8],
@@ -498,6 +518,7 @@ impl ItemCapture {
             let source = CapturedFrame::Pixels {
                 width,
                 height,
+                display_size,
                 stride,
                 format,
                 bytes: bytes.into(),
@@ -515,8 +536,8 @@ impl ItemCapture {
         let frame = build_frame(
             width,
             height,
-            width,
-            height,
+            display_size.0,
+            display_size.1,
             0,
             LivePreviewPixels::Rgba(rgba),
         );
@@ -542,6 +563,7 @@ impl ItemCapture {
             let source = CapturedFrame::Native {
                 width,
                 height,
+                display_size: (display_width, display_height),
                 rotation: rotation_degrees,
                 image: image.clone(),
             };
@@ -574,9 +596,9 @@ fn stale_capture_cannot_replace_or_clear_the_current_preview() {
     let item_id = Uuid::new_v4();
     let old = ItemCapture::start(item_id);
     let current = ItemCapture::start(item_id);
-    current.publish(1, 1, 4, PixelFormat::Rgba, &[0, 255, 0, 255]);
+    current.publish((1, 1), (1, 1), 4, PixelFormat::Rgba, &[0, 255, 0, 255]);
     let serial = item_frame(item_id).unwrap().serial;
-    old.publish(1, 1, 4, PixelFormat::Rgba, &[255, 0, 0, 255]);
+    old.publish((1, 1), (1, 1), 4, PixelFormat::Rgba, &[255, 0, 0, 255]);
     old.finish();
     assert_eq!(item_frame(item_id).unwrap().serial, serial);
     current.finish();

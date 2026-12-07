@@ -6,7 +6,7 @@ edition = "2024"
 [features]
 default = ["capture"]
 stream = ["dep:ffmpeg-next", "dep:flate2", "dep:ika-video-render", "dep:shrimply-visual-frame"]
-capture = ["stream", "dep:shrimply-path-core", "dep:async-channel", "dep:gio", "dep:glib", "dep:hashbrown", "dep:libc", "dep:pipewire", "dep:windows", "dep:windows-future", "dep:block2", "dep:dispatch2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:shrimply-asset", "dep:shrimply-media-info"]
+capture = ["stream", "dep:shrimply-path-core", "dep:async-channel", "dep:gio", "dep:glib", "dep:hashbrown", "dep:libc", "dep:pipewire", "dep:windows", "dep:windows-future", "dep:block2", "dep:dispatch2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:shrimply-asset", "dep:shrimply-media-info"]
 
 [dependencies]
 flate2 = { workspace = true, optional = true }
@@ -29,8 +29,9 @@ block2 = { workspace = true, optional = true }
 dispatch2 = { version = "0.3", optional = true }
 objc2 = { workspace = true, optional = true }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAssetWriter", "AVAssetWriterInput", "AVError", "AVCaptureDevice", "AVCaptureInput", "AVCaptureFileOutput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureSessionPreset", "AVCaptureVideoDataOutput", "AVMediaFormat", "AVVideoSettings", "block2", "dispatch2", "objc2-core-media", "objc2-core-video"], optional = true }
-objc2-foundation = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, features = ["objc2-core-foundation"], optional = true }
 objc2-core-foundation = { version = "0.3", default-features = false, optional = true }
+objc2-core-graphics = { workspace = true, optional = true }
 objc2-core-media = { workspace = true, features = ["objc2-core-video"], optional = true }
 objc2-core-video = { workspace = true, optional = true }
 objc2-screen-capture-kit = { workspace = true, features = ["std", "SCContentSharingPicker", "SCRecordingOutput", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media"], optional = true }
