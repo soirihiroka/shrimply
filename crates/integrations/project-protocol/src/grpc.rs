@@ -9,6 +9,10 @@ pub const STREAM_WINDOW_BYTES: u32 = 2 * MAX_LIVE_FRAME_BYTES as u32;
 pub const CONNECTION_WINDOW_BYTES: u32 = 2 * STREAM_WINDOW_BYTES;
 pub const REVISION_METADATA: &str = "shrimply-revision";
 
+pub fn live_frame_payload_bytes(frame: &LiveFrame) -> usize {
+    frame.data.len().saturating_add(frame.alpha_zlib.len())
+}
+
 pub fn validate_live_frame(frame: &LiveFrame) -> Result<Option<LiveVideoCodec>, &'static str> {
     let codec = match frame.codec {
         0 => None,
@@ -30,8 +34,17 @@ pub fn validate_live_frame(frame: &LiveFrame) -> Result<Option<LiveVideoCodec>, 
     {
         return Err("invalid live video dimensions");
     }
-    if frame.data.len() > MAX_LIVE_FRAME_BYTES {
+    if live_frame_payload_bytes(frame) > MAX_LIVE_FRAME_BYTES {
         return Err("live frame exceeds the maximum size");
+    }
+    if !frame.alpha_zlib.is_empty()
+        && (frame.audio
+            || codec.is_none()
+            || frame.width == 0
+            || frame.height == 0
+            || frame.data.is_empty())
+    {
+        return Err("live alpha requires an encoded video frame");
     }
     Ok(codec)
 }

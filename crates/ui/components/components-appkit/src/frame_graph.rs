@@ -1,8 +1,9 @@
 use crate::{
-    StringChoice, action, column_append, column_stack, controls::show_searchable_menu_at, row_stack,
+    StringChoice, action, bundled_symbol, column_append, column_stack,
+    controls::show_searchable_menu_at, row_stack,
 };
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSButton, NSImage, NSLayoutConstraint, NSStackView};
+use objc2_app_kit::{NSButton, NSLayoutConstraint, NSStackView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 use panko_core::Time;
 use panko_interpolation::Interpolation;
@@ -68,19 +69,19 @@ impl FrameGraph {
         controls.addArrangedSubview(&spacer);
         let status = state.status();
         let previous = graph_button(
-            "backward.end",
+            status.command_icon(FrameGraphCommand::PreviousKey),
             status
                 .command_label(FrameGraphCommand::PreviousKey)
                 .as_ref(),
             mtm,
         );
         let toggle = graph_button(
-            "plus",
+            status.command_icon(FrameGraphCommand::ToggleKey),
             status.command_label(FrameGraphCommand::ToggleKey).as_ref(),
             mtm,
         );
         let next = graph_button(
-            "forward.end",
+            status.command_icon(FrameGraphCommand::NextKey),
             status.command_label(FrameGraphCommand::NextKey).as_ref(),
             mtm,
         );
@@ -193,12 +194,8 @@ impl FrameGraph {
                 }
                 if let Some(toggle) = toggle.load() {
                     let label = status.command_label(FrameGraphCommand::ToggleKey);
-                    toggle.setImage(Some(&symbol(
-                        if status.key_at_playhead {
-                            "minus"
-                        } else {
-                            "plus"
-                        },
+                    toggle.setImage(Some(&bundled_symbol(
+                        status.command_icon(FrameGraphCommand::ToggleKey),
                         label.as_ref(),
                     )));
                     toggle.setToolTip(Some(&NSString::from_str(label.as_ref())));
@@ -321,19 +318,12 @@ impl FrameGraph {
 }
 
 fn graph_button(icon: &str, tooltip: &str, mtm: MainThreadMarker) -> Retained<NSButton> {
-    let button =
-        unsafe { NSButton::buttonWithImage_target_action(&symbol(icon, tooltip), None, None, mtm) };
+    let button = unsafe {
+        NSButton::buttonWithImage_target_action(&bundled_symbol(icon, tooltip), None, None, mtm)
+    };
     button.setBordered(false);
     button.setToolTip(Some(&NSString::from_str(tooltip)));
     button
-}
-
-fn symbol(name: &str, label: &str) -> Retained<NSImage> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        Some(&NSString::from_str(label)),
-    )
-    .unwrap_or_else(|| panic!("macOS must provide the {name} system symbol"))
 }
 
 fn attach_graph_button(

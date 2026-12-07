@@ -1,15 +1,17 @@
 use crate::{
-    EffectRole, EffectView, FrameGraph, action, column_append, column_stack,
+    EffectRole, EffectView, FrameGraph, action, bundled_symbol, column_append, column_stack,
     control_row_with_suffix, inset, row_stack,
 };
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
-    NSAnimationContext, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSImage,
-    NSLayoutConstraint, NSStackView, NSTextAlignment, NSTextField, NSView,
+    NSAnimationContext, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSLayoutConstraint,
+    NSStackView, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect, NSString};
-use shrimply_components_core::layered::LayeredPropertyController;
+use shrimply_components_core::layered::{
+    EXPRESSION_ICON, KEYFRAMES_ICON, LayeredPropertyController,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -60,14 +62,7 @@ impl InspectorCard {
         let header = row_stack(4.0, mtm);
         let disclosure = unsafe {
             NSButton::buttonWithImage_target_action(
-                &symbol(
-                    if expanded {
-                        "chevron.down"
-                    } else {
-                        "chevron.right"
-                    },
-                    "Expand",
-                ),
+                &bundled_symbol(disclosure_icon(expanded), "Expand"),
                 None,
                 None,
                 mtm,
@@ -95,7 +90,7 @@ impl InspectorCard {
         if let Some(on_reset) = on_reset {
             let reset = unsafe {
                 NSButton::buttonWithImage_target_action(
-                    &symbol("arrow.counterclockwise", "Reset"),
+                    &bundled_symbol("edit-undo-symbolic", "Reset"),
                     None,
                     None,
                     mtm,
@@ -191,14 +186,7 @@ impl InspectorCard {
                 control
                     .downcast_ref::<NSButton>()
                     .expect("disclosure sender")
-                    .setImage(Some(&symbol(
-                        if expanding {
-                            "chevron.down"
-                        } else {
-                            "chevron.right"
-                        },
-                        "Expand",
-                    )));
+                    .setImage(Some(&bundled_symbol(disclosure_icon(expanding), "Expand")));
             },
             mtm,
         );
@@ -397,7 +385,7 @@ impl InspectorGraphProperty {
         let root = column_stack(6.0, mtm);
         let keyframes = unsafe {
             NSButton::buttonWithImage_target_action(
-                &symbol("stopwatch", "Toggle keyframes"),
+                &bundled_symbol(KEYFRAMES_ICON, "Toggle keyframes"),
                 None,
                 None,
                 mtm,
@@ -409,10 +397,7 @@ impl InspectorGraphProperty {
         set_toggle_tint(&keyframes, false);
         let expression = unsafe {
             NSButton::buttonWithImage_target_action(
-                &symbol(
-                    "chevron.left.forwardslash.chevron.right",
-                    "Toggle expression",
-                ),
+                &bundled_symbol(EXPRESSION_ICON, "Toggle expression"),
                 None,
                 None,
                 mtm,
@@ -544,10 +529,10 @@ fn invalidate_ancestor_layout(view: &NSView) {
     }
 }
 
-fn symbol(name: &str, label: &str) -> Retained<NSImage> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        Some(&NSString::from_str(label)),
-    )
-    .unwrap_or_else(|| panic!("macOS must provide the {name} system symbol"))
+fn disclosure_icon(expanded: bool) -> &'static str {
+    if expanded {
+        "pan-down-symbolic"
+    } else {
+        "pan-end-symbolic"
+    }
 }

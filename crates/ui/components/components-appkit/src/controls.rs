@@ -203,10 +203,11 @@ pub fn control_row_with_suffix(
         child
             .trailingAnchor()
             .constraintLessThanOrEqualToAnchor(&slot.trailingAnchor()),
-        child.topAnchor().constraintEqualToAnchor(&slot.topAnchor()),
         child
-            .bottomAnchor()
-            .constraintEqualToAnchor(&slot.bottomAnchor()),
+            .centerYAnchor()
+            .constraintEqualToAnchor(&slot.centerYAnchor()),
+        slot.heightAnchor()
+            .constraintGreaterThanOrEqualToAnchor(&child.heightAnchor()),
         slot.heightAnchor()
             .constraintGreaterThanOrEqualToConstant(CONTROL_HEIGHT),
     ] {
@@ -1495,7 +1496,7 @@ impl ReadOnlyField {
         let this = Self::new(value, true, mtm);
         let button = unsafe {
             NSButton::buttonWithImage_target_action(
-                &symbol("folder", action_label),
+                &symbol("folder-open-symbolic", action_label),
                 None,
                 None,
                 mtm,
@@ -1739,7 +1740,7 @@ pub fn modifier_menu(
     on_change: impl Fn(String) + 'static,
     mtm: MainThreadMarker,
 ) -> StringSelector {
-    choice_menu("Add modifier", "plus", choices, on_change, mtm)
+    choice_menu("Add modifier", "list-add-symbolic", choices, on_change, mtm)
 }
 
 pub fn choice_menu(

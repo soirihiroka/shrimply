@@ -7,7 +7,8 @@ use shrimply_components_appkit::{
     ActionButton, CodeEditorView, FrameGraph, column_append_intrinsic, column_stack,
     control_row_with_suffix, row_stack,
 };
-use shrimply_inspector_core::{ControlKind, InspectorControl, keyframe_graph::FrameGraphAction};
+use shrimply_inspector_core::{InspectorControl, keyframe_graph::FrameGraphAction};
+use shrimply_inspector_ffi::control::{self as shared, TimelineToggle, TogglePresentation};
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) fn view(
@@ -18,94 +19,20 @@ pub(super) fn view(
 ) -> Retained<NSView> {
     let root = column_stack(6.0, mtm);
     let suffix = row_stack(4.0, mtm);
-    let edited = control.clone();
-    let editing = context.clone();
-    let keyframes = ActionButton::symbol_toggle(
-        "stopwatch",
-        "Toggle keyframes",
-        control.layered.keyframes,
-        move |requested| {
-            editing.end_editing();
-            let result =
-                editing
-                    .controller
-                    .set_control_keyframes(&editing.target, &edited, requested);
-            let accepted = if result.is_ok() {
-                requested
-            } else {
-                !requested
-            };
-            editing.refresh(result);
-            accepted
-        },
-        mtm,
-    );
-    keyframes
-        .view()
-        .setEnabled(control.editable && control.sensitive);
-    suffix.addArrangedSubview(keyframes.view());
-    let edited = control.clone();
-    let editing = context.clone();
-    let expression = ActionButton::symbol_toggle(
-        "chevron.left.forwardslash.chevron.right",
-        "Toggle expression",
-        control.layered.expression,
-        move |requested| {
-            editing.end_editing();
-            let result =
-                editing
-                    .controller
-                    .set_control_expression(&editing.target, &edited, requested);
-            let accepted = if result.is_ok() {
-                requested
-            } else {
-                !requested
-            };
-            editing.refresh(result);
-            accepted
-        },
-        mtm,
-    );
-    expression
-        .view()
-        .setEnabled(control.editable && control.sensitive);
-    suffix.addArrangedSubview(expression.view());
-    let prefix = control.automatic.map(|automatic| {
-        let edited = control.clone();
-        let editing = context.clone();
-        let auto = ActionButton::symbol_toggle(
-            if automatic {
-                "padlock2-open-symbolic"
-            } else {
-                "padlock2-symbolic"
-            },
-            &shrimply_i18n::text("Auto"),
-            automatic,
-            move |requested| {
-                editing.end_editing();
-                let result =
-                    editing
-                        .controller
-                        .set_control_auto(&editing.target, &edited, requested);
-                let accepted = if result.is_ok() {
-                    requested
-                } else {
-                    !requested
-                };
-                editing.refresh(result);
-                accepted
-            },
-            mtm,
-        );
-        auto.view()
-            .setEnabled(control.editable && control.sensitive);
+    for toggle in TimelineToggle::ANIMATION {
+        if let Some(model) = toggle.presentation(control) {
+            suffix.addArrangedSubview(toggle_button(toggle, model, control, context, mtm).view());
+        }
+    }
+    let automatic = TimelineToggle::Automatic;
+    let prefix = automatic.presentation(control).map(|model| {
         let row = row_stack(4.0, mtm);
-        row.addArrangedSubview(auto.view());
+        row.addArrangedSubview(toggle_button(automatic, model, control, context, mtm).view());
         row.addArrangedSubview(editor);
         row
     });
     let editor = prefix.as_deref().map_or(editor, |row| row.as_super());
-    if control.kind == ControlKind::LayeredText {
+    if shared::stacked_editor(control) {
         column_append_intrinsic(
             &root,
             &control_row_with_suffix(&control.label, &NSView::new(mtm), Some(&suffix), mtm),
@@ -269,4 +196,34 @@ pub(super) fn view(
         column_append_intrinsic(&root, &input);
     }
     root.into_super()
+}
+
+fn toggle_button(
+    toggle: TimelineToggle,
+    model: TogglePresentation,
+    control: &InspectorControl,
+    context: &Context,
+    mtm: MainThreadMarker,
+) -> ActionButton {
+    let control = control.clone();
+    let context = context.clone();
+    let button = ActionButton::symbol_toggle(
+        model.icon,
+        &shrimply_i18n::text(model.name),
+        model.selected,
+        move |requested| {
+            context.end_editing();
+            let result = toggle.apply(&context.controller, &context.target, &control, requested);
+            let accepted = if result.is_ok() {
+                requested
+            } else {
+                !requested
+            };
+            context.refresh(result);
+            accepted
+        },
+        mtm,
+    );
+    button.view().setEnabled(model.enabled);
+    button
 }

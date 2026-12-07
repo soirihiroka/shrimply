@@ -9,13 +9,14 @@ use panko::Color;
 use panko_core::{Fraction, fraction_new};
 use shrimply_components_appkit::{
     ActionButton, ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, NumberPicker,
-    ReadOnlyField, SingleLineTextInput, StringChoice, StringSelector, column_append,
-    column_append_intrinsic, column_stack, control_row, row_stack, switch_row,
+    ReadOnlyField, SingleLineTextInput, StringSelector, column_append, column_append_intrinsic,
+    column_stack, control_row, row_stack, switch_row,
 };
 use shrimply_inspector_core::{
     BasicInspectorAction, ControlKind, InspectorControl, InspectorController, InspectorSection,
     InspectorTarget,
 };
+use shrimply_inspector_ffi::control::{action, choices, tooltip};
 use shrimply_project_document::project::TagEdit;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -232,15 +233,7 @@ fn editor_view(
             let context = context.clone();
             let menu = shrimply_components_appkit::modifier_menu(
                 shrimply_components_appkit::SearchChoices::from(
-                    control
-                        .values
-                        .iter()
-                        .zip(&control.labels)
-                        .map(|(value, label)| StringChoice {
-                            value: value.clone(),
-                            label: label.clone(),
-                        })
-                        .collect::<Vec<_>>(),
+                    choices(control).collect::<Vec<_>>(),
                 )
                 .with_keywords(control.search_terms.clone()),
                 move |kind| {
@@ -299,15 +292,7 @@ fn editor_view(
             }
             let edited = control.clone();
             let context = context.clone();
-            let title = control
-                .analysis
-                .as_ref()
-                .map(|a| a.label.as_str())
-                .unwrap_or(if control.value.is_empty() {
-                    &control.label
-                } else {
-                    &control.value
-                });
+            let model = action(control);
             let on_action = move || {
                 context.end_editing();
                 if let Some(action) = edited.action
@@ -326,7 +311,7 @@ fn editor_view(
             let button: Retained<objc2_app_kit::NSButton> =
                 if let Some(analysis) = &control.analysis {
                     use shrimply_components_appkit::{ProgressButton, ProgressButtonState};
-                    let button = ProgressButton::new(title, mtm);
+                    let button = ProgressButton::new(&analysis.label, mtm);
                     button.connect_action(on_action, mtm);
                     button.set_state(if !analysis.active() {
                         ProgressButtonState::Idle
@@ -337,15 +322,31 @@ fn editor_view(
                     });
                     Retained::from(button.view())
                 } else {
-                    Retained::from(ActionButton::new(title, on_action, mtm).view())
+                    let title = shrimply_i18n::text(model.label);
+                    let button = ActionButton::new(&title, on_action, mtm);
+                    if let Some(icon) = model.icon {
+                        use objc2_app_kit::NSCellImagePosition;
+                        button
+                            .view()
+                            .setImage(Some(&shrimply_components_appkit::symbol(icon, &title)));
+                        button.view().setImagePosition(if model.icon_only {
+                            NSCellImagePosition::ImageOnly
+                        } else {
+                            NSCellImagePosition::ImageLeading
+                        });
+                        button
+                            .view()
+                            .setAccessibilityLabel(Some(&NSString::from_str(&title)));
+                    }
+                    Retained::from(button.view())
                 };
-            button.setEnabled(control.action_sensitive && control.sensitive);
+            button.setEnabled(model.enabled);
             let tooltip = control
                 .analysis
                 .as_ref()
                 .map(|analysis| analysis.tooltip.as_str())
-                .or_else(|| tooltip(control));
-            button.setToolTip(tooltip.map(NSString::from_str).as_deref());
+                .unwrap_or(model.tooltip);
+            button.setToolTip(Some(&NSString::from_str(&shrimply_i18n::text(tooltip))));
             button.as_super().as_super().into()
         }
     };
@@ -515,34 +516,13 @@ fn selector(
     context: &Context,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
-    let mut choices = control
-        .values
-        .iter()
-        .zip(&control.labels)
-        .map(|(value, label)| StringChoice {
-            value: value.clone(),
-            label: label.clone(),
-        })
-        .collect::<Vec<_>>();
-    if matches!(
-        control.kind,
-        ControlKind::OptionalSelector | ControlKind::OptionalNumberSelector
-    ) {
-        choices.insert(
-            0,
-            StringChoice {
-                value: String::new(),
-                label: "None".to_string(),
-            },
-        );
-    }
     let editing = control.clone();
     let editing_context = context.clone();
     let committing = context.clone();
     let committed_control = control.clone();
     let selector = StringSelector::new(
         &control.value,
-        choices,
+        choices(control).collect(),
         move |value| {
             editing_context.end_editing();
             if editing_context.set_text(&editing, &value) {
@@ -727,14 +707,7 @@ fn project_settings(
     let fps =
         StringSelector::new(
             &rate.value,
-            rate.values
-                .iter()
-                .zip(&rate.labels)
-                .map(|(value, label)| StringChoice {
-                    value: value.clone(),
-                    label: label.clone(),
-                })
-                .collect(),
+            choices(rate).collect(),
             {
                 let context = context.clone();
                 let actions = actions.clone();
@@ -803,12 +776,6 @@ fn labelled(
     } else {
         control_row(&control.label, &view, mtm)
     }
-}
-
-fn tooltip(control: &InspectorControl) -> Option<&str> {
-    (!control.tooltip.is_empty())
-        .then_some(control.tooltip.as_str())
-        .or_else(|| (!control.subtitle.is_empty()).then_some(control.subtitle.as_str()))
 }
 
 fn parse_bool(value: &str) -> bool {

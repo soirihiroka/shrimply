@@ -17,12 +17,14 @@ use objc2_av_foundation::{
     AVCaptureOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVErrorRecordingSuccessfullyFinishedKey,
 };
+use objc2_core_foundation::CFString;
 use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{
     CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
-    kCVReturnSuccess,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    kCVImageBufferAlphaChannelMode_StraightAlpha, kCVImageBufferAlphaChannelModeKey,
+    kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_foundation::{NSArray, NSError, NSNumber, NSObject, NSObjectProtocol, NSURL};
 use objc2_screen_capture_kit::{
@@ -77,7 +79,7 @@ define_class!(
         ) {
             if kind == SCStreamOutputType::Screen {
                 let pixel = if self.ivars().alpha.is_some() {
-                    PixelFormat::Bgra
+                    PixelFormat::BgraPremultiplied
                 } else {
                     PixelFormat::Bgrx
                 };
@@ -201,16 +203,26 @@ impl CaptureOutput {
         self.event(LiveSessionEvent::Recorded(finished));
     }
 
-    fn publish(&self, sample: &CMSampleBuffer, pixel: PixelFormat) {
+    fn publish(&self, sample: &CMSampleBuffer, mut pixel: PixelFormat) {
         let Some(buffer) = (unsafe { sample.image_buffer() }) else {
             return;
         };
         if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
             return;
         }
-        if pixel == PixelFormat::Bgra
+        if pixel.has_alpha()
             && let Some(alpha) = &self.ivars().alpha
         {
+            let association = unsafe {
+                buffer.attachment(kCVImageBufferAlphaChannelModeKey, std::ptr::null_mut())
+            };
+            if association
+                .as_deref()
+                .and_then(|value| value.downcast_ref::<CFString>())
+                == Some(unsafe { kCVImageBufferAlphaChannelMode_StraightAlpha })
+            {
+                pixel = PixelFormat::Bgra;
+            }
             let result = alpha
                 .lock()
                 .expect("screen alpha capture")

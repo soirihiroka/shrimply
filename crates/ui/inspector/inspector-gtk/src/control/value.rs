@@ -6,14 +6,12 @@ use std::{
 use adw::prelude::*;
 use shrimply_components_gtk::{
     tr,
-    ui::{
-        ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, StringChoice,
-        labeled_string_selector,
-    },
+    ui::{ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, labeled_string_selector},
 };
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorTarget,
 };
+use shrimply_inspector_ffi::control as shared;
 use shrimply_project_document::project::Color;
 
 use crate::{InspectorContext, player_state, section::InspectorSection};
@@ -28,13 +26,9 @@ pub(super) fn action(
 ) {
     let action = control.action.expect("action control requires an action");
     let file = action.file_selection();
-    let label = if (file.is_some() || control.label.is_empty()) && !control.value.is_empty() {
-        &control.value
-    } else {
-        &control.label
-    };
-    let button = gtk::Button::with_label(tr!(label).as_ref());
-    button.set_sensitive(control.sensitive && control.action_sensitive);
+    let model = shared::action(&control);
+    let button = gtk::Button::with_label(tr!(model.label).as_ref());
+    button.set_sensitive(model.enabled);
     match control.action_style {
         shrimply_inspector_core::ActionButtonStyle::Default => {}
         shrimply_inspector_core::ActionButtonStyle::Primary => {
@@ -98,27 +92,17 @@ pub(super) fn action(
             refresh();
         }
     });
-    if !control.prefix_icon.is_empty() {
-        if file.is_some()
-            || (!label.is_empty()
-                && control.action_style != shrimply_inspector_core::ActionButtonStyle::Default)
-        {
+    if let Some(icon) = model.icon {
+        if model.icon_only {
+            button.set_icon_name(icon);
+        } else {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             content.set_halign(gtk::Align::Center);
-            content.append(&gtk::Image::from_icon_name(&control.prefix_icon));
-            content.append(&gtk::Label::new(Some(tr!(label).as_ref())));
+            content.append(&gtk::Image::from_icon_name(icon));
+            content.append(&gtk::Label::new(Some(tr!(model.label).as_ref())));
             button.set_child(Some(&content));
-        } else {
-            button.set_icon_name(&control.prefix_icon);
         }
-        button.set_tooltip_text(Some(
-            tr!(if control.tooltip.is_empty() {
-                label
-            } else {
-                &control.tooltip
-            })
-            .as_ref(),
-        ));
+        button.set_tooltip_text(Some(tr!(model.tooltip).as_ref()));
     }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     button.set_hexpand(true);
@@ -208,21 +192,7 @@ pub(super) fn selector(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    assert_eq!(
-        control.values.len(),
-        control.labels.len(),
-        "selector choices need labels"
-    );
-    let choices: Vec<_> = control
-        .values
-        .iter()
-        .cloned()
-        .zip(&control.labels)
-        .map(|(value, label)| StringChoice {
-            value,
-            label: tr!(label).into_owned(),
-        })
-        .collect();
+    let choices: Vec<_> = shared::choices(&control).collect();
     let controller = context.inspector_core.clone();
     let edited = control.clone();
     let edit_target = target.clone();

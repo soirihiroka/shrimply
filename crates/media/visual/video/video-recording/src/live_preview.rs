@@ -64,9 +64,15 @@ pub enum PixelFormat {
     Rgba,
     Rgbx,
     Bgra,
+    BgraPremultiplied,
     Bgrx,
 }
 
+impl PixelFormat {
+    pub(crate) const fn has_alpha(self) -> bool {
+        !matches!(self, Self::Rgbx | Self::Bgrx)
+    }
+}
 pub enum LivePreviewPixels {
     /// Tightly packed, top-down, unpremultiplied RGBA8888 pixels.
     Rgba(Vec<u8>),
@@ -707,6 +713,10 @@ pub(crate) fn convert_to_rgba(
     }
     let total = row_bytes.checked_mul(height_usize)?;
     let mut rgba = vec![0_u8; total];
+    let bgra = matches!(
+        format,
+        PixelFormat::Bgra | PixelFormat::BgraPremultiplied | PixelFormat::Bgrx
+    );
     for row in 0..height_usize {
         let src_row = if bottom_up {
             height_usize - 1 - row
@@ -715,46 +725,19 @@ pub(crate) fn convert_to_rgba(
         };
         let src = &bytes[src_row * stride..src_row * stride + row_bytes];
         let dst = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
-        match format {
-            PixelFormat::Rgba => dst.copy_from_slice(src),
-            PixelFormat::Rgbx => {
-                for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
-                {
-                    dst[0] = src[0];
-                    dst[1] = src[1];
-                    dst[2] = src[2];
-                    dst[3] = u8::MAX;
-                }
+        dst.copy_from_slice(src);
+        if format == PixelFormat::Rgba {
+            continue;
+        }
+        for pixel in dst.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+            if bgra {
+                pixel.swap(0, 2);
             }
-            PixelFormat::Bgra => {
-                for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
-                {
-                    dst[0] = src[2];
-                    dst[1] = src[1];
-                    dst[2] = src[0];
-                    dst[3] = src[3];
-                }
+            if !format.has_alpha() {
+                pixel[3] = u8::MAX;
             }
-            PixelFormat::Bgrx => {
-                for (dst, src) in dst
-                    .as_chunks_mut::<BYTES_PER_PIXEL>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<BYTES_PER_PIXEL>().0)
-                {
-                    dst[0] = src[2];
-                    dst[1] = src[1];
-                    dst[2] = src[0];
-                    dst[3] = u8::MAX;
-                }
+            if format == PixelFormat::BgraPremultiplied {
+                *pixel = panko::Color::from(*pixel).unpremultiply().to_array();
             }
         }
     }

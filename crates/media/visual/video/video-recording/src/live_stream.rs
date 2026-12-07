@@ -1,6 +1,9 @@
 //! Stateful low-latency video streaming with hardware encoding preferred.
 pub use shrimply_project_types::LiveVideoCodec;
 
+#[cfg(feature = "stream")]
+mod alpha;
+
 pub const STREAM_MAX_LONG_EDGE: u32 = 960;
 
 #[derive(Clone, Debug)]
@@ -11,6 +14,7 @@ pub struct LiveEncodedPacket {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+    pub alpha_zlib: Vec<u8>,
 }
 
 /// Computes downscaled even target dimensions bounded by `max_long_edge`.
@@ -145,6 +149,8 @@ mod codec_impl {
         pixel: Pixel,
         rgba_frame: frame::Video,
         encoded_frame: frame::Video,
+        alpha_resizer: Option<alpha::Resizer>,
+        pending_masks: alpha::PendingMasks,
         fps: u64,
         last_pts: Option<i64>,
         force_keyframe: bool,
@@ -182,6 +188,8 @@ mod codec_impl {
                 pixel: opened.pixel,
                 rgba_frame: frame::Video::empty(),
                 encoded_frame,
+                alpha_resizer: None,
+                pending_masks: alpha::PendingMasks::default(),
                 fps: fps as u64,
                 last_pts: None,
                 force_keyframe: true,
@@ -212,11 +220,11 @@ mod codec_impl {
                     bytes,
                 } => {
                     if *format == PixelFormat::Rgba && i64::from(*stride) == i64::from(*width) * 4 {
-                        self.encode_rgba(*width, *height, bytes, pts)
+                        self.encode_rgba((*width, *height), bytes, true, pts)
                     } else {
                         let rgba = convert_to_rgba(*width, *height, *stride, *format, bytes)
                             .ok_or("Invalid live frame buffer")?;
-                        self.encode_rgba(*width, *height, &rgba, pts)
+                        self.encode_rgba((*width, *height), &rgba, format.has_alpha(), pts)
                     }
                 }
                 #[cfg(target_os = "android")]
@@ -281,7 +289,7 @@ mod codec_impl {
             }
             let rgba = uploader.readback(&buffer)?;
             if rotation == 0 {
-                return self.encode_rgba(width, height, &rgba, pts);
+                return self.encode_rgba((width, height), &rgba, false, pts);
             }
             let (width, height) = (width as usize, height as usize);
             let (out_width, out_height) = if matches!(rotation, 90 | 270) {
@@ -301,14 +309,14 @@ mod codec_impl {
                 let offset = (sy * width + sx) * 4;
                 pixel.copy_from_slice(&rgba[offset..offset + 4]);
             }
-            self.encode_rgba(out_width as u32, out_height as u32, &oriented, pts)
+            self.encode_rgba((out_width as u32, out_height as u32), &oriented, false, pts)
         }
 
         fn encode_rgba(
             &mut self,
-            width: u32,
-            height: u32,
+            (width, height): (u32, u32),
             rgba: &[u8],
+            capture_alpha: bool,
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
             let row_bytes = width as usize * 4;
@@ -318,19 +326,7 @@ mod codec_impl {
             let rgba = rgba
                 .get(..expected_bytes)
                 .ok_or("Live RGBA frame buffer is shorter than expected")?;
-            if self.input_dims != (width, height) || self.scaler.is_none() {
-                self.scaler = Some(
-                    scaling::Context::get(
-                        Pixel::RGBA,
-                        width,
-                        height,
-                        self.pixel,
-                        self.output_dims.0,
-                        self.output_dims.1,
-                        scaling::Flags::BILINEAR,
-                    )
-                    .map_err(|e| e.to_string())?,
-                );
+            if self.input_dims != (width, height) {
                 self.rgba_frame = frame::Video::new(Pixel::RGBA, width, height);
                 self.input_dims = (width, height);
             }
@@ -340,10 +336,54 @@ mod codec_impl {
                 let src = &rgba[row * row_bytes..(row + 1) * row_bytes];
                 dst[row * dst_stride..row * dst_stride + row_bytes].copy_from_slice(src);
             }
+            let with_alpha = capture_alpha
+                && rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] != u8::MAX);
+            let source = if with_alpha && self.input_dims != self.output_dims {
+                if self
+                    .alpha_resizer
+                    .as_ref()
+                    .is_none_or(|resizer| resizer.input != self.input_dims)
+                {
+                    self.alpha_resizer =
+                        Some(alpha::Resizer::new(self.input_dims, self.output_dims)?);
+                }
+                self.alpha_resizer
+                    .as_mut()
+                    .expect("alpha resizer initialized")
+                    .resize(&mut self.rgba_frame)?
+            } else {
+                &self.rgba_frame
+            };
+            let alpha_zlib = if with_alpha {
+                alpha::compress(source)?
+            } else {
+                Vec::new()
+            };
+            if self.scaler.as_ref().is_none_or(|scaler| {
+                let input = scaler.input();
+                (input.width, input.height) != (source.width(), source.height())
+            }) {
+                self.scaler = Some(
+                    scaling::Context::get(
+                        Pixel::RGBA,
+                        source.width(),
+                        source.height(),
+                        self.pixel,
+                        self.output_dims.0,
+                        self.output_dims.1,
+                        scaling::Flags::BILINEAR,
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+            }
             self.scaler
                 .as_mut()
                 .expect("scaler initialized")
-                .run(&self.rgba_frame, &mut self.encoded_frame)
+                .run(source, &mut self.encoded_frame)
                 .map_err(|e| e.to_string())?;
             self.encoded_frame.set_pts(Some(pts));
             self.encoded_frame.set_kind(if self.force_keyframe {
@@ -354,6 +394,7 @@ mod codec_impl {
             self.encoder
                 .send_frame(&self.encoded_frame)
                 .map_err(|e| e.to_string())?;
+            self.pending_masks.insert(pts, alpha_zlib)?;
             self.last_pts = Some(pts);
             self.force_keyframe = false;
             self.drain_packets()
@@ -377,6 +418,7 @@ mod codec_impl {
                                 width: self.output_dims.0,
                                 height: self.output_dims.1,
                                 data: data.to_vec(),
+                                alpha_zlib: self.pending_masks.take(packet.pts())?,
                             });
                         }
                     }
@@ -573,15 +615,16 @@ mod codec_impl {
 
     pub struct LiveVideoDecoder {
         decoder: codec::decoder::Video,
+        output_dims: (u32, u32),
         scaler: Option<scaling::Context>,
-        scaler_key: (Pixel, u32, u32),
         decoded: frame::Video,
         rgba: frame::Video,
         synced: bool,
+        pending_masks: alpha::PendingMasks,
     }
 
     impl LiveVideoDecoder {
-        pub fn new(live_codec: LiveVideoCodec) -> Result<Self, String> {
+        pub fn new(live_codec: LiveVideoCodec, output_dims: (u32, u32)) -> Result<Self, String> {
             ffmpeg::init().map_err(|e| e.to_string())?;
             let id = match live_codec {
                 LiveVideoCodec::Hevc => codec::Id::HEVC,
@@ -598,22 +641,25 @@ mod codec_impl {
             let decoder = context.decoder().video().map_err(|e| e.to_string())?;
             Ok(Self {
                 decoder,
+                output_dims,
                 scaler: None,
-                scaler_key: (Pixel::None, 0, 0),
                 decoded: frame::Video::empty(),
                 rgba: frame::Video::empty(),
                 synced: false,
+                pending_masks: alpha::PendingMasks::default(),
             })
         }
 
         pub fn reset_sync(&mut self) {
             self.synced = false;
             self.decoder.flush();
+            self.pending_masks = alpha::PendingMasks::default();
         }
 
         pub fn decode(
             &mut self,
             data: &[u8],
+            alpha_zlib: &[u8],
             keyframe: bool,
             pts_us: u64,
         ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
@@ -623,12 +669,26 @@ mod codec_impl {
                 }
                 self.synced = true;
             }
-            let mut av_packet = ffmpeg::Packet::copy(data);
-            av_packet.set_pts(Some(pts_us as i64));
-            if let Err(error) = self.decoder.send_packet(&av_packet) {
+            let decoded = self.decode_packet(data, alpha_zlib, pts_us);
+            if decoded.is_err() {
                 self.reset_sync();
-                return Err(error.to_string());
             }
+            decoded
+        }
+
+        fn decode_packet(
+            &mut self,
+            data: &[u8],
+            alpha_zlib: &[u8],
+            pts_us: u64,
+        ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+            let mut av_packet = ffmpeg::Packet::copy(data);
+            let pts = i64::try_from(pts_us).map_err(|_| "Invalid live video timestamp")?;
+            av_packet.set_pts(Some(pts));
+            self.decoder
+                .send_packet(&av_packet)
+                .map_err(|error| error.to_string())?;
+            self.pending_masks.insert(pts, alpha_zlib.to_vec())?;
             let mut latest = None;
             loop {
                 match self.decoder.receive_frame(&mut self.decoded) {
@@ -639,7 +699,14 @@ mod codec_impl {
                         if w == 0 || h == 0 {
                             continue;
                         }
-                        if self.scaler.is_none() || self.scaler_key != (fmt, w, h) {
+                        let mask = self.pending_masks.take(self.decoded.pts())?;
+                        if !mask.is_empty() && (w, h) != self.output_dims {
+                            return Err("Live alpha dimensions do not match decoded video".into());
+                        }
+                        if self.scaler.as_ref().is_none_or(|scaler| {
+                            let input = scaler.input();
+                            (input.format, input.width, input.height) != (fmt, w, h)
+                        }) {
                             self.scaler = Some(
                                 scaling::Context::get(
                                     fmt,
@@ -653,7 +720,6 @@ mod codec_impl {
                                 .map_err(|e| e.to_string())?,
                             );
                             self.rgba = frame::Video::new(Pixel::RGBA, w, h);
-                            self.scaler_key = (fmt, w, h);
                         }
                         self.scaler
                             .as_mut()
@@ -668,14 +734,12 @@ mod codec_impl {
                             out[row * row_bytes..(row + 1) * row_bytes]
                                 .copy_from_slice(&src[row * stride..row * stride + row_bytes]);
                         }
+                        alpha::apply(&mask, w, h, &mut out)?;
                         latest = Some((w, h, out));
                     }
                     Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
                     Err(ffmpeg::Error::Eof) => break,
-                    Err(error) => {
-                        self.reset_sync();
-                        return Err(error.to_string());
-                    }
+                    Err(error) => return Err(error.to_string()),
                 }
             }
             Ok(latest)

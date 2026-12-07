@@ -145,6 +145,9 @@ message LiveFrame {
   bytes data = 9;
   uint32 capture_width = 10;
   uint32 capture_height = 11;
+  // Zlib-compressed row-major 8-bit alpha at the encoded video dimensions.
+  // An empty mask leaves the decoded video pixels unchanged.
+  bytes alpha_zlib = 12;
 }
 message LiveUpload {
   oneof packet {

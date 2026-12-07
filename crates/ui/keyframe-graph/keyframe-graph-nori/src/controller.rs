@@ -181,6 +181,15 @@ pub struct FrameGraphStatus {
 }
 
 impl FrameGraphStatus {
+    pub fn command_icon(self, command: FrameGraphCommand) -> &'static str {
+        match command {
+            FrameGraphCommand::PreviousKey => "go-previous-symbolic",
+            FrameGraphCommand::ToggleKey if self.key_at_playhead => "list-remove-symbolic",
+            FrameGraphCommand::ToggleKey => "list-add-symbolic",
+            FrameGraphCommand::NextKey => "go-next-symbolic",
+        }
+    }
+
     pub fn command_label(self, command: FrameGraphCommand) -> std::borrow::Cow<'static, str> {
         shrimply_i18n::text(match command {
             FrameGraphCommand::PreviousKey => "Previous keyframe",

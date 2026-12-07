@@ -80,6 +80,9 @@ impl ScreenRecorder {
         let preview_format = match (format.pixel, format.alpha == Some(true)) {
             (Pixel::RGBA, true) => live_preview::PixelFormat::Rgba,
             (Pixel::RGBA | Pixel::RGBZ, false) => live_preview::PixelFormat::Rgbx,
+            #[cfg(target_os = "windows")]
+            (Pixel::BGRA, true) => live_preview::PixelFormat::BgraPremultiplied,
+            #[cfg(not(target_os = "windows"))]
             (Pixel::BGRA, true) => live_preview::PixelFormat::Bgra,
             _ => live_preview::PixelFormat::Bgrx,
         };

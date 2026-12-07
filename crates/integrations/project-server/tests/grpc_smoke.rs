@@ -815,6 +815,7 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
     assert!(demand.streaming_needed);
     let frame = |sequence, keyframe| rpc::LiveUpload {
         packet: Some(Packet::Frame(rpc::LiveFrame {
+            codec: u32::from(shrimply_project_types::LiveVideoCodec::H264.wire_id()),
             sequence,
             keyframe,
             width: 960,
@@ -822,6 +823,7 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
             capture_width: 1920,
             capture_height: 1080,
             data: Bytes::from_static(b"encoded"),
+            alpha_zlib: Bytes::from_static(b"compressed alpha"),
             ..Default::default()
         })),
     };
@@ -840,6 +842,7 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
         assert_eq!((got.width, got.height), (960, 540));
         assert_eq!((got.capture_width, got.capture_height), (1920, 1080));
         assert_eq!(got.data, Bytes::from_static(b"encoded"));
+        assert_eq!(got.alpha_zlib, Bytes::from_static(b"compressed alpha"));
     }
     let replacement = rpc::LiveId {
         publisher: Uuid::new_v4().to_string(),

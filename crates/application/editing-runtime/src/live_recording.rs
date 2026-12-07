@@ -1747,6 +1747,7 @@ impl ActivePublishStream {
                                 capture_height,
                                 peak_db: f32::NEG_INFINITY,
                                 data: pkt.data.into(),
+                                alpha_zlib: pkt.alpha_zlib.into(),
                             };
                             seq = seq.wrapping_add(1);
                             if wire_tx.blocking_send(wire).is_err() {
@@ -1822,6 +1823,7 @@ fn spawn_remote_subscriber(
             };
             let mut decoder: Option<LiveVideoDecoder> = None;
             let mut format = None;
+            let mut last_sequence: Option<u64> = None;
             while !worker_stop.load(Ordering::Acquire) {
                 let frame = match response.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(frame)) => frame,
@@ -1834,14 +1836,24 @@ fn spawn_remote_subscriber(
                 if frame.audio {
                     set_live_audio_peak_db(item_id, frame.peak_db);
                 } else if let Some(codec) = codec {
-                    let frame_format = (codec, frame.width, frame.height);
+                    let dims = (frame.width, frame.height);
+                    let frame_format = (codec, dims);
+                    let discontinuous = last_sequence
+                        .replace(frame.sequence)
+                        .is_some_and(|sequence| sequence.wrapping_add(1) != frame.sequence);
                     if format != Some(frame_format) || decoder.is_none() {
-                        decoder = LiveVideoDecoder::new(codec).ok();
+                        decoder = LiveVideoDecoder::new(codec, dims).ok();
                         format = Some(frame_format);
+                    } else if discontinuous && let Some(decoder) = decoder.as_mut() {
+                        decoder.reset_sync();
                     }
                     if let Some(decoder) = decoder.as_mut()
-                        && let Ok(Some((w, h, rgba))) =
-                            decoder.decode(&frame.data, frame.keyframe, frame.pts_us)
+                        && let Ok(Some((w, h, rgba))) = decoder.decode(
+                            &frame.data,
+                            &frame.alpha_zlib,
+                            frame.keyframe,
+                            frame.pts_us,
+                        )
                         && let Some(preview) = preview
                     {
                         preview.publish_rgba(w, h, rgba);

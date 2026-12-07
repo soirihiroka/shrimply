@@ -12,7 +12,7 @@ use shrimply_keyframe_graph_nori::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponentAction,
     FrameGraphComponents, FrameGraphKey, FrameGraphKeyMove, FrameGraphModifiers,
     FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput, FrameGraphState,
-    KeyframeGraph, KeyframePoint, RawSegment, SpeedSegment,
+    FrameGraphStatus, KeyframeGraph, KeyframePoint, RawSegment, SpeedSegment,
 };
 use shrimply_surface_gl::TimelineRenderer;
 use uuid::Uuid;
@@ -62,7 +62,7 @@ pub mod qobject {
         #[base = FrameGraphItemBase]
         #[qproperty(bool, can_previous, cxx_name = "canPrevious")]
         #[qproperty(bool, can_next, cxx_name = "canNext")]
-        #[qproperty(bool, key_at_playhead, cxx_name = "keyAtPlayhead")]
+        #[qproperty(QStringList, command_icons, cxx_name = "commandIcons")]
         #[qproperty(QString, previous_label, cxx_name = "previousLabel")]
         #[qproperty(QString, toggle_label, cxx_name = "toggleLabel")]
         #[qproperty(QString, next_label, cxx_name = "nextLabel")]
@@ -375,7 +375,7 @@ pub mod qobject {
 pub struct FrameGraphItemRust {
     can_previous: bool,
     can_next: bool,
-    key_at_playhead: bool,
+    command_icons: QStringList,
     previous_label: QString,
     toggle_label: QString,
     next_label: QString,
@@ -392,7 +392,7 @@ impl Default for FrameGraphItemRust {
         Self {
             can_previous: status.can_previous,
             can_next: status.can_next,
-            key_at_playhead: status.key_at_playhead,
+            command_icons: command_icons(status),
             previous_label: QString::from(
                 status
                     .command_label(FrameGraphCommand::PreviousKey)
@@ -1060,7 +1060,7 @@ impl qobject::FrameGraphItem {
         };
         self.as_mut().set_can_previous(status.can_previous);
         self.as_mut().set_can_next(status.can_next);
-        self.as_mut().set_key_at_playhead(status.key_at_playhead);
+        self.as_mut().set_command_icons(command_icons(status));
         self.as_mut().set_previous_label(QString::from(
             status
                 .command_label(FrameGraphCommand::PreviousKey)
@@ -1087,6 +1087,17 @@ impl FrameGraphItemRust {
 
 fn component_index(component: usize) -> i32 {
     i32::try_from(component).expect("frame graph component index exceeds Qt's range")
+}
+
+fn command_icons(status: FrameGraphStatus) -> QStringList {
+    [
+        FrameGraphCommand::PreviousKey,
+        FrameGraphCommand::ToggleKey,
+        FrameGraphCommand::NextKey,
+    ]
+    .into_iter()
+    .map(|command| QString::from(status.command_icon(command)))
+    .collect()
 }
 
 fn interpolation_index(interpolation: Interpolation) -> i32 {

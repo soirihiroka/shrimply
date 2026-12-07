@@ -79,17 +79,17 @@ impl FrameGraph {
             .build();
         let status = state.status();
         let previous = flat_button(
-            "go-previous-symbolic",
+            status.command_icon(FrameGraphCommand::PreviousKey),
             status
                 .command_label(FrameGraphCommand::PreviousKey)
                 .as_ref(),
         );
         let toggle = flat_button(
-            "list-add-symbolic",
+            status.command_icon(FrameGraphCommand::ToggleKey),
             status.command_label(FrameGraphCommand::ToggleKey).as_ref(),
         );
         let next = flat_button(
-            "go-next-symbolic",
+            status.command_icon(FrameGraphCommand::NextKey),
             status.command_label(FrameGraphCommand::NextKey).as_ref(),
         );
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -114,11 +114,7 @@ impl FrameGraph {
                 let status = state.status();
                 previous.set_sensitive(status.can_previous);
                 next.set_sensitive(status.can_next);
-                toggle.set_icon_name(if status.key_at_playhead {
-                    "list-remove-symbolic"
-                } else {
-                    "list-add-symbolic"
-                });
+                toggle.set_icon_name(status.command_icon(FrameGraphCommand::ToggleKey));
                 toggle.set_tooltip_text(Some(
                     status.command_label(FrameGraphCommand::ToggleKey).as_ref(),
                 ));

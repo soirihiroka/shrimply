@@ -1,4 +1,5 @@
 use super::*;
+use shrimply_inspector_ffi::control::TimelineToggle;
 use shrimply_project_document::project::TagEdit;
 
 impl qobject::InspectorBackend {
@@ -218,53 +219,50 @@ impl qobject::InspectorBackend {
     }
 
     pub fn set_control_keyframes(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         category: i32,
         item: i32,
         control: i32,
         enabled: bool,
     ) {
-        let Some((target, control)) = self.control_target(category, item, control) else {
-            return;
-        };
-        let result = crate::with_controller(|controller| {
-            controller.set_control_keyframes(&target, &control, enabled)
-        });
-        if result.is_ok() {
-            crate::EXPRESSION_DIRTY.set(true);
-            crate::GRAPH_DIRTY.set(true);
-        }
-        self.as_mut().finish(result);
+        self.set_timeline_toggle(category, item, control, TimelineToggle::Keyframes, enabled);
     }
 
     pub fn set_control_auto(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         category: i32,
         item: i32,
         control: i32,
         enabled: bool,
     ) {
-        if let Some((target, control)) = self.control_target(category, item, control) {
-            self.as_mut().finish(crate::with_controller(|controller| {
-                controller.set_control_auto(&target, &control, enabled)
-            }));
-        }
+        self.set_timeline_toggle(category, item, control, TimelineToggle::Automatic, enabled);
     }
 
     pub fn set_control_expression(
+        self: Pin<&mut Self>,
+        category: i32,
+        item: i32,
+        control: i32,
+        enabled: bool,
+    ) {
+        self.set_timeline_toggle(category, item, control, TimelineToggle::Expression, enabled);
+    }
+
+    fn set_timeline_toggle(
         mut self: Pin<&mut Self>,
         category: i32,
         item: i32,
         control: i32,
+        toggle: TimelineToggle,
         enabled: bool,
     ) {
         let Some((target, control)) = self.control_target(category, item, control) else {
             return;
         };
         let result = crate::with_controller(|controller| {
-            controller.set_control_expression(&target, &control, enabled)
+            toggle.apply(controller, &target, &control, enabled)
         });
-        if result.is_ok() {
+        if result.is_ok() && toggle != TimelineToggle::Automatic {
             crate::EXPRESSION_DIRTY.set(true);
             crate::GRAPH_DIRTY.set(true);
         }

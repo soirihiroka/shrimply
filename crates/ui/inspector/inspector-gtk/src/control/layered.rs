@@ -9,6 +9,7 @@ use shrimply_components_gtk::{
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorTarget, keyframe_graph::FrameGraphAction,
 };
+use shrimply_inspector_ffi::control::{self as shared, TimelineToggle};
 
 use crate::{InspectorContext, player_state, section::InspectorSection};
 
@@ -110,12 +111,7 @@ pub(super) fn number(
         .build_with_handle();
 
     picker.widget.set_sensitive(control.value_editable());
-    let tooltip = if control.tooltip.is_empty() {
-        &control.subtitle
-    } else {
-        &control.tooltip
-    };
-    if !tooltip.is_empty() {
+    if let Some(tooltip) = shared::tooltip(&control) {
         picker.widget.set_tooltip_text(Some(tr!(tooltip).as_ref()));
     }
     if control.kind == ControlKind::Number {
@@ -152,23 +148,21 @@ pub(crate) fn wrap(
     let state = LayeredPropertyController::default();
     state.set_keyframes(control.layered.keyframes);
     state.set_expression(control.layered.expression);
-    let editor = if let Some(automatic) = control.automatic {
+    let automatic = TimelineToggle::Automatic;
+    let editor = if let Some(model) = automatic.presentation(&control) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let auto = gtk::ToggleButton::new();
-        auto.set_icon_name(if automatic {
-            "padlock2-open-symbolic"
-        } else {
-            "padlock2-symbolic"
-        });
-        auto.set_tooltip_text(Some(tr!("Auto").as_ref()));
-        auto.update_property(&[gtk::accessible::Property::Label(tr!("Auto").as_ref())]);
-        auto.set_active(automatic);
-        auto.set_sensitive(control.editable && control.sensitive);
+        auto.set_icon_name(model.icon);
+        let label = tr!(model.name);
+        auto.set_tooltip_text(Some(label.as_ref()));
+        auto.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
+        auto.set_active(model.selected);
+        auto.set_sensitive(model.enabled);
         let controller = context.inspector_core.clone();
         let target = target.clone();
         let control = control.clone();
         auto.connect_toggled(move |button| {
-            report(controller.set_control_auto(&target, &control, button.is_active()));
+            report(automatic.apply(&controller, &target, &control, button.is_active()));
         });
         row.append(&auto);
         editor.set_hexpand(true);
@@ -179,10 +173,7 @@ pub(crate) fn wrap(
     };
     let mut property =
         InspectorLayeredProperty::builder(tr!(&control.label).as_ref(), &editor, state);
-    if matches!(
-        control.kind,
-        ControlKind::LayeredText | ControlKind::LayeredDrawing
-    ) {
+    if shared::stacked_editor(&control) {
         property = property.wide();
     }
     if control.layered.keyframes {
@@ -199,14 +190,16 @@ pub(crate) fn wrap(
     let expression_target = target.clone();
     property
         .on_keyframes_changed(move |enabled| {
-            report(keyframe_controller.set_control_keyframes(
+            report(TimelineToggle::Keyframes.apply(
+                &keyframe_controller,
                 &keyframe_target,
                 &keyframe_control,
                 enabled,
             ));
         })
         .on_expression_changed(move |enabled| {
-            report(expression_controller.set_control_expression(
+            report(TimelineToggle::Expression.apply(
+                &expression_controller,
                 &expression_target,
                 &control,
                 enabled,
