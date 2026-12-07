@@ -56,7 +56,6 @@ use shrimply_preview_runtime::VideoEvent;
 
 use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 const PREVIEW_ACTIVITY_ICON_SIZE: i32 = 16;
-const PREVIEW_FULLSCREEN_ICON: &str = "arrows-pointing-outward-symbolic";
 const PREVIEW_TOOLBAR_ICON_SIZE: i32 = 20;
 
 fn preview_toolbar_toggle() -> gtk::ToggleButton {
@@ -134,16 +133,18 @@ fn player(
     progress_scale.set_draw_value(false);
     progress_scale.set_hexpand(true);
 
-    let step_back_button = gtk::Button::from_icon_name("media-seek-backward-symbolic");
+    let step_back_button = gtk::Button::from_icon_name(preview_toolbar::STEP_BACK_ICON);
     step_back_button.set_tooltip_i18n("Step back one frame");
-    let play_button = gtk::Button::from_icon_name("media-playback-start-symbolic");
+    let play_button = gtk::Button::from_icon_name(preview_toolbar::PLAY_ICON);
     play_button.set_tooltip_i18n("Play");
-    let step_forward_button = gtk::Button::from_icon_name("media-seek-forward-symbolic");
+    let step_forward_button = gtk::Button::from_icon_name(preview_toolbar::STEP_FORWARD_ICON);
     step_forward_button.set_tooltip_i18n("Step forward one frame");
-    let fullscreen_button = gtk::Button::from_icon_name(PREVIEW_FULLSCREEN_ICON);
+    let fullscreen_button = gtk::Button::from_icon_name(preview_toolbar::FULLSCREEN_ICON);
     fullscreen_button.set_tooltip_i18n("Fullscreen preview");
     let guide_button = preview_toolbar_toggle();
-    guide_button.set_child(Some(&gtk::Image::from_icon_name("ruler-angled-symbolic")));
+    guide_button.set_child(Some(&gtk::Image::from_icon_name(
+        preview_toolbar::GUIDE_ICON,
+    )));
     guide_button.set_tooltip_i18n("Guide");
     guide_button.set_active(preferences_store::snapshot(&preferences).preview_guides_visible);
     let guide_preferences = preferences.clone();
@@ -721,10 +722,10 @@ fn update_controls(
 ) {
     let snapshot = player_state::snapshot(player_state);
     if snapshot.playing {
-        play_button.set_icon_name("media-playback-pause-symbolic");
+        play_button.set_icon_name(preview_toolbar::PAUSE_ICON);
         play_button.set_tooltip_i18n("Pause");
     } else {
-        play_button.set_icon_name("media-playback-start-symbolic");
+        play_button.set_icon_name(preview_toolbar::PLAY_ICON);
         play_button.set_tooltip_i18n("Play");
     }
 

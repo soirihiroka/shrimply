@@ -71,7 +71,7 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                     } catch (error: Exception) { failure = error.message }
                 }
             }, modifier = Modifier.size(size)) {
-                Icon(iconVector("ruler-angled-symbolic"), guide.getString("label"), Modifier.size(16.dp))
+                Icon(iconVector(guide.getString("icon")), guide.getString("label"), Modifier.size(16.dp))
             }
             controls.optJSONObject("text_selection")?.let { text ->
                 IconToggleButton(checked = text.getBoolean("active"), onCheckedChange = {

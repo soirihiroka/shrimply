@@ -11,6 +11,8 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
 use shrimply_components_appkit::{ActivityIndicator, EffectRole, EffectView};
+use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
+use shrimply_preview_render_core::playback::toolbar;
 
 const PREVIEW_ACTIVITY_ICON_SIZE: f64 = 16.0;
 const SOLID_SELECTION_CORNER_RADIUS: f64 = 7.0;
@@ -219,7 +221,7 @@ pub fn build(editor: &Editor) -> Layout {
         .constraintEqualToConstant(BUTTON_SIZE)
         .setActive(true);
     let loading_indicator = ActivityIndicator::new(
-        shrimply_preview_render_core::playback::toolbar::READY_ICON,
+        toolbar::READY_ICON,
         "Preview ready",
         PREVIEW_ACTIVITY_ICON_SIZE,
         mtm,
@@ -244,26 +246,21 @@ pub fn build(editor: &Editor) -> Layout {
     )));
     frame_rate.setToolTip(Some(&NSString::from_str("Frame rate")));
     speed.setToolTip(Some(&NSString::from_str("Playback speed")));
-    let guides = button("ruler", "Guides", mtm);
+    let guides = button(toolbar::GUIDE_ICON, "Guides", mtm);
     guides.setBordered(false);
     guides.setEnabled(true);
     guides.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     preview_tools.addArrangedSubview(&guides);
-    let text_selection = button(
-        shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_ICON,
-        shrimply_i18n::text(shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_LABEL)
-            .as_ref(),
-        mtm,
-    );
+    let text_selection_label = shrimply_i18n::text(toolbar::TEXT_SELECTION_LABEL);
+    let text_selection = button(toolbar::TEXT_SELECTION_ICON, &text_selection_label, mtm);
     text_selection.setBordered(false);
     text_selection.setEnabled(true);
     text_selection.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     text_selection.setHidden(true);
     preview_tools.addArrangedSubview(&text_selection);
     let text_indicator = ActivityIndicator::new(
-        shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_ICON,
-        shrimply_i18n::text(shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_LABEL)
-            .as_ref(),
+        toolbar::TEXT_SELECTION_ICON,
+        &text_selection_label,
         PREVIEW_ACTIVITY_ICON_SIZE,
         mtm,
     );
@@ -292,20 +289,20 @@ pub fn build(editor: &Editor) -> Layout {
         text_selection.setTarget(Some(&*preview_canvas));
         text_selection.setAction(Some(sel!(togglePreviewTextSelection:)));
     }
-    for (tool, icon, label) in [
-        (canvas::PaintTool::Pen, "pencil.tip", "Pen (B)"),
-        (canvas::PaintTool::Fill, "paintbrush", "Fill (F)"),
-        (canvas::PaintTool::Eraser, "eraser", "Eraser (E)"),
-        (
-            canvas::PaintTool::Adjust,
-            "slider.horizontal.3",
-            "Adjust points",
-        ),
+    let paint_tools = [
+        (canvas::PaintTool::Pen, Action::Pen, "Pen (B)"),
+        (canvas::PaintTool::Fill, Action::Fill, "Fill (F)"),
+        (canvas::PaintTool::Eraser, Action::Eraser, "Eraser (E)"),
+        (canvas::PaintTool::Adjust, Action::Adjust, "Adjust points"),
         (
             canvas::PaintTool::Transform,
-            "arrow.up.left.and.arrow.down.right",
+            Action::StrokeTransform,
             "Stroke Transform (T)",
         ),
+    ]
+    .into_iter()
+    .map(|(tool, action, label)| (tool, action.icon().expect("paint tool icon"), label));
+    for (tool, icon, label) in paint_tools.chain([
         (canvas::PaintTool::Smaller, "minus", "Smaller paint tool"),
         (canvas::PaintTool::Larger, "plus", "Larger paint tool"),
         (
@@ -323,7 +320,7 @@ pub fn build(editor: &Editor) -> Layout {
             "chevron.right",
             "Next drawing onion skin",
         ),
-    ] {
+    ]) {
         let button = button(icon, label, mtm);
         button.setEnabled(true);
         button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
@@ -338,9 +335,17 @@ pub fn build(editor: &Editor) -> Layout {
 
     let mut play_button = None;
     let transport_buttons = [
-        ("backward.fill", "Step backward", sel!(stepBackward:)),
-        ("play.fill", "Play", sel!(togglePlayback:)),
-        ("forward.fill", "Step forward", sel!(stepForward:)),
+        (
+            toolbar::STEP_BACK_ICON,
+            "Step backward",
+            sel!(stepBackward:),
+        ),
+        (toolbar::PLAY_ICON, "Play", sel!(togglePlayback:)),
+        (
+            toolbar::STEP_FORWARD_ICON,
+            "Step forward",
+            sel!(stepForward:),
+        ),
     ]
     .map(|(icon, label, action)| {
         let control = button(icon, label, mtm);
@@ -381,11 +386,7 @@ pub fn build(editor: &Editor) -> Layout {
         unsafe { objc2_app_kit::NSFontWeightRegular },
     )));
     time.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    let fullscreen = button(
-        "arrow.up.left.and.arrow.down.right",
-        "Fullscreen Preview",
-        mtm,
-    );
+    let fullscreen = button(toolbar::FULLSCREEN_ICON, "Fullscreen Preview", mtm);
     fullscreen.setEnabled(true);
     unsafe {
         fullscreen.setTarget(Some(editor));

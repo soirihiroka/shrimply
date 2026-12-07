@@ -150,19 +150,21 @@ impl Settings {
                 |path| path.display().to_string(),
             );
             let ready = self.blender.is_none();
-            group["controls"] = json!([action_row(&text("Blender Binary"), &subtitle, &[
-                json!({"label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && ready,"command":{"action":"desktop_blender_clear"}}),
-                json!({"label":text("Choose…"),"enabled":ready,"command":{"action":"desktop_blender_pick"}}),
-            ])]);
-            if self.blender.is_some() {
-                group["controls"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"widget":"loading","label":text("Checking Blender…")}));
+            let mut controls = vec![action_row(
+                &text("Blender Binary"),
+                &subtitle,
+                &[
+                    json!({"label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && ready,"command":{"action":"desktop_blender_clear"}}),
+                    json!({"label":text("Choose…"),"enabled":ready,"command":{"action":"desktop_blender_pick"}}),
+                ],
+            )];
+            if !ready {
+                controls.push(json!({"widget":"loading","label":text("Checking Blender…")}));
             }
             if let Some(error) = &self.error {
-                group["controls"].as_array_mut().unwrap().push(json!({"widget":"text","label":text("Could not configure Blender"),"display":error}));
+                controls.push(json!({"widget":"text","label":text("Could not configure Blender"),"display":error}));
             }
+            group["controls"] = json!(controls);
         }
         let installed = self
             .cli_status

@@ -48,7 +48,7 @@ impl Runtime {
                 "has_selection":self.preview_has_selected_text(),
                 "command":{"op":"preview_text_selection","enabled":!text.enabled}
             })),
-            "guide": {"label":model.guides,"icon":"ruler-angled-symbolic",
+            "guide": {"label":model.guides,"icon":toolbar::GUIDE_ICON,
                 "active":preferences.preview_guides_visible,"enabled":self.backend.project().is_some(),
                 "command":{"op":"preview_guides","visible":!preferences.preview_guides_visible}}
         })

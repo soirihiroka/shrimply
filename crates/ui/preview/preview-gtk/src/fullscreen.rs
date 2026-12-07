@@ -2,7 +2,6 @@ use super::*;
 use shrimply_components_gtk::ui::I18nWidgetExt;
 
 use shrimply_preview_interaction_nori::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
-const RESTORE_ICON: &str = "arrows-pointing-inward-symbolic";
 const CONTROLS_CLASS: &str = "preview-fullscreen-controls";
 
 const CONTROLS_CSS: &str = "
@@ -414,10 +413,10 @@ fn toolbar_view_ancestor(widget: &gtk::Widget) -> Option<adw::ToolbarView> {
 
 fn set_fullscreen_button_mode(button: &gtk::Button, fullscreen: bool) {
     if fullscreen {
-        button.set_icon_name(RESTORE_ICON);
+        button.set_icon_name(preview_toolbar::RESTORE_ICON);
         button.set_tooltip_i18n("Restore preview");
     } else {
-        button.set_icon_name(PREVIEW_FULLSCREEN_ICON);
+        button.set_icon_name(preview_toolbar::FULLSCREEN_ICON);
         button.set_tooltip_i18n("Fullscreen preview");
     }
 }

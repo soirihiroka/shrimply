@@ -28,6 +28,10 @@ Item {
         width: indicator.implicitWidth
         height: indicator.implicitHeight
         padding: 0
+        clip: true
+        palette.accent: indicator.iconColor
+        palette.text: indicator.iconColor
+        palette.dark: indicator.iconColor
         visible: running
         running: indicator.busy
     }

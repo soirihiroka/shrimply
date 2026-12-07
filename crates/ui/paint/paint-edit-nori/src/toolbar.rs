@@ -18,6 +18,17 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Pen => Some("document-edit-symbolic"),
+            Self::Fill => Some("fill-tool-symbolic"),
+            Self::Eraser => Some("eraser-symbolic"),
+            Self::Adjust => Some("function-exponential-symbolic"),
+            Self::StrokeTransform => Some("move-tool-symbolic"),
+            _ => None,
+        }
+    }
+
     pub fn id(self) -> String {
         match self {
             Self::Pen => "pen".into(),
@@ -83,42 +94,29 @@ pub struct Presentation {
 impl Presentation {
     pub fn new(state: &PaintPreviewState, paint: &PaintItem, time: Time) -> Self {
         let mut buttons = [
-            (
-                Action::Pen,
-                "Pen (B)",
-                "document-edit-symbolic",
-                state.mode == PaintPreviewMode::Pen,
-            ),
+            (Action::Pen, "Pen (B)", state.mode == PaintPreviewMode::Pen),
             (
                 Action::Fill,
                 "Fill (F)",
-                "fill-tool-symbolic",
                 state.mode == PaintPreviewMode::Fill,
             ),
-            (
-                Action::Eraser,
-                "Eraser (E)",
-                "eraser-symbolic",
-                state.eraser,
-            ),
+            (Action::Eraser, "Eraser (E)", state.eraser),
             (
                 Action::Adjust,
                 "Adjust points (hold Ctrl for temporary adjustment)",
-                "function-exponential-symbolic",
                 state.adjusting,
             ),
             (
                 Action::StrokeTransform,
                 "Stroke Transform (T)",
-                "move-tool-symbolic",
                 state.mode == PaintPreviewMode::StrokeTransform,
             ),
         ]
         .into_iter()
-        .map(|(action, label, icon, active)| Button {
+        .map(|(action, label, active)| Button {
             action,
             label: shrimply_i18n::text(label).into_owned(),
-            icon: Some(icon),
+            icon: action.icon(),
             text: None,
             color: None,
             active,

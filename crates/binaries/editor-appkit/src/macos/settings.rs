@@ -1060,11 +1060,11 @@ impl SettingsWindow {
                     .iter()
                     .map(|action| self.command_button(action))
                     .collect::<Vec<_>>();
-                settings_row(title, subtitle, buttons.iter().map(|button| button.view().as_ref()))
-            }
-            "button" => {
-                let button = self.command_button(control);
-                settings_row(subtitle, "", Some(button.view().as_ref()))
+                settings_row(
+                    title,
+                    subtitle,
+                    buttons.iter().map(|button| button.view().as_ref()),
+                )
             }
             _ if display.is_empty() => settings_row(title, subtitle, None),
             _ => settings_row(
@@ -1091,6 +1091,9 @@ impl SettingsWindow {
         button
             .view()
             .setEnabled(control["enabled"].as_bool().unwrap_or(true));
+        button
+            .view()
+            .setAccessibilityLabel(Some(&NSString::from_str(label)));
         button
     }
 

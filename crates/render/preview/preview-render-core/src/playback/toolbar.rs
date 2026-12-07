@@ -7,6 +7,13 @@ use shrimply_preview_provider_nori::playback::{
 };
 
 pub const READY_ICON: &str = "check-plain-symbolic";
+pub const GUIDE_ICON: &str = "ruler-angled-symbolic";
+pub const PLAY_ICON: &str = "media-playback-start-symbolic";
+pub const PAUSE_ICON: &str = "media-playback-pause-symbolic";
+pub const STEP_BACK_ICON: &str = "media-seek-backward-symbolic";
+pub const STEP_FORWARD_ICON: &str = "media-seek-forward-symbolic";
+pub const FULLSCREEN_ICON: &str = "arrows-pointing-outward-symbolic";
+pub const RESTORE_ICON: &str = "arrows-pointing-inward-symbolic";
 pub const TEXT_SELECTION_ICON: &str = "scanner-symbolic";
 pub const TEXT_SELECTION_LABEL: &str = "Text Selection";
 pub const COPY_TEXT_LABEL: &str = "Copy";

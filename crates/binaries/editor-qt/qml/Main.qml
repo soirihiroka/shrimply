@@ -499,7 +499,7 @@ DesktopWindow {
                                     onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
                                     contentItem: ActivityIndicator {
                                         iconSource: "qrc:/shrimply/icons/scanner-symbolic.svg"
-                                        iconColor: ocrToggle.palette.buttonText
+                                        iconColor: ocrToggle.checked ? ocrToggle.palette.highlightedText : ocrToggle.palette.buttonText
                                         busy: previewLoader.item ? previewLoader.item.recognizingText : false
                                     }
                                 }
@@ -628,8 +628,8 @@ DesktopWindow {
                                 Layout.row: 0
                                 Layout.column: 3
                                 icon.source: window.fullscreenPreview
-                                    ? "qrc:/shrimply/icons/view-restore-symbolic.svg"
-                                    : "qrc:/shrimply/icons/view-fullscreen-symbolic.svg"
+                                    ? "qrc:/shrimply/icons/arrows-pointing-inward-symbolic.svg"
+                                    : "qrc:/shrimply/icons/arrows-pointing-outward-symbolic.svg"
                                 text: window.fullscreenPreview ? backend.translate("Exit Fullscreen Preview") : backend.translate("Fullscreen Preview")
                                 display: AbstractButton.IconOnly
                                 onClicked: window.setPreviewFullscreen(!window.fullscreenPreview)

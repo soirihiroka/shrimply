@@ -4,6 +4,7 @@ use objc2::rc::Weak;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindowStyleMask};
 use objc2_foundation::NSMouseInRect;
 use shrimply_preview_interaction_nori::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
+use shrimply_preview_render_core::playback::toolbar;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -136,7 +137,7 @@ impl Editor {
                 toolbar.setVisible(false);
             }
             layout.fullscreen_button.setImage(Some(&layout::symbol(
-                "arrow.down.right.and.arrow.up.left",
+                toolbar::RESTORE_ICON,
                 "Restore Preview",
             )));
             layout
@@ -185,7 +186,7 @@ impl Editor {
                 toolbar.setVisible(restore.toolbar_visible);
             }
             layout.fullscreen_button.setImage(Some(&layout::symbol(
-                "arrow.up.left.and.arrow.down.right",
+                toolbar::FULLSCREEN_ICON,
                 "Fullscreen Preview",
             )));
             layout

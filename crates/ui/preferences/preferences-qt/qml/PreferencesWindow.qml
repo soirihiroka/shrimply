@@ -312,7 +312,6 @@ DesktopWindow {
         id: row
         required property var modelData
         required property int index
-        readonly property var actions: modelData.actions || []
         readonly property string kind: modelData.widget
         Layout.fillWidth: true
         Layout.minimumHeight: 56
@@ -336,18 +335,18 @@ DesktopWindow {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                visible: row.kind !== "settings_list" && (row.kind !== "button" || !!row.modelData.subtitle)
+                visible: row.kind !== "settings_list"
                 Label {
-                    text: row.kind === "button" ? row.modelData.subtitle : row.modelData.label
+                    text: row.modelData.label
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     Layout.fillWidth: true
                 }
                 Label {
-                    visible: row.kind !== "button" && text.length > 0
+                    visible: text.length > 0
                     text: row.modelData.subtitle || ""
                     textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     opacity: 0.7
                 }
@@ -447,9 +446,9 @@ DesktopWindow {
                 onActivated: index => root.send(row.modelData.choices[index].command)
             }
             Button {
-                visible: row.kind === "editor" || row.kind === "font" || row.kind === "button"
+                visible: row.kind === "editor" || row.kind === "font"
                 Layout.maximumWidth: row.availableWidth * 0.48
-                text: row.kind === "button" ? row.modelData.label : row.modelData.display || root.backend.translate("Choose…")
+                text: row.modelData.display || root.backend.translate("Choose…")
                 onClicked: {
                     if (row.kind === "font") {
                         fontDialog.open()
@@ -467,11 +466,15 @@ DesktopWindow {
                 opacity: 0.7
             }
             Repeater {
-                model: row.actions
+                model: row.modelData.actions || []
                 Button {
                     required property var modelData
                     text: modelData.label
                     enabled: modelData.enabled !== false
+                    icon.source: modelData.icon ? "qrc:/shrimply/icons/" + modelData.icon + ".svg" : ""
+                    display: modelData.icon ? AbstractButton.IconOnly : AbstractButton.TextOnly
+                    ToolTip.visible: !!modelData.icon && hovered
+                    ToolTip.text: text
                     onClicked: root.activateSetting(modelData)
                 }
             }

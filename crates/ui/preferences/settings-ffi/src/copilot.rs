@@ -107,7 +107,9 @@ pub(super) fn settings_group() -> Value {
         let mut controls = vec![action_row(
             &text("Account"),
             "",
-            &[json!({"label":text(account.label()),"enabled":account != Account::LoggingOut,"command":command})],
+            &[
+                json!({"label":text(account.label()),"enabled":account != Account::LoggingOut,"command":command}),
+            ],
         )];
         if account == Account::LoggedIn {
             let enabled = client.enabled();
