@@ -1,8 +1,8 @@
-use std::collections::{HashMap, VecDeque};
 use shrimply_video_recording::{
     live_preview::{CapturedFrame, PixelFormat},
     live_stream::{LiveVideoDecoder, LiveVideoEncoder},
 };
+use std::collections::{HashMap, VecDeque};
 
 #[test]
 fn transparent_live_frames_survive_scaling_and_codec_delay() {
@@ -21,12 +21,17 @@ fn transparent_live_frames_survive_scaling_and_codec_delay() {
             1 => [255, 255, 255],
             _ => [0, 64, 255],
         };
-        expected.insert(pts * fps as u64 / 1_000_000 * 1_000_000 / fps as u64, levels);
+        expected.insert(
+            pts * fps as u64 / 1_000_000 * 1_000_000 / fps as u64,
+            levels,
+        );
         let bytes = (0..height)
-            .flat_map(|_| (0..width).flat_map(|x| {
-                let alpha = levels[(x * 3 / width) as usize];
-                [0, 0, alpha, alpha]
-            }))
+            .flat_map(|_| {
+                (0..width).flat_map(|x| {
+                    let alpha = levels[(x * 3 / width) as usize];
+                    [0, 0, alpha, alpha]
+                })
+            })
             .collect::<Vec<u8>>();
         let frame = CapturedFrame::Pixels {
             width,
@@ -37,15 +42,25 @@ fn transparent_live_frames_survive_scaling_and_codec_delay() {
         };
         for packet in encoder.encode_frame(&frame, pts, index == 0).unwrap() {
             let levels = expected[&packet.pts_us];
-            assert_eq!(packet.alpha_zlib.is_empty(), levels == [255;3]);
+            assert_eq!(packet.alpha_zlib.is_empty(), levels == [255; 3]);
             accepted.push_back(levels);
-            let decoder = decoder.get_or_insert_with(|| LiveVideoDecoder::new(packet.codec).unwrap());
-            if let Some((w, h, rgba)) = decoder.decode(&packet.data, &packet.alpha_zlib, packet.keyframe, packet.pts_us).unwrap() {
+            let decoder = decoder.get_or_insert_with(|| {
+                LiveVideoDecoder::new(packet.codec, (packet.width, packet.height)).unwrap()
+            });
+            if let Some((w, h, rgba)) = decoder
+                .decode(
+                    &packet.data,
+                    &packet.alpha_zlib,
+                    packet.keyframe,
+                    packet.pts_us,
+                )
+                .unwrap()
+            {
                 let offset = (h / 2 * w) as usize;
-                let actual = [w / 6, w / 2, 5 * w / 6]
-                    .map(|x| rgba[(offset + x as usize) * 4 + 3]);
+                let actual = [w / 6, w / 2, 5 * w / 6].map(|x| rgba[(offset + x as usize) * 4 + 3]);
                 assert_eq!((w, h), (960, 60));
                 assert_eq!(actual, accepted.pop_front().unwrap());
+                assert!(rgba[(offset + (w / 2) as usize) * 4] > 225);
                 checked += 1;
             }
         }

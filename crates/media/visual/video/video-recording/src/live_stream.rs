@@ -144,7 +144,6 @@ mod codec_impl {
         hardware: bool,
         encoder: codec::encoder::video::Encoder,
         scaler: Option<scaling::Context>,
-        scaler_dims: (u32, u32),
         input_dims: (u32, u32),
         output_dims: (u32, u32),
         pixel: Pixel,
@@ -184,7 +183,6 @@ mod codec_impl {
                 hardware: opened.hardware,
                 encoder: opened.encoder,
                 scaler: None,
-                scaler_dims: (0, 0),
                 input_dims: (0, 0),
                 output_dims,
                 pixel: opened.pixel,
@@ -365,13 +363,15 @@ mod codec_impl {
             } else {
                 Vec::new()
             };
-            let source_dims = (source.width(), source.height());
-            if self.scaler_dims != source_dims || self.scaler.is_none() {
+            if self.scaler.as_ref().is_none_or(|scaler| {
+                let input = scaler.input();
+                (input.width, input.height) != (source.width(), source.height())
+            }) {
                 self.scaler = Some(
                     scaling::Context::get(
                         Pixel::RGBA,
-                        source_dims.0,
-                        source_dims.1,
+                        source.width(),
+                        source.height(),
                         self.pixel,
                         self.output_dims.0,
                         self.output_dims.1,
@@ -379,7 +379,6 @@ mod codec_impl {
                     )
                     .map_err(|e| e.to_string())?,
                 );
-                self.scaler_dims = source_dims;
             }
             self.scaler
                 .as_mut()
@@ -616,8 +615,8 @@ mod codec_impl {
 
     pub struct LiveVideoDecoder {
         decoder: codec::decoder::Video,
+        output_dims: (u32, u32),
         scaler: Option<scaling::Context>,
-        scaler_key: (Pixel, u32, u32),
         decoded: frame::Video,
         rgba: frame::Video,
         synced: bool,
@@ -625,7 +624,7 @@ mod codec_impl {
     }
 
     impl LiveVideoDecoder {
-        pub fn new(live_codec: LiveVideoCodec) -> Result<Self, String> {
+        pub fn new(live_codec: LiveVideoCodec, output_dims: (u32, u32)) -> Result<Self, String> {
             ffmpeg::init().map_err(|e| e.to_string())?;
             let id = match live_codec {
                 LiveVideoCodec::Hevc => codec::Id::HEVC,
@@ -642,8 +641,8 @@ mod codec_impl {
             let decoder = context.decoder().video().map_err(|e| e.to_string())?;
             Ok(Self {
                 decoder,
+                output_dims,
                 scaler: None,
-                scaler_key: (Pixel::None, 0, 0),
                 decoded: frame::Video::empty(),
                 rgba: frame::Video::empty(),
                 synced: false,
@@ -700,7 +699,14 @@ mod codec_impl {
                         if w == 0 || h == 0 {
                             continue;
                         }
-                        if self.scaler.is_none() || self.scaler_key != (fmt, w, h) {
+                        let mask = self.pending_masks.take(self.decoded.pts())?;
+                        if !mask.is_empty() && (w, h) != self.output_dims {
+                            return Err("Live alpha dimensions do not match decoded video".into());
+                        }
+                        if self.scaler.as_ref().is_none_or(|scaler| {
+                            let input = scaler.input();
+                            (input.format, input.width, input.height) != (fmt, w, h)
+                        }) {
                             self.scaler = Some(
                                 scaling::Context::get(
                                     fmt,
@@ -714,7 +720,6 @@ mod codec_impl {
                                 .map_err(|e| e.to_string())?,
                             );
                             self.rgba = frame::Video::new(Pixel::RGBA, w, h);
-                            self.scaler_key = (fmt, w, h);
                         }
                         self.scaler
                             .as_mut()
@@ -729,7 +734,6 @@ mod codec_impl {
                             out[row * row_bytes..(row + 1) * row_bytes]
                                 .copy_from_slice(&src[row * stride..row * stride + row_bytes]);
                         }
-                        let mask = self.pending_masks.take(self.decoded.pts())?;
                         alpha::apply(&mask, w, h, &mut out)?;
                         latest = Some((w, h, out));
                     }
