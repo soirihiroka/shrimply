@@ -65,6 +65,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "previewReadyIcon"]
         fn preview_ready_icon(self: &EditorBackend) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "previewRail"]
+        fn preview_rail(self: &EditorBackend) -> QString;
         #[qinvokable]
         #[cxx_name = "timelineTools"]
         fn timeline_tools(self: &EditorBackend) -> QString;
@@ -375,6 +379,13 @@ impl Default for EditorBackendRust {
 impl qobject::EditorBackend {
     pub fn preview_ready_icon(&self) -> QString {
         QString::from(preview_toolbar::READY_ICON)
+    }
+
+    pub fn preview_rail(&self) -> QString {
+        QString::from(
+            serde_json::to_string(&preview_toolbar::SideRail::QT)
+                .expect("the preview rail serializes"),
+        )
     }
 
     pub fn timeline_tools(&self) -> QString {

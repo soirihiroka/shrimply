@@ -9,8 +9,11 @@ use std::cell::{Cell, RefCell};
 mod fullscreen;
 mod paint_toolbar;
 mod preview_surface;
+mod rail;
 mod transport;
-use shrimply_preview_render_core::playback::toolbar::{self as preview_toolbar, ContextAction};
+use shrimply_preview_render_core::playback::toolbar::{
+    self as preview_toolbar, ContextAction, RailSlot,
+};
 use shrimply_preview_runtime::PreviewMedia;
 pub use shrimply_preview_runtime::{
     playback_speed_label, playback_time_label, rendered_frame_rate_label,
@@ -55,22 +58,6 @@ use shrimply_playback_performance as playback_performance;
 use shrimply_preview_runtime::VideoEvent;
 
 use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
-const PREVIEW_ACTIVITY_ICON_SIZE: i32 = 16;
-const PREVIEW_TOOLBAR_ICON_SIZE: i32 = 20;
-
-fn preview_toolbar_toggle() -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::new();
-    button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-    button.set_valign(gtk::Align::Start);
-    button.set_vexpand(false);
-    button.set_margin_start(4);
-    button.set_margin_end(4);
-    button.set_margin_top(2);
-    button.set_margin_bottom(2);
-    button.add_css_class("preview-control-chip");
-    button.add_css_class("flat");
-    button
-}
 
 pub fn new(
     project: Rc<RefCell<Project>>,
@@ -141,10 +128,8 @@ fn player(
     step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(preview_toolbar::FULLSCREEN_ICON);
     fullscreen_button.set_tooltip_i18n("Fullscreen preview");
-    let guide_button = preview_toolbar_toggle();
-    guide_button.set_child(Some(&gtk::Image::from_icon_name(
-        preview_toolbar::GUIDE_ICON,
-    )));
+    let guide_button = rail::toggle();
+    guide_button.set_child(Some(&rail::icon(preview_toolbar::GUIDE_ICON)));
     guide_button.set_tooltip_i18n("Guide");
     guide_button.set_active(preferences_store::snapshot(&preferences).preview_guides_visible);
     let guide_preferences = preferences.clone();
@@ -166,26 +151,12 @@ fn player(
         .width_chars(34)
         .build();
     time_label.add_css_class("monospace");
-    let playback_speed_label = gtk::Button::with_label(tr!("x1").as_ref());
-    playback_speed_label.set_can_focus(false);
-    playback_speed_label.set_sensitive(false);
-    playback_speed_label.set_margin_start(4);
-    playback_speed_label.set_margin_end(4);
-    playback_speed_label.set_margin_top(2);
-    playback_speed_label.set_margin_bottom(2);
-    playback_speed_label.add_css_class("preview-control-chip");
-    playback_speed_label.add_css_class("flat");
-    playback_speed_label.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
+    let playback_speed_label = rail::label(tr!("x1").as_ref(), 4);
+    rail::slot(&playback_speed_label);
+    playback_speed_label.add_css_class("dim-label");
     playback_speed_label.set_tooltip_i18n("Playback speed");
-    let frame_rate_label = gtk::Label::builder()
-        .label(tr!("--").as_ref())
-        .width_chars(3)
-        .xalign(0.5)
-        .build();
-    frame_rate_label.set_halign(gtk::Align::Center);
-    frame_rate_label.add_css_class("monospace");
-    frame_rate_label.add_css_class("preview-frame-rate-label");
-    let frame_rate_button = preview_toolbar_toggle();
+    let frame_rate_label = rail::label(tr!("--").as_ref(), 3);
+    let frame_rate_button = rail::toggle();
     frame_rate_button.set_action_name(Some("win.performance"));
     frame_rate_button.set_tooltip_i18n("Performance");
     frame_rate_button.set_child(Some(&frame_rate_label));
@@ -198,37 +169,35 @@ fn player(
     );
     playbar_controls.set_valign(gtk::Align::Start);
     playbar_controls.set_vexpand(false);
-    let left_bar = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    left_bar.set_margin_top(0);
-    left_bar.set_margin_bottom(0);
-    left_bar.set_margin_start(0);
-    left_bar.set_margin_end(0);
-    left_bar.set_halign(gtk::Align::Start);
+    let layout = rail::LAYOUT;
+    let left_bar = gtk::Box::new(gtk::Orientation::Vertical, layout.spacing);
+    left_bar.set_width_request(layout.width);
+    left_bar.set_margin_top(layout.padding);
+    left_bar.set_margin_bottom(layout.padding);
+    left_bar.set_halign(gtk::Align::Fill);
+    left_bar.set_hexpand(true);
     left_bar.set_valign(gtk::Align::Fill);
     left_bar.set_vexpand(true);
-    let left_bar_divider = gtk::Separator::new(gtk::Orientation::Horizontal);
-    left_bar_divider.set_margin_top(0);
-    left_bar_divider.set_margin_bottom(0);
-    left_bar_divider.set_margin_start(0);
-    left_bar_divider.set_margin_end(0);
-
-    let loading_indicator =
-        ActivityIndicator::new(preview_toolbar::READY_ICON, PREVIEW_ACTIVITY_ICON_SIZE);
-    let loading_status = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    loading_status.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-    loading_status.set_halign(gtk::Align::Center);
-    loading_status.set_valign(gtk::Align::Start);
-    loading_status.set_vexpand(false);
-    loading_status.set_can_target(false);
-    loading_indicator.widget().set_vexpand(true);
-    loading_status.append(loading_indicator.widget());
-    left_bar.append(&loading_status);
-    left_bar.append(&frame_rate_button);
-    left_bar.append(&playback_speed_label);
-    left_bar.append(&left_bar_divider);
-    left_bar.append(&guide_button);
+    let loading_indicator = rail::activity(preview_toolbar::READY_ICON);
+    rail::slot(loading_indicator.widget());
+    loading_indicator
+        .widget()
+        .update_property(&[gtk::accessible::Property::Label(
+            tr!("Preview ready").as_ref(),
+        )]);
     let (ocr_button, ocr_indicator) = preview_surface::ocr::button(&video_surface, &preferences);
-    left_bar.append(&ocr_button);
+    let divider = rail::divider();
+    for slot in layout.slots {
+        let view: &gtk::Widget = match slot {
+            RailSlot::Status => loading_indicator.widget().upcast_ref(),
+            RailSlot::FrameRate => frame_rate_button.upcast_ref(),
+            RailSlot::Speed => playback_speed_label.upcast_ref(),
+            RailSlot::Divider => divider.upcast_ref(),
+            RailSlot::Guides => guide_button.upcast_ref(),
+            RailSlot::TextSelection => ocr_button.upcast_ref(),
+        };
+        left_bar.append(view);
+    }
     let paint_tools = paint_toolbar::new(
         project.clone(),
         player_state.clone(),
@@ -244,6 +213,8 @@ fn player(
     let rail_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .min_content_width(layout.width)
+        .max_content_width(layout.width)
         .propagate_natural_width(true)
         .propagate_natural_height(false)
         .vexpand(true)
@@ -412,7 +383,11 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
         if update.toolbar_changed {
             let toolbar = video_surface.toolbar();
             frame_rate_label.set_label(&toolbar.frame_rate);
-            loading_indicator.set_busy(toolbar.loading);
+            if loading_indicator.set_busy(toolbar.loading) {
+                loading_indicator
+                    .widget()
+                    .update_property(&[gtk::accessible::Property::Label(&toolbar.status)]);
+            }
         }
 
         if let Some(event) = update.visual {
@@ -704,7 +679,7 @@ fn show_preview_error(area: &gtk::GLArea, heading: &str, body: &str) {
 fn update_controls(
     play_button: &gtk::Button,
     time_label: &gtk::Label,
-    playback_speed_label: &gtk::Button,
+    playback_speed_label: &gtk::Label,
     progress_scale: &gtk::Scale,
     playbar_seek: &transport::PlaybarSeek,
     player_state: &SharedPlayerState,
