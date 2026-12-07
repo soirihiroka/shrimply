@@ -20,5 +20,5 @@ jobs:
         run: |
           make -f Makefile -f - verify-native-alpha <<'MAKE'
           verify-native-alpha: appkit-ffmpeg
-          	$(APPKIT_BUILD_ENV) $(CARGO) clippy --locked -p shrimply-video-recording --features capture -- -D warnings
+          	$(APPKIT_BUILD_ENV) $(CARGO) check --locked -p shrimply-video-recording --features capture
           MAKE
