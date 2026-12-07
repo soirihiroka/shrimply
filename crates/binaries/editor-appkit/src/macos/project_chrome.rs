@@ -53,10 +53,6 @@ impl Title {
             view.addArrangedSubview(control);
         }
         let leading = objc2_app_kit::NSView::new(mtm);
-        leading
-            .widthAnchor()
-            .constraintEqualToAnchor(&settings.widthAnchor())
-            .setActive(true);
         let saving = Spinner::new(mtm);
         saving
             .view()
@@ -91,6 +87,10 @@ impl Title {
             .setActive(true);
         view.insertArrangedSubview_atIndex(&leading, 0);
         view.addArrangedSubview(&settings);
+        leading
+            .widthAnchor()
+            .constraintEqualToAnchor(&settings.widthAnchor())
+            .setActive(true);
         let this = Self {
             view,
             label,
