@@ -1,6 +1,9 @@
 use block2::RcBlock;
-use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
-use objc2_foundation::{MainThreadMarker, NSArray, NSString};
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSWindow,
+};
+use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use shrimply_inspector_core::{InspectorControlAction, file_selection::FileSelection};
 
@@ -14,15 +17,26 @@ pub(super) fn select(
 ) {
     context.end_editing();
     let context = context.clone();
-    choose(
+    choose_url(
         selection,
+        None,
         move |result| {
-            let result = result.and_then(|path| {
-                path.map_or(Ok(()), |path| {
-                    context
+            if matches!(&result, Ok(None)) {
+                return;
+            }
+            let result = result.and_then(|url| {
+                let url = url.expect("file selection was not canceled");
+                if action == InspectorControlAction::AddBinFile {
+                    return context
                         .controller
-                        .set_control_file(&context.target, action, &path)
-                })
+                        .add_bin_files(vec![shrimply_components_appkit::ScopedUrl::new(url)?]);
+                }
+                let path = url
+                    .to_file_path()
+                    .ok_or("selected inspector file has no local path")?;
+                context
+                    .controller
+                    .set_control_file(&context.target, action, &path)
             });
             context.refresh(result);
         },
@@ -35,9 +49,32 @@ pub(super) fn choose(
     on_selected: impl Fn(Result<Option<std::path::PathBuf>, String>) + 'static,
     mtm: MainThreadMarker,
 ) {
+    choose_url(
+        selection,
+        None,
+        move |url| {
+            on_selected(url.and_then(|url| {
+                url.map(|url| {
+                    url.to_file_path()
+                        .ok_or_else(|| "selected inspector file has no local path".into())
+                })
+                .transpose()
+            }));
+        },
+        mtm,
+    );
+}
+
+pub(super) fn choose_url(
+    selection: FileSelection,
+    parent: Option<&NSWindow>,
+    on_selected: impl Fn(Result<Option<Retained<NSURL>>, String>) + 'static,
+    mtm: MainThreadMarker,
+) {
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setTitle(Some(&NSString::from_str(selection.title)));
-    panel.setMessage(Some(&NSString::from_str(selection.title)));
+    let title = NSString::from_str(&shrimply_i18n::text(selection.title));
+    panel.setTitle(Some(&title));
+    panel.setMessage(Some(&title));
     panel.setCanChooseDirectories(false);
     panel.setCanChooseFiles(true);
     panel.setAllowsMultipleSelection(false);
@@ -56,6 +93,7 @@ pub(super) fn choose(
     let completion = RcBlock::new(move |response| {
         selected_panel.orderOut(None);
         if response == NSModalResponseCancel {
+            on_selected(Ok(None));
             return;
         }
         if response != NSModalResponseOK {
@@ -66,12 +104,13 @@ pub(super) fn choose(
         }
         let result = selected_panel
             .URL()
-            .and_then(|url| url.to_file_path())
-            .ok_or_else(|| "selected inspector file has no local path".to_string())
-            .map(Some);
-        on_selected(result);
+            .ok_or_else(|| "selected inspector file has no local path".into());
+        on_selected(result.map(Some));
     });
-    if let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() {
+    let window = parent
+        .map(Retained::from)
+        .or_else(|| NSApplication::sharedApplication(mtm).keyWindow());
+    if let Some(window) = window {
         panel.beginSheetModalForWindow_completionHandler(&window, &completion);
     } else {
         panel.beginWithCompletionHandler(&completion);

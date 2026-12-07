@@ -9588,6 +9588,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "serde",
+ "serde-value",
  "serde_json",
  "shrimply-editing-api",
  "shrimply-path-core",

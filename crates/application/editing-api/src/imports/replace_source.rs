@@ -1,5 +1,138 @@
 use super::*;
 use crate::protocol::{ReplaceClipSourceRequest, ReplaceProjectEbiRequest};
+use shrimply_project_document::project::{AssetOrigin, MAX_TEXT_FILE_BYTES, text_digest};
+
+pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
+    use native::{FileKind, VisualMediaKind};
+    let kind = |path: &Path| match native::file_kind(path) {
+        Some(FileKind::RemuxToMp4) => Some(FileKind::Visual(VisualMediaKind::Video)),
+        kind => kind,
+    };
+    match kind(previous) {
+        Some(previous) => Some(previous) == kind(source),
+        None => match (previous.extension(), source.extension()) {
+            (Some(previous), Some(source)) => previous.eq_ignore_ascii_case(source),
+            (None, None) => true,
+            _ => false,
+        },
+    }
+}
+
+pub fn replace_bin_local_file(
+    project: Project,
+    path: &str,
+    source: &Path,
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<PreparedEdit, String> {
+    if !source.is_file() {
+        return Err(format!("Choose a regular file: {}", source.display()));
+    }
+    let mut edit = PreparedEdit::new(project);
+    if let Some(previous) = edit.project.text_files.get(path) {
+        let digest = text_digest(previous);
+        let bytes = Asset::new(source)
+            .snapshot()?
+            .read_bounded(MAX_TEXT_FILE_BYTES)?;
+        let text = String::from_utf8(bytes).map_err(|_| "Choose a UTF-8 text file")?;
+        edit.project
+            .text_files
+            .write(path.to_owned(), text.into(), Some(&digest))?;
+        return Ok(edit);
+    }
+    let previous = edit
+        .project
+        .asset_files
+        .get(path)
+        .ok_or("The project file no longer exists")?;
+    if !bin_file_accepts_source(previous.path(), source) {
+        return Err("Choose a replacement of the same media type".into());
+    }
+    let entry = bin_entry(source.to_str().ok_or("Source path must be UTF-8")?);
+    let (mut sources, staging) = stage_sources(&[entry], false, None, project_path)?;
+    edit.staged.extend(staging);
+    let mut source = sources.pop().expect("one replacement was staged");
+    if native::file_kind(&source.inspect).is_some() {
+        prepare_import_source(&mut source, false)?;
+    }
+    let probe = Asset::new(source.inspect);
+    update_bin_clip_metadata(&mut edit.project, path, probe, default_duration)?;
+    edit.project
+        .replace_asset_backing(path, Asset::new(source.stored), AssetOrigin::Imported)?;
+    Ok(edit)
+}
+
+pub fn replace_bin_with_blob(
+    mut project: Project,
+    path: &str,
+    source: &str,
+    default_duration: Time,
+) -> Result<PreparedEdit, String> {
+    let previous = project
+        .asset_files
+        .get(path)
+        .ok_or("The project file no longer exists")?;
+    let replacement = project
+        .asset_files
+        .get(source)
+        .filter(|asset| asset.has_bound_reader())
+        .ok_or("The selected server blob is unavailable")?;
+    if !bin_file_accepts_source(previous.path(), replacement.path()) {
+        return Err("Choose a replacement of the same media type".into());
+    }
+    let replacement = replacement.clone();
+    let origin = project.asset_origin(source).clone();
+    update_bin_clip_metadata(&mut project, path, replacement.clone(), default_duration)?;
+    project.replace_asset_backing(path, replacement, origin)?;
+    Ok(PreparedEdit::new(project))
+}
+
+fn update_bin_clip_metadata(
+    project: &mut Project,
+    path: &str,
+    probe: Asset,
+    default_duration: Time,
+) -> Result<(), String> {
+    if native::file_kind(probe.path()).is_none() {
+        return Ok(());
+    }
+    native::approve_inspection(probe.path())?;
+    let info = native::inspect_asset(probe, project.canvas_size, default_duration)?;
+    let video_kind = std::mem::discriminant(&native::video_content_for_import(&info));
+    for clip in project
+        .video_items_mut()
+        .filter(|clip| clip.file.project_path() == Some(path))
+    {
+        let size = info
+            .video_sizes
+            .get(clip.track_id as usize)
+            .ok_or("The replacement is missing a video stream used by the timeline")?;
+        if std::mem::discriminant(&clip.content) != video_kind && !clip.has_recorded_live_media() {
+            return Err(
+                "The replacement has a different visual type from the timeline source".into(),
+            );
+        }
+        clip.source_width = size.x;
+        clip.source_height = size.y;
+        clip.source_duration = info.duration;
+    }
+    let audio_tracks = project.audio_tracks.iter_mut().chain(
+        project
+            .folded_sequences
+            .iter_mut()
+            .flat_map(|sequence| &mut sequence.audio_tracks),
+    );
+    for clip in audio_tracks
+        .flat_map(|track| &mut track.items)
+        .filter(|clip| clip.file.project_path() == Some(path))
+    {
+        if clip.track_id as usize >= info.audio_streams {
+            return Err("The replacement is missing an audio stream used by the timeline".into());
+        }
+        clip.source_duration = info.duration;
+    }
+    Ok(())
+}
 
 pub(super) fn apply(
     prepared: &mut PreparedEdit,

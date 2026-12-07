@@ -6,7 +6,7 @@ use shrimply_resource_pipeline::fingerprint;
 use super::{Project, VideoItemContent};
 
 const MAX_PATH_BYTES: usize = 240;
-const MAX_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_TEXT_FILE_BYTES: usize = 256 * 1024;
 const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILES: usize = 512;
 
@@ -55,9 +55,9 @@ impl TextFiles {
             {
                 return Err(format!("project text path {path:?} is inside a file"));
             }
-            if text.len() > MAX_FILE_BYTES {
+            if text.len() > MAX_TEXT_FILE_BYTES {
                 return Err(format!(
-                    "project text file {path:?} exceeds {MAX_FILE_BYTES} bytes"
+                    "project text file {path:?} exceeds {MAX_TEXT_FILE_BYTES} bytes"
                 ));
             }
             total += text.len();

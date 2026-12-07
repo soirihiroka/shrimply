@@ -1,5 +1,6 @@
 use crate::edit::{ResolvedScope, resolve_scope};
 mod replace_source;
+pub use replace_source::{bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob};
 
 use std::collections::HashSet;
 use std::fs;
@@ -23,6 +24,34 @@ use uuid::Uuid;
 
 use shrimply_media_import as native;
 pub use shrimply_media_import::inspect_project_ebi;
+
+/// Run blocking media preparation independently of the editor event loop.
+pub struct ImportPreparation<T>(std::sync::mpsc::Receiver<Result<T, String>>);
+
+impl<T: Send + 'static> ImportPreparation<T> {
+    pub fn start(
+        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("project-media-import".into())
+            .spawn(move || {
+                let _ = sender.send(prepare());
+            })
+            .map_err(|error| format!("Could not start media import: {error}"))?;
+        Ok(Self(receiver))
+    }
+
+    pub fn poll(&self) -> Option<Result<T, String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("Media import worker stopped unexpectedly".into()))
+            }
+        }
+    }
+}
 
 pub struct PreparedEdit {
     pub project: Project,
@@ -479,6 +508,11 @@ pub fn new_bin_ebi(project: Project) -> Result<PreparedEdit, String> {
     Ok(edit)
 }
 
+pub fn rename_bin_file(mut project: Project, from: &str, to: &str) -> Result<PreparedEdit, String> {
+    project.rename_project_file(from, to)?;
+    Ok(PreparedEdit::new(project))
+}
+
 pub fn add_bin_files(
     project: Project,
     sources: &[impl AsRef<Path>],
@@ -487,6 +521,12 @@ pub fn add_bin_files(
 ) -> Result<PreparedEdit, String> {
     if sources.is_empty() {
         return Err("Drop at least one file".into());
+    }
+    for source in sources {
+        let source = source.as_ref();
+        if !source.is_file() {
+            return Err(format!("Choose a regular file: {}", source.display()));
+        }
     }
     let mut prepared = PreparedEdit::new(project);
     let mut regular = Vec::new();
@@ -526,9 +566,10 @@ pub fn bin_drag_payload(path: &str) -> String {
     serde_json::to_string(&(project, path)).unwrap_or_default()
 }
 
-pub fn dragged_bin_file(payload: &str) -> Option<String> {
+pub fn dragged_bin_file(payload: &str) -> Option<(PathBuf, String)> {
     let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
-    (project == shrimply_project_document::project::active_project_path()).then_some(path)
+    (project == shrimply_project_document::project::active_project_path())
+        .then_some((project, path))
 }
 
 pub fn insert_bin_file(
@@ -568,6 +609,106 @@ pub fn insert_bin_file(
     prepared.project.index_assets()?;
     prepared.project.validate()?;
     Ok(prepared)
+}
+
+/// Resource state used by an inspection. Editing unrelated timeline clips
+/// does not invalidate the result.
+pub struct BinFileStamp {
+    path: String,
+    canvas_size: shrimply_project_document::project::CanvasSize,
+    frame_rate: panko_core::Fraction,
+    sources: shrimply_project_document::project::ProjectSources,
+    clip_bindings: Option<HashSet<(Uuid, u32)>>,
+}
+
+impl BinFileStamp {
+    pub fn new(project: &Project, path: String) -> Self {
+        Self {
+            path,
+            canvas_size: project.canvas_size,
+            frame_rate: project.fps,
+            sources: project.project_sources(),
+            clip_bindings: None,
+        }
+    }
+
+    pub fn for_replacement(project: &Project, path: String) -> Self {
+        let clip_bindings = Some(bin_clip_bindings(project, &path));
+        Self {
+            clip_bindings,
+            ..Self::new(project, path)
+        }
+    }
+
+    pub fn verify(&self, project: &Project) -> Result<(), String> {
+        let mut indexed;
+        let project = if self.sources.assets.contains_key(&self.path)
+            && !project.asset_files.contains_key(&self.path)
+        {
+            indexed = project.clone();
+            indexed.index_assets()?;
+            &indexed
+        } else {
+            project
+        };
+        let current = project.project_sources();
+        if self.canvas_size != project.canvas_size
+            || self.frame_rate != project.fps
+            || self.sources.asset_revision != current.asset_revision
+            || (self.sources.text.contains_key(&self.path) && self.sources != current)
+            || self.sources.assets.get(&self.path) != current.assets.get(&self.path)
+            || self
+                .clip_bindings
+                .as_ref()
+                .is_some_and(|bindings| *bindings != bin_clip_bindings(project, &self.path))
+        {
+            return Err("Project media changed during inspection. Import the file again.".into());
+        }
+        Ok(())
+    }
+}
+
+fn bin_clip_bindings(project: &Project, path: &str) -> HashSet<(Uuid, u32)> {
+    project
+        .video_items()
+        .filter(|clip| clip.file.project_path() == Some(path))
+        .map(|clip| (clip.id, clip.track_id))
+        .chain(
+            project
+                .audio_tracks
+                .iter()
+                .chain(
+                    project
+                        .folded_sequences
+                        .iter()
+                        .flat_map(|sequence| &sequence.audio_tracks),
+                )
+                .flat_map(|track| &track.items)
+                .filter(|clip| clip.file.project_path() == Some(path))
+                .map(|clip| (clip.id, clip.track_id)),
+        )
+        .collect()
+}
+
+pub fn approve_bin_inspection(project: &Project, path: &str) -> Result<(), String> {
+    if let Some(asset) = project.asset_files.get(path) {
+        native::approve_inspection(asset.path())?;
+    }
+    Ok(())
+}
+
+pub fn insert_bin_captions(
+    project: &mut Project,
+    info: &native::MediaInfo,
+    start: Time,
+    target: Option<ModelTrackAddress>,
+    collision: CollisionBehavior,
+) -> Result<(), String> {
+    let start = time_from_frame(start.as_frame(project.fps), project.fps)
+        .ok_or("Import frame exceeds the supported exact range")?;
+    let mut entry = bin_entry("");
+    entry.targets.extend(target);
+    apply_vtt(project, &info.caption_cues, &entry, start, collision).map(drop)
 }
 
 pub fn inspect_bin_file(

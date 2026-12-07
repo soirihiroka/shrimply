@@ -13,28 +13,7 @@ use shrimply_timeline_nori::{
 };
 use std::path::PathBuf;
 
-pub(super) struct ScopedUrl {
-    url: Retained<NSURL>,
-    scoped: bool,
-}
-
-impl ScopedUrl {
-    pub(super) fn new(url: Retained<NSURL>) -> Self {
-        url.to_file_path()
-            .expect("security-scoped URL must be a local file URL");
-        let scoped = unsafe { url.startAccessingSecurityScopedResource() };
-        Self { url, scoped }
-    }
-}
-
-impl Drop for ScopedUrl {
-    fn drop(&mut self) {
-        if self.scoped {
-            // Balanced with the successful start; the retained URL outlives every media reader.
-            unsafe { self.url.stopAccessingSecurityScopedResource() };
-        }
-    }
-}
+pub(super) use shrimply_components_appkit::ScopedUrl;
 
 #[derive(Default)]
 pub struct Imports {
@@ -54,10 +33,7 @@ pub enum Destination {
 
 impl Imports {
     pub(super) fn retain_scopes(&self) -> Vec<ScopedUrl> {
-        self.urls
-            .iter()
-            .map(|scope| ScopedUrl::new(scope.url.clone()))
-            .collect()
+        self.urls.clone()
     }
 
     pub fn enqueue(
@@ -166,9 +142,17 @@ pub(super) fn confirm_source_deletion(
 pub(super) fn scoped_file_urls(
     urls: impl IntoIterator<Item = Retained<NSURL>>,
 ) -> Result<(Vec<PathBuf>, Vec<ScopedUrl>), String> {
-    let urls: Vec<_> = urls.into_iter().collect();
-    let paths = file_url_paths(&urls)?;
-    let scopes = urls.into_iter().map(ScopedUrl::new).collect();
+    let scopes: Vec<_> = urls
+        .into_iter()
+        .map(ScopedUrl::new)
+        .collect::<Result<_, _>>()?;
+    if scopes.is_empty() {
+        return Err("drop contains no files".into());
+    }
+    let paths = scopes
+        .iter()
+        .map(|scope| scope.as_ref().to_owned())
+        .collect();
     Ok((paths, scopes))
 }
 
@@ -209,7 +193,7 @@ pub fn stage_clipboard_file_urls(
             let path = url
                 .to_file_path()
                 .ok_or_else(|| "only local clipboard files can be imported".to_string())?;
-            let scope = ScopedUrl::new(url.clone());
+            let scope = ScopedUrl::new(url.clone())?;
             let stored =
                 shrimply_timeline_nori::external_content::store_clipboard_visual_file(&path)?;
             drop(scope);

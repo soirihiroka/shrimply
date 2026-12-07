@@ -187,9 +187,10 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         path: &Path,
     ) -> Result<(), String> {
-        validate_model(path)?;
+        let asset = shrimply_project_document::project::Asset::new(path);
+        shrimply_scene_3d::load_model(&asset.snapshot()?)?;
         let mut project = self.project.borrow_mut();
-        object_mut(&mut project, target, modifier_id)?.file = Some(path.into());
+        object_mut(&mut project, target, modifier_id)?.file = Some(asset);
         shrimply_project_document::project::commit_edit(&project, "edit-3d-object-file");
         drop(project);
         super::refresh(&self.player_state);
@@ -207,22 +208,6 @@ impl InspectorController {
         drop(project);
         super::refresh(&self.player_state);
         Ok(())
-    }
-}
-
-fn validate_model(path: &Path) -> Result<(), String> {
-    if path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-    {
-        shrimply_scene_3d::load_glb(path)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    } else {
-        shrimply_scene_3d::load_obj(path)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 }
 

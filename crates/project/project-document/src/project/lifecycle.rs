@@ -584,7 +584,7 @@ impl Project {
             .flat_map(|track| &track.items)
     }
 
-    pub(super) fn video_items_mut(&mut self) -> impl Iterator<Item = &mut VideoItem> {
+    pub fn video_items_mut(&mut self) -> impl Iterator<Item = &mut VideoItem> {
         self.video_tracks
             .iter_mut()
             .chain(

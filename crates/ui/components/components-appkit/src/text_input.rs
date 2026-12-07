@@ -16,10 +16,16 @@ use std::rc::Rc;
 static SINGLE_TARGET_KEY: u8 = 0;
 static MULTILINE_TARGET_KEY: u8 = 0;
 
+enum SingleSubmit {
+    Change(Box<dyn Fn(String)>),
+    Add,
+    Replace,
+}
+
 struct SingleTargetIvars {
     commit: RefCell<shrimply_components_core::text::TextCommit>,
     max_length: Option<usize>,
-    on_change: Option<Box<dyn Fn(String)>>,
+    submit: SingleSubmit,
     on_commit: Box<dyn Fn(String)>,
 }
 
@@ -34,7 +40,7 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for SingleTarget {
         #[unsafe(method(controlTextDidChange:))]
         fn changed(&self, notification: &NSNotification) {
-            let Some(on_change) = &self.ivars().on_change else { return };
+            let SingleSubmit::Change(on_change) = &self.ivars().submit else { return };
             let field = notification.object().expect("text notification sender")
                 .downcast::<NSTextField>().expect("text notification must contain a text field");
             let entered = field.stringValue().to_string();
@@ -46,7 +52,7 @@ define_class!(
 
         #[unsafe(method(controlTextDidEndEditing:))]
         fn ended(&self, notification: &NSNotification) {
-            if self.ivars().on_change.is_none() { return; }
+            if !matches!(&self.ivars().submit, SingleSubmit::Change(_)) { return; }
             let field = notification.object().expect("text notification sender")
                 .downcast::<NSTextField>().expect("text notification must contain a text field");
             self.commit(&field);
@@ -56,12 +62,14 @@ define_class!(
     impl SingleTarget {
         #[unsafe(method(commit:))]
         fn commit_action(&self, sender: &NSTextField) {
-            if self.ivars().on_change.is_some() {
-                self.commit(sender);
-            } else {
-                let text = sender.stringValue().to_string();
-                sender.setStringValue(&NSString::from_str(""));
-                if !text.trim().is_empty() { (self.ivars().on_commit)(text); }
+            match &self.ivars().submit {
+                SingleSubmit::Change(_) => self.commit(sender),
+                SingleSubmit::Add => {
+                    let text = sender.stringValue().to_string();
+                    sender.setStringValue(&NSString::from_str(""));
+                    if !text.trim().is_empty() { (self.ivars().on_commit)(text); }
+                }
+                SingleSubmit::Replace => (self.ivars().on_commit)(sender.stringValue().to_string()),
             }
         }
     }
@@ -77,7 +85,7 @@ impl SingleTarget {
 
 pub struct SingleLineTextInput {
     root: Retained<objc2_app_kit::NSView>,
-    _field: Retained<NSTextField>,
+    field: Retained<NSTextField>,
 }
 
 impl SingleLineTextInput {
@@ -93,7 +101,7 @@ impl SingleLineTextInput {
             value,
             placeholder,
             max_length,
-            Some(Box::new(on_change)),
+            SingleSubmit::Change(Box::new(on_change)),
             Box::new(on_commit),
             mtm,
         )
@@ -104,20 +112,37 @@ impl SingleLineTextInput {
         on_submit: impl Fn(String) + 'static,
         mtm: MainThreadMarker,
     ) -> Self {
-        let input = Self::build("", Some(placeholder), None, None, Box::new(on_submit), mtm);
-        input
-            ._field
-            .cell()
-            .expect("text field cell")
-            .setSendsActionOnEndEditing(false);
-        input
+        Self::build(
+            "",
+            Some(placeholder),
+            None,
+            SingleSubmit::Add,
+            Box::new(on_submit),
+            mtm,
+        )
+    }
+
+    pub fn submit_value(
+        value: &str,
+        placeholder: &str,
+        on_submit: impl Fn(String) + 'static,
+        mtm: MainThreadMarker,
+    ) -> Self {
+        Self::build(
+            value,
+            Some(placeholder),
+            None,
+            SingleSubmit::Replace,
+            Box::new(on_submit),
+            mtm,
+        )
     }
 
     fn build(
         value: &str,
         placeholder: Option<&str>,
         max_length: Option<usize>,
-        on_change: Option<Box<dyn Fn(String)>>,
+        submit: SingleSubmit,
         on_commit: Box<dyn Fn(String)>,
         mtm: MainThreadMarker,
     ) -> Self {
@@ -126,10 +151,16 @@ impl SingleLineTextInput {
             &shrimply_components_core::text::limited_text(value, max_length),
         ));
         field.setPlaceholderString(placeholder.map(NSString::from_str).as_deref());
+        if !matches!(&submit, SingleSubmit::Change(_)) {
+            field
+                .cell()
+                .expect("text field cell")
+                .setSendsActionOnEndEditing(false);
+        }
         let target = SingleTarget::alloc(mtm).set_ivars(SingleTargetIvars {
             commit: RefCell::new(shrimply_components_core::text::TextCommit::new(value)),
             max_length,
-            on_change,
+            submit,
             on_commit,
         });
         let target: Retained<SingleTarget> = unsafe { msg_send![super(target), init] };
@@ -158,14 +189,15 @@ impl SingleLineTextInput {
         ] {
             constraint.setActive(true);
         }
-        Self {
-            root,
-            _field: field,
-        }
+        Self { root, field }
     }
 
     pub fn view(&self) -> &objc2_app_kit::NSView {
         &self.root
+    }
+
+    pub fn field(&self) -> &NSTextField {
+        &self.field
     }
 }
 
