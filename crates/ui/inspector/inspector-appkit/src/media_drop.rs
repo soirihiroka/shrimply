@@ -1,24 +1,44 @@
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::{NSObjectProtocol, ProtocolObject},
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSClickGestureRecognizer, NSDragOperation, NSDraggingContext,
-    NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource,
-    NSGestureRecognizer, NSGestureRecognizerState, NSPanGestureRecognizer, NSPasteboardItem,
-    NSPasteboardTypeFileURL, NSPopover, NSResponder, NSStackView, NSUserInterfaceLayoutOrientation,
-    NSView,
+    NSAccessibility, NSApplication, NSButton, NSClickGestureRecognizer, NSColor, NSDragOperation,
+    NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession,
+    NSDraggingSource, NSEventModifierFlags, NSGestureRecognizerState, NSPanGestureRecognizer,
+    NSPasteboardItem, NSPasteboardTypeFileURL, NSPopover, NSResponder, NSStackView,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString, NSURL};
-use std::{cell::RefCell, collections::HashMap};
+use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString};
+use shrimply_components_appkit::{ScopedUrl, pasteboard_file_urls};
+use shrimply_inspector_ffi::MediaBinSelection;
+use std::{cell::RefCell, rc::Rc};
 
 use super::control::Context;
 
+const SECONDARY_BUTTON: usize = 1 << 1;
+
+struct FileRow {
+    view: Retained<NSView>,
+    button: Retained<NSButton>,
+    path: String,
+    payload: String,
+}
+
+fn visible_rows(rows: &[FileRow]) -> impl Iterator<Item = &FileRow> {
+    rows.iter().filter(|row| !row.view.isHidden())
+}
+
+fn file_row<'a>(rows: &'a [FileRow], view: &NSView) -> Option<&'a FileRow> {
+    visible_rows(rows).find(|row| std::ptr::eq(&*row.view, view))
+}
+
 pub(super) struct MediaDropIvars {
     context: Context,
-    gestures: RefCell<HashMap<usize, String>>,
+    rows: RefCell<Vec<FileRow>>,
+    selection: Rc<RefCell<MediaBinSelection>>,
     properties: RefCell<Option<Retained<NSPopover>>>,
 }
 
@@ -44,15 +64,11 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            let pasteboard = sender.draggingPasteboard();
-            let Some(objects) = (unsafe {
-                pasteboard.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), None)
-            }) else {
+            let urls = pasteboard_file_urls(&sender.draggingPasteboard());
+            if urls.is_empty() {
                 return false.into();
-            };
-            let files = objects.iter().filter_map(|object| object.downcast::<NSURL>().ok())
-                .filter(|url| url.isFileURL()).map(shrimply_components_appkit::ScopedUrl::new)
-                .collect::<Result<Vec<_>, _>>();
+            }
+            let files = urls.into_iter().map(ScopedUrl::new).collect::<Result<Vec<_>, _>>();
             let result = files.and_then(|files| self.ivars().context.controller.add_bin_files(files));
             let accepted = result.is_ok();
             self.ivars().context.refresh(result);
@@ -76,10 +92,9 @@ define_class!(
             }
             let Some(view) = gesture.view() else { return };
             let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return };
-            let sources = self.ivars().gestures.borrow();
-            let Some(payload) = sources.get(&(std::ptr::from_ref(gesture.as_super()) as usize)) else { return };
+            let Some(payload) = self.drag_payload(&view) else { return };
             let pasteboard = NSPasteboardItem::new();
-            if !pasteboard.setString_forType(&NSString::from_str(payload), &NSString::from_str(shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME)) {
+            if !pasteboard.setString_forType(&NSString::from_str(&payload), &NSString::from_str(shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME)) {
                 return;
             }
             let item = NSDraggingItem::initWithPasteboardWriter(
@@ -93,21 +108,9 @@ define_class!(
         }
 
         #[unsafe(method(showMediaFileMenu:))]
-        fn show_file_menu(&self, gesture: &NSClickGestureRecognizer) {
+        fn file_menu(&self, gesture: &NSClickGestureRecognizer) {
             let Some(view) = gesture.view() else { return };
-            let path = self.ivars().gestures.borrow()
-                .get(&(std::ptr::from_ref(gesture.as_super()) as usize)).cloned();
-            let Some(path) = path else { return };
-            if let Some(previous) = self.ivars().properties.take() {
-                previous.close();
-            }
-            let position = gesture.locationInView(Some(&view));
-            let owner = Weak::new(self);
-            super::file_properties::show_menu(&view, position, path, &self.ivars().context, move |popover| {
-                if let Some(owner) = owner.load() {
-                    owner.ivars().properties.replace(Some(popover));
-                }
-            }, self.mtm());
+            self.show_file_menu(&view, gesture.locationInView(Some(&view)));
         }
     }
 );
@@ -121,10 +124,15 @@ impl MediaDrop {
             .is_some_and(|panel| panel.isShown())
     }
 
-    pub(super) fn new(context: Context, mtm: MainThreadMarker) -> Retained<Self> {
+    pub(super) fn new(
+        context: Context,
+        selection: Rc<RefCell<MediaBinSelection>>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(MediaDropIvars {
             context,
-            gestures: RefCell::new(HashMap::new()),
+            rows: RefCell::new(Vec::new()),
+            selection,
             properties: RefCell::new(None),
         });
         let view: Retained<Self> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
@@ -133,19 +141,36 @@ impl MediaDrop {
         view
     }
 
-    pub(super) fn attach_source(&self, view: &NSView, payload: String, mtm: MainThreadMarker) {
-        let gesture = unsafe {
-            NSPanGestureRecognizer::initWithTarget_action(
-                NSPanGestureRecognizer::alloc(mtm),
-                Some(self),
-                Some(sel!(startProjectFileDrag:)),
-            )
-        };
-        gesture.setDelaysPrimaryMouseButtonEvents(true);
-        self.attach_gesture(view, &gesture, payload);
-    }
+    pub(super) fn attach_row(
+        &self,
+        view: &NSView,
+        button: &NSButton,
+        path: String,
+        payload: String,
+        mtm: MainThreadMarker,
+    ) {
+        view.setWantsLayer(true);
+        view.layer()
+            .expect("layer-backed Media Bin row")
+            .setCornerRadius(6.0);
+        button.setAccessibilityLabel(Some(&NSString::from_str(&path)));
+        paint_selection(
+            view,
+            button,
+            self.ivars().selection.borrow().contains(&path),
+        );
 
-    pub(super) fn attach_file_menu(&self, view: &NSView, path: String, mtm: MainThreadMarker) {
+        if !payload.is_empty() {
+            let gesture = unsafe {
+                NSPanGestureRecognizer::initWithTarget_action(
+                    NSPanGestureRecognizer::alloc(mtm),
+                    Some(self),
+                    Some(sel!(startProjectFileDrag:)),
+                )
+            };
+            gesture.setDelaysPrimaryMouseButtonEvents(true);
+            view.addGestureRecognizer(&gesture);
+        }
         let gesture = unsafe {
             NSClickGestureRecognizer::initWithTarget_action(
                 NSClickGestureRecognizer::alloc(mtm),
@@ -153,17 +178,80 @@ impl MediaDrop {
                 Some(sel!(showMediaFileMenu:)),
             )
         };
-        const SECONDARY_BUTTON: usize = 1 << 1;
         gesture.setButtonMask(SECONDARY_BUTTON);
         gesture.setDelaysSecondaryMouseButtonEvents(true);
-        self.attach_gesture(view, &gesture, path);
+        view.addGestureRecognizer(&gesture);
+        self.ivars().rows.borrow_mut().push(FileRow {
+            view: Retained::from(view),
+            button: Retained::from(button),
+            path,
+            payload,
+        });
     }
 
-    fn attach_gesture(&self, view: &NSView, gesture: &NSGestureRecognizer, value: String) {
-        self.ivars()
-            .gestures
-            .borrow_mut()
-            .insert(std::ptr::from_ref(gesture) as usize, value);
-        view.addGestureRecognizer(gesture);
+    pub(super) fn filter(&self, query: &str) {
+        for row in self.ivars().rows.borrow().iter() {
+            row.view
+                .setHidden(!shrimply_inspector_ffi::media_bin_matches(&row.path, query));
+        }
     }
+
+    pub(super) fn select_row(&self, clicked: &NSView) {
+        let rows = self.ivars().rows.borrow();
+        let Some(row) = file_row(&rows, clicked) else {
+            return;
+        };
+        let visible: Vec<_> = visible_rows(&rows).map(|row| row.path.as_str()).collect();
+        let modifiers = NSApplication::sharedApplication(self.mtm())
+            .currentEvent()
+            .map_or_else(NSEventModifierFlags::empty, |event| event.modifierFlags());
+        let mut selection = self.ivars().selection.borrow_mut();
+        selection.select(
+            &row.path,
+            &visible,
+            modifiers.contains(NSEventModifierFlags::Shift),
+            modifiers.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control),
+        );
+        for row in rows.iter() {
+            paint_selection(&row.view, &row.button, selection.contains(&row.path));
+        }
+    }
+
+    fn drag_payload(&self, origin: &NSView) -> Option<String> {
+        let rows = self.ivars().rows.borrow();
+        let row = file_row(&rows, origin)?;
+        self.ivars().selection.borrow().drag_payload(
+            &row.path,
+            visible_rows(&rows).map(|row| (row.path.as_str(), row.payload.as_str())),
+        )
+    }
+
+    fn show_file_menu(&self, view: &NSView, position: objc2_foundation::NSPoint) {
+        let path = file_row(&self.ivars().rows.borrow(), view).map(|row| row.path.clone());
+        let Some(path) = path else { return };
+        if let Some(previous) = self.ivars().properties.take() {
+            previous.close();
+        }
+        let owner = Weak::new(self);
+        super::file_properties::show_menu(
+            view,
+            position,
+            path,
+            &self.ivars().context,
+            move |popover| {
+                if let Some(owner) = owner.load() {
+                    owner.ivars().properties.replace(Some(popover));
+                }
+            },
+            self.mtm(),
+        );
+    }
+}
+
+fn paint_selection(view: &NSView, button: &NSButton, selected: bool) {
+    let fill = selected.then(|| NSColor::unemphasizedSelectedContentBackgroundColor().CGColor());
+    view.layer()
+        .expect("layer-backed Media Bin row")
+        .setBackgroundColor(fill.as_deref());
+    button.setAccessibilitySelected(selected);
 }

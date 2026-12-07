@@ -276,6 +276,13 @@ fn run_project(
         while let Some(next) = command {
             match next {
                 ProjectCommand::Request(request, source, response) => {
+                    if request["op"] == "file_drop_project_file" {
+                        input
+                            .lock()
+                            .expect("Android input queue poisoned")
+                            .external_drag
+                            .take();
+                    }
                     let result = runtime.request_with_source(&request, source);
                     if request["op"] == "native_palette" && result.is_ok() {
                         last_preview = None;
@@ -348,6 +355,7 @@ fn run_project(
             at,
             overflow,
             surfaces_changed,
+            external_drag,
         ) = {
             let mut pending = input.lock().expect("Android input queue poisoned");
             let events = std::mem::take(&mut pending.events);
@@ -359,8 +367,14 @@ fn run_project(
                 pending.at.take(),
                 std::mem::take(&mut pending.overflow),
                 std::mem::take(&mut pending.surfaces_changed),
+                pending.external_drag.take(),
             )
         };
+        if let Some((offer, point)) = external_drag
+            && let Some(scene) = runtime.timeline.as_mut()
+        {
+            scene.preview_external_drop(offer, point);
+        }
         if surfaces_changed {
             timeline_dirty = true;
             runtime.graph_dirty = true;
@@ -1893,6 +1907,39 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_active(
         }
     }
     let _ = session.project.try_send(ProjectCommand::Wake);
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_dragOver<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    payload: JString<'caller>,
+    x: jfloat,
+    y: jfloat,
+    files: jboolean,
+) {
+    use shrimply_timeline_nori::external_content::ExternalDrop;
+    unowned
+        .with_env(|env| -> jni::errors::Result<()> {
+            let point = panko::vec2(x, y);
+            if point.is_finite() {
+                let payload = payload.try_to_string(env)?;
+                let content = if !payload.is_empty() {
+                    Some(ExternalDrop::ProjectFile(payload))
+                } else {
+                    files.then_some(ExternalDrop::NativeFiles)
+                };
+                let session = unsafe { session(handle) };
+                session
+                    .input
+                    .lock()
+                    .expect("Android input queue poisoned")
+                    .external_drag = Some((content, point));
+                let _ = session.project.try_send(ProjectCommand::Wake);
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_input(

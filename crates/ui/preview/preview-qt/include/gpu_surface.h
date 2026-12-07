@@ -33,7 +33,6 @@ public:
     Q_INVOKABLE void activateContextMenuItem(int index);
     Q_INVOKABLE void activateTrackAddMenuItem(int index);
     Q_INVOKABLE void importTrackFile(const QUrl &url);
-    Q_INVOKABLE bool dropProjectFile(const QString &payload, qreal x, qreal y);
     Q_INVOKABLE void confirmTrackRemux(bool remux);
     Q_INVOKABLE void confirmSourceDeletion(bool remove);
     Q_INVOKABLE void setContextMenuControl(int index, qreal value);
@@ -68,8 +67,14 @@ protected:
     void touchUngrabEvent() override;
     void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
+    void previewDrop(QDropEvent *event, bool entering);
+    bool handleFileImportResult(std::uint8_t result);
     void handleActionResult(std::uint8_t result);
     qreal tools_progress_ = 1.0;
     qreal audio_monitor_progress_ = 1.0;

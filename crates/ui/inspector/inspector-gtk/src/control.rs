@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::{InspectorContext, section::InspectorSection};
 use adw::prelude::*;
 use shrimply_components_gtk::tr;
@@ -107,52 +109,83 @@ pub(super) fn media_bin(
         }
     });
     content.add_controller(drop);
+    let file_list = gtk::ListBox::new();
+    file_list.set_selection_mode(gtk::SelectionMode::Multiple);
+    file_list.set_activate_on_single_click(false);
+    file_list.add_css_class("navigation-sidebar");
+    file_list.set_margin_start(12);
+    file_list.set_margin_end(12);
+    content.append(&file_list);
+    let payloads: Rc<[String]> = files.iter().map(|file| file.drag_payload.clone()).collect();
     let rows = files
         .iter()
         .map(|file| {
-            let access = file.media_access.map(|(icon, label)| {
+            let cells = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let row = gtk::ListBoxRow::builder()
+                .child(&cells)
+                .activatable(false)
+                .selectable(!file.path.is_empty())
+                .build();
+            if !file.prefix_icon.is_empty() {
+                cells.append(&gtk::Image::from_icon_name(&file.prefix_icon));
+            }
+            cells.append(
+                &gtk::Label::builder()
+                    .label(&file.label)
+                    .hexpand(true)
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .build(),
+            );
+            if !file.value.is_empty() {
+                cells.append(&gtk::Label::new(Some(tr!(&file.value).as_ref())));
+            }
+            if let Some((icon, label)) = file.media_access {
                 let image = gtk::Image::from_icon_name(icon);
                 image.set_tooltip_text(Some(tr!(label).as_ref()));
-                image
-            });
-            let row: gtk::Widget = if file.kind == ControlKind::Action {
-                let button = value::action_control(context, &context.list_target, file);
-                if !file.drag_payload.is_empty() {
-                    let drag = gtk::DragSource::builder()
-                        .actions(gtk::gdk::DragAction::COPY)
-                        .build();
-                    drag.set_content(Some(&gtk::gdk::ContentProvider::for_bytes(
-                        shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME,
-                        &gtk::glib::Bytes::from(file.drag_payload.as_bytes()),
-                    )));
-                    button.add_controller(drag);
-                }
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                button.set_hexpand(true);
-                row.append(&button);
-                if let Some(access) = access {
-                    row.append(&access);
-                }
-                row.upcast()
-            } else {
-                let row = super::info::property_row(&file.label, &file.value);
-                if !file.prefix_icon.is_empty() {
-                    row.add_prefix(&gtk::Image::from_icon_name(&file.prefix_icon));
-                }
-                if let Some(access) = access {
-                    row.add_suffix(&access);
-                }
-                if !file.tooltip.is_empty() {
-                    row.set_tooltip_text(Some(&file.tooltip));
-                }
-                row.upcast()
-            };
-            if !file.path.is_empty() {
-                media_file::attach(&row, file.path.clone(), context);
+                cells.append(&image);
             }
-            row.set_margin_start(12);
-            row.set_margin_end(12);
-            content.append(&row);
+            if !file.tooltip.is_empty() {
+                row.set_tooltip_text(Some(&file.tooltip));
+            }
+            if !file.drag_payload.is_empty() {
+                let drag = gtk::DragSource::builder()
+                    .actions(gtk::gdk::DragAction::COPY)
+                    .build();
+                drag.connect_prepare({
+                    let list = file_list.downgrade();
+                    let row = row.downgrade();
+                    let payloads = payloads.clone();
+                    move |_, _, _| {
+                        let (list, row) = (list.upgrade()?, row.upgrade()?);
+                        let mut indices: Vec<_> = if row.is_selected() {
+                            list.selected_rows()
+                                .into_iter()
+                                .filter(|row| row.is_visible())
+                                .map(|row| row.index())
+                                .collect()
+                        } else {
+                            vec![row.index()]
+                        };
+                        indices.sort_unstable();
+                        let payload = shrimply_inspector_ffi::media_bin_drag_payload(
+                            indices
+                                .iter()
+                                .filter_map(|index| payloads.get(*index as usize))
+                                .map(String::as_str),
+                        )?;
+                        Some(
+                            shrimply_components_gtk::drag_drop::ProjectFileDrag(payload)
+                                .provider(shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME),
+                        )
+                    }
+                });
+                row.add_controller(drag);
+            }
+            if !file.path.is_empty() {
+                media_file::attach(row.upcast_ref(), file.path.clone(), context);
+            }
+            file_list.append(&row);
             (file.path.clone(), row)
         })
         .collect::<Vec<_>>();

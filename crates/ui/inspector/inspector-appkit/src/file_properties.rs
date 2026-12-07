@@ -69,6 +69,7 @@ fn menu<T: 'static>(
                 ns_string!(""),
             )
         };
+        item.setEnabled(true);
         let activate = activate.clone();
         let anchor = Weak::new(anchor);
         attach_menu(
@@ -199,7 +200,7 @@ fn rename(
     );
     controls.addArrangedSubview(input.view());
     let save = ActionButton::new(
-        &text(MediaFileAction::Rename.label()),
+        &text("Rename"),
         {
             let field = Weak::new(input.field());
             move || {
@@ -259,7 +260,7 @@ fn replace_source(
     }
     super::files::choose_url(
         FileSelection {
-            title: MediaFileAction::ReplaceSource.label(),
+            title: "Replace Source",
             extensions: &[],
         },
         anchor.window().as_deref(),

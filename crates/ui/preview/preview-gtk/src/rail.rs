@@ -6,10 +6,11 @@ pub(super) const LAYOUT: SideRail = SideRail::GTK;
 
 pub(super) fn css() -> String {
     format!(
-        "\n.preview-control-chip {{ min-width: {content}px; min-height: {content}px; padding: {padding}px; border-width: 0; border-radius: {radius}px; font-weight: 700; }}\n.preview-frame-rate-label {{ font-size: 11px; }}\n",
+        "\n.preview-control-chip {{ min-width: {content}px; min-height: {content}px; padding: {padding}px; border-width: 0; border-radius: {radius}px; font-weight: 700; }}\n.preview-rail-speed {{ padding-left: 0; padding-right: 0; }}\n.preview-frame-rate-label {{ font-size: {fps}px; }}\n",
         content = LAYOUT.content_size(),
         padding = LAYOUT.content_padding,
         radius = LAYOUT.radius,
+        fps = LAYOUT.fps_font_size,
     )
 }
 
@@ -28,14 +29,20 @@ pub(super) fn toggle() -> gtk::ToggleButton {
     button
 }
 
-pub(super) fn label(text: &str, max_chars: i32) -> gtk::Label {
+pub(super) fn readout(text: &str, width: i32) -> (gtk::Overlay, gtk::Label) {
     let label = gtk::Label::builder()
         .label(text)
-        .max_width_chars(max_chars)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .xalign(0.5)
         .build();
-    label
+    let bounds = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    bounds.set_size_request(width, LAYOUT.content_size());
+    let readout = gtk::Overlay::new();
+    readout.set_child(Some(&bounds));
+    readout.add_overlay(&label);
+    readout.set_measure_overlay(&label, false);
+    readout.set_clip_overlay(&label, true);
+    (readout, label)
 }
 
 pub(super) fn icon(name: &str) -> gtk::Image {
