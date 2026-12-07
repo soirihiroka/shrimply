@@ -74,7 +74,7 @@ pub(super) fn media_bin(
             else {
                 return false;
             };
-            match controller.add_bin_files(&paths) {
+            match controller.add_bin_files(paths) {
                 Ok(()) => {
                     refresh();
                     true

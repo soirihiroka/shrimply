@@ -219,6 +219,13 @@ impl Inspector {
         self.state.host.view()
     }
 
+    pub fn poll_bin_import(&self) -> Option<String> {
+        self.state
+            .controller
+            .poll_bin_import()
+            .and_then(Result::err)
+    }
+
     pub fn poll(&self, mtm: MainThreadMarker) -> Vec<String> {
         if self
             .state

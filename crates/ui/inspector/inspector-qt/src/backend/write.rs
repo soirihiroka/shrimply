@@ -90,9 +90,7 @@ impl qobject::InspectorBackend {
                     .ok_or_else(|| "Only local files can be added to the Media Bin".to_owned())
             })
             .collect::<Result<Vec<_>, _>>()
-            .and_then(|paths| {
-                crate::with_controller(|controller| controller.add_bin_files(&paths))
-            });
+            .and_then(|paths| crate::with_controller(|controller| controller.add_bin_files(paths)));
         let accepted = result.is_ok();
         self.as_mut().finish(result);
         accepted

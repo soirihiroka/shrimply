@@ -10,8 +10,9 @@ pub(super) fn watch_updates(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRun
         };
         let (changed, error) = {
             let mut runtime = runtime.borrow_mut();
-            let changed = runtime.scene.update_media();
-            while runtime.scene.take_external_import_event().is_some() {}
+            let mut changed = runtime.scene.poll_external_content();
+            changed |= runtime.scene.update_media();
+            drop(runtime.scene.drain_external_import_events());
             (changed, runtime.scene.take_error())
         };
         if changed {

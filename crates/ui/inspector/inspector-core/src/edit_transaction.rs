@@ -1,9 +1,9 @@
 //! A live control gesture previews mutations and advances history exactly once.
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 
 use shrimply_editor_state::player_state;
-use shrimply_project_document::project::{self, Project};
+use shrimply_project_document::project::{self, Project, ProvisionalGesture};
 
 use crate::keyframe_graph::FrameGraphAction;
 use crate::{InspectorController, InspectorTarget};
@@ -153,16 +153,15 @@ fn same_graph_control(left: &crate::InspectorControl, right: &crate::InspectorCo
 pub struct InspectorEditTransaction {
     baseline: Project,
     target: InspectorTarget,
-    path: PathBuf,
-    owner: Rc<()>,
+    project: Weak<RefCell<Project>>,
+    gesture: Rc<ProvisionalGesture>,
     position: panko_core::Time,
-    history_revision: u64,
     changed: bool,
 }
 
 impl InspectorController {
     pub fn control_edit_active(&self) -> bool {
-        self.control_edit.borrow().strong_count() != 0
+        project::provisional_gesture_active()
     }
 
     pub fn begin_control_edit(
@@ -172,21 +171,17 @@ impl InspectorController {
         if self.target() != *target {
             return Err("Inspector selection changed".into());
         }
-        if self.control_edit_active() {
-            return Err("Finish the current control gesture before editing another control".into());
-        }
+        let gesture = project::begin_provisional_gesture()
+            .ok_or("Finish the current control gesture before editing another control")?;
         crate::model::target_value(&self.project.borrow(), target)
             .ok_or("Inspector target is unavailable")?;
         self.finish_live_edit();
-        let owner = Rc::new(());
-        *self.control_edit.borrow_mut() = Rc::downgrade(&owner);
         Ok(InspectorEditTransaction {
             baseline: self.project.borrow().clone(),
             target: target.clone(),
-            path: project::active_project_path(),
-            owner,
+            project: Rc::downgrade(&self.project),
+            gesture,
             position: player_state::current_time(&self.player_state),
-            history_revision: project::history_revision(),
             changed: false,
         })
     }
@@ -194,13 +189,7 @@ impl InspectorController {
 
 impl InspectorEditTransaction {
     fn validate(&self, controller: &InspectorController) -> Result<(), String> {
-        if project::active_project_path() != self.path
-            || project::history_revision() != self.history_revision
-            || !controller
-                .control_edit
-                .borrow()
-                .ptr_eq(&Rc::downgrade(&self.owner))
-        {
+        if !self.gesture.is_current() || !self.project.ptr_eq(&Rc::downgrade(&controller.project)) {
             return Err("The project changed during the control gesture".into());
         }
         Ok(())

@@ -48,16 +48,10 @@ define_class!(
             }) else {
                 return false.into();
             };
-            let urls: Vec<_> = objects.iter().filter_map(|object| object.downcast::<NSURL>().ok())
-                .filter(|url| url.isFileURL()).collect();
-            let Some(paths) = urls.iter().map(|url| url.to_file_path()).collect::<Option<Vec<_>>>() else {
-                return false.into();
-            };
-            let scoped: Vec<_> = urls.iter().filter(|url| unsafe { url.startAccessingSecurityScopedResource() }).collect();
-            let result = self.ivars().context.controller.add_bin_files(&paths);
-            for url in scoped {
-                unsafe { url.stopAccessingSecurityScopedResource() };
-            }
+            let files = objects.iter().filter_map(|object| object.downcast::<NSURL>().ok())
+                .filter(|url| url.isFileURL()).map(shrimply_components_appkit::ScopedUrl::new)
+                .collect::<Result<Vec<_>, _>>();
+            let result = files.and_then(|files| self.ivars().context.controller.add_bin_files(files));
             let accepted = result.is_ok();
             self.ivars().context.refresh(result);
             accepted
