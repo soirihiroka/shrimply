@@ -66,7 +66,8 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                     busy = loading,
                 )
             }
-            IconButton(modifier = Modifier.size(size).semantics { contentDescription = performanceLabel }, onClick = {
+            IconToggleButton(checked = controls.getBoolean("performance_active"),
+                modifier = Modifier.size(size).semantics { contentDescription = performanceLabel }, onCheckedChange = {
                 scope.launch {
                     try { timeline.request("toggle_performance_inspector") }
                     catch (error: Exception) { failure = error.message }

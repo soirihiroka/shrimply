@@ -305,14 +305,18 @@ fn project_settings(control: &InspectorControl, item: &str, id: &str) -> Value {
         .position(|value| value == &rate.value)
         .expect("current frame rate is a choice");
     let resolution = &model.resolution;
-    let mut resolution_command = command("settings_stage");
-    resolution_command["field"] = json!(resolution.path);
-    let resolution_row = json!({
-        "id":resolution.path, "label":text(&resolution.label), "widget":"editor",
-        "enabled":true, "editable":true, "subtitle":"",
-        "display":resolution.components.join(" × "),
-        "editor":editor(resolution, resolution_command, false)
-    });
+    let mut resolution_row = super::numeric::presentation(
+        resolution,
+        &super::numeric::values(resolution).expect("valid project dimensions"),
+        resolution.lock,
+    );
+    resolution_row["id"] = json!(resolution.path);
+    resolution_row["label"] = json!(text(&resolution.label));
+    resolution_row["subtitle"] = json!("");
+    resolution_row["widget"] = json!("number");
+    resolution_row["enabled"] = json!(true);
+    resolution_row["editable"] = json!(true);
+    resolution_row["command"] = json!({"op":"inspector_numeric","item":item,"control":id,"action":"number","field":resolution.path});
     let mut controls = vec![
         json!({"id":"frame_rate","widget":"choice","label":text(&rate.label),"subtitle":"","enabled":true,"editable":true,"display":choices[selected]["label"],"choice_style":"row","choices":choices}),
         resolution_row,

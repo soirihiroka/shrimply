@@ -246,22 +246,24 @@ fn build_ui(
     layout.set_shrink_start_child(false);
     layout.set_shrink_end_child(false);
 
-    let (header_bar, title, connection_indicator) = header_bar(window, &session);
+    let (header_bar, title) = header_bar(window, &session);
     let inspector_toggle = gtk::ToggleButton::builder()
         .active(editor_layout.inspector_visible)
         .icon_name("dock-left-symbolic")
         .tooltip_text(tr!("Toggle Inspector").as_ref())
         .build();
-    let performance = gtk::gio::SimpleAction::new("performance", None);
+    let performance =
+        gtk::gio::SimpleAction::new_stateful("performance", None, &false.to_variant());
     performance.connect_activate({
         let session = session.clone();
         let toggle = inspector_toggle.downgrade();
-        move |_, _| {
+        move |action, _| {
             if session.toggle_performance_inspector()
                 && let Some(toggle) = toggle.upgrade()
             {
                 toggle.set_active(true);
             }
+            action.set_state(&session.performance_inspector_active().to_variant());
         }
     });
     window.add_action(&performance);
@@ -321,7 +323,11 @@ fn build_ui(
         };
         shrimply_preferences_gtk::poll_copilot();
         let update = polling_session.poll();
-        connection_indicator.set_visible(update.has_collaborators);
+        let performance_active = polling_session.performance_inspector_active().to_variant();
+        if performance.state().as_ref() != Some(&performance_active) {
+            performance.set_state(&performance_active);
+        }
+        title.set_collaborators(update.has_collaborators);
         if let Some(error) = update.audio_playback_stopped {
             let dialog = adw::AlertDialog::new(Some("Audio playback stopped"), Some(&error));
             dialog.present(Some(&polling_window));
@@ -343,8 +349,7 @@ fn build_ui(
             dialog.present(Some(&polling_window));
         }
         if let Some(next) = update.title {
-            title.set_label(&next.text);
-            title.set_tooltip_text(next.save_error.as_deref());
+            title.update(&next);
             polling_window.set_title(Some(&next.text));
         }
         glib::ControlFlow::Continue
@@ -915,12 +920,39 @@ fn project_loading_view_with_subtitle(subtitle: &str) -> adw::ToolbarView {
     toolbar
 }
 
+struct TitleStatus {
+    label: gtk::Label,
+    leading: gtk::Stack,
+    error: Rc<RefCell<Option<String>>>,
+}
+
+impl TitleStatus {
+    fn update(&self, title: &shrimply_cross_ui_core::editor::EditorTitle) {
+        self.label.set_label(&title.name);
+        self.error.replace(title.save_error.clone());
+        self.leading.set_visible_child_name(if title.saving {
+            "saving"
+        } else if title.save_error.is_some() {
+            "error"
+        } else {
+            "idle"
+        });
+    }
+
+    fn set_collaborators(&self, has_collaborators: bool) {
+        if let Some(indicator) = self.leading.child_by_name("idle") {
+            indicator.set_opacity(if has_collaborators { 1.0 } else { 0.0 });
+            indicator.set_can_target(has_collaborators);
+        }
+    }
+}
+
 fn header_bar(
     window: &adw::ApplicationWindow,
     session: &Rc<EditorSession>,
-) -> (adw::HeaderBar, gtk::Label, gtk::Image) {
+) -> (adw::HeaderBar, TitleStatus) {
     let title = gtk::Label::builder()
-        .label(session.title().text.as_str())
+        .label(session.title().name.as_str())
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["title"])
         .build();
@@ -1027,19 +1059,48 @@ fn header_bar(
         .icon_name("system-users-symbolic")
         .pixel_size(16)
         .tooltip_text(tr!("Collaborators are editing this project").as_ref())
-        .visible(false)
         .build();
-    let leading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let leading = gtk::Stack::new();
     leading.set_width_request(34);
-    leading.append(&connection_indicator);
+    leading.add_named(&connection_indicator, Some("idle"));
+    let spinner = adw::Spinner::new();
+    spinner.set_size_request(16, 16);
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
+    spinner.set_tooltip_text(Some(tr!("Saving").as_ref()));
+    leading.add_named(&spinner, Some("saving"));
+    let error_button = gtk::Button::builder()
+        .icon_name("dialog-error-symbolic")
+        .tooltip_text(tr!("Save failed").as_ref())
+        .css_classes(["flat"])
+        .build();
+    let error = Rc::new(RefCell::new(None::<String>));
+    error_button.connect_clicked({
+        let error = error.clone();
+        move |button| {
+            if let Some(detail) = error.borrow().as_deref() {
+                let alert = adw::AlertDialog::new(Some(tr!("Save failed").as_ref()), Some(detail));
+                alert.add_responses_i18n(&[("close", "Close")]);
+                alert.set_close_response("close");
+                alert.present(Some(button));
+            }
+        }
+    });
+    leading.add_named(&error_button, Some("error"));
     let title_box = gtk::CenterBox::builder()
         .start_widget(&leading)
         .center_widget(&stack)
         .end_widget(&settings)
         .build();
+    let status = TitleStatus {
+        label: title,
+        leading,
+        error,
+    };
+    status.update(&session.title());
+    status.set_collaborators(false);
     (
         adw::HeaderBar::builder().title_widget(&title_box).build(),
-        title,
-        connection_indicator,
+        status,
     )
 }

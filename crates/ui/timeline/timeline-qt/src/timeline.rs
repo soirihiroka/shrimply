@@ -536,13 +536,7 @@ impl ToolkitTimeline {
         self.scene.confirm_delete_selected_tracks(deletion)
     }
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {
-        if text == shrimply_timeline_nori::TIMELINE_CLIPBOARD_MARKER {
-            self.scene.paste_context_clipboard()
-        } else if self.scene.insert_external_text(text, None) {
-            Ok(())
-        } else {
-            Err("Could not insert clipboard text".into())
-        }
+        self.scene.paste_context_text(text)
     }
     pub fn destroy(&mut self) {
         self.end_pointer_lock(false, false);
