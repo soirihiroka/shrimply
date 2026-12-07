@@ -13,6 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.bytes([
         ".shrimply.project.v4.Chunk.data",
         ".shrimply.project.v4.LiveFrame.data",
+        ".shrimply.project.v4.LiveFrame.alpha_zlib",
     ]);
     for message in ["RevisionInfo", "RevisionList"] {
         config.type_attribute(

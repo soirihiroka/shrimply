@@ -10,6 +10,7 @@ use std::{
 
 use shrimply_project_protocol::{
     LiveControlState, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices,
+    grpc::live_frame_payload_bytes,
 };
 use shrimply_project_types::LiveVideoCodec;
 use shrimply_rpc::project::LiveFrame;
@@ -42,13 +43,14 @@ impl GopBuffer {
         if self.frames.is_empty() && !frame.keyframe {
             return;
         }
+        let payload_bytes = live_frame_payload_bytes(&frame);
         if self.frames.len() >= MAX_GOP_FRAMES
-            || self.bytes.saturating_add(frame.data.len()) > MAX_GOP_BYTES
+            || self.bytes.saturating_add(payload_bytes) > MAX_GOP_BYTES
         {
             *self = Self::default();
             return;
         }
-        self.bytes += frame.data.len();
+        self.bytes += payload_bytes;
         self.frames.push(frame);
     }
 }

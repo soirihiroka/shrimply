@@ -1747,6 +1747,7 @@ impl ActivePublishStream {
                                 capture_height,
                                 peak_db: f32::NEG_INFINITY,
                                 data: pkt.data.into(),
+                                alpha_zlib: pkt.alpha_zlib.into(),
                             };
                             seq = seq.wrapping_add(1);
                             if wire_tx.blocking_send(wire).is_err() {
@@ -1840,8 +1841,12 @@ fn spawn_remote_subscriber(
                         format = Some(frame_format);
                     }
                     if let Some(decoder) = decoder.as_mut()
-                        && let Ok(Some((w, h, rgba))) =
-                            decoder.decode(&frame.data, frame.keyframe, frame.pts_us)
+                        && let Ok(Some((w, h, rgba))) = decoder.decode(
+                            &frame.data,
+                            &frame.alpha_zlib,
+                            frame.keyframe,
+                            frame.pts_us,
+                        )
                         && let Some(preview) = preview
                     {
                         preview.publish_rgba(w, h, rgba);

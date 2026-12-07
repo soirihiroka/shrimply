@@ -10137,6 +10137,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "ffmpeg-next",
+ "flate2",
  "gio",
  "glib",
  "hashbrown 0.17.2",
