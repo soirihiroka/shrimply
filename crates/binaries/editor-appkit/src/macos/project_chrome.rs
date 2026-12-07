@@ -7,7 +7,7 @@ use objc2::{
 use objc2_app_kit::{NSButton, NSStackView, NSTextAlignment, NSTextField};
 use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
 use shrimply_components_appkit::{
-    ActionButton, column_append, column_append_intrinsic, column_stack, row_stack,
+    ActionButton, Spinner, column_append, column_append_intrinsic, column_stack, row_stack,
 };
 
 use super::{Editor, chrome};
@@ -16,6 +16,8 @@ pub struct Title {
     pub view: Retained<NSStackView>,
     label: Retained<NSButton>,
     field: Retained<NSTextField>,
+    saving: Spinner,
+    error: Retained<NSButton>,
 }
 
 impl Title {
@@ -54,17 +56,56 @@ impl Title {
             .widthAnchor()
             .constraintEqualToAnchor(&settings.widthAnchor())
             .setActive(true);
+        let saving = Spinner::new(mtm);
+        saving
+            .view()
+            .setTranslatesAutoresizingMaskIntoConstraints(false);
+        leading.addSubview(saving.view());
+        saving
+            .view()
+            .centerXAnchor()
+            .constraintEqualToAnchor(&leading.centerXAnchor())
+            .setActive(true);
+        saving
+            .view()
+            .centerYAnchor()
+            .constraintEqualToAnchor(&leading.centerYAnchor())
+            .setActive(true);
+        let error = super::layout::button("exclamationmark.circle", "Save failed", mtm);
+        error.setEnabled(true);
+        unsafe {
+            error.setTarget(Some(editor));
+            error.setAction(Some(sel!(projectSaveError:)));
+        }
+        error.setTranslatesAutoresizingMaskIntoConstraints(false);
+        leading.addSubview(&error);
+        error
+            .centerXAnchor()
+            .constraintEqualToAnchor(&leading.centerXAnchor())
+            .setActive(true);
+        error
+            .centerYAnchor()
+            .constraintEqualToAnchor(&leading.centerYAnchor())
+            .setActive(true);
         view.insertArrangedSubview_atIndex(&leading, 0);
         view.addArrangedSubview(&settings);
-        let this = Self { view, label, field };
+        let this = Self {
+            view,
+            label,
+            field,
+            saving,
+            error,
+        };
         if let Some(session) = editor.ivars().session.get() {
-            this.update(&session.title().text);
+            this.update(&session.title());
         }
         this
     }
 
-    pub fn update(&self, title: &str) {
-        self.label.setTitle(&NSString::from_str(title));
+    pub fn update(&self, title: &shrimply_cross_ui_core::editor::EditorTitle) {
+        self.label.setTitle(&NSString::from_str(&title.name));
+        self.saving.set_active(title.saving);
+        self.error.setHidden(title.save_error.is_none());
     }
 
     pub fn begin(&self, name: &str) {

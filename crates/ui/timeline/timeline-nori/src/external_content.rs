@@ -54,7 +54,7 @@ pub struct ExternalImportEvent {
 }
 
 pub(crate) struct PendingDownload {
-    receiver: mpsc::Receiver<Result<OwnedFile, String>>,
+    receiver: mpsc::Receiver<Result<(OwnedFile, String), String>>,
     placement: crate::import_queue::Placement,
     batch: crate::import_queue::BatchId,
 }
@@ -86,9 +86,11 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn download_image(url: &str) -> Result<OwnedFile, String> {
+fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
+    let source = shrimply_asset::remote::public_source_url(url)?;
     let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    store_clipboard_image(&response.bytes).map(OwnedFile::new)
+    let file = OwnedFile::new(store_clipboard_image(&response.bytes)?);
+    Ok((file, source))
 }
 
 pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
@@ -340,7 +342,7 @@ impl crate::scene::Scene {
                         .external_downloads
                         .pop_front()
                         .expect("external download exists");
-                    match result.and_then(|file| {
+                    match result.and_then(|(file, url)| {
                         self.external_owned_files.insert(pending.batch, vec![file]);
                         let path = self.external_owned_files[&pending.batch][0]
                             .path()
@@ -351,6 +353,7 @@ impl crate::scene::Scene {
                             &self.project.borrow(),
                             pending.placement,
                             self.default_visual_duration,
+                            shrimply_project_document::project::AssetOrigin::Internet { url },
                         )
                     }) {
                         Ok(_) => changed = true,

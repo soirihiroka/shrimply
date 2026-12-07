@@ -41,10 +41,11 @@ pub(super) fn settings(
             })
             .collect(),
         move |value| {
-            controller
+            if let Ok(dirty) = controller
                 .stage_project_frame_rate(value.parse().expect("shared frame rate choice"))
-                .expect("valid frame rate");
-            rate_actions.set_visible(controller.project_settings_presentation().dirty);
+            {
+                rate_actions.set_visible(dirty);
+            }
         },
     );
     section.add_wide_control(fps.widget());
@@ -79,10 +80,11 @@ pub(super) fn settings(
     }
     let dimensions = dimensions
         .on_change(move |values, _| {
-            controller
+            if let Ok(dirty) = controller
                 .stage_project_dimensions(values[0].round() as u32, values[1].round() as u32)
-                .expect("valid project dimensions");
-            dimension_actions.set_visible(controller.project_settings_presentation().dirty);
+            {
+                dimension_actions.set_visible(dirty);
+            }
         })
         .build_with_handles();
     section.add_control_row(&resolution.label, &dimensions.widget);
@@ -94,6 +96,7 @@ pub(super) fn settings(
         refresh();
     });
     let controller = context.inspector_core.clone();
+    let refresh = context.refresh.clone();
     apply.connect_clicked(move |button| {
         let dialog = adw::AlertDialog::new(
             Some(tr!(shared::SETTINGS_TITLE).as_ref()),
@@ -107,14 +110,26 @@ pub(super) fn settings(
         dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("apply", adw::ResponseAppearance::Destructive);
         let controller = controller.clone();
+        let refresh = refresh.clone();
+        let button = button.downgrade();
         dialog.choose(
-            Some(button.upcast_ref::<gtk::Widget>()),
+            button.upgrade().as_ref(),
             None::<&gtk::gio::Cancellable>,
             move |response| {
                 if response.as_str() == "apply" {
-                    controller
-                        .apply_staged_project_settings()
-                        .expect("validated settings apply");
+                    match controller.apply_staged_project_settings() {
+                        Ok(()) => refresh(),
+                        Err(error) => {
+                            if let Some(button) = button.upgrade() {
+                                let alert = adw::AlertDialog::new(
+                                    Some(tr!("Project Settings").as_ref()),
+                                    Some(&error),
+                                );
+                                alert.add_responses_i18n(&[("close", "Close")]);
+                                alert.present(Some(&button));
+                            }
+                        }
+                    }
                 }
             },
         );

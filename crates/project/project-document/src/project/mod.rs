@@ -33,6 +33,7 @@ pub use changes::{ChangeError, ProjectChanges};
 pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
 pub use comment::{CommentColor, CommentItem, CommentTrack};
 mod asset_files;
+pub use asset_files::AssetOrigin;
 mod generated;
 #[cfg(feature = "editor")]
 mod history;
@@ -174,6 +175,8 @@ pub struct Project {
     pub text_files: TextFiles,
     #[serde(default)]
     pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
     #[serde(skip)]
     pub asset_source_revision: u64,
     #[serde(default)]
@@ -201,6 +204,7 @@ impl Default for Project {
             folded_sequences: Vec::new(),
             text_files: TextFiles::default(),
             asset_files: Default::default(),
+            asset_origins: Default::default(),
             asset_source_revision: 0,
             expanded_sequence_paths: Vec::new(),
             cursor_position: None,
