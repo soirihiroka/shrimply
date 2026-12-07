@@ -39,7 +39,7 @@ impl Surface {
     }
 
     pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
-        if !inside_text_preview(layout, point) || !self.is_idle() {
+        if !inside_text_preview(layout, point) || self.active() {
             return false;
         }
         let selected = self
