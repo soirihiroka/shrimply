@@ -98,6 +98,10 @@ impl Recording {
                 recording.writer.cancelWriting();
                 return Err(error);
             }
+            if recording.last.is_none() {
+                recording.writer.cancelWriting();
+                return Err("The HEVC alpha encoder did not accept the first screen frame".into());
+            }
             Ok(recording)
         }
     }

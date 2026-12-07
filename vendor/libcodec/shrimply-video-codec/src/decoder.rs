@@ -202,15 +202,16 @@ impl<'a> DecoderOptions<'a> {
         if let Some(max_pixels) = max_pixels {
             unsafe { (*context.as_mut_ptr()).max_pixels = max_pixels };
         }
-        let alpha_mode = unsafe { (*parameters.as_ptr()).alpha_mode };
-        let layered_alpha = parameters.id() == ffmpeg::codec::Id::HEVC
-            && matches!(
-                alpha_mode,
-                sys::AVAlphaMode::AVALPHA_MODE_STRAIGHT
-                    | sys::AVAlphaMode::AVALPHA_MODE_PREMULTIPLIED
-            );
+        let alpha_mode = hevc_alpha_mode(parameters);
+        if let Some(mode) = alpha_mode {
+            unsafe { (*context.as_mut_ptr()).alpha_mode = mode };
+        }
         // The hardware surfaces omit the HEVC auxiliary alpha layer.
-        let device = if layered_alpha { None } else { device()? };
+        let device = if alpha_mode.is_some() {
+            None
+        } else {
+            device()?
+        };
         let Some(device) = device else {
             use ffmpeg::codec::{Capabilities, threading};
             let codec = ffmpeg::decoder::find(parameters.id())
@@ -260,6 +261,45 @@ impl<'a> DecoderOptions<'a> {
             .map(VideoDecoder)
             .map_err(|error| format!("open {} video decoder: {error}", codec.name()))
     }
+}
+
+fn hevc_alpha_mode(parameters: &ffmpeg::codec::Parameters) -> Option<sys::AVAlphaMode> {
+    use sys::AVAlphaMode::*;
+    if parameters.id() != ffmpeg::codec::Id::HEVC {
+        return None;
+    }
+    let raw = unsafe { &*parameters.as_ptr() };
+    if raw.alpha_mode != AVALPHA_MODE_UNSPECIFIED {
+        return Some(raw.alpha_mode);
+    }
+    if raw.extradata.is_null() || raw.extradata_size < 23 {
+        return None;
+    }
+    // Apple writes alpha association in a prefix SEI in hvcC, even when vmhd is unmarked.
+    let data = unsafe { std::slice::from_raw_parts(raw.extradata, raw.extradata_size as usize) };
+    if data[0] != 1 {
+        return None;
+    }
+    let mut arrays = &data[23..];
+    for _ in 0..data[22] {
+        let (&[kind, high, low], mut units) = arrays.split_first_chunk::<3>()?;
+        for _ in 0..u16::from_be_bytes([high, low]) {
+            let (&size, rest) = units.split_first_chunk::<2>()?;
+            let (unit, remaining) = rest.split_at_checked(u16::from_be_bytes(size) as usize)?;
+            units = remaining;
+            if kind & 63 == 39
+                && let [0x4e, 1, 165, 4, alpha, _, _, _, ..] = unit
+            {
+                match alpha >> 4 {
+                    0 => return Some(AVALPHA_MODE_STRAIGHT),
+                    1 => return Some(AVALPHA_MODE_PREMULTIPLIED),
+                    _ => {}
+                }
+            }
+        }
+        arrays = units;
+    }
+    None
 }
 
 fn hardware_codec(
