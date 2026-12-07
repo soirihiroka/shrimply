@@ -32,11 +32,20 @@ impl<T: Send + 'static> ImportPreparation<T> {
     pub fn start(
         prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_notifying(prepare, || {})
+    }
+
+    pub fn start_notifying(
+        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("project-media-import".into())
             .spawn(move || {
-                let _ = sender.send(prepare());
+                if sender.send(prepare()).is_ok() {
+                    notify();
+                }
             })
             .map_err(|error| format!("Could not start media import: {error}"))?;
         Ok(Self(receiver))
@@ -566,10 +575,26 @@ pub fn bin_drag_payload(path: &str) -> String {
     serde_json::to_string(&(project, path)).unwrap_or_default()
 }
 
-pub fn dragged_bin_file(payload: &str) -> Option<(PathBuf, String)> {
-    let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
-    (project == shrimply_project_document::project::active_project_path())
-        .then_some((project, path))
+/// Accept a native single row or an ordered group of the same scoped row payloads.
+pub fn dragged_bin_files(payload: &str) -> Option<(PathBuf, Vec<String>)> {
+    let active = shrimply_project_document::project::active_project_path();
+    let decode = |payload| {
+        let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
+        (project == active).then_some(path)
+    };
+    if let Some(path) = decode(payload) {
+        return Some((active, vec![path]));
+    }
+    let rows = serde_json::from_str::<Vec<String>>(payload).ok()?;
+    let mut seen = HashSet::new();
+    let mut paths = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let path = decode(row)?;
+        if seen.insert(path.clone()) {
+            paths.push(path);
+        }
+    }
+    (!paths.is_empty()).then_some((active, paths))
 }
 
 pub fn insert_bin_file(

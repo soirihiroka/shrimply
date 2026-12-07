@@ -61,7 +61,7 @@ pub(crate) struct PendingDownload {
 }
 
 pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
-use shrimply_editing_api::imports::dragged_bin_file;
+use shrimply_editing_api::imports::dragged_bin_files;
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
@@ -202,15 +202,13 @@ impl crate::scene::Scene {
         self.update_drop_preview(path.clone(), point)
     }
 
-    fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
+    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
             Some(point) => {
                 let start = crate::math::time_at_x(self.view(), point.x.into());
                 crate::import_queue::Placement {
                     start: self.snap_repository.snap(start).unwrap_or(start),
-                    target: crate::items::NewItemTarget::AtY(
-                        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y,
-                    ),
+                    target: crate::items::NewItemTarget::AtY(self.external_drop_y(point)),
                     collision: self.drag_collision_mode,
                 }
             }
@@ -220,6 +218,10 @@ impl crate::scene::Scene {
                 collision: self.drag_collision_mode,
             },
         }
+    }
+
+    pub(crate) fn external_drop_y(&self, point: Vec2) -> f64 {
+        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y
     }
 
     pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
@@ -233,20 +235,25 @@ impl crate::scene::Scene {
         self.perform_external_drop(content, None).map(drop)
     }
 
-    pub fn drop_project_file(
+    pub fn drop_project_files(
         &mut self,
         payload: &str,
         point: Vec2,
     ) -> Result<crate::import_queue::BatchId, String> {
-        let (project_path, path) = dragged_bin_file(payload)
-            .ok_or("Invalid drag payload or file belongs to a different project")?;
-        let destination = self.external_files_destination(Some(point))?;
+        let files = dragged_bin_files(payload);
+        let preparation = files.as_ref().and_then(|(project_path, paths)| {
+            self.take_project_file_inspection(project_path, paths)
+        });
         self.clear_drop_preview();
-        Ok(self.external_imports.enqueue_project_file(
+        let (project_path, paths) =
+            files.ok_or("Invalid drag payload or files belong to a different project")?;
+        let destination = self.external_files_destination(Some(point))?;
+        Ok(self.external_imports.enqueue_project_files(
             project_path,
-            path,
+            paths,
             destination,
             self.default_visual_duration,
+            preparation,
         ))
     }
 
@@ -268,7 +275,7 @@ impl crate::scene::Scene {
         &self,
         point: Option<Vec2>,
     ) -> Result<crate::import_queue::Destination, String> {
-        if point.is_some_and(|point| !self.external_drop_target(point)) {
+        if point.is_some_and(|point| !self.drop_surface_target(point)) {
             return Err("files cannot be inserted at this timeline position".into());
         }
         crate::import_queue::destination(&self.project.borrow(), self.external_placement(point))
@@ -309,7 +316,7 @@ impl crate::scene::Scene {
             }
             ExternalDrop::ProjectFile(payload) => {
                 return self
-                    .drop_project_file(&payload, point.ok_or("Missing timeline drop position")?)
+                    .drop_project_files(&payload, point.ok_or("Missing timeline drop position")?)
                     .map(ExternalDropAction::Importing);
             }
             ExternalDrop::Text(text) => {
@@ -418,7 +425,9 @@ impl crate::scene::Scene {
             }
         }
         loop {
-            let completion = self.external_imports.poll(&mut self.project.borrow_mut());
+            let completion = self
+                .external_imports
+                .poll(&mut self.project.borrow_mut(), self.wake.as_ref());
             let Some(completion) = completion else {
                 break;
             };

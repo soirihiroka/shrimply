@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -74,6 +76,10 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     val bin = document?.optJSONObject("media_bin")
     val fileActions = bin?.getJSONArray("file_actions")
+    val projectPath by remember(timeline, bin != null) {
+        derivedStateOf { if (bin == null) "" else timeline.snapshot.value.optJSONObject("project")?.optString("path").orEmpty() }
+    }
+    val fileSelection = remember(timeline.identity, projectPath) { MediaFileSelection(projectPath) }
     var mediaQuery by rememberSaveable(timeline.identity) { mutableStateOf("") }
     var showMediaActions by remember { mutableStateOf(false) }
     var mediaActionPoint by remember { mutableStateOf<Offset?>(null) }
@@ -145,6 +151,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                     val controls = if (expanded) section.getJSONArray("controls").objects().filter { control ->
                         bin == null || mediaQuery.isBlank() || matchingFiles?.contains(control.optString("media_path")) != false
                     } else emptyList()
+                    val selectionDrag = if (fileActions == null) null else fileSelection.batchPayload(controls)
                     if (index > 0) item(key = "$id/gap", contentType = "gap") { Spacer(Modifier.height(8.dp)) }
                     if (card) item(key = "$id/header", contentType = "header") {
                         Card(Modifier.fillMaxWidth().animateItem(),
@@ -164,7 +171,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                             }
                         } else Box(Modifier.padding(vertical = 2.dp)) {
                             if (fileActions != null && control.has("media_path"))
-                                MediaFileRow(timeline, control, fileActions, enabled, send, selectFile)
+                                MediaFileRow(timeline, control, fileActions, fileSelection, selectionDrag, enabled, selectFile)
                             else InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
                         }
                     }
@@ -193,6 +200,22 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     }
 }
 
+private class MediaFileSelection(val projectPath: String) {
+    var paths by mutableStateOf(emptySet<String>())
+        private set
+
+    fun toggle(path: String) {
+        paths = if (path in paths) paths - path else paths + path
+    }
+
+    fun batchPayload(visibleFiles: List<JSONObject>): String? {
+        if (paths.size < 2) return null
+        val payloads = visibleFiles.filter { it.optString("media_path") in paths }
+            .mapNotNull { it.optString("media_drag").takeIf(String::isNotEmpty) }
+        return if (payloads.size > 1) JSONArray(payloads).toString() else null
+    }
+}
+
 private fun Modifier.mediaBinContextClick(pass: PointerEventPass, scope: Any? = null, open: (Offset) -> Unit): Modifier =
     pointerInput(pass, scope) {
         awaitPointerEventScope {
@@ -208,37 +231,38 @@ private fun Modifier.mediaBinContextClick(pass: PointerEventPass, scope: Any? = 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions: JSONArray, enabled: Boolean,
-    send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit,
+private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions: JSONArray, selection: MediaFileSelection,
+    selectionDrag: String?, enabled: Boolean, selectFile: (JSONObject) -> Unit,
 ) {
     val icon = control.getString("media_icon")
     val source = control.getString("media_source")
     val tooltip = rememberTooltipState()
-    val insert = control.optJSONObject("command")
-    val insertEnabled = enabled && control.getBoolean("enabled")
-    val action = if (insert == null) Modifier else Modifier.clickable(enabled = insertEnabled, role = Role.Button) { send(insert) }
-    val payload = control.getString("media_drag")
-    val drag = if (!insertEnabled || payload.isEmpty()) Modifier else Modifier.dragAndDropSource(transferData = {
+    val path = control.getString("media_path")
+    val selected = path in selection.paths
+    val singlePayload = control.getString("media_drag")
+    val drag = if (!enabled || singlePayload.isEmpty()) Modifier else Modifier.dragAndDropSource(transferData = {
+        val payload = if (selected) selectionDrag ?: singlePayload else singlePayload
         DragAndDropTransferData(clipData = ClipData("", arrayOf(projectFileDragMime), ClipData.Item(payload)), localState = payload)
     })
-    val path = control.getString("media_path")
-    val projectPath = timeline.snapshot.value.optJSONObject("project")?.optString("path").orEmpty()
-    var menuPoint by remember(timeline.identity, projectPath, path) { mutableStateOf<Offset?>(null) }
+    val projectPath = selection.projectPath
+    var menuPoint by remember(timeline.identity, projectPath, path, enabled) { mutableStateOf<Offset?>(null) }
     val context = if (!enabled || path.isEmpty()) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Initial, projectPath to path) {
         menuPoint = it
     }
+    val highlight = if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.small) else Modifier
+    val select = if (path.isEmpty()) Modifier else Modifier.selectable(selected = selected, enabled = enabled) { selection.toggle(path) }
     Box(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().then(context).heightIn(min = 36.dp).padding(horizontal = 8.dp),
+        Row(Modifier.fillMaxWidth().then(context).then(highlight).then(select).heightIn(min = 36.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (icon.isNotEmpty()) Box(Modifier.size(24.dp).then(drag), contentAlignment = Alignment.Center) {
-                Icon(iconVector(icon), if (payload.isEmpty()) null else tr("Drag file to timeline"), Modifier.size(16.dp))
+                Icon(iconVector(icon), if (singlePayload.isEmpty()) null else tr("Drag file to timeline"), Modifier.size(16.dp))
             }
             TooltipBox(
                 positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
                 tooltip = { PlainTooltip { Text(source) } },
                 state = tooltip, enableUserInput = source.isNotEmpty(), modifier = Modifier.weight(1f),
             ) {
-                Column(Modifier.fillMaxWidth().then(action).heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
                     Text(control.getString("label"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val detail = control.optString("display")
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)

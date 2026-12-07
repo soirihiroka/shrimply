@@ -85,6 +85,15 @@ pub fn media_bin_matches(path: &str, query: &str) -> bool {
     path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
 }
 
+pub fn media_bin_drag_payload<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let payloads: Vec<_> = rows.into_iter().filter(|row| !row.is_empty()).collect();
+    match payloads.as_slice() {
+        [] => None,
+        [row] => Some((*row).to_owned()),
+        _ => serde_json::to_string(&payloads).ok(),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum MediaFileAction {
     Rename,
@@ -116,10 +125,12 @@ pub fn media_file_actions() -> Value {
     Value::Array(
         MediaFileAction::ALL
             .into_iter()
-            .map(|action| serde_json::json!({
-                "id": action.id(),
-                "label": shrimply_i18n::text(action.label()),
-            }))
+            .map(|action| {
+                serde_json::json!({
+                    "id": action.id(),
+                    "label": shrimply_i18n::text(action.label()),
+                })
+            })
             .collect(),
     )
 }
