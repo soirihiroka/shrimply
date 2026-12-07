@@ -1,14 +1,9 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use shrimply_project_document::project::{
     acquire_project_lock, is_project_path, release_project_lock,
 };
-use shrimply_resource_pipeline::fingerprint;
-use uuid::Uuid;
 
 use crate::{ProjectClient, ProjectLink, SharedWorkspace};
 
@@ -47,44 +42,12 @@ impl ProjectEntry {
         result
     }
 
-    pub fn destination(&self, directory: Option<&Path>) -> Result<PathBuf, String> {
-        if let Some(path) = &self.path {
-            return Ok(path.clone());
-        }
-        let link = self
-            .remote
+    pub fn destination(&self) -> Result<PathBuf, String> {
+        self.remote
             .as_ref()
-            .ok_or("catalog entry has no project location")?;
-        let directory = directory
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| shrimply_path_core::config_directory().join("project-workspaces"))
-            .join(fingerprint::digest(link.server.as_bytes()))
-            .join(link.project_id.to_string());
-        let canonical = directory.join("project.shrimp");
-        if canonical.try_exists().map_err(|error| error.to_string())?
-            && !SharedWorkspace::open(&canonical)?.is_some_and(|workspace| workspace.link() == link)
-        {
-            return Ok(directory
-                .join(Uuid::new_v4().to_string())
-                .join("project.shrimp"));
-        }
-        Ok(canonical)
-    }
-
-    pub fn open(&self, directory: Option<&Path>) -> Result<PathBuf, String> {
-        let path = self.destination(directory)?;
-        if self.path.is_none()
-            && !path.is_file()
-            && let Some(link) = &self.remote
-        {
-            std::fs::create_dir_all(
-                path.parent()
-                    .ok_or("project destination has no directory")?,
-            )
-            .map_err(|error| error.to_string())?;
-            SharedWorkspace::join(&path, &link.server, link.project_id)?;
-        }
-        Ok(path)
+            .map(ProjectLink::session_path)
+            .or_else(|| self.path.clone())
+            .ok_or_else(|| "catalog entry has no project location".into())
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -109,44 +72,26 @@ pub fn register(
     path: &Path,
     project: &shrimply_project_document::project::Project,
 ) -> Result<(), String> {
-    if shrimply_path_core::cache_directory().is_ok_and(|cache| path.starts_with(cache)) {
+    if SharedWorkspace::open(path)?.is_some()
+        || shrimply_path_core::cache_directory().is_ok_and(|cache| path.starts_with(cache))
+    {
         return Ok(());
     }
     shrimply_recent_projects::touch(path, &project.name, &project.tags)
 }
 
 pub fn local_projects() -> Result<Vec<ProjectEntry>, String> {
-    recent_workspaces(None)
-}
-
-fn recent_workspaces(
-    mut remote_paths: Option<&mut HashMap<ProjectLink, PathBuf>>,
-) -> Result<Vec<ProjectEntry>, String> {
-    let mut projects = Vec::new();
-    for local in shrimply_recent_projects::load()? {
-        if !is_project_path(&local.path) {
-            continue;
-        }
-        match SharedWorkspace::open(&local.path) {
-            Ok(None) => projects.push(ProjectEntry {
-                name: local.name,
-                tags: local.tags,
-                path: Some(local.path),
-                remote: None,
-                opened_at: i64::try_from(local.opened_at).ok(),
-            }),
-            Ok(Some(workspace)) => {
-                if let Some(paths) = remote_paths.as_deref_mut() {
-                    paths.entry(workspace.link().clone()).or_insert(local.path);
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %local.path.display(), "Could not read project location");
-            }
-        }
-    }
-
-    Ok(projects)
+    Ok(shrimply_recent_projects::load()?
+        .into_iter()
+        .filter(|entry| is_project_path(&entry.path))
+        .map(|entry| ProjectEntry {
+            name: entry.name,
+            tags: entry.tags,
+            path: Some(entry.path),
+            remote: None,
+            opened_at: i64::try_from(entry.opened_at).ok(),
+        })
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -187,8 +132,7 @@ pub fn local_catalog() -> Result<ProjectCatalog, String> {
 }
 
 pub fn list() -> Result<ProjectCatalog, String> {
-    let mut remote_paths = HashMap::new();
-    let mut projects = recent_workspaces(Some(&mut remote_paths))?;
+    let mut projects = local_projects()?;
     let servers = project_sources();
     let remote = std::thread::scope(|scope| {
         servers.into_iter().map(|mut source| {
@@ -225,7 +169,7 @@ pub fn list() -> Result<ProjectCatalog, String> {
             projects.push(ProjectEntry {
                 name: entry.name,
                 tags: Vec::new(),
-                path: remote_paths.remove(&link),
+                path: None,
                 remote: Some(link),
                 opened_at: entry.opened_at,
             });

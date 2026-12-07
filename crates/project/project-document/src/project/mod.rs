@@ -70,16 +70,17 @@ pub use generated::{
 #[cfg(feature = "editor")]
 pub use history::{
     CommitStatus, PreparedProject, ProjectPreparation, ProvisionalGesture, PublishError,
-    activate_attached_project, activate_project, adopt_attached_snapshot, adopt_project_snapshot,
-    begin_provisional_gesture, can_redo, can_undo, change_history_saved, changed_checkpoint,
-    checkpoint_fingerprint, commit_coalesced_edit, commit_edit, commit_edit_checked,
-    commit_edit_saved, commit_peer_snapshot, committed_project, connect_commit_status,
-    create_new_project_file, create_project_file, finish_coalesced_edit, flush_history,
-    has_unpublished_edits, history_destination, history_revision, load_project_snapshot,
-    load_project_snapshot_with_fingerprint, poll_commit_status, prepare_project,
-    prepare_project_with_frame_grid_repair, provisional_gesture_active, read_project_for_editor,
-    redo, restore_editor_view, save, save_as, save_project_copy, save_view_state,
-    saved_project_fingerprint, session_is_attached, shutdown_history, undo, with_provisional_edit,
+    activate_attached_project, activate_project, activate_remote_project, adopt_attached_snapshot,
+    adopt_project_snapshot, begin_provisional_gesture, can_redo, can_undo, change_history_saved,
+    changed_checkpoint, checkpoint_fingerprint, clear_remote_save_error, commit_coalesced_edit,
+    commit_edit, commit_edit_checked, commit_edit_saved, commit_peer_snapshot, committed_project,
+    connect_commit_status, create_new_project_file, create_project_file, finish_coalesced_edit,
+    flush_history, has_unpublished_edits, history_destination, history_revision,
+    load_project_snapshot, load_project_snapshot_with_fingerprint, poll_commit_status,
+    prepare_project, prepare_project_with_frame_grid_repair, provisional_gesture_active,
+    read_project_for_editor, redo, restore_editor_view, save, save_as, save_project_copy,
+    save_view_state, saved_project_fingerprint, session_is_attached, shutdown_history,
+    take_rejected_remote_edit, undo, with_provisional_edit,
 };
 pub use item_address::{
     ItemAddress, ItemKind, ItemMut, ItemRef, ProjectItem, SequenceScopeId, TrackAddress, TrackMut,
@@ -182,6 +183,10 @@ pub struct Project {
     pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
     #[serde(skip)]
     pub asset_source_revision: u64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
+    #[serde(skip)]
+    pub project_http_assets: Option<shrimply_asset::ProjectHttpAssets>,
     #[serde(default)]
     pub expanded_sequence_paths: Vec<Vec<Uuid>>,
     #[serde(default)]
@@ -209,6 +214,8 @@ impl Default for Project {
             asset_files: Default::default(),
             asset_origins: Default::default(),
             asset_source_revision: 0,
+            captured_http_assets: Default::default(),
+            project_http_assets: None,
             expanded_sequence_paths: Vec::new(),
             cursor_position: None,
             timeline_zoom: None,

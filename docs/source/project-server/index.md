@@ -6,7 +6,7 @@ collaboration sessions.
 
 ## Transport, discovery, and storage
 
-Clients talk to the server over **gRPC on HTTP/2** (protocol 5, default port
+Clients talk to the server over **gRPC on HTTP/2** (protocol 6, default port
 `27486`):
 
 - **`GET /v1`** reports the server's protocol version, build version, and name
@@ -18,19 +18,24 @@ Clients talk to the server over **gRPC on HTTP/2** (protocol 5, default port
   live sessions), and optional `ProjectMaintenance` (staged remote upgrades).
 - **Storage layout** keeps project metadata, revision history, and embedded
   text files in a single SQLite database, while binary media lives beside it in
-  a `.media/<project-uuid>/<sha256>` directory.
+  one `.blobs/<sha256>` file per unique digest, shared across projects on
+  that server.
 
 ## Media blobs and waveforms
 
-Media assets are content-addressed by SHA-256 digest so identical files are
-stored once per project:
+Media assets are stored by SHA-256 digest. Identical bytes share one blob across
+the server. The server tracks which projects own each blob.
+The first successful upload sets its canonical display name from the filename
+stem. Projects can rename their own Media Bin entries.
 
 - Uploads stream in resumable chunks (`UploadProgress` / `UploadBlob`, 4 MiB
   upload chunks, 1 MiB gRPC transfer chunks) and downloads support byte-range
   reads (`ReadBlob`).
-- Audio waveforms can be computed and streamed directly from the server
-  (`Waveforms`) so collaborators do not have to download full audio files
-  before seeing timeline previews.
+- The server probes shared media and keeps source properties such as audio and
+  video duration with the digest. It also computes and streams timeline
+  waveforms.
+- Range reads use the editor's local cache. **Clear cache** removes downloaded
+  project media and Ebi downloads from the device.
 
 ## Shared projects
 
@@ -39,18 +44,17 @@ project, or open existing shared projects from the launcher. Each collaborator
 keeps their own playhead and selection, while short-lived presence updates
 report active editors and devices.
 
-### Offline drafts and sync
+### Saving and collaboration
 
-Shared projects keep a local draft workspace and synchronize on reconnect.
-Each published edit declares a `base_revision` and an idempotent operation
-digest:
+The editor opens projects directly by server and project UUID and keeps the
+current revision in memory. Edits require a server connection. The server
+acknowledges a revision after all its referenced media is present, and the
+editor shows connection and save errors beside the project name.
+Non-overlapping edits can merge onto the latest revision.
 
-- Non-overlapping edits merge onto the latest revision.
-- Conflicting edits are rejected with the current head revision and preserved
-  locally in a recovery checkpoint so work is never silently overwritten.
-- Use **Save As** to export a standalone local copy with its media and embedded
-  project text files. Render Blender and Manim sources to media before
-  importing them into a shared project.
+Use **Save As** to create a local `.shrimp` file and an adjacent `.media` folder
+with the copied media and embedded project text. Move both together. Render
+Blender and Manim sources to media before importing them into a shared project.
 
 ### Live streaming and remote recording
 
@@ -64,17 +68,18 @@ optional compressed alpha masks) only when a subscriber needs them.
 
 The server stores a revision for each published project edit, including changes
 to embedded text files. Upgrade Shrimply and the project server together. Use
-the registered local workspace as the CLI project target:
+a server URL followed by `#` and the project UUID as the CLI project target:
 
 ```sh
-shrimply --project film.shrimp project history list
-shrimply --project film.shrimp project history diff --from 8 --to 12
-shrimply --project film.shrimp project history name --revision 12 --name 'Review cut'
-shrimply --project film.shrimp --dry-run project history restore --revision 8 --expected-head 12
+shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
+shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history diff --from 8 --to 12
+shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
 Run `restore` without `--dry-run` to publish the selected revision as a new
-head. Synchronize pending edits first; `--expected-head` rejects the restore if
+head. The `--expected-head` option rejects the restore if
 new edits arrived while you inspected an older revision.
 
 ## Project text files
@@ -83,16 +88,19 @@ Projects can embed scripts, configuration, and text data under case-sensitive
 paths such as `scenes/title.ebi` (up to 512 files, 256 KiB per file, and 2 MiB
 of text total). Writes check the digest returned by a previous read so
 concurrent collaborators editing files, the timeline, or recordings do not
-silently clobber each other; stale file edits go to recovery on conflict.
+silently clobber each other. The server rejects stale file edits.
 
 ```sh
-shrimply --project film.shrimp project files write --path scenes/title.ebi --text 'wait(2s)'
-shrimply --project film.shrimp ebi check-file --path scenes/title.ebi
-shrimply --project film.shrimp ebi insert --path scenes/title.ebi --frame 0
-shrimply --project film.shrimp project files read --path scenes/title.ebi
+shrimply --project "$shared_project" project files write --path scenes/title.ebi --text 'wait(2s)'
+shrimply --project "$shared_project" ebi check-file --path scenes/title.ebi
+shrimply --project "$shared_project" ebi insert --path scenes/title.ebi --frame 0
+shrimply --project "$shared_project" project files read --path scenes/title.ebi
 ```
 
 Project-owned Ebi scripts resolve relative imports and text data inside the
 embedded file tree. Store binary media through the normal project media
 workflow. Use `shrimply schema edit apply` to save files and attach a scene in
-one edit.
+one edit. When a shared Ebi script reads an HTTP resource for the first time,
+one editor fetches it and uploads it to the asset server. The project pins
+those bytes for every Ebi session on that project. A new versioned URL can
+reference new bytes.

@@ -772,7 +772,7 @@ fn import_ebi(
     let project = &mut prepared.project;
     require_ebi_directory(project)?;
     let (mut info, dependencies) =
-        native::inspect_ebi_bundle(&source, &root, project.canvas_size, default_duration)?;
+        native::inspect_ebi_bundle(&source, &root, project, default_duration)?;
     let stem = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -813,10 +813,8 @@ fn import_ebi(
             project.text_files.write(path, text.into(), None)?;
         } else {
             if stage.is_none() {
-                let directory = project_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("media/imported");
+                let directory =
+                    shrimply_path_core::project_directory_for(project_path).join("media/imported");
                 stage = Some(stage_directory(&directory)?);
             }
             let stage = stage.as_ref().expect("Ebi dependency storage is staged");
@@ -1703,10 +1701,7 @@ fn stage_sources(
             None,
         ));
     }
-    let imported = project_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("media/imported");
+    let imported = shrimply_path_core::project_directory_for(project_path).join("media/imported");
     let guard = stage_directory(&imported)?;
     let final_path = &guard.final_path;
     let staging = &guard.staging;

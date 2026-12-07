@@ -213,9 +213,8 @@ pub fn create_prepared_project(
         ProjectLocation::Local(path) => project.write(path, true),
         ProjectLocation::Remote(server) => {
             use shrimply_project_service::SharedWorkspace;
-            let path = SharedWorkspace::managed_path(&default_project_filename(project.name()))?;
-            SharedWorkspace::create(&path, &server, &project.into_document())?;
-            Ok(path)
+            let (workspace, _) = SharedWorkspace::create(&server, &project.into_document())?;
+            Ok(workspace.link().session_path())
         }
     }
 }
@@ -286,25 +285,20 @@ pub fn default_project_path(directory: &Path, name: &str) -> PathBuf {
 
 pub fn project_path_argument() -> Result<Option<PathBuf>, String> {
     let mut args = std::env::args_os().skip(1);
-    let Some(path) = args.next().map(PathBuf::from) else {
+    let Some(argument) = args.next() else {
         return Ok(None);
     };
-    match (args.next(), args.next(), args.next(), args.next()) {
-        (None, None, None, None) => check_project_file(&path)?,
-        (Some(flag), Some(server), Some(id), None) if flag == "--join" => {
-            shrimply_editing_runtime::attached::request_join(
-                &path,
-                server.to_str().ok_or("Project server URL must be UTF-8")?,
-                id.to_str().ok_or("Project ID must be UTF-8")?,
-            )?
-        }
-        _ => return Err("usage: shrimply [PROJECT [--join SERVER PROJECT-ID]]".into()),
+    let path = shrimply_project_service::project_argument(&argument)?;
+    if args.next().is_some() {
+        return Err("usage: shrimply [PROJECT]".into());
     }
+    check_project_file(&path)?;
     Ok(Some(path))
 }
 
 fn check_project_file(path: &Path) -> Result<(), String> {
-    if path.is_file()
+    if shrimply_project_service::SharedWorkspace::open(path)?.is_some()
+        || path.is_file()
         || (path.is_dir()
             && path
                 .extension()
@@ -323,17 +317,7 @@ pub fn launch_editor(path: &Path) -> Result<EditorProcess, String> {
 }
 
 pub fn launch_listed_project(entry: &ProjectEntry) -> Result<EditorProcess, String> {
-    let path = entry.destination(None)?;
-    match &entry.remote {
-        Some(remote) => launch(|command| {
-            command
-                .arg(&path)
-                .arg("--join")
-                .arg(&remote.server)
-                .arg(remote.project_id.to_string());
-        }),
-        None => launch_editor(&path),
-    }
+    launch_editor(&entry.destination()?)
 }
 
 fn launch(configure: impl FnOnce(&mut Command)) -> Result<EditorProcess, String> {

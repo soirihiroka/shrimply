@@ -78,7 +78,10 @@ impl Preferences {
             .iter_mut()
             .find(|page| page["id"] == "preferences:cache")
             .expect("Cache settings page");
-        let bytes = shrimply_asset::remote::cached_bytes();
+        let project_media_bytes = shrimply_project_service::MediaCache::shared()
+            .and_then(|cache| cache.cached_bytes().map_err(|error| error.to_string()))
+            .unwrap_or_default();
+        let bytes = shrimply_asset::remote::cached_bytes() as u64 + project_media_bytes;
         *cache = preferences::remote::page(
             preferences::PreferencePage::Cache,
             vec![json!({
@@ -127,7 +130,12 @@ impl Preferences {
             .as_str()
             .ok_or("Preference action is required")?;
         match action {
-            "http_cache_clear" => shrimply_asset::remote::clear_cache(),
+            "http_cache_clear" => {
+                shrimply_asset::remote::clear_cache();
+                shrimply_project_service::MediaCache::shared()?
+                    .clear()
+                    .map_err(|error| error.to_string())?;
+            }
             "preferences_close" => {
                 self.fonts.close();
                 #[cfg(not(target_os = "android"))]

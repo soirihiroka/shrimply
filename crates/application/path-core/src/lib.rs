@@ -120,10 +120,27 @@ pub fn active_project_path() -> PathBuf {
 }
 
 pub fn project_directory() -> PathBuf {
-    active_project_path()
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf()
+    project_directory_for(&active_project_path())
+}
+
+pub fn remote_sessions_directory() -> PathBuf {
+    config_directory().join("project-sessions")
+}
+
+pub fn project_directory_for(target: &Path) -> PathBuf {
+    let sessions = remote_sessions_directory();
+    if let Ok(relative) = target.strip_prefix(&sessions).or_else(|error| {
+        sessions
+            .canonicalize()
+            .map_err(|_| error)
+            .and_then(|canonical| target.strip_prefix(canonical))
+    }) {
+        return cache_directory()
+            .expect("a remote project needs an app cache directory")
+            .join("project-session-data")
+            .join(relative.with_extension(""));
+    }
+    target.parent().unwrap_or_else(|| Path::new(".")).to_owned()
 }
 
 pub fn recording_directory() -> Result<PathBuf, String> {
