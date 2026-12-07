@@ -229,6 +229,9 @@ pub fn new(
             ) else {
                 return glib::ControlFlow::Break;
             };
+            if let Some(Err(error)) = poll_state.core.poll_bin_import() {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&layout, &error);
+            }
             pending_dependencies |= shrimply_inspector_ffi::poll(&poll_state.core);
             if layout.is_mapped() && pending_dependencies {
                 pending_dependencies = false;

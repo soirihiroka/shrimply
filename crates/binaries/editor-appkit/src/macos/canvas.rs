@@ -727,12 +727,10 @@ impl CanvasView {
     }
 
     fn drop_payload(pasteboard: &NSPasteboard) -> Option<DropPayload> {
-        if let Some(text) = pasteboard.stringForType(&NSString::from_str(
+        if let Some(payload) = pasteboard.stringForType(&NSString::from_str(
             shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME,
-        )) && let Some(path) =
-            shrimply_timeline_nori::external_content::dragged_bin_file(&text.to_string())
-        {
-            return Some(DropPayload::ProjectFile(path));
+        )) {
+            return Some(DropPayload::ProjectFile(payload.to_string()));
         }
         let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
         if let Some(mask) = pasteboard.stringForType(&mask_type) {
@@ -799,7 +797,8 @@ impl CanvasView {
                     {
                         self.ivars().drop_source.replace(Some((
                             path.clone(),
-                            super::media::ScopedUrl::new(files[0].clone()),
+                            super::media::ScopedUrl::new(files[0].clone())
+                                .expect("local drag file URL"),
                         )));
                     }
                     scene.update_external_files_preview(&paths, point)

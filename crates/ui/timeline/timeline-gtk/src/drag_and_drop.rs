@@ -10,7 +10,7 @@ use super::TimelineRuntime;
 use super::external_content::{self, Content, Origin, Placement};
 
 pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
-    use shrimply_timeline_nori::external_content::{PROJECT_FILE_DRAG_MIME, dragged_bin_file};
+    use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
     const MAX_PROJECT_FILE_DRAG_BYTES: usize = 64 * 1024;
     let bin_drop = gtk::DropTargetAsync::new(
         Some(gdk::ContentFormats::new(&[PROJECT_FILE_DRAG_MIME])),
@@ -28,7 +28,7 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
             let runtime = runtime.clone();
             let area = area.clone();
             glib::spawn_future_local(async move {
-                let path = async {
+                let payload = async {
                     let (stream, _) = drop
                         .read_future(&[PROJECT_FILE_DRAG_MIME], glib::Priority::DEFAULT)
                         .await
@@ -43,12 +43,17 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
                     if error.is_some() || read == bytes.len() {
                         return None;
                     }
-                    dragged_bin_file(std::str::from_utf8(&bytes[..read]).ok()?)
+                    String::from_utf8(bytes.into_iter().take(read).collect()).ok()
                 }
                 .await;
-                let result = path
-                    .ok_or_else(|| "The file belongs to a different project".to_owned())
-                    .and_then(|path| runtime.borrow_mut().scene.drop_project_file(&path, point));
+                let result = payload
+                    .ok_or_else(|| "Could not read the project file drag".to_owned())
+                    .and_then(|payload| {
+                        runtime
+                            .borrow_mut()
+                            .scene
+                            .drop_project_file(&payload, point)
+                    });
                 drop.finish(if result.is_ok() {
                     gdk::DragAction::COPY
                 } else {

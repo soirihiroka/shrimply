@@ -55,14 +55,7 @@ impl Processor<InspectionKey> for MediaInspector {
         key: InspectionKey,
         _context: &JobContext<Self::Progress>,
     ) -> Result<Self::Output, String> {
-        if matches!(
-            file_kind(&key.path),
-            Some(FileKind::Visual(
-                VisualMediaKind::Manim | VisualMediaKind::Blender
-            ))
-        ) {
-            shrimply_trust_core::approve_import(vec![key.path.clone()])?;
-        }
+        approve_inspection(&key.path)?;
         if let Some(info) = INSPECTION_CACHE
             .get_or_init(Mutex::default)
             .lock()
@@ -137,6 +130,18 @@ pub struct ImportResult {
     pub video: bool,
     pub audio: bool,
     pub captions: bool,
+}
+
+pub fn approve_inspection(path: &Path) -> Result<(), String> {
+    if matches!(
+        file_kind(path),
+        Some(FileKind::Visual(
+            VisualMediaKind::Manim | VisualMediaKind::Blender
+        ))
+    ) {
+        shrimply_trust_core::approve_import(vec![path.to_owned()])?;
+    }
+    Ok(())
 }
 
 pub fn request_inspection(
