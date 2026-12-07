@@ -38,16 +38,23 @@ impl Surface {
         self.text.selection(clock)
     }
 
-    pub fn take_text_menu(&mut self) -> Option<Vec2> {
-        self.text.menu.take()
+    pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
+        if !inside_text_preview(layout, point) || !self.is_idle() {
+            return false;
+        }
+        let selected = self
+            .text
+            .selection_mut(clock)
+            .is_some_and(|selection| selection.context_at(layout.viewport, point));
+        self.core.frame_pending |= selected;
+        selected
     }
 
     pub fn selecting_text(&self) -> bool {
-        matches!(self.core.sequence, PointerSequence::Text { .. })
+        self.core.sequence == PointerSequence::Text
     }
 
     pub(super) fn clear_text_selection(&mut self, clock: Clock) -> bool {
-        self.text.menu = None;
         self.suppress_text_press();
         let cleared = self.text.selection_mut(clock).is_some_and(Selection::clear);
         self.core.frame_pending |= cleared;
@@ -66,30 +73,21 @@ impl Surface {
         layout: Layout,
         event: PointerEvent<'_>,
     ) -> Option<PreviewResponse> {
-        let inside = |point| {
-            layout.clip_rect.contains(point) && layout.viewport.content_rect.contains(point)
-        };
         let primary_mouse = |input: PointerInput| {
             input.button == PointerButton::Primary && input.tool == PointerTool::Mouse
         };
         let selection = self.text.selection_mut(clock);
-        if let PointerSequence::Text { moved } = self.core.sequence {
+        if self.core.sequence == PointerSequence::Text {
             let redraw = match event {
-                PointerEvent::Samples { input, .. } if primary_mouse(input) => {
-                    self.core.sequence = PointerSequence::Text { moved: true };
+                PointerEvent::Samples { input, .. } | PointerEvent::End(input)
+                    if primary_mouse(input) =>
+                {
+                    if matches!(event, PointerEvent::End(_)) {
+                        self.core.sequence = PointerSequence::Idle;
+                    }
                     selection.is_some_and(|selection| {
                         selection.extend(layout.viewport, input.sample.position)
                     })
-                }
-                PointerEvent::End(input) if primary_mouse(input) => {
-                    self.core.sequence = PointerSequence::Idle;
-                    let point = input.sample.position;
-                    if selection.is_some_and(|selection| {
-                        selection.finish(layout.viewport, point, !moved && inside(point))
-                    }) {
-                        self.text.menu = Some(point);
-                    }
-                    true
                 }
                 PointerEvent::Cancel => {
                     self.core.sequence = PointerSequence::Idle;
@@ -111,7 +109,7 @@ impl Surface {
         }
         match event {
             PointerEvent::Hover(input)
-                if inside(input.sample.position)
+                if inside_text_preview(layout, input.sample.position)
                     && selection.hit(layout.viewport, input.sample.position) =>
             {
                 Some(PreviewResponse {
@@ -120,14 +118,22 @@ impl Surface {
                 })
             }
             PointerEvent::Begin(input)
-                if primary_mouse(input) && input.modifiers == Modifiers::NONE =>
+                if primary_mouse(input)
+                    && (input.modifiers == Modifiers::NONE
+                        || input.modifiers == Modifiers::SHIFT) =>
             {
-                let had_selection = selection.clear();
+                let extend = input.modifiers == Modifiers::SHIFT;
+                let had_selection = !extend && selection.clear();
                 self.core.frame_pending |= had_selection;
-                if inside(input.sample.position)
-                    && selection.begin(layout.viewport, input.sample.position)
+                if inside_text_preview(layout, input.sample.position)
+                    && selection.begin(
+                        layout.viewport,
+                        input.sample.position,
+                        input.click_count,
+                        extend,
+                    )
                 {
-                    self.core.sequence = PointerSequence::Text { moved: false };
+                    self.core.sequence = PointerSequence::Text;
                     self.core.frame_pending = true;
                     Some(PreviewResponse::handled().redraw())
                 } else {
@@ -137,4 +143,8 @@ impl Surface {
             _ => None,
         }
     }
+}
+
+fn inside_text_preview(layout: Layout, point: Vec2) -> bool {
+    layout.clip_rect.contains(point) && layout.viewport.content_rect.contains(point)
 }

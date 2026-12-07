@@ -30,6 +30,8 @@ DETECTION_SIDE = 1536
 MAX_DETECTIONS = 256
 MIN_RECOGNITION_SCORE = 0.6
 logger = getLogger("shrimply.ocr")
+UNIT_QUAD = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)
+INK_NEIGHBORHOOD = np.ones((3, 3), dtype=np.uint8)
 
 
 def crop_line(image: np.ndarray, quad: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -42,7 +44,7 @@ def crop_line(image: np.ndarray, quad: np.ndarray) -> tuple[np.ndarray, np.ndarr
         np.linalg.norm(bottom_left - top_left),
         np.linalg.norm(bottom_right - top_right),
     )))
-    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float32)
+    corners = UNIT_QUAD * np.array([width, height], dtype=np.float32)
     matrix = cv2.getPerspectiveTransform(quad, corners)
     crop = cv2.warpPerspective(image, matrix, (width, height), borderMode=cv2.BORDER_REPLICATE)
     if height >= width * 1.5:
@@ -74,6 +76,60 @@ def decode_tokens(
             text=text, start=start / visible_steps, end=min(end / visible_steps, 1.0)
         ))
     return tokens
+
+
+def refine_bounds(
+    crop: np.ndarray, quad: np.ndarray, tokens: list[Token]
+) -> tuple[np.ndarray, list[Token]]:
+    # The CTC positions are estimates. On a uniform text background, use the
+    # actual ink to find the edges and the gaps between the estimated centers.
+    height, width = crop.shape[:2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    _, ink = cv2.threshold(gray, 0, 1, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    border = np.concatenate((ink[0], ink[-1], ink[:, 0], ink[:, -1]))
+    if border.mean() > 0.5:
+        ink = 1 - ink
+        border = 1 - border
+    # Isolated compression specks cannot define a line's outer bounds.
+    ink &= cv2.filter2D(ink, -1, INK_NEIGHBORHOOD) > 1
+    # A character generally fits within the crop's height. Keep extra ink
+    # near the ends only within half that distance from the CTC estimate.
+    margin = height / 2
+    ink[:, :max(0, int(tokens[0].start * width - margin))] = 0
+    ink[:, min(width, int(np.ceil(tokens[-1].end * width + margin))):] = 0
+    if border.mean() >= ink.mean() / 2:
+        return quad, tokens
+    columns = ink.sum(axis=0, dtype=np.int32)
+    xs = np.flatnonzero(columns)
+    ys = np.flatnonzero(ink.any(axis=1))
+    left, right = int(xs[0]), int(xs[-1]) + 1
+    # Rank boundaries by their adjacent ink, then by their distance from
+    # the CTC estimate. Neighboring centers keep the search bands ordered.
+    edges = np.minimum(columns[:-1], columns[1:])
+    bounds = [left]
+    for before, after in zip(tokens, tokens[1:]):
+        lo = max(bounds[-1] + 1, int((before.start + before.end) * width / 2) + 1)
+        hi = min(right, int(np.ceil((after.start + after.end) * width / 2)))
+        if lo >= hi:
+            return quad, tokens
+        estimate = (before.end + after.start) * width / 2
+        bounds.append(min(range(lo, hi), key=lambda x: (edges[x - 1], abs(x - estimate))))
+    bounds.append(right)
+    spans = list(zip(bounds, bounds[1:]))
+    # A wrong foreground polarity or a textured crop can yield misleading gaps.
+    if any(token.text.strip() and not columns[start:end].any()
+           for token, (start, end) in zip(tokens, spans, strict=True)):
+        return quad, tokens
+
+    top, bottom = int(ys[0]), int(ys[-1]) + 1
+    tight = UNIT_QUAD * np.array([1, (bottom - top) / height], dtype=np.float32)
+    tight[:, 1] += top / height
+    transform = cv2.getPerspectiveTransform(UNIT_QUAD, quad)
+    refined_quad = cv2.perspectiveTransform(tight[None], transform)[0]
+    return refined_quad, [
+        Token(text=token.text, start=start / width, end=end / width)
+        for token, (start, end) in zip(tokens, spans, strict=True)
+    ]
 
 
 def reading_order(lines: list[Line]) -> list[Line]:
@@ -130,7 +186,8 @@ def load_model(device: str) -> Callable[[Image.Image], Result]:
             visible_steps = prediction.shape[0] * width / inputs.pixel_values.shape[-1]
             tokens = decode_tokens(prediction, recognizer_input.character_list, visible_steps)
             if tokens:
-                lines.append(Line(quad=(quad / size).tolist(), tokens=tokens))
+                quad, tokens = refine_bounds(crop, quad, tokens)
+                lines.append(Line(quad=np.clip(quad / size, 0, 1).tolist(), tokens=tokens))
         return Result(lines=reading_order(lines))
 
     return recognize

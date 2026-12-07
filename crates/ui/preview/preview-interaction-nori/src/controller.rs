@@ -298,9 +298,7 @@ pub enum PointerSequence {
     Idle,
     Active,
     Guide,
-    Text {
-        moved: bool,
-    },
+    Text,
     Suppressed,
 }
 

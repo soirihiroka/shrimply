@@ -22,6 +22,7 @@ impl CanvasView {
             snap_enabled: prefs.timeline_magnet == "true",
             snap_radius: prefs.timeline_snap_radius_px as f32,
             navigation_enabled: prefs.preview_zoom_pan_enabled,
+            text_selection_color: prefs.text_selection_color,
         }
     }
 
@@ -253,6 +254,7 @@ impl CanvasView {
                 other => PointerButton::Other(other as u32),
             },
             modifiers: modifiers(event.modifierFlags()),
+            click_count: 1,
         }
     }
 

@@ -81,6 +81,7 @@ impl ToolkitPreview {
             snap_enabled: preferences.timeline_magnet == "true",
             snap_radius: preferences.timeline_snap_radius_px as f32,
             navigation_enabled: preferences.preview_zoom_pan_enabled,
+            text_selection_color: preferences.text_selection_color,
         }
     }
 
@@ -412,6 +413,7 @@ fn pointer_input(sample: PointerSample, modifiers: Modifiers) -> PointerInput {
         tool: PointerTool::Mouse,
         button: PointerButton::Primary,
         modifiers,
+        click_count: 1,
     }
 }
 

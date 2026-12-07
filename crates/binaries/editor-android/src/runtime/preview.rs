@@ -211,6 +211,7 @@ impl Runtime {
             snap_enabled: preferences.timeline_magnet == "true",
             snap_radius: preferences.timeline_snap_radius_px as f32,
             navigation_enabled: preferences.preview_zoom_pan_enabled,
+            text_selection_color: preferences.text_selection_color,
         }
     }
 
@@ -465,5 +466,6 @@ fn native_pointer(position: panko::Vec2, flags: u32) -> PointerInput {
             PointerButton::Primary
         },
         modifiers: crate::input::preview_modifiers(flags),
+        click_count: 1,
     }
 }

@@ -79,6 +79,7 @@ struct VideoSurfaceState {
     caption_split_hover: Option<GlamVec2>,
     preview_padding_px: u32,
     preview_shadow_size_px: u32,
+    text_selection_color: Color<u8>,
     preview_upsample_method: preferences_store::PreviewUpsampleMethod,
     preview_downsample_method: preferences_store::PreviewDownsampleMethod,
     fullscreen: bool,
@@ -95,6 +96,7 @@ impl VideoSurfaceState {
             snap_enabled: self.snap_enabled,
             snap_radius: self.snap_radius_px as f32,
             navigation_enabled: self.zoom_pan_enabled,
+            text_selection_color: self.text_selection_color,
         }
     }
 
@@ -170,6 +172,7 @@ impl PreviewController {
             caption_split_hover: None,
             preview_padding_px: preference.preview_padding_px,
             preview_shadow_size_px: preference.preview_shadow_size_px,
+            text_selection_color: preference.text_selection_color,
             preview_upsample_method: preference.preview_upsample_method,
             preview_downsample_method: preference.preview_downsample_method,
             fullscreen: false,
@@ -265,6 +268,7 @@ impl PreviewController {
             state.caption_background_color = preference.caption_background_color;
             state.preview_padding_px = preference.preview_padding_px;
             state.preview_shadow_size_px = preference.preview_shadow_size_px;
+            state.text_selection_color = preference.text_selection_color;
             state.preview_upsample_method = preference.preview_upsample_method;
             state.preview_downsample_method = preference.preview_downsample_method;
             state.guides_visible = preference.preview_guides_visible;
@@ -633,6 +637,13 @@ fn attach_input(preview: &PreviewController) {
     let sequence_origin = Rc::new(Cell::new(None::<PointerSample>));
     let sequence_moved = Rc::new(Cell::new(false));
     let sequence_inspect = Rc::new(Cell::new(false));
+    let click_count = Rc::new(Cell::new(1));
+    let click = gtk::GestureClick::new();
+    click.set_button(1);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let captured_count = click_count.clone();
+    click.connect_pressed(move |_, count, _, _| captured_count.set(count as u32));
+    area.add_controller(click);
     touch::attach(preview);
     let caption_hover = Cell::new(false);
 
@@ -745,7 +756,8 @@ fn attach_input(preview: &PreviewController) {
             area.grab_focus();
             state.borrow().ebi_inspector.dismiss();
             sequence_button.set(button);
-            let input = pointer_input(source, GlamVec2::new(x as f32, y as f32), button);
+            let mut input = pointer_input(source, GlamVec2::new(x as f32, y as f32), button);
+            input.click_count = click_count.replace(1);
             sequence_origin.set(Some(input.sample));
             sequence_moved.set(false);
             sequence_inspect.set(false);
@@ -827,8 +839,7 @@ fn attach_input(preview: &PreviewController) {
             if samples.last().copied() != Some(input.sample) {
                 samples.push(input.sample);
             }
-            let drag_threshold = !sequence_moved.get()
-                && (sequence_inspect.get() || state.borrow().surface.selecting_text());
+            let drag_threshold = !sequence_moved.get() && sequence_inspect.get();
             let changed = sequence_origin.get().is_some_and(|origin| {
                 samples
                     .iter()
@@ -880,8 +891,7 @@ fn attach_input(preview: &PreviewController) {
                 state: &state,
             };
             let mut samples = pointer_backlog(source);
-            let text = state.borrow().surface.selecting_text();
-            let drag_threshold = !sequence_moved.get() && (sequence_inspect.get() || text);
+            let drag_threshold = !sequence_moved.get() && sequence_inspect.get();
             if sequence_origin.get().is_some_and(|origin| {
                 samples
                     .iter()
@@ -891,7 +901,7 @@ fn attach_input(preview: &PreviewController) {
                 sequence_moved.set(true);
             }
             let was_guide = state.borrow().surface.guides_active();
-            if !was_guide && sequence_moved.get() && (text || !samples.is_empty()) {
+            if !was_guide && sequence_moved.get() && !samples.is_empty() {
                 if samples.last().copied() != Some(input.sample) {
                     samples.push(input.sample);
                 }
@@ -1112,6 +1122,7 @@ fn pointer_input(
             button => PointerButton::Other(button),
         },
         modifiers: preview_modifiers(controller.current_event_state()),
+        click_count: 1,
     }
 }
 

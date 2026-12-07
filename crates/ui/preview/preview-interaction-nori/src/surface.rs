@@ -67,6 +67,7 @@ pub struct Configuration {
     pub snap_enabled: bool,
     pub snap_radius: f32,
     pub navigation_enabled: bool,
+    pub text_selection_color: Color<u8>,
 }
 
 impl Configuration {
@@ -915,7 +916,7 @@ impl Surface {
         }
         self.core.draw(canvas, &self.expressions);
         if let Some(selection) = self.recognized_text(clock) {
-            selection.draw(canvas, layout.viewport);
+            selection.draw(canvas, layout.viewport, configuration.text_selection_color);
         }
         after_controls(canvas);
         canvas.restore();

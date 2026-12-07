@@ -18,6 +18,7 @@ pub use editor_layout::{EditorLayout, set_editor_layout, update_editor_layout};
 pub use ui::*;
 
 const KEY_CAPTION_FONT_SIZE: &str = "caption_font_size";
+const KEY_TEXT_SELECTION_COLOR: &str = "text_selection_color";
 const KEY_CAPTION_BACKGROUND_COLOR: &str = "caption_background_color";
 const KEY_TIMELINE_MAGNET: &str = "timeline_magnet";
 const KEY_TIMELINE_BEAT_GRID: &str = "timeline_beat_grid";
@@ -132,6 +133,7 @@ pub struct PreferencesSnapshot {
     pub editor_layout: EditorLayout,
     pub caption_font_size: f32,
     pub caption_background_color: Color<u8>,
+    pub text_selection_color: Color<u8>,
     pub timeline_magnet: String,
     pub timeline_beat_grid: String,
     pub timeline_snap_radius_px: u32,
@@ -170,6 +172,7 @@ pub struct PreferencesStore {
     editor_layout: EditorLayout,
     caption_font_size: f32,
     caption_background_color: Color<u8>,
+    text_selection_color: Color<u8>,
     timeline_magnet: String,
     timeline_beat_grid: String,
     timeline_snap_radius_px: u32,
@@ -210,16 +213,16 @@ impl PreferencesStore {
                 MAX_CAPTION_FONT_SIZE,
             )
         });
-        let caption_background_color =
-            conn.as_ref()
-                .map_or(DEFAULT_CAPTION_BACKGROUND_COLOR, |conn| {
-                    Color::<u8>::from(read_u32_or_default(
-                        conn,
-                        KEY_CAPTION_BACKGROUND_COLOR,
-                        DEFAULT_CAPTION_BACKGROUND_COLOR.to_rgba_u32(),
-                        u32::MAX,
-                    ))
-                });
+        let caption_background_color = read_color(
+            conn.as_ref(),
+            KEY_CAPTION_BACKGROUND_COLOR,
+            DEFAULT_CAPTION_BACKGROUND_COLOR,
+        );
+        let text_selection_color = read_color(
+            conn.as_ref(),
+            KEY_TEXT_SELECTION_COLOR,
+            Color::from(Color::<f32>::YELLOW3.to_rgba_u32()),
+        );
         let timeline_magnet = conn.as_ref().map_or_else(
             || DEFAULT_TIMELINE_MAGNET.to_string(),
             |conn| {
@@ -436,6 +439,7 @@ impl PreferencesStore {
             editor_layout,
             caption_font_size,
             caption_background_color,
+            text_selection_color,
             timeline_magnet,
             timeline_beat_grid,
             timeline_snap_radius_px,
@@ -549,28 +553,35 @@ pub fn set_caption_font_size(store: &SharedPreferences, caption_font_size: f32) 
     notify_listeners(state);
 }
 
-pub fn set_caption_background_color(
+pub fn set_caption_background_color(store: &SharedPreferences, color: Color<u8>) {
+    set_color(store, KEY_CAPTION_BACKGROUND_COLOR, color, |state| {
+        &mut state.caption_background_color
+    });
+}
+
+pub fn set_text_selection_color(store: &SharedPreferences, color: Color<u8>) {
+    set_color(store, KEY_TEXT_SELECTION_COLOR, color, |state| {
+        &mut state.text_selection_color
+    });
+}
+
+fn set_color(
     store: &SharedPreferences,
-    caption_background_color: Color<u8>,
+    key: &str,
+    color: Color<u8>,
+    field: impl Fn(&mut PreferencesStore) -> &mut Color<u8>,
 ) {
     let mut state = store.borrow_mut();
-    if state.caption_background_color == caption_background_color {
+    if *field(&mut state) == color {
         return;
     }
-
-    let previous = state.caption_background_color;
-    state.caption_background_color = caption_background_color;
     if let Some(conn) = &state.conn
-        && let Err(error) = write_string(
-            conn,
-            KEY_CAPTION_BACKGROUND_COLOR,
-            &caption_background_color.to_rgba_u32().to_string(),
-        )
+        && let Err(error) = write_string(conn, key, &color.to_rgba_u32().to_string())
     {
-        tracing::warn!("Could not write caption background color preference: {error}");
-        state.caption_background_color = previous;
+        tracing::warn!(key, %error, "Could not write color preference");
         return;
     }
+    *field(&mut state) = color;
     notify_listeners(state);
 }
 
@@ -1109,6 +1120,7 @@ fn snapshot_from_state(state: &PreferencesStore) -> PreferencesSnapshot {
         editor_layout: state.editor_layout,
         caption_font_size: state.caption_font_size,
         caption_background_color: state.caption_background_color,
+        text_selection_color: state.text_selection_color,
         timeline_magnet: state.timeline_magnet.clone(),
         timeline_beat_grid: state.timeline_beat_grid.clone(),
         timeline_snap_radius_px: state.timeline_snap_radius_px,
@@ -1174,6 +1186,17 @@ fn read_f32_or_default(conn: &Connection, key: &str, default: f32, min: f32, max
     })
     .parse()
     .unwrap_or(default)
+}
+
+fn read_color(conn: Option<&Connection>, key: &str, default: Color<u8>) -> Color<u8> {
+    conn.map_or(default, |conn| {
+        Color::from(read_u32_or_default(
+            conn,
+            key,
+            default.to_rgba_u32(),
+            u32::MAX,
+        ))
+    })
 }
 
 fn read_u32_or_default(conn: &Connection, key: &str, default: u32, max: u32) -> u32 {

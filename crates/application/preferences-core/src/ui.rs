@@ -235,6 +235,7 @@ pub enum PreferenceId {
     TimelineSnapRadius,
     PreviewZoomPan,
     PreviewControlsVisible,
+    TextSelectionColor,
     PreviewPadding,
     PreviewShadowSize,
     PreviewUpsampleMethod,
@@ -246,7 +247,7 @@ pub enum PreferenceId {
 }
 
 impl PreferenceId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::CaptionFontSize,
         Self::CaptionBackgroundColor,
         Self::DefaultTextFontFamily,
@@ -254,6 +255,7 @@ impl PreferenceId {
         Self::TimelineSnapRadius,
         Self::PreviewZoomPan,
         Self::PreviewControlsVisible,
+        Self::TextSelectionColor,
         Self::PreviewPadding,
         Self::PreviewShadowSize,
         Self::PreviewUpsampleMethod,
@@ -277,6 +279,7 @@ impl PreferenceId {
             Self::TimelineSnapRadius => "timeline-snap-radius",
             Self::PreviewZoomPan => "preview-zoom-pan",
             Self::PreviewControlsVisible => "preview-controls-visible",
+            Self::TextSelectionColor => "text-selection-color",
             Self::PreviewPadding => "preview-padding",
             Self::PreviewShadowSize => "preview-shadow-size",
             Self::PreviewUpsampleMethod => "preview-upsample-method",
@@ -301,6 +304,7 @@ impl PreferenceId {
                 &[][..],
             ),
             Self::PreviewControlsVisible => ("Show Preview Controls", "", "Preview", &[][..]),
+            Self::TextSelectionColor => ("Text Selection Color", "", "Preview", &[][..]),
             Self::PreviewZoomPan => (
                 "Preview zoom and pan",
                 "Scroll to zoom; middle-drag to pan; middle-click to fit.",
@@ -463,6 +467,7 @@ pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
         PreferenceId::PreviewControlsVisible
         | PreferenceId::PreviewZoomPan
         | PreferenceId::PreviewVideoRecording
+        | PreferenceId::TextSelectionColor
         | PreferenceId::CaptionBackgroundColor
         | PreferenceId::DefaultTextFontFamily
         | PreferenceId::BlenderBinary => return None,
@@ -479,6 +484,7 @@ pub fn value(store: &SharedPreferences, id: PreferenceId) -> PreferenceValue {
         PreferenceId::CaptionBackgroundColor => {
             PreferenceValue::Color(snapshot.caption_background_color)
         }
+        PreferenceId::TextSelectionColor => PreferenceValue::Color(snapshot.text_selection_color),
         PreferenceId::DefaultTextFontFamily => {
             PreferenceValue::FontFamily(snapshot.default_text_font_family)
         }
@@ -539,6 +545,9 @@ pub fn set_value(
         }
         (PreferenceId::CaptionBackgroundColor, PreferenceValue::Color(value)) => {
             set_caption_background_color(store, value)
+        }
+        (PreferenceId::TextSelectionColor, PreferenceValue::Color(value)) => {
+            set_text_selection_color(store, value)
         }
         (PreferenceId::DefaultTextFontFamily, PreferenceValue::FontFamily(family)) => {
             set_default_text_font_family(store, family)

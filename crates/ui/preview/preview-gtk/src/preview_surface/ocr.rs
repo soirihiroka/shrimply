@@ -41,7 +41,7 @@ impl PreviewController {
                 Status::Waiting => tr!("Waiting for a settled frame…"),
                 Status::Recognizing => tr!("Recognizing preview text…"),
                 Status::Empty => tr!("No text recognized in this frame"),
-                Status::Ready => tr!("Click a word or drag to select text. Press Ctrl+C to copy."),
+                Status::Ready => tr!("Drag to select text. Right-click for options."),
                 Status::Error(error) => error.into(),
             };
             if button.tooltip_text().as_deref() != Some(text.as_ref()) {
@@ -50,12 +50,14 @@ impl PreviewController {
         }
     }
 
-    pub(crate) fn has_ocr_selection(&self) -> bool {
-        let state = self.state.borrow();
+    pub(crate) fn select_ocr_context(&self, point: GlamVec2) -> bool {
+        let mut state = self.state.borrow_mut();
+        let layout = state
+            .surface
+            .layout(&self.project.borrow(), state.configuration(&self.area));
         state
             .surface
-            .recognized_text(current_clock(&self.player_state))
-            .is_some_and(|selection| selection.has_selection())
+            .select_text_context(current_clock(&self.player_state), layout, point)
     }
 
     pub(crate) fn copy_ocr_selection(&self) -> bool {
@@ -70,7 +72,12 @@ impl PreviewController {
             let Some(selection) = state.surface.recognized_text(clock) else {
                 return Err(tr!("Select text again on the current frame").into_owned());
             };
-            selection.insert_highlights(&mut project, clock.position, duration)?
+            selection.insert_highlights(
+                &mut project,
+                clock.position,
+                duration,
+                state.text_selection_color,
+            )?
         };
         crate::project::commit_edit_checked(&project, "create-ocr-highlights")?;
         let focus = items.first().cloned();

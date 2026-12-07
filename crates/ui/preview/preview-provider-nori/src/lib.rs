@@ -78,6 +78,7 @@ pub struct PointerInput {
     pub tool: PointerTool,
     pub button: PointerButton,
     pub modifiers: Modifiers,
+    pub click_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -9,8 +9,6 @@ use shrimply_property_model::timeline_value::{
 
 use super::{Selection, math};
 
-const MARKER_YELLOW: Color<u8> = Color::<u8>::from_rgb(255, 221, 65);
-
 impl Selection {
     /// Insert each detected region above the source layers in the same edit.
     pub fn insert_highlights(
@@ -18,6 +16,7 @@ impl Selection {
         project: &mut Project,
         position: Time,
         duration: Time,
+        color: Color<u8>,
     ) -> Result<Vec<ItemAddress>, String> {
         let canvas = project.canvas_size;
         let step = project.frame_step();
@@ -55,7 +54,7 @@ impl Selection {
                 let VideoItemContent::Shape(shape) = &mut item.content else {
                     unreachable!("shape constructor must create a shape")
                 };
-                shape.fill = TimelineValue::new_const(MARKER_YELLOW);
+                shape.fill = TimelineValue::new_const(color);
                 shape.size = if reveal == Time::ZERO {
                     TimelineValue::new_const(size)
                 } else {

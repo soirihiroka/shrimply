@@ -36,6 +36,14 @@ pub(super) fn distance(quad: [Vec2; 4], point: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+pub(super) fn line_band_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2) -> f32 {
+    let normal = ((tr - tl) + (br - bl)).normalize_or_zero().perp();
+    let position = point.dot(normal);
+    let top = tl.dot(normal).min(tr.dot(normal));
+    let bottom = bl.dot(normal).max(br.dot(normal));
+    (top - position).max(position - bottom).max(0.0)
+}
+
 pub(super) fn caret_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2, at: f32) -> f32 {
     distance_to_segment(point, tl.lerp(tr, at), bl.lerp(br, at))
 }

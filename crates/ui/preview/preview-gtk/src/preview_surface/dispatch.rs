@@ -4,33 +4,15 @@ pub(super) fn attach_frame_scheduler(area: &gtk::GLArea, state: Rc<RefCell<Video
     area.add_tick_callback(move |area, _| {
         let (frame_pending, context_point) = {
             let mut state = state.borrow_mut();
-            let context = state
-                .surface
-                .take_text_menu()
-                .map(|point| {
-                    let point = point.clamp(GlamVec2::ZERO, state.configuration(area).size);
-                    (point, false, true)
-                })
-                .or_else(|| {
-                    state
-                        .surface
-                        .poll_context()
-                        .map(|point| (point, true, false))
-                });
-            (state.surface.take_frame_pending(), context)
+            (
+                state.surface.take_frame_pending(),
+                state.surface.poll_context(),
+            )
         };
-        if let Some((point, touch, selection_only)) = context_point {
+        if let Some(point) = context_point {
             area.activate_action(
                 "preview-context.open",
-                Some(
-                    &(
-                        f64::from(point.x),
-                        f64::from(point.y),
-                        touch,
-                        selection_only,
-                    )
-                        .to_variant(),
-                ),
+                Some(&(f64::from(point.x), f64::from(point.y), true).to_variant()),
             )
             .expect("preview context menu is installed");
         }

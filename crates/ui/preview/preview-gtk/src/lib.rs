@@ -486,19 +486,19 @@ fn attach_preview_context_menu(
     let surface = video_surface.weak();
     let open = gio::SimpleAction::new(
         "open",
-        Some(glib::VariantTy::new("(ddbb)").expect("preview context parameters")),
+        Some(glib::VariantTy::new("(ddb)").expect("preview context parameters")),
     );
     open.connect_activate(move |_, parameter| {
         let Some(surface) = surface() else {
             return;
         };
         let area = surface.widget().clone();
-        let (x, y, touch, selection_only) = parameter
-            .and_then(|value| value.get::<(f64, f64, bool, bool)>())
+        let (x, y, touch) = parameter
+            .and_then(|value| value.get::<(f64, f64, bool)>())
             .expect("preview context source and position");
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
-        if surface.has_ocr_selection() {
+        if !touch && surface.select_ocr_context(vec2(x as f32, y as f32)) {
             menu.append_i18n("Copy", "preview.copy-text");
             let copy_text = gio::SimpleAction::new("copy-text", None);
             let copy_surface = surface.clone();
@@ -522,11 +522,7 @@ fn attach_preview_context_menu(
                 }
             });
             actions.add_action(&create);
-        }
-        if selection_only {
-            if actions.has_action("copy-text") {
-                show_preview_menu(&area, (x, y, touch), &menu, &actions);
-            }
+            show_preview_menu(&area, (x, y, touch), &menu, &actions);
             return;
         }
         for item in preview_toolbar::context_menu(&preferences, true) {
@@ -665,11 +661,8 @@ fn attach_preview_context_menu(
         let Some(area) = area.upgrade() else {
             return;
         };
-        area.activate_action(
-            "preview-context.open",
-            Some(&(x, y, false, false).to_variant()),
-        )
-        .expect("preview context menu is installed");
+        area.activate_action("preview-context.open", Some(&(x, y, false).to_variant()))
+            .expect("preview context menu is installed");
     });
     video_surface.widget().add_controller(click);
 }
