@@ -84,10 +84,22 @@ def verify(output, package, worker_directory):
         )
         source.write_bytes(sample)
 
-        os.environ["R3DSDK_DIR"] = str(directory / "RED")
-        os.environ.pop("SHRIMPLY_RED_PREVIEW", None)
-        info = decode(directory / adapter_name, source)
-        env = dict(os.environ, XDG_DATA_HOME=scratch, SHRIMPLY_CODEC_PACKAGES="")
+        env = dict(
+            os.environ,
+            XDG_DATA_HOME=scratch,
+            SHRIMPLY_CODEC_PACKAGES="",
+            R3DSDK_DIR=str(directory / "RED"),
+        )
+        env.pop("SHRIMPLY_RED_PREVIEW", None)
+        # The child unloads the adapter before Windows removes the temporary DLLs.
+        decoded = subprocess.run(
+            [sys.executable, __file__, "decode", directory / adapter_name, source],
+            stdout=subprocess.PIPE,
+            env=env,
+            timeout=60,
+            check=True,
+        )
+        info = tuple(json.loads(decoded.stdout))
         worker = subprocess.run(
             [worker_directory / worker_name, f"red-test-{uuid.uuid4()}", "r3d", source],
             input=b"",
@@ -102,4 +114,7 @@ def verify(output, package, worker_directory):
 
 if __name__ == "__main__":
     output, package, worker = sys.argv[1:]
-    verify(Path(output).resolve(), package, Path(worker).resolve())
+    if output == "decode":
+        print(json.dumps(decode(Path(package), Path(worker))))
+    else:
+        verify(Path(output).resolve(), package, Path(worker).resolve())
