@@ -32,11 +32,20 @@ impl<T: Send + 'static> ImportPreparation<T> {
     pub fn start(
         prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_notifying(prepare, || {})
+    }
+
+    pub fn start_notifying(
+        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("project-media-import".into())
             .spawn(move || {
-                let _ = sender.send(prepare());
+                if sender.send(prepare()).is_ok() {
+                    notify();
+                }
             })
             .map_err(|error| format!("Could not start media import: {error}"))?;
         Ok(Self(receiver))
@@ -566,10 +575,26 @@ pub fn bin_drag_payload(path: &str) -> String {
     serde_json::to_string(&(project, path)).unwrap_or_default()
 }
 
-pub fn dragged_bin_file(payload: &str) -> Option<(PathBuf, String)> {
-    let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
-    (project == shrimply_project_document::project::active_project_path())
-        .then_some((project, path))
+/// Accept a native single row or an ordered group of the same scoped row payloads.
+pub fn dragged_bin_files(payload: &str) -> Option<(PathBuf, Vec<String>)> {
+    let active = shrimply_project_document::project::active_project_path();
+    let decode = |payload| {
+        let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
+        (project == active).then_some(path)
+    };
+    if let Some(path) = decode(payload) {
+        return Some((active, vec![path]));
+    }
+    let rows = serde_json::from_str::<Vec<String>>(payload).ok()?;
+    let mut seen = HashSet::new();
+    let mut paths = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let path = decode(row)?;
+        if seen.insert(path.clone()) {
+            paths.push(path);
+        }
+    }
+    (!paths.is_empty()).then_some((active, paths))
 }
 
 pub fn insert_bin_file(
@@ -703,12 +728,12 @@ pub fn insert_bin_captions(
     start: Time,
     target: Option<ModelTrackAddress>,
     collision: CollisionBehavior,
-) -> Result<(), String> {
+) -> Result<native::ImportResult, String> {
     let start = time_from_frame(start.as_frame(project.fps), project.fps)
         .ok_or("Import frame exceeds the supported exact range")?;
     let mut entry = bin_entry("");
     entry.targets.extend(target);
-    apply_vtt(project, &info.caption_cues, &entry, start, collision).map(drop)
+    apply_vtt(project, &info.caption_cues, &entry, start, collision).map(|(_, imported)| imported)
 }
 
 pub fn inspect_bin_file(
@@ -813,10 +838,8 @@ fn import_ebi(
             project.text_files.write(path, text.into(), None)?;
         } else {
             if stage.is_none() {
-                let directory = project_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("media/imported");
+                let directory =
+                    shrimply_path_core::project_directory_for(project_path).join("media/imported");
                 stage = Some(stage_directory(&directory)?);
             }
             let stage = stage.as_ref().expect("Ebi dependency storage is staged");
@@ -948,13 +971,14 @@ fn apply_import(
                 if !scope.logical.is_root() {
                     return Err("VTT imports are only supported in the root scope".into());
                 }
-                overwritten_item_ids.extend(apply_vtt(
+                let (overwritten, _) = apply_vtt(
                     project,
                     &info.caption_cues,
                     entry,
                     projected_start,
                     request.collision,
-                )?);
+                )?;
+                overwritten_item_ids.extend(overwritten);
             } else {
                 let starts = ImportStarts {
                     video: import_start(
@@ -1139,7 +1163,7 @@ fn apply_vtt(
     entry: &ImportEntry,
     start: Time,
     collision: CollisionBehavior,
-) -> Result<HashSet<Uuid>, String> {
+) -> Result<(HashSet<Uuid>, native::ImportResult), String> {
     if entry
         .targets
         .iter()
@@ -1197,8 +1221,8 @@ fn apply_vtt(
         }
         CollisionBehavior::NewTrack => {}
     }
-    native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
-    Ok(overwritten)
+    let imported = native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
+    Ok((overwritten, imported))
 }
 
 fn target_indices(
@@ -1703,10 +1727,7 @@ fn stage_sources(
             None,
         ));
     }
-    let imported = project_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("media/imported");
+    let imported = shrimply_path_core::project_directory_for(project_path).join("media/imported");
     let guard = stage_directory(&imported)?;
     let final_path = &guard.final_path;
     let staging = &guard.staging;

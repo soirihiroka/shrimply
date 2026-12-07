@@ -151,17 +151,20 @@ fn player(
         .width_chars(34)
         .build();
     time_label.add_css_class("monospace");
-    let playback_speed_label = rail::label(tr!("x1").as_ref(), 4);
-    rail::slot(&playback_speed_label);
-    playback_speed_label.add_css_class("dim-label");
+    let (playback_speed, playback_speed_label) =
+        rail::readout(tr!("x1").as_ref(), rail::LAYOUT.slot_size);
+    rail::slot(&playback_speed);
+    playback_speed.add_css_class("preview-rail-speed");
+    playback_speed.add_css_class("dim-label");
     playback_speed_label.set_tooltip_i18n("Playback speed");
-    let frame_rate_label = rail::label(tr!("--").as_ref(), 3);
+    let (frame_rate, frame_rate_label) =
+        rail::readout(tr!("--").as_ref(), rail::LAYOUT.content_size());
     frame_rate_label.add_css_class("monospace");
     frame_rate_label.add_css_class("preview-frame-rate-label");
     let frame_rate_button = rail::toggle();
     frame_rate_button.set_action_name(Some("win.performance"));
     frame_rate_button.set_tooltip_i18n("Performance");
-    frame_rate_button.set_child(Some(&frame_rate_label));
+    frame_rate_button.set_child(Some(&frame_rate));
 
     let playbar_controls = transport::controls(
         &[&step_back_button, &play_button, &step_forward_button],
@@ -193,7 +196,7 @@ fn player(
         let view: &gtk::Widget = match slot {
             RailSlot::Status => loading_indicator.widget().upcast_ref(),
             RailSlot::FrameRate => frame_rate_button.upcast_ref(),
-            RailSlot::Speed => playback_speed_label.upcast_ref(),
+            RailSlot::Speed => playback_speed.upcast_ref(),
             RailSlot::Divider => divider.upcast_ref(),
             RailSlot::Guides => guide_button.upcast_ref(),
             RailSlot::TextSelection => ocr_button.upcast_ref(),

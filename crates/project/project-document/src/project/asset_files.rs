@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc};
 
 use super::{Asset, Project, TextFiles, validate_text_path};
 
@@ -15,6 +15,21 @@ pub enum AssetOrigin {
 }
 
 impl Project {
+    /// Read the manifest, registering legacy timeline references when necessary.
+    pub fn indexed_assets(&self) -> Result<Cow<'_, Self>, String> {
+        if self
+            .timeline_assets()
+            .iter()
+            .any(|asset| asset.project_path().is_none())
+        {
+            let mut indexed = self.clone();
+            indexed.index_assets()?;
+            Ok(Cow::Owned(indexed))
+        } else {
+            Ok(Cow::Borrowed(self))
+        }
+    }
+
     pub fn project_sources(&self) -> super::ProjectSources {
         super::ProjectSources {
             text: self.text_files.snapshot(),

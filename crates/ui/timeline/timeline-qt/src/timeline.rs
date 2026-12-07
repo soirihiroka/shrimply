@@ -18,6 +18,7 @@ pub use shrimply_timeline_nori::scene::PointerButton as ToolkitPointerButton;
 use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuRequest, TrackAddAction,
     TrackAddOutcome, VideoFrameSelection,
+    external_content::{ExternalDrop, ExternalDropAction},
     metrics::*,
     scene::{
         Event, Frame, KeyAction, PointerButton, Scene, TimelineModifiers, TrackAddMenuRequest,
@@ -31,8 +32,9 @@ use shrimply_video_recording as video_recording;
 use std::ffi::c_void;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+#[repr(u8)]
 pub enum TrackFileImport {
-    Started,
+    Started = 1,
     ConfirmRemux,
 }
 
@@ -541,8 +543,28 @@ impl ToolkitTimeline {
         let deletion = self.deletion.take().ok_or("No track deletion is pending")?;
         self.scene.confirm_delete_selected_tracks(deletion)
     }
-    pub fn drop_project_file(&mut self, payload: &str, x: f32, y: f32) -> Result<(), String> {
-        self.scene.drop_project_file(payload, vec2(x, y)).map(drop)
+    pub fn preview_external_drop(&mut self, content: Option<ExternalDrop>, point: Vec2) -> bool {
+        self.scene.preview_external_drop(content, point)
+    }
+
+    pub fn drop_external(
+        &mut self,
+        content: ExternalDrop,
+        point: Vec2,
+    ) -> Result<TrackFileImport, String> {
+        if self.track_remux_request.is_some() {
+            self.scene.preview_external_drop(None, point);
+            return Err("A track import is already awaiting confirmation".into());
+        }
+        match self.scene.perform_external_drop(content, Some(point))? {
+            ExternalDropAction::ConfirmRemux { batch } => {
+                self.track_remux_request = Some(batch);
+                Ok(TrackFileImport::ConfirmRemux)
+            }
+            ExternalDropAction::Complete | ExternalDropAction::Importing(_) => {
+                Ok(TrackFileImport::Started)
+            }
+        }
     }
 
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {

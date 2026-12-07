@@ -1,4 +1,4 @@
-use objc2::{ClassType, rc::Retained};
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSModalResponseOK, NSOpenPanel, NSPasteboard,
 };
@@ -13,7 +13,7 @@ use shrimply_timeline_nori::{
 };
 use std::path::PathBuf;
 
-pub(super) use shrimply_components_appkit::ScopedUrl;
+pub(super) use shrimply_components_appkit::{ScopedUrl, pasteboard_file_urls as file_urls};
 
 #[derive(Default)]
 pub struct Imports {
@@ -74,7 +74,7 @@ impl Imports {
 
     pub fn poll(&mut self, session: &EditorSession) -> Result<(), String> {
         loop {
-            let completion = self.queue.poll(&mut session.project.borrow_mut());
+            let completion = self.queue.poll(&mut session.project.borrow_mut(), None);
             let Some(completion) = completion else {
                 return Ok(());
             };
@@ -168,21 +168,6 @@ pub fn file_url_paths(urls: &[Retained<NSURL>]) -> Result<Vec<PathBuf>, String> 
         return Err("drop contains no files".into());
     }
     Ok(paths)
-}
-
-pub fn file_urls(pasteboard: &NSPasteboard) -> Vec<Retained<NSURL>> {
-    // Request NSURL objects so AppKit performs percent decoding and preserves file-system paths.
-    unsafe {
-        pasteboard.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), None)
-    }
-    .map(|objects| {
-        objects
-            .iter()
-            .filter_map(|object| object.downcast::<NSURL>().ok())
-            .filter(|url| url.isFileURL())
-            .collect()
-    })
-    .unwrap_or_default()
 }
 
 pub fn stage_clipboard_file_urls(

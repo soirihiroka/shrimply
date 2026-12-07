@@ -144,7 +144,6 @@ impl AnalysisControlPresentation {
 pub enum InspectorControlAction {
     AddBinFile,
     CreateEbiBinFile,
-    InsertBinFile,
     GenerateVideo {
         model: u64,
     },
