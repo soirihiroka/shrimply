@@ -10,7 +10,7 @@ $ make dev-project-server
 ```
 
 The server binds to `127.0.0.1:27486` and stores data in
-`target/project-server-dev.sqlite` and its adjacent `.media` directory.
+`target/project-server-dev.sqlite` and its adjacent `.blobs` directory. Use a fresh storage volume for protocol 6 projects.
 Run `make project-server-check` to lint the Rust server.
 
 ## Build the Docker image

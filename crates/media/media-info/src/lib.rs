@@ -79,6 +79,8 @@ pub struct FileSystemInfo {
     pub path: String,
     pub canonical_path: Option<String>,
     pub file_name: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub extension: Option<String>,
     pub byte_size: u64,
     pub created_unix_seconds: Option<i64>,
@@ -177,7 +179,39 @@ pub struct FileInfo {
     pub diagnostics: Vec<String>,
 }
 
+impl FileInfo {
+    pub fn playback_duration(&self) -> Option<panko_core::Time> {
+        let streams = self
+            .streams
+            .iter()
+            .filter(|stream| {
+                matches!(stream.kind.as_str(), "audio" | "video")
+                    && !stream.disposition.contains("ATTACHED_PIC")
+            })
+            .filter_map(|stream| stream.duration.as_ref());
+        let container = self
+            .container
+            .as_ref()
+            .and_then(|container| container.duration.as_ref());
+        streams
+            .chain(container)
+            .filter_map(|duration| {
+                let base = &duration.time_base;
+                let ticks_per_second = panko_core::fraction_new(base.denominator, base.numerator);
+                panko_core::time_from_signed_frame(duration.value, ticks_per_second)
+            })
+            .filter(|duration| *duration > panko_core::Time::ZERO)
+            .max()
+    }
+}
+
 pub fn inspect(asset: &Asset) -> Result<Arc<FileInfo>, String> {
+    if let Some(metadata) = asset.bound_metadata()? {
+        let mut info: FileInfo = rmp_serde::from_slice(&metadata)
+            .map_err(|error| format!("Invalid project server media metadata: {error}"))?;
+        info.file.path = asset.path().display().to_string();
+        return Ok(Arc::new(info));
+    }
     let snapshot = asset.snapshot()?;
     let key = snapshot.cache_key();
     if let Some(info) = CACHE
@@ -225,6 +259,7 @@ fn inspect_uncached(asset: &AssetSnapshot) -> Result<(FileInfo, bool), String> {
             file_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned()),
+            display_name: None,
             extension: path
                 .extension()
                 .map(|extension| extension.to_string_lossy().into_owned()),

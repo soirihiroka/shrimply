@@ -435,6 +435,17 @@ pub use shrimply_editor_state::player_state::change_history;
 
 pub fn suggested_save_as_path() -> PathBuf {
     let current = project::active_project_path();
+    if shrimply_project_service::SharedWorkspace::open(&current)
+        .is_ok_and(|workspace| workspace.is_some())
+    {
+        let name = project::committed_project().map_or_else(
+            || "project".into(),
+            |project| project::creation::filename_stem(&project.name),
+        );
+        let directory =
+            glib::user_special_dir(glib::UserDirectory::Documents).unwrap_or_else(glib::home_dir);
+        return directory.join(format!("{name} copy.shrimp"));
+    }
     let name = current
         .file_stem()
         .and_then(|name| name.to_str())

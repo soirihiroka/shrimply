@@ -663,6 +663,7 @@ impl Project {
     pub fn assets(&self) -> Vec<&Asset> {
         self.asset_files
             .values()
+            .chain(self.captured_http_assets.values())
             .chain(
                 self.timeline_assets()
                     .into_iter()
@@ -789,6 +790,9 @@ impl Project {
     }
 
     pub fn visit_assets_mut(&mut self, mut visit: impl FnMut(&mut Asset)) {
+        for asset in self.captured_http_assets.values_mut() {
+            visit(asset);
+        }
         for asset in std::sync::Arc::make_mut(&mut self.asset_files).values_mut() {
             visit(asset);
         }

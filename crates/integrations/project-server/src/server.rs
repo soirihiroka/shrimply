@@ -17,11 +17,9 @@ use http_body_util::Full;
 use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shrimply_audio_engine::waveform;
-use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
-    DNS_SD_SERVICE, LEGACY_CHECKPOINT_FIELD, LiveRecordingSessionState, LiveSessionSummary,
-    MeshHostDevices, PublishRequest, SERVER_PROTOCOL, ServerVersion, SyncRequest,
-    UPLOAD_CHUNK_BYTES, blob_digest,
+    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest,
+    SERVER_PROTOCOL, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES, blob_digest,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -45,12 +43,19 @@ use crate::{
     live::LiveHub,
     maintenance,
     media::BlobStore,
-    store::{Document, Failure, PreparedDocument, Presence, Store},
+    store::{Document, Failure, PreparedDocument, Presence, Store, typed_document},
 };
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 type Reply<T> = Result<Response<T>, Status>;
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Upload {
+    project: Uuid,
+    digest: String,
+    length: u64,
+    filename: Option<String>,
+}
 
 struct Authority {
     version: ServerVersion,
@@ -301,19 +306,64 @@ impl ProjectRpc {
 
     async fn append(
         &self,
-        project: Uuid,
-        digest: &str,
+        upload: &Upload,
         offset: u64,
-        total: u64,
         bytes: Bytes,
     ) -> Result<rpc::UploadReceipt, Status> {
         let guard = self.0.media_lifecycle.clone().read_owned().await;
+        let Upload {
+            project,
+            digest,
+            length,
+            filename,
+        } = upload;
+        let (project, digest, length, filename) =
+            (*project, digest.clone(), *length, filename.clone());
         self.project_exists(project).await?;
-        let blobs = self.0.blobs.clone();
-        let digest = digest.to_owned();
+        let authority = self.0.clone();
         blocking(move || {
             let _guard = guard;
-            blobs.append(project, &digest, offset, total, &bytes)
+            {
+                let store = authority
+                    .store
+                    .lock()
+                    .expect("project server store poisoned");
+                if let Some(receipt) = store.completed_upload(project, &digest)? {
+                    return Ok(receipt);
+                }
+            }
+            let receipt = authority
+                .blobs
+                .append(project, &digest, offset, length, &bytes)?;
+            let store = authority
+                .store
+                .lock()
+                .expect("project server store poisoned");
+            if receipt.complete {
+                store.record_blob(project, &digest, receipt.offset, filename.as_deref())?;
+                if let Err(error) = authority.blobs.discard_completed(project, &digest) {
+                    eprintln!("Could not remove completed upload {digest}: {error:?}");
+                }
+                Ok(receipt)
+            } else {
+                Ok(store.completed_upload(project, &digest)?.unwrap_or(receipt))
+            }
+        })
+        .await
+    }
+
+    async fn upload_status(
+        &self,
+        project: Uuid,
+        digest: String,
+    ) -> Result<rpc::UploadReceipt, Status> {
+        let _guard = self.0.media_lifecycle.read().await;
+        let blobs = self.0.blobs.clone();
+        let key = digest.clone();
+        let partial = blocking(move || blobs.progress(project, &key)).await?;
+        self.store(move |store| {
+            store.exists(project)?;
+            Ok(store.completed_upload(project, &digest)?.unwrap_or(partial))
         })
         .await
     }
@@ -433,36 +483,39 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     ) -> Reply<Self::WaveformsStream> {
         let request = request.into_inner();
         let id = uuid(&request.project)?;
-        let version = self.store(move |store| store.document(id)).await?;
         let blobs = self.0.blobs.clone();
-        let inputs = blocking(move || {
-            let mut inputs = waveform::Inputs::new(&waveform_project(&version.project)?);
-            if request
-                .inputs
-                .is_some_and(|expected| expected != inputs.signature())
-            {
-                return Err(Failure::Conflict(version.revision));
-            }
-            if !inputs.supports_shared_generation() {
-                return Ok(None);
-            }
-            for item in inputs
-                .items
-                .iter_mut()
-                .filter(|item| item.uses_file_asset())
-            {
-                let digest = blob_digest(item.file.path()).ok_or_else(|| {
-                    Failure::BadRequest("invalid shared waveform media reference".into())
-                })?;
-                let path = blobs.blob(id, digest)?;
-                let length = blobs.length(id, digest)?;
-                item.file
-                    .bind_reader(length, move || Ok(Box::new(std::fs::File::open(&path)?)));
-            }
-            Ok(Some(inputs))
-        })
-        .await?
-        .ok_or_else(|| Status::failed_precondition("unsupported shared waveform inputs"))?;
+        let inputs = self
+            .store(move |store| {
+                let version = store.document(id)?;
+                let mut inputs = waveform::Inputs::new(
+                    &typed_document(&version.project)?.upgrade_recorded_controls(),
+                );
+                if request
+                    .inputs
+                    .is_some_and(|expected| expected != inputs.signature())
+                {
+                    return Err(Failure::Conflict(version.revision));
+                }
+                if !inputs.supports_shared_generation() {
+                    return Ok(None);
+                }
+                for item in inputs
+                    .items
+                    .iter_mut()
+                    .filter(|item| item.uses_file_asset())
+                {
+                    let digest = blob_digest(item.file.path()).ok_or_else(|| {
+                        Failure::BadRequest("invalid shared waveform media reference".into())
+                    })?;
+                    let path = blobs.blob(digest)?;
+                    let length = store.media(id, digest)?.length;
+                    item.file
+                        .bind_reader(length, move || Ok(Box::new(std::fs::File::open(&path)?)));
+                }
+                Ok(Some(inputs))
+            })
+            .await?
+            .ok_or_else(|| Status::failed_precondition("unsupported shared waveform inputs"))?;
         Ok(Response::new(Box::pin(waveform::stream(
             inputs,
             self.0.waveform_cache.clone(),
@@ -472,13 +525,12 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn delete(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Empty> {
         let project = uuid(&request.into_inner().project)?;
         let guard = self.0.media_lifecycle.clone().write_owned().await;
-        let blobs = self.0.blobs.clone();
         let live = self.0.live.clone();
         self.store(move |store| {
             let _guard = guard;
             store.delete(project)?;
             live.remove_project(project);
-            blobs.remove_project(project)
+            Ok(())
         })
         .await?;
         Ok(Response::new(rpc::Empty {}))
@@ -781,25 +833,86 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn stat_blob(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Blob> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
-        self.project_exists(project).await?;
-        let blobs = self.0.blobs.clone();
         let digest = request.digest;
-        let result = blocking(move || {
-            Ok(rpc::Blob {
-                length: blobs.length(project, &digest)?,
-                digest,
-            })
-        })
-        .await?;
+        let result = self
+            .store(move |store| store.media(project, &digest))
+            .await?;
         Ok(Response::new(result))
+    }
+
+    async fn blob_metadata(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Value> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let digest = request.digest;
+        let _guard = self.0.media_lifecycle.read().await;
+        let key = digest.clone();
+        let (blob, metadata) = self
+            .store(move |store| Ok((store.media(project, &key)?, store.blob_metadata(&key)?)))
+            .await?;
+        let msgpack = if let Some(metadata) = metadata {
+            metadata
+        } else {
+            let blobs = self.0.blobs.clone();
+            let probe = blob.clone();
+            let metadata = blocking(move || blobs.probe(&probe.digest, probe.length)).await?;
+            self.store(move |store| {
+                store.record_blob_metadata(&digest, &metadata)?;
+                Ok(metadata)
+            })
+            .await?
+        };
+        let mut info: shrimply_media_info::FileInfo =
+            decode(&msgpack).map_err(|error| status(Failure::Storage(error.to_string())))?;
+        info.file.file_name = blob.original_filename;
+        info.file.display_name = Some(blob.display_name);
+        info.file.extension = info
+            .file
+            .file_name
+            .as_deref()
+            .and_then(|name| Path::new(name).extension())
+            .and_then(|ext| ext.to_str())
+            .map(str::to_owned);
+        value_reply(&info)
+    }
+
+    async fn resolve_http_asset(
+        &self,
+        request: Request<rpc::HttpAssetRequest>,
+    ) -> Reply<rpc::HttpAsset> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let url = http_asset_url(&request.url)?;
+        let asset = self
+            .store(move |store| store.resolve_http_asset(project, url, &request.lease))
+            .await?;
+        Ok(Response::new(asset))
+    }
+
+    async fn finish_http_asset(
+        &self,
+        request: Request<rpc::HttpAssetCapture>,
+    ) -> Reply<rpc::HttpAsset> {
+        let request = request.into_inner();
+        let project = uuid(&request.project)?;
+        let url = http_asset_url(&request.url)?;
+        let asset = self
+            .store(move |store| {
+                store.finish_http_asset(project, url, &request.lease, request.digest.as_deref())
+            })
+            .await?;
+        Ok(Response::new(asset))
+    }
+
+    async fn list_http_assets(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::HttpAssets> {
+        let project = uuid(&request.into_inner().project)?;
+        let assets = self.store(move |store| store.http_assets(project)).await?;
+        Ok(Response::new(rpc::HttpAssets { assets }))
     }
 
     async fn upload_progress(&self, request: Request<rpc::BlobId>) -> Reply<rpc::UploadReceipt> {
         let request = request.into_inner();
         let project = uuid(&request.project)?;
-        self.project_exists(project).await?;
-        let blobs = self.0.blobs.clone();
-        let progress = blocking(move || blobs.progress(project, &request.digest)).await?;
+        let progress = self.upload_status(project, request.digest).await?;
         Ok(Response::new(progress))
     }
 
@@ -824,11 +937,15 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let blob = range
             .blob
             .ok_or_else(|| Status::invalid_argument("missing blob ID"))?;
-        let project = uuid(&blob.project)?;
-        self.project_exists(project).await?;
-        let blobs = self.0.blobs.clone();
-        let digest = blob.digest.clone();
-        let progress = blocking(move || blobs.progress(project, &digest)).await?;
+        let upload = Upload {
+            project: uuid(&blob.project)?,
+            digest: blob.digest,
+            length: range.total,
+            filename: original_filename(range.original_filename)?,
+        };
+        let progress = self
+            .upload_status(upload.project, upload.digest.clone())
+            .await?;
         if progress.offset > range.total {
             return Err(Status::invalid_argument("upload size changed"));
         }
@@ -860,9 +977,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             if chunk.data.len() != UPLOAD_CHUNK_BYTES {
                 return Err(Status::invalid_argument("incomplete media chunk"));
             }
-            let progress = self
-                .append(project, &blob.digest, offset, range.total, chunk.data)
-                .await?;
+            let progress = self.append(&upload, offset, chunk.data).await?;
             if progress.complete || progress.offset != next {
                 return Ok(Response::new(progress));
             }
@@ -871,9 +986,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         if offset + final_chunk.len() as u64 != range.total {
             return Err(Status::invalid_argument("incomplete media upload"));
         }
-        let progress = self
-            .append(project, &blob.digest, offset, range.total, final_chunk)
-            .await?;
+        let progress = self.append(&upload, offset, final_chunk).await?;
         Ok(Response::new(progress))
     }
 
@@ -885,17 +998,18 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             .blob
             .ok_or_else(|| Status::invalid_argument("missing blob ID"))?;
         let project = uuid(&blob.project)?;
-        self.project_exists(project).await?;
+        let _guard = self.0.media_lifecycle.read().await;
+        let digest = blob.digest.clone();
+        let metadata = self
+            .store(move |store| store.media(project, &digest))
+            .await?;
+        if range.total != metadata.length {
+            return Err(Status::invalid_argument("invalid media length"));
+        }
         let file = self
             .0
             .blobs
-            .read(
-                project,
-                &blob.digest,
-                range.offset,
-                range.length,
-                range.total,
-            )
+            .read(&blob.digest, range.offset, range.length, range.total)
             .await
             .map_err(status)?;
         let stream = tokio_util::io::ReaderStream::with_capacity(file, TRANSFER_CHUNK_BYTES);
@@ -926,22 +1040,33 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
         .map_err(|_| Status::invalid_argument("invalid project, item, or operation ID"))
 }
 
-fn waveform_project(value: &Document) -> Result<Project, Failure> {
-    let project: Project = if let Some(legacy) = value.get(LEGACY_CHECKPOINT_FIELD) {
-        let serde_value::Value::String(legacy) = legacy else {
-            return Err(Failure::BadRequest("invalid legacy checkpoint".into()));
-        };
-        let bytes = STANDARD
-            .decode(legacy)
-            .map_err(|error| Failure::BadRequest(error.to_string()))?;
-        decode_shrimp(&bytes).map_err(Failure::BadRequest)?
-    } else {
-        let fields = serde::de::value::MapDeserializer::<_, serde_value::DeserializerError>::new(
-            value.clone().into_iter(),
-        );
-        Project::deserialize(fields).map_err(|error| Failure::BadRequest(error.to_string()))?
-    };
-    Ok(project.upgrade_recorded_controls())
+fn original_filename(filename: Option<String>) -> Result<Option<String>, Status> {
+    if filename.as_ref().is_some_and(|name| {
+        name.is_empty()
+            || name.len() > 1024
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+    }) {
+        return Err(Status::invalid_argument("invalid original media filename"));
+    }
+    Ok(filename)
+}
+
+fn http_asset_url(value: &str) -> Result<String, Status> {
+    if value.len() > 8192 {
+        return Err(Status::invalid_argument(
+            "HTTP asset URL exceeds 8192 bytes",
+        ));
+    }
+    let mut url =
+        url::Url::parse(value).map_err(|_| Status::invalid_argument("invalid HTTP asset URL"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Status::invalid_argument(
+            "HTTP asset URL must use HTTP or HTTPS",
+        ));
+    }
+    url.set_fragment(None);
+    Ok(url.into())
 }
 
 fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {

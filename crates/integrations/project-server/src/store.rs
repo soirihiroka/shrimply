@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -9,16 +9,18 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
+use shrimply_project_document::project::{Project, decode_shrimp};
 use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
-    PublishRequest, SyncResponse, valid_digest,
+    PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::decode;
+use shrimply_rpc::project as rpc;
 use uuid::Uuid;
 
 use crate::{
     history::{self, Digest, Objects, Reader},
-    media::BlobStore,
+    media::{BlobStore, validate_digest},
 };
 
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
@@ -43,6 +45,7 @@ struct PlayingLiveClip {
 }
 
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
+const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -151,6 +154,7 @@ pub(super) struct PreparedDocument {
     root: Digest,
     objects: Option<Objects>,
     reused_root: Option<Digest>,
+    media: BTreeSet<String>,
 }
 
 impl PreparedDocument {
@@ -159,29 +163,31 @@ impl PreparedDocument {
         previous: Option<(Reader<'_>, &Document, Digest)>,
     ) -> Result<Self, Failure> {
         let document = read_document(payload)?;
-        if document.contains_key("format_version") || document.contains_key("text_files") {
-            let typed: shrimply_project_document::project::Project =
-                decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
-            typed.validate_text_files().map_err(Failure::BadRequest)?;
-            typed.validate_asset_files().map_err(Failure::BadRequest)?;
-        }
+        let typed: Project =
+            decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
+        typed.validate_text_files().map_err(Failure::BadRequest)?;
+        typed.validate_asset_files().map_err(Failure::BadRequest)?;
+        let media = document_media(&typed)?;
         let (root, objects) = Objects::pack(&document, previous)?;
         Ok(Self {
             document,
             root,
             objects: Some(objects),
             reused_root: previous.map(|(_, _, root)| root),
+            media,
         })
     }
 
     pub(super) fn history(db: &Connection, id: Uuid, revision: u64) -> Result<Self, Failure> {
         let (document, root) =
             history::load(db, &id.to_string(), history::sql_revision(revision)?)?;
+        let media = document_media(&typed_document(&document)?)?;
         Ok(Self {
             document,
             root,
             objects: None,
             reused_root: None,
+            media,
         })
     }
 }
@@ -214,7 +220,28 @@ impl Store {
                  request BLOB NOT NULL,
                  revision INTEGER NOT NULL,
                  PRIMARY KEY (project, operation)
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS blobs (
+                 digest TEXT PRIMARY KEY,
+                 length INTEGER NOT NULL,
+                 original_filename TEXT,
+                 display_name TEXT NOT NULL,
+                 metadata BLOB
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS project_media (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 digest TEXT NOT NULL REFERENCES blobs(digest),
+                 PRIMARY KEY (project, digest)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS media_by_digest ON project_media(digest);
+             CREATE TABLE IF NOT EXISTS project_http_assets (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 url TEXT NOT NULL,
+                 digest TEXT,
+                 lease TEXT,
+                 expires_at INTEGER,
+                 PRIMARY KEY (project, url)
+             ) WITHOUT ROWID;",
         )?;
         if !connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = 'opened_at')",
@@ -319,6 +346,11 @@ impl Store {
         id: Uuid,
         prepared: PreparedDocument,
     ) -> Result<ProjectVersion<Document>, Failure> {
+        if !prepared.media.is_empty() {
+            return Err(Failure::BadRequest(
+                "upload media after creating the project".into(),
+            ));
+        }
         let key = id.to_string();
         let PreparedDocument {
             document,
@@ -380,11 +412,208 @@ impl Store {
     pub(super) fn delete(&mut self, id: Uuid) -> Result<(), Failure> {
         let key = id.to_string();
         let transaction = self.connection.transaction()?;
+        let unreferenced = {
+            let mut query = transaction.prepare(
+                "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
+                )",
+            )?;
+            query
+                .query_map([&key], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         transaction.execute("DELETE FROM operation_receipts WHERE project = ?1", [&key])?;
         transaction.execute("DELETE FROM projects WHERE id = ?1", [&key])?;
+        for digest in &unreferenced {
+            transaction.execute("DELETE FROM blobs WHERE digest = ?1", [digest])?;
+        }
         transaction.commit()?;
         self.sessions.remove(&id);
+        for digest in unreferenced {
+            if let Err(error) = self.blobs.remove_blob(&digest) {
+                eprintln!("Could not remove unreferenced media {digest}: {error:?}");
+            }
+        }
+        if let Err(error) = self.blobs.remove_uploads(id) {
+            eprintln!("Could not remove uploads for deleted project {id}: {error:?}");
+        }
         Ok(())
+    }
+
+    pub(super) fn media(&self, project: Uuid, digest: &str) -> Result<rpc::Blob, Failure> {
+        validate_digest(digest)?;
+        self.connection.query_row(
+            "SELECT blob.digest, blob.length, blob.original_filename, blob.display_name
+             FROM project_media JOIN blobs AS blob USING (digest) WHERE project = ?1 AND digest = ?2",
+            params![project.to_string(), digest],
+            |row| blob_fields(row, 0),
+        ).optional()?.ok_or(Failure::Missing)
+    }
+
+    pub(super) fn completed_upload(
+        &self,
+        project: Uuid,
+        digest: &str,
+    ) -> Result<Option<rpc::UploadReceipt>, Failure> {
+        match self.media(project, digest) {
+            Ok(blob) => Ok(Some(rpc::UploadReceipt {
+                offset: blob.length,
+                complete: true,
+            })),
+            Err(Failure::Missing) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn record_blob(
+        &self,
+        project: Uuid,
+        digest: &str,
+        length: u64,
+        filename: Option<&str>,
+    ) -> Result<(), Failure> {
+        let display_name = filename
+            .and_then(|name| Path::new(name).file_stem())
+            .and_then(|name| name.to_str())
+            .unwrap_or(digest);
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO blobs (digest, length, original_filename, display_name) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(digest) DO NOTHING",
+            params![digest, history::sql_revision(length)?, filename, display_name],
+        )?;
+        transaction.execute(
+            "INSERT INTO project_media VALUES (?1, ?2) ON CONFLICT(project, digest) DO NOTHING",
+            params![project.to_string(), digest],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn blob_metadata(&self, digest: &str) -> Result<Option<Vec<u8>>, Failure> {
+        Ok(self.connection.query_row(
+            "SELECT metadata FROM blobs WHERE digest = ?1",
+            [digest],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn record_blob_metadata(
+        &self,
+        digest: &str,
+        metadata: &[u8],
+    ) -> Result<(), Failure> {
+        self.connection.execute(
+            "UPDATE blobs SET metadata = ?2 WHERE digest = ?1 AND metadata IS NULL",
+            params![digest, metadata],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn resolve_http_asset(
+        &mut self,
+        project: Uuid,
+        url: String,
+        lease: &str,
+    ) -> Result<rpc::HttpAsset, Failure> {
+        self.exists(project)?;
+        if let Some(blob) = self.http_blob(project, &url)? {
+            return Ok(rpc::HttpAsset {
+                url,
+                blob: Some(blob),
+                lease: None,
+            });
+        }
+        let lease = if lease.is_empty() {
+            let lease = Uuid::new_v4().to_string();
+            let acquired = self.connection.execute(
+                "INSERT INTO project_http_assets (project, url, lease, expires_at)
+                 VALUES (?1, ?2, ?3, unixepoch() + ?4)
+                 ON CONFLICT(project, url) DO UPDATE SET lease = ?3, expires_at = unixepoch() + ?4
+                 WHERE digest IS NULL AND expires_at <= unixepoch()",
+                params![project.to_string(), url, lease, HTTP_CAPTURE_LEASE_SECONDS],
+            )?;
+            (acquired != 0).then_some(lease)
+        } else {
+            let renewed = self.connection.execute(
+                "UPDATE project_http_assets SET expires_at = unixepoch() + ?4
+                 WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
+                params![project.to_string(), url, lease, HTTP_CAPTURE_LEASE_SECONDS],
+            )?;
+            (renewed != 0).then(|| lease.to_owned())
+        };
+        Ok(rpc::HttpAsset {
+            url,
+            blob: None,
+            lease,
+        })
+    }
+
+    pub(super) fn finish_http_asset(
+        &self,
+        project: Uuid,
+        url: String,
+        lease: &str,
+        digest: Option<&str>,
+    ) -> Result<rpc::HttpAsset, Failure> {
+        if let Some(blob) = self.http_blob(project, &url)? {
+            return Ok(rpc::HttpAsset {
+                url,
+                blob: Some(blob),
+                lease: None,
+            });
+        }
+        let blob = if let Some(digest) = digest {
+            let blob = self.media(project, digest)?;
+            let updated = self.connection.execute(
+                "UPDATE project_http_assets SET digest = ?4, lease = NULL, expires_at = NULL
+                 WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
+                params![project.to_string(), url, lease, digest],
+            )?;
+            if updated == 0 {
+                return Err(Failure::BadRequest("HTTP capture lease expired".into()));
+            }
+            Some(blob)
+        } else {
+            self.connection.execute(
+                "DELETE FROM project_http_assets WHERE project = ?1 AND url = ?2 AND lease = ?3",
+                params![project.to_string(), url, lease],
+            )?;
+            None
+        };
+        Ok(rpc::HttpAsset {
+            url,
+            blob,
+            lease: None,
+        })
+    }
+
+    pub(super) fn http_assets(&mut self, project: Uuid) -> Result<Vec<rpc::HttpAsset>, Failure> {
+        self.exists(project)?;
+        let mut query = self.connection.prepare(
+            "SELECT asset.url, blob.digest, blob.length, blob.original_filename, blob.display_name
+             FROM project_http_assets AS asset JOIN blobs AS blob USING (digest)
+             WHERE asset.project = ?1",
+        )?;
+        let rows = query.query_map([project.to_string()], |row| {
+            Ok(rpc::HttpAsset {
+                url: row.get(0)?,
+                blob: Some(blob_fields(row, 1)?),
+                lease: None,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn http_blob(&self, project: Uuid, url: &str) -> Result<Option<rpc::Blob>, Failure> {
+        let digest: Option<String> = self.connection.query_row(
+            "SELECT digest FROM project_http_assets WHERE project = ?1 AND url = ?2 AND digest IS NOT NULL",
+            params![project.to_string(), url],
+            |row| row.get(0),
+        ).optional()?;
+        digest
+            .map(|digest| self.media(project, &digest))
+            .transpose()
     }
 
     pub(super) fn sync(
@@ -446,7 +675,7 @@ impl Store {
             return Ok(revision);
         }
         self.session(id)?;
-        let session = self.sessions.get_mut(&id).expect("session was opened");
+        let session = self.sessions.get(&id).expect("session was opened");
         let current_revision = session.revision;
         if request.base_revision != current_revision
             || request
@@ -456,11 +685,16 @@ impl Store {
         {
             return Err(Failure::Conflict(current_revision));
         }
-        for digest in &request.media {
-            if !valid_digest(digest) || !self.blobs.is_complete(id, digest)? {
-                return Err(Failure::BadRequest(format!(
-                    "shared project media {digest} has not finished uploading"
-                )));
+        let media = request.media.iter().chain(request.project.media.iter());
+        for digest in media {
+            match self.media(id, digest) {
+                Ok(blob) if self.blobs.has_blob(digest, blob.length)? => {}
+                Ok(_) | Err(Failure::Missing) => {
+                    return Err(Failure::BadRequest(format!(
+                        "shared project media {digest} has not finished uploading"
+                    )));
+                }
+                Err(error) => return Err(error),
             }
         }
         let PreparedDocument {
@@ -508,6 +742,7 @@ impl Store {
         transaction.commit()?;
         let revision = from_disk_revision(revision)?;
         if revision != current_revision {
+            let session = self.sessions.get_mut(&id).expect("session was opened");
             session.document = Arc::new(document);
             session.root = root;
             session.revision = revision;
@@ -543,6 +778,51 @@ impl Store {
             }
         }
     }
+}
+
+fn blob_fields(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<rpc::Blob> {
+    Ok(rpc::Blob {
+        digest: row.get(first)?,
+        length: row.get(first + 1)?,
+        original_filename: row.get(first + 2)?,
+        display_name: row.get(first + 3)?,
+    })
+}
+
+fn document_media(project: &Project) -> Result<BTreeSet<String>, Failure> {
+    if !project.captured_http_assets.is_empty() {
+        return Err(Failure::BadRequest(
+            "Shared projects resolve HTTP assets through the project server".into(),
+        ));
+    }
+    project
+        .assets()
+        .into_iter()
+        .map(|asset| {
+            blob_digest(asset.path()).map(str::to_owned).ok_or_else(|| {
+                Failure::BadRequest(format!(
+                    "shared media {} needs an uploaded blob",
+                    asset.path().display()
+                ))
+            })
+        })
+        .collect()
+}
+
+pub(super) fn typed_document(document: &Document) -> Result<Project, Failure> {
+    if let Some(legacy) = document.get(LEGACY_CHECKPOINT_FIELD) {
+        let Value::String(legacy) = legacy else {
+            return Err(Failure::BadRequest("invalid legacy checkpoint".into()));
+        };
+        let bytes = STANDARD
+            .decode(legacy)
+            .map_err(|error| Failure::BadRequest(error.to_string()))?;
+        return decode_shrimp(&bytes).map_err(Failure::BadRequest);
+    }
+    let fields = serde::de::value::MapDeserializer::<_, serde_value::DeserializerError>::new(
+        document.clone().into_iter(),
+    );
+    Project::deserialize(fields).map_err(|error| Failure::BadRequest(error.to_string()))
 }
 
 fn read_document(payload: &[u8]) -> Result<Document, Failure> {

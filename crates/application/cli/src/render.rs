@@ -248,10 +248,14 @@ pub fn dry_run(options: &Options, force_version: bool) -> Result<serde_json::Val
 }
 
 fn load(options: &Options, force_version: bool) -> Result<(PathBuf, project::Project), String> {
-    let path = options
-        .project
-        .canonicalize()
-        .map_err(|error| format!("Could not open {}: {error}", options.project.display()))?;
+    let path = if shrimply_project_service::SharedWorkspace::open(&options.project)?.is_some() {
+        project::normalized_project_path(&options.project)
+    } else {
+        options
+            .project
+            .canonicalize()
+            .map_err(|error| format!("Could not open {}: {error}", options.project.display()))?
+    };
     if !options.overwrite
         && options
             .output
