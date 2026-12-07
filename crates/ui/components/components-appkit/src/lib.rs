@@ -13,6 +13,8 @@ mod host;
 mod inspector;
 pub mod menu;
 mod number_picker;
+mod scoped_url;
+pub use scoped_url::ScopedUrl;
 mod scrolling;
 mod spinner;
 mod text_input;

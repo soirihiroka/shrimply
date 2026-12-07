@@ -90,6 +90,16 @@ impl Runtime {
         self.inspector_polled_at = std::time::Instant::now();
         let revision = player::snapshot(&self.player).revision;
         let mut changed = self.inspector.as_ref().is_some_and(document::poll);
+        if let Some(result) = self
+            .inspector
+            .as_ref()
+            .and_then(|controller| controller.poll_bin_import())
+        {
+            if let Err(error) = result {
+                self.error = Some(error);
+            }
+            changed = true;
+        }
         changed |= self.inspector_visible
             && self
                 .inspector_document
@@ -268,6 +278,10 @@ impl Runtime {
         let media_bin = document.target == shrimply_inspector_core::InspectorTarget::MediaBin;
         let mut command = request["command"].clone();
         document::remote::validate_file_command(controller, document, &command)?;
+        if media_bin {
+            self.queue_bin_inputs(vec![super::file_drop::BinInput::new(request, source)?])?;
+            return self.backend.snapshot();
+        }
         let staged = self.backend.stage_picked_file(request, source)?;
         let inspected = shrimply_asset::Asset::new(&staged.path).snapshot();
         let result = (|| {
@@ -280,9 +294,6 @@ impl Runtime {
             self.backend
                 .discard_staged(&staged, inspected.as_ref().ok())
                 .map_err(|cleanup| format!("{error}; {cleanup}"))?;
-        } else if media_bin {
-            self.backend
-                .discard_staged(&staged, inspected.as_ref().ok())?;
         }
         result
     }

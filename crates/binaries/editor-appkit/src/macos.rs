@@ -276,6 +276,16 @@ define_class!(
                 self.ivars().trust_dialog_open.set(false);
             }
             for error in shrimply_trust_core::poll_edits() { self.show_error(&error); }
+            if let Some(layout) = self.ivars().layout.get() {
+                if let Some(error) = layout.inspector_controller.poll_bin_import() {
+                    self.show_error(&error);
+                }
+                for canvas in &layout.canvases {
+                    if let Some(error) = canvas.poll_timeline_imports() {
+                        self.show_error(&error);
+                    }
+                }
+            }
             let update = {
                 let _timing = shrimply_process_reporting::diagnostics::timing("Session polling and view-state queue");
                 session.poll()

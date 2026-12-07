@@ -72,7 +72,7 @@ impl CanvasView {
         unsafe { alert.setIcon(None) };
         alert.setMessageText(&NSString::from_str(title));
         let source_scopes = self.ivars().imports.borrow().retain_scopes();
-        let destination_scope = ScopedUrl::new(url);
+        let destination_scope = ScopedUrl::new(url)?;
         let job = Job::spawn(
             move |cancelled, progress| {
                 let _source_scopes = source_scopes;
