@@ -34,59 +34,36 @@ impl Section {
             self.widget.set_header_suffix(button.as_ref());
         }
         let controls = items(&model["controls"]);
-        let inline_actions = model["inline_actions"] == true;
-        for (index, control) in controls
-            .iter()
-            .filter(|control| !inline_actions || control["widget"] != "button")
-            .enumerate()
-        {
-            let previous = items(&self.model["controls"])
-                .iter()
-                .filter(|control| !inline_actions || control["widget"] != "button")
-                .nth(index);
-            if (!inline_actions && previous == Some(control))
-                || (!inline_actions
-                    && self.children.get(index).is_some_and(|widget| {
-                        match text(&control["widget"]) {
-                            "editor" if control["number"].is_object() => {
-                                widget.downcast_ref::<adw::SpinRow>().is_some_and(|row| {
-                                    row.value() == number(&control["number"], "value")
-                                })
-                            }
-                            "choice" if control["name"] == "acceleration-device" => {
-                                widget.downcast_ref::<adw::ComboRow>().is_some_and(|row| {
-                                    u64::from(row.selected())
-                                        == control["selected_index"].as_u64().unwrap_or(u64::MAX)
-                                })
-                            }
-                            "toggle" => {
-                                widget.downcast_ref::<adw::SwitchRow>().is_some_and(|row| {
-                                    row.is_active() == (control["selected"] == true)
-                                        && previous.is_some_and(|previous| {
-                                            previous["label"] == control["label"]
-                                                && previous["enabled"] == control["enabled"]
-                                        })
-                                })
-                            }
-                            _ => false,
+        for (index, control) in controls.iter().enumerate() {
+            let previous = items(&self.model["controls"]).get(index);
+            if previous == Some(control)
+                || self
+                    .children
+                    .get(index)
+                    .is_some_and(|widget| match text(&control["widget"]) {
+                        "editor" if control["number"].is_object() => widget
+                            .downcast_ref::<adw::SpinRow>()
+                            .is_some_and(|row| row.value() == number(&control["number"], "value")),
+                        "choice" if control["name"] == "acceleration-device" => {
+                            widget.downcast_ref::<adw::ComboRow>().is_some_and(|row| {
+                                u64::from(row.selected())
+                                    == control["selected_index"].as_u64().unwrap_or(u64::MAX)
+                            })
                         }
-                    }))
+                        "toggle" => widget.downcast_ref::<adw::SwitchRow>().is_some_and(|row| {
+                            row.is_active() == (control["selected"] == true)
+                                && previous.is_some_and(|previous| {
+                                    previous["label"] == control["label"]
+                                        && previous["enabled"] == control["enabled"]
+                                })
+                        }),
+                        _ => false,
+                    })
             {
                 continue;
             }
 
-            let row = if inline_actions && index == 0 {
-                let row = action_row(text(&control["label"]), text(&control["display"]));
-                for button in controls
-                    .iter()
-                    .filter(|control| control["widget"] == "button")
-                {
-                    row.add_suffix(&action_button(button, bridge));
-                }
-                row.upcast()
-            } else {
-                widget(control, bridge)
-            };
+            let row = widget(control, bridge);
             // PreferencesGroup appends rows. Reattach later rows to retain order.
             let tail = if index < self.children.len() {
                 self.children.split_off(index)
@@ -103,11 +80,7 @@ impl Section {
                 self.children.push(child);
             }
         }
-        let count = controls
-            .iter()
-            .filter(|control| !inline_actions || control["widget"] != "button")
-            .count();
-        for child in self.children.drain(count..) {
+        for child in self.children.drain(controls.len()..) {
             self.widget.remove(&child);
         }
         self.model = model.clone();
@@ -310,9 +283,16 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
             row.add_suffix(&picker);
             row.upcast()
         }
-        "button" | "editor" => {
+        "editor" => {
             let row = action_row(subtitle, "");
             row.add_suffix(&action_button(control, bridge));
+            row.upcast()
+        }
+        "action_row" => {
+            let row = action_row(title, subtitle);
+            for action in items(&control["actions"]) {
+                row.add_suffix(&action_button(action, bridge));
+            }
             row.upcast()
         }
         "loading" => {

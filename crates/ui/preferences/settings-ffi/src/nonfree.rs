@@ -1,4 +1,4 @@
-use super::desktop::poll;
+use super::desktop::{action_row, poll};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shrimply_codec_ipc::packages::{self, Codec};
@@ -140,13 +140,11 @@ impl Settings {
                     "command": {"action": "desktop_codec_enable", "codec": codec.extension()}
                 })
             } else {
-                json!({
-                    "widget": "button",
+                action_row(codec.title(), "", &[json!({
                     "label": text("Install"),
-                    "subtitle": codec.title(),
                     "enabled": enabled,
                     "command": {"action": "desktop_codec_install", "codec": codec.extension()}
-                })
+                })])
             }
         }).collect();
         if self.task.is_some() {

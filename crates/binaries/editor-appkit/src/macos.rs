@@ -31,6 +31,7 @@ use objc2_foundation::{
 };
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::player_state;
+use shrimply_preview_render_core::playback::toolbar;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -325,9 +326,9 @@ define_class!(
                 layout.speed.setToolTip(Some(&NSString::from_str(&format!("Playback speed {speed}"))));
             }
             if previous.is_none_or(|old| old.playing != player.playing) {
-                let label = if player.playing { "Pause" } else { "Play" };
+                let (icon, label) = if player.playing { (toolbar::PAUSE_ICON, "Pause") } else { (toolbar::PLAY_ICON, "Play") };
                 layout.play.setToolTip(Some(&NSString::from_str(label)));
-                layout.play.setImage(Some(&layout::symbol(if player.playing { "pause.fill" } else { "play.fill" }, label)));
+                layout.play.setImage(Some(&layout::symbol(icon, label)));
             }
             for canvas in &layout.canvases {
                 if let Err(error) = canvas.render() {
@@ -471,6 +472,7 @@ impl Editor {
     }
 
     fn show_settings(&self) {
+        let window = self.ivars().window.get().expect("window created");
         self.ivars()
             .settings
             .get_or_init(|| {
@@ -482,7 +484,7 @@ impl Editor {
                     .preferences;
                 settings::SettingsWindow::new(self.mtm(), Some(store.clone()))
             })
-            .present();
+            .present(window);
     }
 
     fn show_shortcuts(&self) {

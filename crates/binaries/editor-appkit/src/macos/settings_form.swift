@@ -199,6 +199,8 @@ private struct SettingsRow: View {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
                 }
                 .labeledContentStyle(CenteredSettingsRow())
@@ -206,9 +208,16 @@ private struct SettingsRow: View {
         }
     }
 
-    @ViewBuilder
     private var accessory: some View {
-        let value = parts.dropFirst(2).first
+        HStack(spacing: 8) {
+            ForEach(parts.indices.dropFirst(2), id: \.self) { index in
+                accessory(parts[index])
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func accessory(_ value: Any) -> some View {
         if let view = value as? NSView {
             let numberPicker = (view as? NSStackView)?.arrangedSubviews.last is NSStepper
             AppKitControl(view: view, fullWidth: false)

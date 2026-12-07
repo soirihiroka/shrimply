@@ -4,6 +4,10 @@ use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
+pub(super) fn action_row(label: &str, subtitle: &str, actions: &[Value]) -> Value {
+    json!({"widget":"action_row","label":label,"subtitle":subtitle,"actions":actions})
+}
+
 #[cfg(target_os = "linux")]
 pub type AccelerationDevices = Result<Vec<(String, String)>, String>;
 
@@ -141,21 +145,26 @@ impl Settings {
             .iter_mut()
             .find(|group| group["label"] == text("Blender").as_ref())
         {
-            group["inline_actions"] = json!(true);
-            group["controls"] = json!([
-                {"widget":"text","label":text("Blender Binary"),"display":binary.as_ref().map(|path| path.display().to_string()).unwrap_or_else(||text("Not configured").into_owned())},
-                {"widget":"button","label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && self.blender.is_none(),"command":{"action":"desktop_blender_clear"}},
-                {"widget":"button","label":text("Choose…"),"enabled":self.blender.is_none(),"command":{"action":"desktop_blender_pick"}}
-            ]);
-            if self.blender.is_some() {
-                group["controls"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"widget":"loading","label":text("Checking Blender…")}));
+            let subtitle = binary.as_ref().map_or_else(
+                || text("Not configured").into_owned(),
+                |path| path.display().to_string(),
+            );
+            let ready = self.blender.is_none();
+            let mut controls = vec![action_row(
+                &text("Blender Binary"),
+                &subtitle,
+                &[
+                    json!({"label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && ready,"command":{"action":"desktop_blender_clear"}}),
+                    json!({"label":text("Choose…"),"enabled":ready,"command":{"action":"desktop_blender_pick"}}),
+                ],
+            )];
+            if !ready {
+                controls.push(json!({"widget":"loading","label":text("Checking Blender…")}));
             }
             if let Some(error) = &self.error {
-                group["controls"].as_array_mut().unwrap().push(json!({"widget":"text","label":text("Could not configure Blender"),"display":error}));
+                controls.push(json!({"widget":"text","label":text("Could not configure Blender"),"display":error}));
             }
+            group["controls"] = json!(controls);
         }
         let installed = self
             .cli_status
@@ -171,9 +180,10 @@ impl Settings {
             Some(Err(error)) => error,
             _ => installed.unwrap_or("shrimply"),
         };
-        let mut group = json!({"widget":"group","label":text("Command Line"),"inline_actions":true,"controls":[
-            {"widget":"text","label":text("CLI"),"display":status},
-            {"widget":"button","label":text(label),"enabled":self.cli.is_none(),"command":{"action":"desktop_cli_install"}}
+        let mut group = json!({"widget":"group","label":text("Command Line"),"controls":[
+            action_row(&text("CLI"), status, &[
+                json!({"label":text(label),"enabled":self.cli.is_none(),"command":{"action":"desktop_cli_install"}}),
+            ])
         ]});
         shrimply_components_core::presentation::normalize_control(
             &mut group,
