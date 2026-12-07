@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -42,9 +43,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -69,6 +72,18 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val bin = document?.optJSONObject("media_bin")
     var mediaQuery by rememberSaveable(timeline.identity) { mutableStateOf("") }
     var showMediaActions by remember { mutableStateOf(false) }
+    var mediaActionPoint by remember { mutableStateOf<Offset?>(null) }
+    val mediaActions: @Composable (() -> Unit) -> Unit = { dismiss ->
+        bin?.getJSONArray("actions")?.objects()?.forEach { action ->
+            DropdownMenuItem(text = { Text(action.getString("label")) },
+                enabled = enabled && action.getBoolean("enabled"),
+                onClick = {
+                    dismiss()
+                    if (action.getString("widget") == "file") selectFile(action)
+                    else send(action.getJSONObject("command"))
+                })
+        }
+    }
     var matchingFiles by remember { mutableStateOf<Set<String>?>(null) }
     val paths = bin?.optJSONArray("paths")?.toString()
     LaunchedEffect(timeline.identity, mediaQuery, paths) {
@@ -84,7 +99,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                    showMediaActions = true
+                    mediaActionPoint = event.changes.firstOrNull()?.position
                     event.changes.forEach { it.consume() }
                 }
             }
@@ -105,16 +120,9 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 IconButton(onClick = { showMediaActions = true }, enabled = enabled) {
                     Icon(iconVector("plus-symbolic"), bin.getString("add_label"), Modifier.size(16.dp))
                 }
-                DropdownMenu(expanded = showMediaActions, onDismissRequest = { showMediaActions = false }) {
-                    bin.getJSONArray("actions").objects().forEach { action ->
-                        DropdownMenuItem(text = { Text(action.getString("label")) },
-                            enabled = enabled && action.getBoolean("enabled"),
-                            onClick = {
-                                showMediaActions = false
-                                if (action.getString("widget") == "file") selectFile(action)
-                                else send(action.getJSONObject("command"))
-                            })
-                    }
+                val dismiss = { showMediaActions = false }
+                DropdownMenu(expanded = showMediaActions, onDismissRequest = dismiss) {
+                    mediaActions(dismiss)
                 }
             }
         }
@@ -132,32 +140,41 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize().clipToBounds().then(contextMenu), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-            category?.getJSONArray("items")?.objects()?.forEachIndexed { index, section ->
-                val id = section.getString("id")
-                val card = section.getBoolean("card")
-                val expanded = section.optBoolean("expanded", true)
-                val controls = if (expanded) section.getJSONArray("controls").objects().filter { control ->
-                    bin == null || mediaQuery.isBlank() || matchingFiles?.contains(control.optString("media_path")) != false
-                } else emptyList()
-                if (index > 0) item(key = "$id/gap", contentType = "gap") { Spacer(Modifier.height(8.dp)) }
-                if (card) item(key = "$id/header", contentType = "header") {
-                    Card(Modifier.fillMaxWidth().animateItem(),
-                        shape = if (controls.isEmpty()) MaterialTheme.shapes.medium else MaterialTheme.shapes.medium.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                        InspectorItemHeader(section, enabled, send)
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().clipToBounds().then(contextMenu), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                category?.getJSONArray("items")?.objects()?.forEachIndexed { index, section ->
+                    val id = section.getString("id")
+                    val card = section.getBoolean("card")
+                    val expanded = section.optBoolean("expanded", true)
+                    val controls = if (expanded) section.getJSONArray("controls").objects().filter { control ->
+                        bin == null || mediaQuery.isBlank() || matchingFiles?.contains(control.optString("media_path")) != false
+                    } else emptyList()
+                    if (index > 0) item(key = "$id/gap", contentType = "gap") { Spacer(Modifier.height(8.dp)) }
+                    if (card) item(key = "$id/header", contentType = "header") {
+                        Card(Modifier.fillMaxWidth().animateItem(),
+                            shape = if (controls.isEmpty()) MaterialTheme.shapes.medium else MaterialTheme.shapes.medium.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                            InspectorItemHeader(section, enabled, send)
+                        }
+                    }
+                    itemsIndexed(controls, key = { _, control -> "$id/${control.getString("id")}" }, contentType = { _, control -> control.getString("widget") }) { row, control ->
+                        if (card) Card(Modifier.fillMaxWidth().animateItem(),
+                            shape = MaterialTheme.shapes.medium.copy(topStart = CornerSize(0.dp), topEnd = CornerSize(0.dp),
+                                bottomStart = if (row == controls.lastIndex) MaterialTheme.shapes.medium.bottomStart else CornerSize(0.dp),
+                                bottomEnd = if (row == controls.lastIndex) MaterialTheme.shapes.medium.bottomEnd else CornerSize(0.dp)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                            Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = if (row == controls.lastIndex) 12.dp else 4.dp)) {
+                                InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
+                            }
+                        } else Box(Modifier.padding(vertical = 2.dp)) { InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest) }
                     }
                 }
-                itemsIndexed(controls, key = { _, control -> "$id/${control.getString("id")}" }, contentType = { _, control -> control.getString("widget") }) { row, control ->
-                    if (card) Card(Modifier.fillMaxWidth().animateItem(),
-                        shape = MaterialTheme.shapes.medium.copy(topStart = CornerSize(0.dp), topEnd = CornerSize(0.dp),
-                            bottomStart = if (row == controls.lastIndex) MaterialTheme.shapes.medium.bottomStart else CornerSize(0.dp),
-                            bottomEnd = if (row == controls.lastIndex) MaterialTheme.shapes.medium.bottomEnd else CornerSize(0.dp)),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                        Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = if (row == controls.lastIndex) 12.dp else 4.dp)) {
-                            InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
-                        }
-                    } else Box(Modifier.padding(vertical = 2.dp)) { InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest) }
+            }
+            if (bin != null) mediaActionPoint?.let { point ->
+                val dismiss = { mediaActionPoint = null }
+                val offset = with(LocalDensity.current) { DpOffset(point.x.toDp(), point.y.toDp()) }
+                AdaptiveMenu(expanded = true, bottomSheet = false, dismiss = dismiss, offset = offset, atPoint = true) {
+                    mediaActions(dismiss)
                 }
             }
         }

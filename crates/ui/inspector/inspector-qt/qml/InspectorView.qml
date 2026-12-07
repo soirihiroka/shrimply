@@ -147,8 +147,8 @@ Item {
             id: inspectorScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            leftPadding: 16
-            rightPadding: 16
+            leftPadding: root.mediaBin ? 0 : 16
+            rightPadding: leftPadding
             topPadding: 4
             bottomPadding: 12
             contentWidth: availableWidth
@@ -156,7 +156,9 @@ Item {
             TapHandler {
                 enabled: root.mediaBin
                 acceptedButtons: Qt.RightButton
-                onTapped: fileActions.popup()
+                onTapped: function(eventPoint) {
+                    fileActions.popup(inspectorScroll, eventPoint.position.x, eventPoint.position.y)
+                }
             }
 
             Connections {
@@ -410,6 +412,8 @@ Item {
                         || kind === InspectorBackend.Analysis
                         ? sensitive : editable && sensitive
                     Layout.fillWidth: true
+                    Layout.leftMargin: root.mediaBin ? 16 : 0
+                    Layout.rightMargin: Layout.leftMargin
                     sourceComponent: inlineRowTail ? null
                         : root.mediaBin ? (visible ? mediaFileControl : null)
                         : kind === InspectorBackend.Boolean ? booleanControl

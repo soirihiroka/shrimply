@@ -88,13 +88,27 @@ pub fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
     let value = to_latest(value)?;
     let bytes = rmp_serde::to_vec_named(&value)
         .map_err(|error| format!("could not encode converted MessagePack project: {error}"))?;
-    rmp_serde::from_slice::<Project>(&bytes)
-        .map(Project::upgrade_recorded_controls)
-        .map_err(|error| format!("could not decode converted MessagePack project: {error}"))
-        .and_then(|mut project| {
-            project.index_assets()?;
-            Ok(project)
-        })
+    let project = rmp_serde::from_slice(&bytes)
+        .map_err(|error| format!("could not decode converted MessagePack project: {error}"))?;
+    finish_decode(project)
+}
+
+pub fn from_shared_document(document: BTreeMap<String, Value>) -> Result<Project, String> {
+    let fields = document
+        .into_iter()
+        .map(|(key, value)| (Value::String(key), value))
+        .collect();
+    // The RPC uses human-readable Serde types, including string UUIDs.
+    let project = to_latest(Value::Map(fields))?
+        .deserialize_into()
+        .map_err(|error| format!("could not decode converted shared project: {error}"))?;
+    finish_decode(project)
+}
+
+fn finish_decode(project: Project) -> Result<Project, String> {
+    let mut project = project.upgrade_recorded_controls();
+    project.index_assets()?;
+    Ok(project)
 }
 
 fn to_latest(mut project: Value) -> Result<Value, String> {

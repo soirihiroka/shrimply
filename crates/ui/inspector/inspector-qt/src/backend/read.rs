@@ -264,13 +264,12 @@ impl qobject::InspectorBackend {
     }
 
     pub fn media_bin_access(&self, row: i32) -> QMap<QMapPair_QString_QVariant> {
-        let Some(access) = self
+        let Some((icon, label)) = self
             .control(0, 0, row)
             .and_then(|control| control.media_access)
         else {
             return QMap::default();
         };
-        let (icon, label) = access.presentation();
         [
             ("icon", QString::from(icon)),
             ("label", shrimply_i18n_qt::text(label)),

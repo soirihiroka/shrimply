@@ -47,7 +47,7 @@ impl InspectorController {
         path: &Path,
     ) -> Result<(), String> {
         match action {
-            InspectorControlAction::AddBinFile => self.add_bin_file(path),
+            InspectorControlAction::AddBinFile => self.add_bin_files(vec![path.to_owned()]),
             InspectorControlAction::SelectVideoGenerationMedia { model, input } => {
                 self.add_video_generation_media(target, model, input, path)
             }

@@ -30,11 +30,10 @@ use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 
 static INSPECTION_CACHE: OnceLock<Mutex<HashMap<InspectionKey, MediaInfo>>> = OnceLock::new();
 static INSPECTIONS: OnceLock<Pipeline<InspectionKey, MediaInspector>> = OnceLock::new();
-static INSPECTION_WORKERS: OnceLock<std::sync::mpsc::SyncSender<shrimply_resource_pipeline::Job>> =
+static INSPECTION_WORKERS: OnceLock<std::sync::mpsc::Sender<shrimply_resource_pipeline::Job>> =
     OnceLock::new();
 
 const MEDIA_INSPECTION_THREADS: usize = 2;
-const MEDIA_INSPECTION_QUEUE: usize = 64;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InspectionKey {
@@ -55,14 +54,7 @@ impl Processor<InspectionKey> for MediaInspector {
         key: InspectionKey,
         _context: &JobContext<Self::Progress>,
     ) -> Result<Self::Output, String> {
-        if matches!(
-            file_kind(&key.path),
-            Some(FileKind::Visual(
-                VisualMediaKind::Manim | VisualMediaKind::Blender
-            ))
-        ) {
-            shrimply_trust_core::approve_import(vec![key.path.clone()])?;
-        }
+        approve_inspection(&key.path)?;
         if let Some(info) = INSPECTION_CACHE
             .get_or_init(Mutex::default)
             .lock()
@@ -139,6 +131,18 @@ pub struct ImportResult {
     pub captions: bool,
 }
 
+pub fn approve_inspection(path: &Path) -> Result<(), String> {
+    if matches!(
+        file_kind(path),
+        Some(FileKind::Visual(
+            VisualMediaKind::Manim | VisualMediaKind::Blender
+        ))
+    ) {
+        shrimply_trust_core::approve_import(vec![path.to_owned()])?;
+    }
+    Ok(())
+}
+
 pub fn request_inspection(
     path: PathBuf,
     canvas_size: CanvasSize,
@@ -155,9 +159,8 @@ pub fn request_inspection(
             Pipeline::new(MediaInspector, |job| {
                 let queued = INSPECTION_WORKERS
                     .get_or_init(|| {
-                        let (sender, receiver) = std::sync::mpsc::sync_channel::<
-                            shrimply_resource_pipeline::Job,
-                        >(MEDIA_INSPECTION_QUEUE);
+                        let (sender, receiver) =
+                            std::sync::mpsc::channel::<shrimply_resource_pipeline::Job>();
                         let receiver = std::sync::Arc::new(Mutex::new(receiver));
                         for index in 0..MEDIA_INSPECTION_THREADS {
                             let receiver = receiver.clone();
@@ -177,8 +180,8 @@ pub fn request_inspection(
                         }
                         sender
                     })
-                    .try_send(job);
-                assert!(queued.is_ok(), "media inspection queue is full");
+                    .send(job);
+                assert!(queued.is_ok(), "media inspection workers stopped");
             })
         })
         .request(key)
@@ -594,22 +597,12 @@ pub fn inspect_asset(
         let visual_kind = if file_kind == FileKind::Visual(VisualMediaKind::Gaussian) {
             shrimply_3dgs_core::RenderSession::load(&source)
                 .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+            snapshot.verify_current()?;
             VisualMediaKind::Gaussian
         } else {
-            if path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-            {
-                shrimply_scene_3d::load_glb(path)
-                    .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
-            } else {
-                shrimply_scene_3d::load_obj(path)
-                    .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
-            }
+            shrimply_scene_3d::load_model(&snapshot)?;
             VisualMediaKind::Obj
         };
-        snapshot.verify_current()?;
         return Ok(MediaInfo {
             source,
             snapshot,

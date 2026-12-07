@@ -500,7 +500,6 @@ impl Scene {
         }
         changed |= self.maintain_video_recording();
         changed |= self.poll_drop_preview();
-        changed |= self.poll_external_content();
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
         changed |= self.performance.updated();

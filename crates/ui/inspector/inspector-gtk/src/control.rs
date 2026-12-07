@@ -24,35 +24,50 @@ pub(super) fn media_bin(
         .build();
     search.set_text(&context.list_state.borrow().media_query);
     toolbar.append(&search);
-    let menu = gtk::Popover::new();
-    let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    for action in actions {
-        let button = value::action_control(context, &context.list_target, action);
-        let popover = menu.downgrade();
-        button.connect_clicked(move |_| {
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
+    let menu = gtk::gio::Menu::new();
+    let commands = gtk::gio::SimpleActionGroup::new();
+    for (index, action) in actions.iter().enumerate() {
+        let name = format!("file-{index}");
+        let model = shrimply_inspector_ffi::control::action(action);
+        menu.append(
+            Some(tr!(model.label).as_ref()),
+            Some(&format!("media-bin.{name}")),
+        );
+        let activate = value::action_handler(context, &context.list_target, action);
+        let anchor = content.downgrade();
+        let command = gtk::gio::SimpleAction::new(&name, None);
+        command.set_enabled(model.enabled);
+        command.connect_activate(move |_, _| {
+            if let Some(anchor) = anchor.upgrade() {
+                activate(anchor.upcast_ref());
             }
         });
-        options.append(&button);
+        commands.add_action(&command);
     }
-    menu.set_child(Some(&options));
     let add = gtk::MenuButton::builder()
         .icon_name("plus-symbolic")
         .tooltip_text(tr!("Add to Media Bin").as_ref())
         .has_frame(false)
-        .popover(&menu)
+        .popover(&gtk::PopoverMenu::from_model(Some(&menu)))
         .build();
+    toolbar.insert_action_group("media-bin", Some(&commands));
+    content.insert_action_group("media-bin", Some(&commands));
     toolbar.append(&add);
     context.category_bar.append(&toolbar);
     context.category_bar.set_visible(true);
     let right_click = gtk::GestureClick::new();
     right_click.set_button(gtk::gdk::BUTTON_SECONDARY);
-    let weak_menu = menu.downgrade();
-    right_click.connect_pressed(move |_, _, _, _| {
-        if let Some(menu) = weak_menu.upgrade() {
-            menu.popup();
-        }
+    right_click.connect_pressed(move |gesture, _, x, y| {
+        let Some(parent) = gesture.widget() else {
+            return;
+        };
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        popover.set_parent(&parent);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        shrimply_components_gtk::ui::unparent_on_close(&popover);
+        popover.popup();
     });
     content.add_controller(right_click);
     let drop = gtk::DropTarget::new(
@@ -74,7 +89,7 @@ pub(super) fn media_bin(
             else {
                 return false;
             };
-            match controller.add_bin_files(&paths) {
+            match controller.add_bin_files(paths) {
                 Ok(()) => {
                     refresh();
                     true
@@ -94,8 +109,7 @@ pub(super) fn media_bin(
     let rows = files
         .iter()
         .map(|file| {
-            let access = file.media_access.map(|access| {
-                let (icon, label) = access.presentation();
+            let access = file.media_access.map(|(icon, label)| {
                 let image = gtk::Image::from_icon_name(icon);
                 image.set_tooltip_text(Some(tr!(label).as_ref()));
                 image
@@ -116,7 +130,6 @@ pub(super) fn media_bin(
                 button.set_hexpand(true);
                 row.append(&button);
                 if let Some(access) = access {
-                    access.set_margin_end(12);
                     row.append(&access);
                 }
                 row.upcast()
@@ -133,6 +146,8 @@ pub(super) fn media_bin(
                 }
                 row.upcast()
             };
+            row.set_margin_start(12);
+            row.set_margin_end(12);
             content.append(&row);
             (file.path.clone(), row)
         })
