@@ -107,6 +107,8 @@ extern "C" std::size_t shrimply_qt_timeline_track_add_menu_icon(std::size_t inde
                                                                   std::uint8_t *output,
                                                                   std::size_t capacity);
 extern "C" bool shrimply_qt_timeline_activate_track_add_menu_item(std::size_t index);
+extern "C" bool shrimply_qt_timeline_drop_project_file(const std::uint8_t *payload,
+                                                         std::size_t length, float x, float y);
 extern "C" std::uint8_t shrimply_qt_timeline_import_track_file(const std::uint8_t *path,
                                                                  std::size_t length);
 extern "C" bool shrimply_qt_timeline_confirm_track_remux(bool remux);
@@ -640,6 +642,18 @@ void TimelineSurface::importTrackFile(const QUrl &url) {
         emit trackRemuxRequested();
     }
     update();
+}
+
+bool TimelineSurface::dropProjectFile(const QString &payload, qreal x, qreal y) {
+    const QByteArray data = payload.toUtf8();
+    const bool accepted = shrimply_qt_timeline_drop_project_file(
+        reinterpret_cast<const std::uint8_t *>(data.constData()),
+        static_cast<std::size_t>(data.size()), static_cast<float>(x), static_cast<float>(y));
+    if (!accepted) {
+        emit contextActionFailed(context_action_error());
+    }
+    update();
+    return accepted;
 }
 
 void TimelineSurface::confirmTrackRemux(bool remux) {

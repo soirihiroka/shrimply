@@ -34,6 +34,7 @@ impl Runtime {
             "status": model.status,
             "status_icon": toolbar::READY_ICON,
             "frame_rate": model.frame_rate,
+            "performance_active": shrimply_timeline_edit::selection_state::performance_inspector(&self.backend.selection),
             "frame_rate_label": model.frame_rate_tooltip,
             "speed": model.speed,
             "speed_label": model.speed_tooltip,

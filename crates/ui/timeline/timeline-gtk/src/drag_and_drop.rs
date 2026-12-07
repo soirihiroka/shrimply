@@ -10,6 +10,66 @@ use super::TimelineRuntime;
 use super::external_content::{self, Content, Origin, Placement};
 
 pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
+    use shrimply_timeline_nori::external_content::{PROJECT_FILE_DRAG_MIME, dragged_bin_file};
+    const MAX_PROJECT_FILE_DRAG_BYTES: usize = 64 * 1024;
+    let bin_drop = gtk::DropTargetAsync::new(
+        Some(gdk::ContentFormats::new(&[PROJECT_FILE_DRAG_MIME])),
+        gdk::DragAction::COPY,
+    );
+    bin_drop.connect_drop({
+        let area = area.downgrade();
+        let runtime = runtime.clone();
+        move |_, drop, x, y| {
+            let point = super::vec2(x as f32, y as f32);
+            if !runtime.borrow().scene.external_drop_target(point) {
+                return false;
+            }
+            let drop = drop.clone();
+            let runtime = runtime.clone();
+            let area = area.clone();
+            glib::spawn_future_local(async move {
+                let path = async {
+                    let (stream, _) = drop
+                        .read_future(&[PROJECT_FILE_DRAG_MIME], glib::Priority::DEFAULT)
+                        .await
+                        .ok()?;
+                    let (bytes, read, error) = stream
+                        .read_all_future(
+                            vec![0; MAX_PROJECT_FILE_DRAG_BYTES],
+                            glib::Priority::DEFAULT,
+                        )
+                        .await
+                        .ok()?;
+                    if error.is_some() || read == bytes.len() {
+                        return None;
+                    }
+                    dragged_bin_file(std::str::from_utf8(&bytes[..read]).ok()?)
+                }
+                .await;
+                let result = path
+                    .ok_or_else(|| "The file belongs to a different project".to_owned())
+                    .and_then(|path| runtime.borrow_mut().scene.drop_project_file(&path, point));
+                drop.finish(if result.is_ok() {
+                    gdk::DragAction::COPY
+                } else {
+                    gdk::DragAction::empty()
+                });
+                if let Some(area) = area.upgrade() {
+                    if let Err(error) = result {
+                        super::interaction::show_error_dialog(
+                            &area,
+                            "Could not insert timeline content",
+                            &error,
+                        );
+                    }
+                    area.queue_render();
+                }
+            });
+            true
+        }
+    });
+    area.add_controller(bin_drop);
+
     let mask_drop = gtk::DropTarget::new(glib::Bytes::static_type(), gdk::DragAction::COPY);
     mask_drop.set_preload(true);
     let mask_motion_runtime = runtime.clone();

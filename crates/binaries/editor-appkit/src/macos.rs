@@ -285,7 +285,7 @@ define_class!(
             if let Some(notice) = update.version_notice { self.show_error(&notice); }
             if let Some(title) = update.title {
                 self.ivars().window.get().expect("window installed").setTitle(&NSString::from_str(&title.text));
-                if let Some(control) = self.ivars().project_title.get() { control.update(&title.text); }
+                if let Some(control) = self.ivars().project_title.get() { control.update(&title); }
             }
             let settings_errors = self.ivars().project_settings.borrow().as_ref()
                 .map(|(_, inspector)| inspector.poll(self.mtm())).unwrap_or_default();
@@ -432,6 +432,13 @@ define_class!(
         #[unsafe(method(projectSettings:))]
         fn project_settings(&self, _sender: &NSObject) {
             self.show_project_settings();
+        }
+
+        #[unsafe(method(projectSaveError:))]
+        fn project_save_error(&self, _sender: &NSObject) {
+            if let Some(error) = self.ivars().session.get().and_then(|session| session.title().save_error) {
+                self.show_error(&error);
+            }
         }
 
         #[unsafe(method(togglePerformanceInspector:))]

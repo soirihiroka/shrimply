@@ -17,6 +17,7 @@ mod scrolling;
 mod spinner;
 mod text_input;
 
+pub use action::attach_menu;
 pub use controls::{
     ActionButton, ColorPicker, ProgressButton, ProgressButtonState, ReadOnlyField, SearchChoices,
     StringChoice, StringSelector, Switch, Tab, Tabs, bundled_symbol, choice_menu, column_append,

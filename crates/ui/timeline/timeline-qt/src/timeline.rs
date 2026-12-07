@@ -535,14 +535,14 @@ impl ToolkitTimeline {
         let deletion = self.deletion.take().ok_or("No track deletion is pending")?;
         self.scene.confirm_delete_selected_tracks(deletion)
     }
+    pub fn drop_project_file(&mut self, payload: &str, x: f32, y: f32) -> Result<(), String> {
+        let path = shrimply_timeline_nori::external_content::dragged_bin_file(payload)
+            .ok_or("The file belongs to a different project")?;
+        self.scene.drop_project_file(&path, vec2(x, y))
+    }
+
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {
-        if text == shrimply_timeline_nori::TIMELINE_CLIPBOARD_MARKER {
-            self.scene.paste_context_clipboard()
-        } else if self.scene.insert_external_text(text, None) {
-            Ok(())
-        } else {
-            Err("Could not insert clipboard text".into())
-        }
+        self.scene.paste_context_text(text)
     }
     pub fn destroy(&mut self) {
         self.end_pointer_lock(false, false);

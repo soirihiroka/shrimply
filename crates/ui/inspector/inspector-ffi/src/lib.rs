@@ -13,12 +13,13 @@ mod video;
 
 use serde_json::Value;
 use shrimply_inspector_core::{
-    ControlKind, InspectorController, InspectorDetail, InspectorSection, InspectorSnapshot,
-    InspectorTarget,
+    ControlKind, InspectorControl, InspectorController, InspectorDetail, InspectorSection,
+    InspectorSnapshot, InspectorTarget,
 };
 use shrimply_project_document::project::ItemAddress;
 
 pub use shrimply_inspector_core::BasicInspectorAction;
+pub use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
 pub use video::inspector_item as video_item;
 
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -33,6 +34,12 @@ pub struct InspectorDocument {
 }
 
 impl InspectorDocument {
+    pub fn media_bin(&self) -> Option<(&[InspectorControl], &[InspectorControl])> {
+        (self.target == InspectorTarget::MediaBin)
+            .then(|| media_bin_controls(&self.categories))
+            .flatten()
+    }
+
     /// Native hosts retaining only serialized widgets must refresh running controls.
     pub fn pending(&self) -> bool {
         self.categories
@@ -49,6 +56,20 @@ impl InspectorDocument {
                     .any(|control| control.visible && control.busy)
             })
     }
+}
+
+pub fn media_bin_controls(
+    categories: &[InspectorCategory],
+) -> Option<(&[InspectorControl], &[InspectorControl])> {
+    let [category] = categories else { return None };
+    let [InspectorListItem::Flat(section)] = category.items.as_slice() else {
+        return None;
+    };
+    section.controls.split_at_checked(2)
+}
+
+pub fn media_bin_matches(path: &str, query: &str) -> bool {
+    path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
 }
 
 #[derive(Clone, Debug, PartialEq)]

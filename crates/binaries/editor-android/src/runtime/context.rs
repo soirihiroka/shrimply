@@ -132,10 +132,11 @@ impl Runtime {
                 keys = std::mem::take(&mut menu.keys);
                 self.context_menu = None;
                 if matches!(clipboard, ContextMenuRequest::PasteFromClipboard) {
-                    if request["clipboard_marker"] != true {
-                        return Err("The clipboard does not contain timeline items".into());
-                    }
-                    scene.paste_context_clipboard()?;
+                    let text = request["clipboard_text"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .ok_or("The clipboard does not contain timeline items or text")?;
+                    scene.paste_context_text(text.to_owned())?;
                 }
             }
             "context_delete" => {

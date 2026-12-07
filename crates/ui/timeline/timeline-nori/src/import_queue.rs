@@ -3,7 +3,7 @@ use crate::{
     external_content::OwnedFile,
     import,
     items::NewItemTarget,
-    project::{self, Asset, AssetSnapshot, CanvasSize, Project, Time},
+    project::{self, Asset, AssetOrigin, AssetSnapshot, CanvasSize, Project, Time},
 };
 use shrimply_resource_pipeline::{CancelToken, Event, Subscription, TryNext};
 use shrimply_timeline_edit::{TrackKey, TrackKind, selection_state};
@@ -68,6 +68,62 @@ pub struct Destination {
     collision: DragCollisionMode,
 }
 
+impl Destination {
+    pub(super) fn insert_project_file(
+        self,
+        project: &mut Project,
+        path: &str,
+        default_duration: Time,
+    ) -> Result<(import::ImportResult, Time), String> {
+        use shrimply_editing_api::{
+            imports::{BinFilePlacement, insert_bin_file, inspect_bin_file},
+            protocol::CollisionBehavior,
+        };
+        let result = if import::file_kind(std::path::Path::new(path)) == Some(import::FileKind::Vtt)
+        {
+            let Target::Timeline(target) = self.target else {
+                return Err("A project-file drop needs a timeline destination".into());
+            };
+            let target = target.filter(|track| track.kind() == project::ItemKind::Caption);
+            let collision = match self.collision {
+                DragCollisionMode::Overwrite if target.is_some() => CollisionBehavior::Overwrite,
+                DragCollisionMode::Block => CollisionBehavior::Reject,
+                _ => CollisionBehavior::NewTrack,
+            };
+            let frame = self.start.as_frame(project.fps);
+            *project = insert_bin_file(
+                std::mem::take(project),
+                path,
+                BinFilePlacement {
+                    frame,
+                    scope: project::SequenceScopeId::root(),
+                    target,
+                    collision,
+                },
+                default_duration,
+            )?
+            .commit("Insert project file")?;
+            import::ImportResult {
+                selection: Vec::new(),
+                video: false,
+                audio: false,
+                captions: true,
+            }
+        } else {
+            let info = inspect_bin_file(project, path, default_duration)?;
+            let (result, _) =
+                apply_pending(project, &self.target, self.start, self.collision, &info)?;
+            if !result.video && !result.audio {
+                return Err("The file cannot be inserted at this timeline position".into());
+            }
+            project.index_assets()?;
+            project::commit_edit_checked(project, "Insert project file")?;
+            result
+        };
+        Ok((result, project.duration()))
+    }
+}
+
 pub fn destination(project: &Project, placement: Placement) -> Result<Destination, String> {
     let track = match placement.target {
         NewItemTarget::Automatic => None,
@@ -95,6 +151,7 @@ struct Inspection {
 
 struct PendingBatch {
     batch: BatchId,
+    origin: AssetOrigin,
     target: Target,
     start: Time,
     collision: DragCollisionMode,
@@ -266,6 +323,7 @@ impl ImportQueue {
             project,
             placement,
             default_duration,
+            AssetOrigin::Imported,
         )
     }
 
@@ -286,9 +344,10 @@ impl ImportQueue {
         project: &Project,
         placement: Placement,
         default_duration: Time,
+        origin: AssetOrigin,
     ) -> Result<ImportStart, String> {
         let destination = destination(project, placement)?;
-        self.enqueue_captured(batch, paths, project, destination, default_duration)
+        self.enqueue_captured(batch, paths, project, destination, default_duration, origin)
     }
 
     pub fn enqueue_destination(
@@ -299,7 +358,14 @@ impl ImportQueue {
         default_duration: Time,
     ) -> Result<ImportStart, String> {
         let batch = self.reserve_batch();
-        self.enqueue_captured(batch, paths, project, destination, default_duration)
+        self.enqueue_captured(
+            batch,
+            paths,
+            project,
+            destination,
+            default_duration,
+            AssetOrigin::Imported,
+        )
     }
 
     fn enqueue_captured(
@@ -309,10 +375,12 @@ impl ImportQueue {
         project: &Project,
         destination: Destination,
         default_duration: Time,
+        origin: AssetOrigin,
     ) -> Result<ImportStart, String> {
         crate::external_content::validate_dropped_files(&paths)?;
         let pending = PendingBatch {
             batch,
+            origin,
             target: destination.target,
             start: destination.start,
             collision: destination.collision,
@@ -357,6 +425,7 @@ impl ImportQueue {
         let batch = self.reserve_batch();
         let pending = PendingBatch {
             batch,
+            origin: AssetOrigin::Imported,
             target: Target::Tracks(tracks),
             start,
             collision: DragCollisionMode::NewTrack,
@@ -460,6 +529,7 @@ impl ImportQueue {
         let prepared = self.pending.front_mut()?.phase.poll()?;
         let PendingBatch {
             batch,
+            origin,
             target,
             mut start,
             collision,
@@ -511,6 +581,10 @@ impl ImportQueue {
                     ebi_imports.push(assets);
                     Arc::new(registered)
                 } else {
+                    if origin != AssetOrigin::Imported {
+                        candidate
+                            .register_asset_with_origin(info.source.clone(), origin.clone())?;
+                    }
                     info
                 };
                 let (next, end) = apply_pending(&mut candidate, &target, start, collision, &info)
