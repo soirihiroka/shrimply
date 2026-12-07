@@ -423,6 +423,34 @@ pub unsafe extern "C" fn shrimply_qt_timeline_import_track_file(
 }
 
 #[unsafe(no_mangle)]
+/// # Safety
+///
+/// `payload` must point to `length` readable bytes.
+pub unsafe extern "C" fn shrimply_qt_timeline_drop_project_file(
+    payload: *const u8,
+    length: usize,
+    x: f32,
+    y: f32,
+) -> bool {
+    let payload = unsafe { std::slice::from_raw_parts(payload, length) };
+    let Ok(payload) = std::str::from_utf8(payload) else {
+        return false;
+    };
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return false;
+        };
+        match surfaces.timeline.drop_project_file(payload, x, y) {
+            Ok(()) => true,
+            Err(error) => {
+                surfaces.context_action_error = error;
+                false
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn shrimply_qt_timeline_confirm_track_remux(remux: bool) -> bool {
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {

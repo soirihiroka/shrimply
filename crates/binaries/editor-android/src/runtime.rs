@@ -66,6 +66,7 @@ pub(crate) struct Runtime {
     project_inspector: Option<shrimply_inspector_core::InspectorController>,
     inspector_document: Option<shrimply_inspector_ffi::InspectorDocument>,
     inspector_interaction: shrimply_inspector_ffi::remote::Interaction,
+    project_settings_interaction: shrimply_inspector_ffi::remote::Interaction,
     inspector_fonts: shrimply_inspector_ffi::remote::Fonts,
     inspector_status: String,
     inspector_polled_at: std::time::Instant,
@@ -136,6 +137,7 @@ impl Runtime {
             project_inspector: None,
             inspector_document: None,
             inspector_interaction: Default::default(),
+            project_settings_interaction: Default::default(),
             inspector_fonts: Default::default(),
             inspector_status: "null".into(),
             inspector_polled_at: std::time::Instant::now(),
@@ -307,6 +309,7 @@ impl Runtime {
                 | "step"
                 | "seek"
                 | "file_drop_begin"
+                | "file_drop_project_file"
         ) {
             self.cancel_graph_edit()?;
             self.cancel_numeric()?;
@@ -344,8 +347,12 @@ impl Runtime {
             return Err("a source descriptor is only valid for a file import".into());
         }
         let mut result = match operation {
-            "file_drop_begin" | "file_drop_file" | "file_drop_commit" | "file_drop_cancel"
-            | "file_drop_remux" => self.file_drop_request(request, source),
+            "file_drop_begin"
+            | "file_drop_file"
+            | "file_drop_commit"
+            | "file_drop_cancel"
+            | "file_drop_remux"
+            | "file_drop_project_file" => self.file_drop_request(request, source),
             "timeline_service_action" | "timeline_service_file" => {
                 self.timeline_service_request(request, source)
             }
@@ -426,6 +433,7 @@ impl Runtime {
                 self.backend.snapshot()
             }
             "project_settings_dialog" => self.project_settings_dialog(request),
+            "media_bin_search" => self.media_bin_search(request),
             "toggle_performance_inspector" => {
                 if shrimply_timeline_edit::selection_state::toggle_performance_inspector(
                     &self.backend.selection,
@@ -757,6 +765,7 @@ impl Runtime {
             self.project_inspector = None;
             self.inspector_document = None;
             self.inspector_interaction.clear();
+            self.project_settings_interaction.clear();
             self.inspector_fonts = Default::default();
             self.inspector_stamp = None;
             self.inspector_status = "null".into();

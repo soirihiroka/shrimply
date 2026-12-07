@@ -19,6 +19,7 @@ pub enum ExternalText {
 
 pub enum ExternalDrop {
     Files(Vec<PathBuf>),
+    ProjectFile(String),
     Text(String),
     ImageUrl(String),
     Mask(String),
@@ -54,10 +55,12 @@ pub struct ExternalImportEvent {
 }
 
 pub(crate) struct PendingDownload {
-    receiver: mpsc::Receiver<Result<OwnedFile, String>>,
+    receiver: mpsc::Receiver<Result<(OwnedFile, String), String>>,
     placement: crate::import_queue::Placement,
     batch: crate::import_queue::BatchId,
 }
+
+pub use shrimply_editing_api::imports::{PROJECT_FILE_DRAG_MIME, dragged_bin_file};
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
@@ -86,9 +89,11 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn download_image(url: &str) -> Result<OwnedFile, String> {
+fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
+    let source = shrimply_asset::remote::public_source_url(url)?;
     let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    store_clipboard_image(&response.bytes).map(OwnedFile::new)
+    let file = OwnedFile::new(store_clipboard_image(&response.bytes)?);
+    Ok((file, source))
 }
 
 pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
@@ -216,6 +221,27 @@ impl crate::scene::Scene {
         }
     }
 
+    pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
+        if text == crate::TIMELINE_CLIPBOARD_MARKER {
+            return self.paste_context_clipboard();
+        }
+        let content = match classify_external_text(text) {
+            ExternalText::Text(text) => ExternalDrop::Text(text),
+            ExternalText::ImageUrl(url) => ExternalDrop::ImageUrl(url),
+        };
+        self.perform_external_drop(content, None).map(drop)
+    }
+
+    pub fn drop_project_file(&mut self, path: &str, point: Vec2) -> Result<(), String> {
+        let destination = self.external_files_destination(Some(point))?;
+        let mut project = self.project.borrow().clone();
+        let result =
+            destination.insert_project_file(&mut project, path, self.default_visual_duration)?;
+        self.project.replace(project);
+        self.clear_drop_preview();
+        crate::import::finish_track_import(&self.player, &self.selection, Ok(result))
+    }
+
     pub fn enqueue_external_files(
         &mut self,
         paths: Vec<PathBuf>,
@@ -275,6 +301,9 @@ impl crate::scene::Scene {
                 } else {
                     ExternalDropAction::Importing(started.batch)
                 });
+            }
+            ExternalDrop::ProjectFile(path) => {
+                self.drop_project_file(&path, point.ok_or("Missing timeline drop position")?)?;
             }
             ExternalDrop::Text(text) => {
                 if !self.insert_external_text(text, point) {
@@ -340,7 +369,7 @@ impl crate::scene::Scene {
                         .external_downloads
                         .pop_front()
                         .expect("external download exists");
-                    match result.and_then(|file| {
+                    match result.and_then(|(file, url)| {
                         self.external_owned_files.insert(pending.batch, vec![file]);
                         let path = self.external_owned_files[&pending.batch][0]
                             .path()
@@ -351,6 +380,7 @@ impl crate::scene::Scene {
                             &self.project.borrow(),
                             pending.placement,
                             self.default_visual_duration,
+                            shrimply_project_document::project::AssetOrigin::Internet { url },
                         )
                     }) {
                         Ok(_) => changed = true,

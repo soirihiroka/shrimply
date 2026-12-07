@@ -11,17 +11,65 @@ impl Runtime {
             .ok_or("Open a project first")?;
         let build = || document::document(&controller, |_| None, "", "");
         if request["close"] == true {
+            self.project_settings_interaction.cancel(&controller)?;
+            self.project_settings_interaction.clear();
             controller.discard_project_settings();
             return Ok(Value::Null);
         }
-        if request["command"].is_object() {
-            document::remote::apply(&controller, &build(), &request["command"])?;
+        let revision = player::snapshot(&self.player).revision;
+        let number = if let Some(numeric) = request.get("numeric") {
+            let number =
+                match self
+                    .project_settings_interaction
+                    .apply(&controller, &build(), numeric)
+                {
+                    Ok(number) => number,
+                    Err(error) => {
+                        return Ok(serde_json::json!({
+                            "numeric_error": error,
+                            "document": self.project_settings_interaction.snapshot(&build()),
+                        }));
+                    }
+                };
+            if !matches!(
+                numeric["event"].as_str(),
+                Some("end" | "commit" | "lock" | "cancel" | "release")
+            ) {
+                return Ok(serde_json::json!({"number_response": number}));
+            }
+            Some(number)
+        } else {
+            if let Some(command) = request.get("command") {
+                self.project_settings_interaction.finish(&controller)?;
+                document::remote::apply(&controller, &build(), command)?;
+            }
+            None
+        };
+        if player::snapshot(&self.player).revision != revision {
             self.inspector_stamp = None;
             self.timeline_changed()?;
         }
-        let mut model = document::remote::snapshot(&build());
-        model["categories"][0]["selected"] = serde_json::json!(true);
-        Ok(model)
+        let model = self.project_settings_interaction.snapshot(&build());
+        Ok(match number {
+            Some(number) => serde_json::json!({"number_response": number, "document": model}),
+            None => model,
+        })
+    }
+
+    pub(super) fn media_bin_search(&self, request: &Value) -> Result<Value, String> {
+        let query = request["query"]
+            .as_str()
+            .ok_or("Search query is required")?;
+        let paths: Vec<_> = self
+            .inspector_document
+            .as_ref()
+            .and_then(document::InspectorDocument::media_bin)
+            .into_iter()
+            .flat_map(|(_, files)| files)
+            .map(|file| file.path.as_str())
+            .filter(|path| document::media_bin_matches(path, query))
+            .collect();
+        Ok(serde_json::json!({"paths": paths}))
     }
 
     pub fn poll_inspector(&mut self) -> bool {
@@ -94,7 +142,13 @@ impl Runtime {
             return;
         }
         let player = player::snapshot(&self.player);
-        let stamp = (player.revision, player.position, controller.target());
+        let target = controller.target();
+        let position = if target == shrimply_inspector_core::InspectorTarget::MediaBin {
+            shrimply_project_document::project::Time::ZERO
+        } else {
+            player.position
+        };
+        let stamp = (player.revision, position, target);
         if self.inspector_stamp.as_ref() == Some(&stamp) {
             return;
         }

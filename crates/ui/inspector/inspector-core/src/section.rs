@@ -143,6 +143,7 @@ impl AnalysisControlPresentation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InspectorControlAction {
     AddBinFile,
+    CreateEbiBinFile,
     InsertBinFile,
     GenerateVideo {
         model: u64,
@@ -396,6 +397,7 @@ pub struct InspectorControl {
     pub analysis: Option<AnalysisControlPresentation>,
     pub tts: Option<Box<crate::tts::EditorPresentation>>,
     pub project_settings: Option<Box<crate::project::SettingsPresentation>>,
+    pub media_access: Option<crate::project::MediaFileAccess>,
     pub action: Option<InspectorControlAction>,
     pub action_sensitive: bool,
     pub action_style: ActionButtonStyle,
@@ -466,6 +468,7 @@ impl InspectorControl {
             analysis: None,
             tts: None,
             project_settings: None,
+            media_access: None,
             action: None,
             action_sensitive: true,
             action_style: ActionButtonStyle::Default,

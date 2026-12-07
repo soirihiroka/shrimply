@@ -103,15 +103,31 @@ fn cache_policy(headers: &header::HeaderMap, previous_max_age: Option<Duration>)
 pub fn is_url(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
 }
-pub fn canonical_url(path: &str) -> Result<String, String> {
+fn normalized_url(path: &str) -> Result<reqwest::Url, String> {
     let mut url =
         reqwest::Url::parse(path).map_err(|error| format!("invalid asset URL: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("remote assets require http:// or https:// URLs".into());
     }
     url.set_fragment(None);
-    Ok(url.to_string())
+    Ok(url)
 }
+
+pub fn canonical_url(path: &str) -> Result<String, String> {
+    normalized_url(path).map(|url| url.to_string())
+}
+
+/// Preserve the shared source address without storing request credentials.
+pub fn public_source_url(value: &str) -> Result<String, String> {
+    let mut url = normalized_url(value)?;
+    url.set_password(None)
+        .map_err(|()| "The source URL cannot have a password")?;
+    url.set_username("")
+        .map_err(|()| "The source URL cannot have a username")?;
+    url.set_query(None);
+    Ok(url.into())
+}
+
 pub fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
     request(url, max_bytes, false)
 }

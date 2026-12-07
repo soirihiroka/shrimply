@@ -24,33 +24,31 @@ impl Runtime {
                 return Err("Finish the current file drop first".into());
             }
             let scene = self.timeline.as_ref().ok_or("Open a project first")?;
-            let point = request
-                .get("point")
-                .map(|point| {
-                    let x = point["x"]
-                        .as_f64()
-                        .ok_or("drop requires a valid x position")?;
-                    let y = point["y"]
-                        .as_f64()
-                        .ok_or("drop requires a valid y position")?;
-                    let point = panko::vec2(x as f32, y as f32);
-                    if !point.is_finite() {
-                        return Err(
-                            "files cannot be inserted at this timeline position".to_string()
-                        );
-                    }
-                    Ok(point)
-                })
-                .transpose()?;
-            let destination = scene.external_files_destination(point)?;
+            let destination = if request["media_bin"] == true {
+                None
+            } else {
+                Some(scene.external_files_destination(drop_point(request)?)?)
+            };
             let id = uuid::Uuid::new_v4().to_string();
             self.file_drop = Some(Session {
                 id: id.clone(),
-                destination: Some(destination),
+                destination,
                 files: Vec::new(),
                 remux: None,
             });
             return Ok(json!({"id": id}));
+        }
+        if operation == "file_drop_project_file" {
+            let payload = request["payload"].as_str().ok_or("Missing project file")?;
+            let path = shrimply_timeline_nori::external_content::dragged_bin_file(payload)
+                .ok_or("The file belongs to a different project")?;
+            let point = drop_point(request)?.ok_or("Missing timeline drop position")?;
+            self.timeline
+                .as_mut()
+                .ok_or("Open a project first")?
+                .drop_project_file(&path, point)?;
+            self.timeline_changed()?;
+            return Ok(json!({}));
         }
         let session = self.file_drop.as_ref().ok_or("The file drop is closed")?;
         if request["id"].as_str() != Some(session.id.as_str()) {
@@ -64,7 +62,10 @@ impl Runtime {
                 let name = request["name"]
                     .as_str()
                     .ok_or("dropped file requires a name")?;
-                shrimply_media_import::file_kind(Path::new(name)).ok_or("unsupported file type")?;
+                if session.destination.is_some() {
+                    shrimply_media_import::file_kind(Path::new(name))
+                        .ok_or("unsupported file type")?;
+                }
                 let path = request["path"]
                     .as_str()
                     .ok_or("dropped file requires a path")?;
@@ -75,15 +76,21 @@ impl Runtime {
                     .parent()
                     .expect("project directory")
                     .join("media/dropped")
-                    .join(&session.id)
-                    .join(session.files.len().to_string());
+                    .join(&session.id);
+                let directory = if session.destination.is_some() {
+                    directory.join(session.files.len().to_string())
+                } else {
+                    directory
+                };
                 let staged = shrimply_media_import::stage_source_in(
                     Path::new(path),
                     source,
                     name,
                     &directory,
                 )?;
-                assert!(staged.created, "drop media must have a unique destination");
+                if !staged.created {
+                    return Err("The drop contains duplicate files".into());
+                }
                 self.file_drop
                     .as_mut()
                     .expect("validated drop session")
@@ -97,16 +104,21 @@ impl Runtime {
                     self.file_drop = Some(session);
                     return Err("The file drop is already being imported".into());
                 }
+                let Some(destination) = session.destination.take() else {
+                    let inspector = self.inspector.as_ref().ok_or("Open the Media Bin first")?;
+                    let paths: Vec<_> = session.files.iter().map(|file| file.path()).collect();
+                    inspector.add_bin_files(&paths)?;
+                    self.inspector_stamp = None;
+                    self.timeline_changed()?;
+                    return Ok(json!({}));
+                };
                 let started = self
                     .timeline
                     .as_mut()
                     .ok_or("Open a project first")?
                     .enqueue_external_owned_files(
                         std::mem::take(&mut session.files),
-                        session
-                            .destination
-                            .take()
-                            .expect("staging drop destination"),
+                        destination,
                     )?;
                 if started.needs_remux {
                     session.remux = Some(started.batch);
@@ -133,4 +145,23 @@ impl Runtime {
             _ => unreachable!("validated drop operation"),
         }
     }
+}
+
+fn drop_point(request: &Value) -> Result<Option<panko::Vec2>, String> {
+    request
+        .get("point")
+        .map(|point| {
+            let x = point["x"]
+                .as_f64()
+                .ok_or("drop requires a valid x position")?;
+            let y = point["y"]
+                .as_f64()
+                .ok_or("drop requires a valid y position")?;
+            let point = panko::vec2(x as f32, y as f32);
+            point
+                .is_finite()
+                .then_some(point)
+                .ok_or_else(|| "Invalid timeline drop position".into())
+        })
+        .transpose()
 }
