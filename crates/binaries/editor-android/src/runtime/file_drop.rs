@@ -51,7 +51,11 @@ pub(super) struct Session {
 }
 
 impl Runtime {
-    pub(super) fn queue_bin_inputs(&self, inputs: Vec<BinInput>) -> Result<(), String> {
+    pub(super) fn queue_bin_inputs(
+        &self,
+        inputs: Vec<BinInput>,
+        replace: Option<&str>,
+    ) -> Result<(), String> {
         let inspector = self.inspector.as_ref().ok_or("Open the Media Bin first")?;
         let parent = self
             .backend
@@ -60,7 +64,7 @@ impl Runtime {
             .parent()
             .expect("project directory")
             .to_owned();
-        inspector.add_bin_files_from(move || {
+        let stage = move || {
             let directory = Arc::new(
                 tempfile::Builder::new()
                     .prefix(".media-bin-")
@@ -81,8 +85,16 @@ impl Runtime {
                         _directory: directory.clone(),
                     })
                 })
-                .collect()
-        })
+                .collect::<Result<Vec<_>, String>>()
+        };
+        match replace {
+            Some(token) => inspector.replace_media_file_from(token, move || {
+                stage()?
+                    .pop()
+                    .ok_or_else(|| "Choose a replacement file".into())
+            }),
+            None => inspector.add_bin_files_from(stage),
+        }
     }
 
     pub(super) fn file_drop_request(
@@ -172,7 +184,7 @@ impl Runtime {
                     return Err("The file drop is already being imported".into());
                 }
                 let Some(destination) = session.destination.take() else {
-                    self.queue_bin_inputs(session.bin_inputs)?;
+                    self.queue_bin_inputs(session.bin_inputs, None)?;
                     return Ok(json!({}));
                 };
                 let started = self

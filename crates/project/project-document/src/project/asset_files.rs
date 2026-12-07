@@ -117,7 +117,10 @@ impl Project {
         if from == to {
             return Ok(());
         }
-        if self.asset_files.keys().map(String::as_str)
+        if self
+            .asset_files
+            .keys()
+            .map(String::as_str)
             .chain(self.text_files.iter().map(|(path, _)| path))
             .any(|path| path != from && paths_overlap(path, to))
         {
@@ -138,6 +141,21 @@ impl Project {
                 *asset = asset.clone().with_project_path(to);
             }
         });
+        Ok(())
+    }
+
+    pub fn replace_asset_backing(
+        &mut self,
+        path: &str,
+        asset: Asset,
+        origin: AssetOrigin,
+    ) -> Result<(), String> {
+        let backing = Arc::make_mut(&mut self.asset_files)
+            .get_mut(path)
+            .ok_or_else(|| format!("Project asset {path:?} no longer exists"))?;
+        *backing = asset;
+        Arc::make_mut(&mut self.asset_origins).insert(path.to_owned(), origin);
+        self.bind_project_files();
         Ok(())
     }
 

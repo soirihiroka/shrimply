@@ -7,14 +7,20 @@ use std::{
 
 use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
 
-use shrimply_project_document::project::{self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time};
+use shrimply_project_document::project::{
+    self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time,
+};
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
 };
 
 fn indexed_media_project(project: &Project) -> Result<Cow<'_, Project>, String> {
-    if project.timeline_assets().iter().any(|asset| asset.project_path().is_none()) {
+    if project
+        .timeline_assets()
+        .iter()
+        .any(|asset| asset.project_path().is_none())
+    {
         let mut indexed = project.clone();
         indexed.index_assets()?;
         Ok(Cow::Owned(indexed))
@@ -113,12 +119,17 @@ pub struct MediaFileProperties {
     pub selection: Range<usize>,
     pub fields: Vec<(&'static str, String)>,
     pub rename_token: String,
+    pub replacement_files: Option<Vec<String>>,
 }
 
 type MediaFileIdentity = (Option<PathBuf>, Option<String>);
+type MediaFileToken = (PathBuf, String, MediaFileIdentity);
 
 fn media_file_identity(project: &Project, path: &str) -> Result<MediaFileIdentity, String> {
-    let backing = project.asset_files.get(path).map(|asset| asset.path().to_owned());
+    let backing = project
+        .asset_files
+        .get(path)
+        .map(|asset| asset.path().to_owned());
     let digest = project.text_files.get(path).map(project::text_digest);
     if backing.is_none() && digest.is_none() {
         return Err(format!("Project file {path:?} no longer exists"));
@@ -126,26 +137,47 @@ fn media_file_identity(project: &Project, path: &str) -> Result<MediaFileIdentit
     Ok((backing, digest))
 }
 
-type BinEdit = Box<
-    dyn FnOnce(
-            Project,
-            &Path,
-            Time,
-        ) -> Result<(PreparedEdit, Option<imports::BinFileStamp>), String>
-        + Send,
->;
+fn media_file_target(token: &str) -> Result<(String, MediaFileIdentity), String> {
+    let (document_path, path, identity): MediaFileToken =
+        serde_json::from_str(token).map_err(|_| "Invalid project file selection")?;
+    if document_path != project::active_project_path() {
+        return Err("The active project changed".into());
+    }
+    Ok((path, identity))
+}
+
+fn verify_media_file(
+    project: &Project,
+    path: &str,
+    identity: &MediaFileIdentity,
+) -> Result<(), String> {
+    if &media_file_identity(project, path)? != identity {
+        return Err("The project file changed. Reopen its properties to edit it.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BinAction {
+    Add,
+    Insert,
+    Replace,
+}
+
+type BinPreparation = (PreparedEdit, Vec<imports::BinFileStamp>);
+type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<BinPreparation, String> + Send>;
 type PreparedBinEdit =
-    ImportPreparation<(PreparedEdit, ProjectChanges, Option<imports::BinFileStamp>)>;
+    ImportPreparation<(PreparedEdit, ProjectChanges, Vec<imports::BinFileStamp>)>;
 
 #[derive(Default)]
 pub(crate) struct BinImports {
     project_path: Option<PathBuf>,
-    queued: VecDeque<(bool, BinEdit)>,
-    active: Option<(bool, PreparedBinEdit)>,
+    queued: VecDeque<(BinAction, BinEdit)>,
+    active: Option<(BinAction, PreparedBinEdit)>,
 }
 
 impl BinImports {
-    fn queue(&mut self, timeline: bool, prepare: BinEdit) {
+    fn queue(&mut self, action: BinAction, prepare: BinEdit) {
         let path = shrimply_project_document::project::active_project_path();
         if self.project_path.as_ref() != Some(&path) {
             *self = Self {
@@ -153,7 +185,7 @@ impl BinImports {
                 ..Self::default()
             };
         }
-        self.queued.push_back((timeline, prepare));
+        self.queued.push_back((action, prepare));
     }
 }
 
@@ -162,48 +194,82 @@ impl crate::InspectorController {
         let project = self.project.borrow();
         let project = indexed_media_project(&project)?;
         let identity = media_file_identity(&project, path)?;
-        let rename_token = serde_json::to_string(&(project::active_project_path(), path, &identity))
-            .map_err(|error| error.to_string())?;
+        let rename_token =
+            serde_json::to_string(&(project::active_project_path(), path, &identity))
+                .map_err(|error| error.to_string())?;
         let name_start = path.rfind('/').map_or(0, |index| index + 1);
         let name = &path[name_start..];
-        let stem = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name);
+        let stem = Path::new(name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(name);
         let asset = project.asset_files.get(path);
-        let kind = asset.map_or(Path::new(path), project::Asset::path)
-            .extension().and_then(|part| part.to_str()).map(str::to_ascii_uppercase)
+        let kind = asset
+            .map_or(Path::new(path), project::Asset::path)
+            .extension()
+            .and_then(|part| part.to_str())
+            .map(str::to_ascii_uppercase)
             .unwrap_or_else(|| shrimply_i18n::text("File").into_owned());
         let source = project.asset_origin(path);
         let mut fields = vec![
             ("File type", kind),
-            ("Source", shrimply_i18n::text(match source {
-                AssetOrigin::Recording => "Recording",
-                AssetOrigin::Internet { .. } => "Internet",
-                AssetOrigin::Imported if asset.is_none() => "Embedded text",
-                AssetOrigin::Imported => "Imported file",
-            }).into_owned()),
-            ("Storage", shrimply_i18n::text(match asset {
-                Some(asset) if asset.has_bound_reader() => "Project server",
-                Some(_) => "Local file",
-                None => "Embedded text",
-            }).into_owned()),
-            ("Access", shrimply_i18n::text(if asset.is_some() { "Read-only" } else { "Read/write" }).into_owned()),
+            (
+                "Source",
+                shrimply_i18n::text(match source {
+                    AssetOrigin::Recording => "Recording",
+                    AssetOrigin::Internet { .. } => "Internet",
+                    AssetOrigin::Imported if asset.is_none() => "Embedded text",
+                    AssetOrigin::Imported => "Imported file",
+                })
+                .into_owned(),
+            ),
+            (
+                "Storage",
+                shrimply_i18n::text(match asset {
+                    Some(asset) if asset.has_bound_reader() => "Project server",
+                    Some(_) => "Local file",
+                    None => "Embedded text",
+                })
+                .into_owned(),
+            ),
+            (
+                "Access",
+                shrimply_i18n::text(if asset.is_some() {
+                    "Read-only"
+                } else {
+                    "Read/write"
+                })
+                .into_owned(),
+            ),
         ];
         if let AssetOrigin::Internet { url } = source {
             fields.push(("Source URL", url.clone()));
         }
+        let replacement_files = asset
+            .filter(|asset| asset.has_bound_reader() || project::session_is_attached())
+            .map(|asset| {
+                project
+                    .asset_files
+                    .iter()
+                    .filter(|(_, other)| {
+                        other.has_bound_reader()
+                            && other.path() != asset.path()
+                            && imports::bin_file_accepts_source(asset.path(), other.path())
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            });
         Ok(MediaFileProperties {
             path: path.to_owned(),
             selection: name_start..name_start + stem.len(),
             fields,
             rename_token,
+            replacement_files,
         })
     }
 
     pub fn rename_media_file(&self, rename_token: &str, new_path: &str) -> Result<(), String> {
-        let (document_path, path, identity): (PathBuf, String, MediaFileIdentity) =
-            serde_json::from_str(rename_token).map_err(|_| "Invalid project file selection")?;
-        if document_path != project::active_project_path() {
-            return Err("The active project changed".into());
-        }
+        let (path, identity) = media_file_target(rename_token)?;
         if self.control_edit_active() {
             return Err("Finish the current control gesture before renaming a project file".into());
         }
@@ -211,14 +277,65 @@ impl crate::InspectorController {
             let project = self.project.borrow();
             indexed_media_project(&project)?.into_owned()
         };
-        if media_file_identity(&project, &path)? != identity {
-            return Err("The project file changed. Reopen its properties to rename it.".into());
-        }
+        verify_media_file(&project, &path, &identity)?;
         if path == new_path {
             return Ok(());
         }
         let edit = imports::rename_bin_file(project, &path, new_path)?;
         self.commit_bin_edit(edit, "Rename project file", false)
+    }
+
+    pub fn replace_media_file_from<S: AsRef<Path> + Send + 'static>(
+        &self,
+        rename_token: &str,
+        source: impl FnOnce() -> Result<S, String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_bin_replacement(rename_token, move |project, path, document, duration| {
+            let source = source()?;
+            let edit = imports::replace_bin_local_file(
+                project,
+                path,
+                source.as_ref(),
+                document,
+                duration,
+            )?;
+            Ok((edit, Vec::new()))
+        })
+    }
+
+    pub fn replace_media_file_with_blob(
+        &self,
+        rename_token: &str,
+        source_key: &str,
+    ) -> Result<(), String> {
+        let source_key = source_key.to_owned();
+        self.queue_bin_replacement(rename_token, move |project, path, _, duration| {
+            let source = imports::BinFileStamp::new(&project, source_key.clone());
+            let edit = imports::replace_bin_with_blob(project, path, &source_key, duration)?;
+            Ok((edit, vec![source]))
+        })
+    }
+
+    fn queue_bin_replacement(
+        &self,
+        rename_token: &str,
+        prepare: impl FnOnce(Project, &str, &Path, Time) -> Result<BinPreparation, String>
+        + Send
+        + 'static,
+    ) -> Result<(), String> {
+        let (path, identity) = media_file_target(rename_token)?;
+        self.bin_imports.borrow_mut().queue(
+            BinAction::Replace,
+            Box::new(move |mut project, document, duration| {
+                project.index_assets()?;
+                verify_media_file(&project, &path, &identity)?;
+                let target = imports::BinFileStamp::for_replacement(&project, path.clone());
+                let (edit, mut sources) = prepare(project, &path, document, duration)?;
+                sources.push(target);
+                Ok((edit, sources))
+            }),
+        );
+        Ok(())
     }
 
     pub fn add_bin_files<S: AsRef<Path> + Send + 'static>(
@@ -236,9 +353,10 @@ impl crate::InspectorController {
             return Err("Open the Media Bin before importing files".into());
         }
         self.bin_imports.borrow_mut().queue(
-            false,
+            BinAction::Add,
             Box::new(move |project, path, duration| {
-                imports::add_bin_files(project, &files()?, path, duration).map(|edit| (edit, None))
+                imports::add_bin_files(project, &files()?, path, duration)
+                    .map(|edit| (edit, Vec::new()))
             }),
         );
         Ok(())
@@ -254,15 +372,15 @@ impl crate::InspectorController {
             *imports = BinImports::default();
             return None;
         }
-        if let Some((timeline, active)) = &imports.active {
+        if let Some((action, active)) = &imports.active {
             let result = active.poll()?;
-            let timeline = *timeline;
+            let action = *action;
             imports.active = None;
             drop(imports);
-            let result = result.and_then(|(mut edit, changes, source)| {
+            let result = result.and_then(|(mut edit, changes, sources)| {
                 {
                     let project = self.project.borrow();
-                    if let Some(source) = source {
+                    for source in sources {
                         source.verify(&project)?;
                     }
                     edit.project = changes.apply(&project).map_err(|error| error.to_string())?;
@@ -270,27 +388,27 @@ impl crate::InspectorController {
                 }
                 self.commit_bin_edit(
                     edit,
-                    if timeline {
-                        "Insert project file"
-                    } else {
-                        "Add to Media Bin"
+                    match action {
+                        BinAction::Add => "Add to Media Bin",
+                        BinAction::Insert => "Insert project file",
+                        BinAction::Replace => "Replace project file source",
                     },
-                    timeline,
+                    action != BinAction::Add,
                 )
             });
             return Some(result);
         }
-        let (timeline, prepare) = imports.queued.pop_front()?;
+        let (action, prepare) = imports.queued.pop_front()?;
         let project = self.project.borrow().clone();
         let duration = self.bin_default_duration();
         match ImportPreparation::start(move || {
-            let (edit, source) = prepare(project.clone(), &path, duration)?;
+            let (edit, sources) = prepare(project.clone(), &path, duration)?;
             let changes = ProjectChanges::between(&project, &edit.project)
                 .map_err(|error| error.to_string())?;
-            Ok((edit, changes, source))
+            Ok((edit, changes, sources))
         }) {
             Ok(active) => {
-                imports.active = Some((timeline, active));
+                imports.active = Some((action, active));
                 None
             }
             Err(error) => Some(Err(error)),
@@ -306,7 +424,7 @@ impl crate::InspectorController {
         let position = crate::model::player_snapshot(&self.player_state).position;
         let scope = shrimply_timeline_edit::selection_state::active_scope(&self.selection_state);
         self.bin_imports.borrow_mut().queue(
-            true,
+            BinAction::Insert,
             Box::new(move |mut project, _, duration| {
                 project.index_assets()?;
                 let source = imports::BinFileStamp::new(&project, path.clone());
@@ -323,7 +441,7 @@ impl crate::InspectorController {
                     },
                     duration,
                 )?;
-                Ok((edit, Some(source)))
+                Ok((edit, vec![source]))
             }),
         );
     }

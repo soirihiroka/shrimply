@@ -995,7 +995,20 @@ pub(crate) mod qobject {
 
         #[qinvokable]
         #[cxx_name = "renameMediaFile"]
-        fn rename_media_file(self: &InspectorBackend, rename_token: &QString, new_path: &QString) -> QString;
+        fn rename_media_file(
+            self: &InspectorBackend,
+            rename_token: &QString,
+            new_path: &QString,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "replaceMediaFile"]
+        fn replace_media_file(
+            self: &InspectorBackend,
+            rename_token: &QString,
+            source: &QString,
+            use_blob: bool,
+        ) -> QString;
 
         #[qinvokable]
         #[cxx_name = "mediaBinMatches"]

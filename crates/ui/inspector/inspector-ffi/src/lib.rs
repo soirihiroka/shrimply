@@ -85,7 +85,10 @@ pub fn media_bin_matches(path: &str, query: &str) -> bool {
     path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
 }
 
-pub fn media_file_properties(controller: &InspectorController, path: &str) -> Result<Value, String> {
+pub fn media_file_properties(
+    controller: &InspectorController,
+    path: &str,
+) -> Result<Value, String> {
     let properties = controller.media_file_properties(path)?;
     let utf16_offset = |byte| properties.path[..byte].encode_utf16().count();
     let fields: Vec<_> = properties.fields.into_iter().map(|(label, value)| {
@@ -97,6 +100,7 @@ pub fn media_file_properties(controller: &InspectorController, path: &str) -> Re
         "selection_end": utf16_offset(properties.selection.end),
         "fields": fields,
         "rename_token": properties.rename_token,
+        "replacement_files": properties.replacement_files,
     }))
 }
 

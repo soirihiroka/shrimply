@@ -80,11 +80,27 @@ impl Runtime {
 
     pub(super) fn rename_media_file(&mut self, request: &Value) -> Result<Value, String> {
         let controller = self.inspector.as_ref().ok_or("Open a project first")?;
-        let token = request["rename_token"].as_str().ok_or("Choose a project file")?;
-        let new_path = request["new_path"].as_str().ok_or("Enter a project file path")?;
+        let token = request["rename_token"]
+            .as_str()
+            .ok_or("Choose a project file")?;
+        let new_path = request["new_path"]
+            .as_str()
+            .ok_or("Enter a project file path")?;
         controller.rename_media_file(token, new_path)?;
         self.inspector_stamp = None;
         self.timeline_changed()?;
+        Ok(serde_json::json!({}))
+    }
+
+    pub(super) fn replace_media_file(&self, request: &Value) -> Result<Value, String> {
+        let controller = self.inspector.as_ref().ok_or("Open a project first")?;
+        let token = request["rename_token"]
+            .as_str()
+            .ok_or("Choose a project file")?;
+        let key = request["source_key"]
+            .as_str()
+            .ok_or("Choose a replacement source")?;
+        controller.replace_media_file_with_blob(token, key)?;
         Ok(serde_json::json!({}))
     }
 
@@ -284,6 +300,17 @@ impl Runtime {
         request: &Value,
         source: Option<std::fs::File>,
     ) -> Result<Value, String> {
+        let mut command = request["command"].clone();
+        if command["op"] == "replace_media_file" {
+            let token = command["rename_token"]
+                .as_str()
+                .ok_or("Choose a project file")?;
+            self.queue_bin_inputs(
+                vec![super::file_drop::BinInput::new(request, source)?],
+                Some(token),
+            )?;
+            return self.backend.snapshot();
+        }
         self.inspector_stamp = None;
         self.update_inspector();
         let controller = self.inspector.as_ref().ok_or("open a project first")?;
@@ -292,10 +319,12 @@ impl Runtime {
             .as_ref()
             .ok_or("open the inspector first")?;
         let media_bin = document.target == shrimply_inspector_core::InspectorTarget::MediaBin;
-        let mut command = request["command"].clone();
         document::remote::validate_file_command(controller, document, &command)?;
         if media_bin {
-            self.queue_bin_inputs(vec![super::file_drop::BinInput::new(request, source)?])?;
+            self.queue_bin_inputs(
+                vec![super::file_drop::BinInput::new(request, source)?],
+                None,
+            )?;
             return self.backend.snapshot();
         }
         let staged = self.backend.stage_picked_file(request, source)?;

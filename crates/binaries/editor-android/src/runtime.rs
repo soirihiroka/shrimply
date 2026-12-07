@@ -436,6 +436,7 @@ impl Runtime {
             "media_bin_search" => self.media_bin_search(request),
             "media_file_properties" => self.media_file_properties(request),
             "rename_media_file" => self.rename_media_file(request),
+            "replace_media_file" => self.replace_media_file(request),
             "toggle_performance_inspector" => {
                 if shrimply_timeline_edit::selection_state::toggle_performance_inspector(
                     &self.backend.selection,

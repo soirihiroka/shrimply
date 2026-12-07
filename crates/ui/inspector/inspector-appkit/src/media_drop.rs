@@ -8,8 +8,8 @@ use objc2_app_kit::{
     NSApplication, NSClickGestureRecognizer, NSDragOperation, NSDraggingContext,
     NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource,
     NSGestureRecognizer, NSGestureRecognizerState, NSPanGestureRecognizer, NSPasteboardItem,
-    NSPasteboardTypeFileURL, NSPopover, NSResponder, NSStackView, NSUserInterfaceLayoutOrientation,
-    NSView,
+    NSPasteboardTypeFileURL, NSPopover, NSPopoverBehavior, NSResponder, NSStackView,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString, NSURL};
 use std::{cell::RefCell, collections::HashMap};
@@ -113,6 +113,16 @@ define_class!(
 );
 
 impl MediaDrop {
+    pub(super) fn properties_open(&self) -> bool {
+        self.ivars()
+            .properties
+            .borrow()
+            .as_ref()
+            .is_some_and(|panel| {
+                panel.isShown() || panel.behavior() == NSPopoverBehavior::ApplicationDefined
+            })
+    }
+
     pub(super) fn new(context: Context, mtm: MainThreadMarker) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(MediaDropIvars {
             context,

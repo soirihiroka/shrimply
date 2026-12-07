@@ -1,5 +1,6 @@
 use crate::edit::{ResolvedScope, resolve_scope};
 mod replace_source;
+pub use replace_source::{bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob};
 
 use std::collections::HashSet;
 use std::fs;
@@ -617,6 +618,7 @@ pub struct BinFileStamp {
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame_rate: panko_core::Fraction,
     sources: shrimply_project_document::project::ProjectSources,
+    clip_bindings: Option<HashSet<(Uuid, u32)>>,
 }
 
 impl BinFileStamp {
@@ -626,6 +628,15 @@ impl BinFileStamp {
             canvas_size: project.canvas_size,
             frame_rate: project.fps,
             sources: project.project_sources(),
+            clip_bindings: None,
+        }
+    }
+
+    pub fn for_replacement(project: &Project, path: String) -> Self {
+        let clip_bindings = Some(bin_clip_bindings(project, &path));
+        Self {
+            clip_bindings,
+            ..Self::new(project, path)
         }
     }
 
@@ -646,11 +657,37 @@ impl BinFileStamp {
             || self.sources.asset_revision != current.asset_revision
             || (self.sources.text.contains_key(&self.path) && self.sources != current)
             || self.sources.assets.get(&self.path) != current.assets.get(&self.path)
+            || self
+                .clip_bindings
+                .as_ref()
+                .is_some_and(|bindings| *bindings != bin_clip_bindings(project, &self.path))
         {
             return Err("Project media changed during inspection. Import the file again.".into());
         }
         Ok(())
     }
+}
+
+fn bin_clip_bindings(project: &Project, path: &str) -> HashSet<(Uuid, u32)> {
+    project
+        .video_items()
+        .filter(|clip| clip.file.project_path() == Some(path))
+        .map(|clip| (clip.id, clip.track_id))
+        .chain(
+            project
+                .audio_tracks
+                .iter()
+                .chain(
+                    project
+                        .folded_sequences
+                        .iter()
+                        .flat_map(|sequence| &sequence.audio_tracks),
+                )
+                .flat_map(|track| &track.items)
+                .filter(|clip| clip.file.project_path() == Some(path))
+                .map(|clip| (clip.id, clip.track_id)),
+        )
+        .collect()
 }
 
 pub fn approve_bin_inspection(project: &Project, path: &str) -> Result<(), String> {

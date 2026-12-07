@@ -64,6 +64,7 @@ struct InspectorState {
     preferences: SharedPreferences,
     preview_focus: SharedPreviewFocus,
     active_inspector: Rc<RefCell<Option<InspectorTarget>>>,
+    media_properties: Rc<glib::WeakRef<gtk::Popover>>,
     ebi_drafts: ebi::Drafts,
 }
 
@@ -84,6 +85,7 @@ pub(crate) struct InspectorContext {
     list_target: InspectorTarget,
     list_state: Rc<RefCell<shrimply_inspector_core::list::InspectorListState>>,
     category_bar: gtk::Box,
+    media_properties: Rc<glib::WeakRef<gtk::Popover>>,
     ebi_drafts: ebi::Drafts,
 }
 
@@ -155,6 +157,7 @@ pub fn new(
         preferences,
         preview_focus,
         active_inspector: Default::default(),
+        media_properties: Default::default(),
         ebi_drafts: Default::default(),
     };
     let scrolled = gtk::ScrolledWindow::builder()
@@ -297,8 +300,9 @@ fn queue_rebuild(
         if content.root().is_some() {
             if state.core.control_edit_active()
                 || (state.active_inspector.borrow().as_ref() == Some(&state.core.target())
-                    && inspector_focus(&content)
-                        .is_some_and(|focus| focus.has_css_class(ebi::CODE_SURFACE_CLASS)))
+                    && (state.media_properties.upgrade().is_some()
+                        || inspector_focus(&content)
+                            .is_some_and(|focus| focus.has_css_class(ebi::CODE_SURFACE_CLASS))))
             {
                 return glib::ControlFlow::Continue;
             }
@@ -415,6 +419,7 @@ fn rebuild(
         },
         list_target: target,
         list_state: state.list_state.clone(),
+        media_properties: state.media_properties.clone(),
         category_bar: category_bar.clone(),
         ebi_drafts: state.ebi_drafts.clone(),
     };

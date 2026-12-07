@@ -3,11 +3,15 @@ use adw::prelude::*;
 use shrimply_components_gtk::{tr, ui::SingleLineTextInput};
 use std::rc::Rc;
 
+type Completion = Rc<dyn Fn(Result<(), String>)>;
+
 pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext) {
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
     let controller = context.inspector_core.clone();
     let refresh = context.refresh.clone();
+    let visible = context.media_properties.clone();
+    let error_anchor = context.category_bar.downgrade();
     click.connect_pressed(move |gesture, _, x, y| {
         let Some(row) = gesture.widget() else { return };
         gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -19,6 +23,10 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
             }
         };
         let panel = gtk::Popover::new();
+        if let Some(previous) = visible.upgrade() {
+            previous.popdown();
+        }
+        visible.set(Some(&panel));
         panel.set_position(gtk::PositionType::Bottom);
         panel.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         panel.set_parent(&row);
@@ -40,6 +48,40 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
             .xalign(0.0)
             .css_classes(["error"])
             .build();
+        let complete: Completion = Rc::new({
+            let panel = panel.downgrade();
+            let refresh = refresh.clone();
+            let error = error.downgrade();
+            let error_anchor = error_anchor.clone();
+            move |result| match result {
+                Ok(()) => {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.popdown();
+                    }
+                    refresh();
+                }
+                Err(message) => {
+                    if panel.upgrade().is_some_and(|panel| panel.is_visible())
+                        && let Some(error) = error.upgrade()
+                    {
+                        error.set_text(&message);
+                        error.set_visible(true);
+                    } else if let Some(anchor) = error_anchor.upgrade() {
+                        shrimply_components_gtk::toast::show_confirmation_text_for_widget(
+                            &anchor, &message,
+                        );
+                    }
+                }
+            }
+        });
+        let token = Rc::new(properties.rename_token);
+        content.append(&replacement(
+            properties.replacement_files,
+            &panel,
+            controller.clone(),
+            token.clone(),
+            complete.clone(),
+        ));
         content.append(&error);
         if !properties.fields.is_empty() {
             let group = adw::PreferencesGroup::new();
@@ -50,22 +92,9 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
         }
 
         let rename = Rc::new({
-            let panel = panel.downgrade();
             let controller = controller.clone();
-            let refresh = refresh.clone();
-            move |entry: &gtk::Entry| match controller
-                .rename_media_file(&properties.rename_token, &entry.text())
-            {
-                Ok(()) => {
-                    if let Some(panel) = panel.upgrade() {
-                        panel.popdown();
-                    }
-                    refresh();
-                }
-                Err(message) => {
-                    error.set_text(&message);
-                    error.set_visible(true);
-                }
+            move |entry: &gtk::Entry| {
+                complete(controller.rename_media_file(&token, &entry.text()));
             }
         });
         entry.connect_activate({
@@ -90,4 +119,94 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
         );
     });
     row.add_controller(click);
+}
+
+fn replacement(
+    choices: Option<Vec<String>>,
+    panel: &gtk::Popover,
+    controller: shrimply_inspector_core::InspectorController,
+    token: Rc<String>,
+    complete: Completion,
+) -> gtk::Widget {
+    const LABEL: &str = "Replace source";
+    let Some(choices) = choices else {
+        let button = gtk::Button::with_label(tr!(LABEL).as_ref());
+        let panel = panel.downgrade();
+        button.connect_clicked(move |button| {
+            let Some(panel) = panel.upgrade() else { return };
+            let dialog = gtk::FileDialog::builder()
+                .title(tr!(LABEL).as_ref())
+                .build();
+            let Some(anchor) = panel.parent() else { return };
+            let anchor = anchor.downgrade();
+            let parent = button.root().and_downcast::<gtk::Window>();
+            panel.popdown();
+            let controller = controller.clone();
+            let token = token.clone();
+            let complete = complete.clone();
+            shrimply_components_gtk::file_picker::open(
+                LABEL,
+                &dialog,
+                parent.as_ref(),
+                move |result| {
+                    let outcome = match result {
+                        Ok(file) => Some(
+                            file.path()
+                                .ok_or_else(|| tr!("Choose a local file").into_owned())
+                                .and_then(|path| {
+                                    controller.replace_media_file_from(&token, move || Ok(path))
+                                }),
+                        ),
+                        Err(error)
+                            if error.matches(gtk::DialogError::Dismissed)
+                                || error.matches(gtk::DialogError::Cancelled) =>
+                        {
+                            None
+                        }
+                        Err(error) => Some(Err(error.to_string())),
+                    };
+                    if !matches!(&outcome, Some(Ok(())))
+                        && let Some(anchor) =
+                            anchor.upgrade().filter(|anchor| anchor.root().is_some())
+                    {
+                        if panel.parent().is_none() {
+                            panel.set_parent(&anchor);
+                        }
+                        panel.popup();
+                    }
+                    if let Some(outcome) = outcome {
+                        complete(outcome);
+                    }
+                },
+            );
+        });
+        return button.upcast();
+    };
+    if choices.is_empty() {
+        return super::super::info::property_row(
+            LABEL,
+            tr!("No compatible project files").as_ref(),
+        )
+        .upcast();
+    }
+    let menu = gtk::gio::Menu::new();
+    for choice in choices {
+        let item = gtk::gio::MenuItem::new(Some(&choice), None);
+        item.set_action_and_target_value(Some("media-source.replace"), Some(&choice.to_variant()));
+        menu.append_item(&item);
+    }
+    let action = gtk::gio::SimpleAction::new("replace", Some(gtk::glib::VariantTy::STRING));
+    action.connect_activate(move |_, value| {
+        if let Some(path) = value.and_then(gtk::glib::Variant::str) {
+            complete(controller.replace_media_file_with_blob(&token, path));
+        }
+    });
+    let actions = gtk::gio::SimpleActionGroup::new();
+    actions.add_action(&action);
+    let button = gtk::MenuButton::builder()
+        .label(tr!(LABEL).as_ref())
+        .menu_model(&menu)
+        .build();
+    button.insert_action_group("media-source", Some(&actions));
+    button.upcast()
 }

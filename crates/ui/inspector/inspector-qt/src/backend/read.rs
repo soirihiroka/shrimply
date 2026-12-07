@@ -286,12 +286,19 @@ impl qobject::InspectorBackend {
     }
 
     pub fn media_file_properties(&self, row: i32) -> QString {
-        let result = self.control(0, 0, row)
+        let result = self
+            .control(0, 0, row)
             .ok_or_else(|| "Project file is unavailable".to_owned())
-            .and_then(|control| crate::with_controller(|controller| {
-                shrimply_inspector_ffi::media_file_properties(controller, &control.path)
-            }));
-        QString::from(result.unwrap_or_else(|error| serde_json::json!({"error": error})).to_string())
+            .and_then(|control| {
+                crate::with_controller(|controller| {
+                    shrimply_inspector_ffi::media_file_properties(controller, &control.path)
+                })
+            });
+        QString::from(
+            result
+                .unwrap_or_else(|error| serde_json::json!({"error": error}))
+                .to_string(),
+        )
     }
 
     pub fn category_keys(&self) -> QStringList {

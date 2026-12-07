@@ -56,6 +56,7 @@ struct State {
     focus: Rc<focus::FocusMap>,
     visible_document: RefCell<Option<InspectorDocument>>,
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
+    media_drop: RefCell<Weak<media_drop::MediaDrop>>,
     font_activation: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>>,
 }
 
@@ -190,6 +191,7 @@ impl Inspector {
             list: Rc::new(RefCell::new(Default::default())),
             visible_document: RefCell::new(None),
             visible_scroll: Rc::new(RefCell::new(None)),
+            media_drop: RefCell::new(Weak::default()),
             font_activation: RefCell::new(font_activation),
         });
         shrimply_editor_state::preferences::connect(&preferences, {
@@ -298,7 +300,12 @@ impl State {
                 .borrow()
                 .as_ref()
                 .is_some_and(|previous| previous.target == self.controller.target())
-            && editing::active(self.host.view())
+            && (editing::active(self.host.view())
+                || self
+                    .media_drop
+                    .borrow()
+                    .load()
+                    .is_some_and(|drop| drop.properties_open()))
         {
             self.dirty.set(true);
             return;
@@ -386,6 +393,7 @@ impl State {
         }
 
         let drop = media_drop::MediaDrop::new(context.clone(), mtm);
+        self.media_drop.replace(Weak::new(&*drop));
         let toolbar = row_stack(6.0, mtm);
         let column = column_stack(4.0, mtm);
         column.setDetachesHiddenViews(true);

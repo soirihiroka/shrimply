@@ -126,7 +126,7 @@ pub use shrimply_project_types::{
     clamp_item_end_to_next_start, frame_rate_choices,
 };
 pub use tags::{TagEdit, edit_tags, normalize_tags};
-pub use text_files::{TextFiles, text_digest, validate_text_path};
+pub use text_files::{MAX_TEXT_FILE_BYTES, TextFiles, text_digest, validate_text_path};
 pub use timing::*;
 
 pub const PROJECT_FORMAT_VERSION: u32 = 34;

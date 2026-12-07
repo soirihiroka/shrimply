@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import dev.shrimply.components
 import dev.shrimply.inspector
@@ -76,6 +77,18 @@ Item {
             close()
         }
 
+        function replace(token, source, useBlob) {
+            const error = backend.replaceMediaFile(token, source, useBlob)
+            if (file?.rename_token !== token) {
+                if (error.length > 0)
+                    root.error(error)
+            } else if (error.length > 0) {
+                failure = error
+            } else {
+                close()
+            }
+        }
+
         onOpened: {
             filePath.forceActiveFocus()
             filePath.select(file.selection_start, file.selection_end)
@@ -106,11 +119,12 @@ Item {
             Repeater {
                 model: fileProperties.file?.fields ?? []
                 delegate: RowLayout {
+                    id: metadata
                     required property var modelData
-                    Label { text: modelData.label }
+                    Label { text: metadata.modelData.label }
                     Label {
                         Layout.fillWidth: true
-                        text: modelData.value
+                        text: metadata.modelData.value
                         elide: Text.ElideMiddle
                         ToolTip.visible: metadataHover.hovered && truncated
                         ToolTip.text: text
@@ -118,11 +132,51 @@ Item {
                     }
                 }
             }
-            Button {
-                Layout.alignment: Qt.AlignRight
-                text: ComponentTranslations.text("Save")
-                enabled: filePath.text.length > 0
-                onClicked: fileProperties.save()
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    id: replaceSource
+                    text: ComponentTranslations.text("Replace Source")
+                    onClicked: {
+                        if (fileProperties.file.replacement_files === null) {
+                            replacementDialog.renameToken = fileProperties.file.rename_token
+                            replacementDialog.open()
+                        } else {
+                            replacementMenu.popup(replaceSource, 0, replaceSource.height)
+                        }
+                    }
+                    FileDialog {
+                        id: replacementDialog
+                        property string renameToken: ""
+                        title: replaceSource.text
+                        onAccepted: fileProperties.replace(renameToken, selectedFile.toString(), false)
+                    }
+                    Menu {
+                        id: replacementMenu
+                        readonly property var files: fileProperties.file?.replacement_files ?? []
+                        MenuItem {
+                            text: ComponentTranslations.text("No compatible project files")
+                            visible: replacementMenu.files.length === 0
+                            enabled: false
+                        }
+                        Instantiator {
+                            model: replacementMenu.files
+                            delegate: MenuItem {
+                                required property string modelData
+                                text: modelData
+                                onTriggered: fileProperties.replace(fileProperties.file.rename_token, modelData, true)
+                            }
+                            onObjectAdded: function(index, object) { replacementMenu.insertItem(index, object) }
+                            onObjectRemoved: function(index, object) { replacementMenu.removeItem(object) }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: ComponentTranslations.text("Save")
+                    enabled: filePath.text.length > 0
+                    onClicked: fileProperties.save()
+                }
             }
         }
     }

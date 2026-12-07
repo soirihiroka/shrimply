@@ -203,7 +203,7 @@ private fun Modifier.mediaBinContextClick(pass: PointerEventPass, open: (Offset)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit) {
+private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit) {
     val icon = control.getString("media_icon")
     val source = control.getString("media_source")
     val tooltip = rememberTooltipState()
@@ -243,14 +243,14 @@ private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, enabled
             val dismiss = { propertiesPoint = null }
             val offset = with(LocalDensity.current) { DpOffset(point.x.toDp(), point.y.toDp()) }
             AdaptiveMenu(expanded = true, bottomSheet = false, dismiss = dismiss, offset = offset, atPoint = true) {
-                MediaFileProperties(timeline, path, dismiss)
+                MediaFileProperties(timeline, path, dismiss, selectFile)
             }
         }
     }
 }
 
 @Composable
-private fun MediaFileProperties(timeline: TimelineSession, path: String, dismiss: () -> Unit) {
+private fun MediaFileProperties(timeline: TimelineSession, path: String, dismiss: () -> Unit, selectFile: (JSONObject) -> Unit) {
     val scope = rememberCoroutineScope()
     var properties by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
@@ -274,26 +274,29 @@ private fun MediaFileProperties(timeline: TimelineSession, path: String, dismiss
         var draft by remember(file) { mutableStateOf(original) }
         var saving by remember { mutableStateOf(false) }
         var focused by remember { mutableStateOf(false) }
+        var chooseReplacement by remember { mutableStateOf(false) }
         val focus = remember { FocusRequester() }
+        val token = file.getString("rename_token")
+        fun applyChange(operation: String, argument: Pair<String, String>) {
+            if (saving) return
+            saving = true
+            scope.launch {
+                try {
+                    timeline.request(operation, "rename_token" to token, argument)
+                    dismiss()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    error = failure.message.orEmpty()
+                } finally {
+                    saving = false
+                }
+            }
+        }
         val submit: () -> Unit = {
             if (!saving && draft.isNotEmpty()) {
                 if (draft == original) dismiss()
-                else {
-                    val newPath = draft
-                    saving = true
-                    scope.launch {
-                        try {
-                            timeline.request("rename_media_file", "rename_token" to file.getString("rename_token"), "new_path" to newPath)
-                            dismiss()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            error = failure.message.orEmpty()
-                        } finally {
-                            saving = false
-                        }
-                    }
-                }
+                else applyChange("rename_media_file", "new_path" to draft)
             }
         }
         val label = tr("Project Path")
@@ -312,8 +315,31 @@ private fun MediaFileProperties(timeline: TimelineSession, path: String, dismiss
                 Text(field.getString("value"), Modifier.weight(1f))
             }
         }
-        TextButton(onClick = submit, enabled = !saving && draft.isNotEmpty(), modifier = Modifier.align(Alignment.End)) {
-            Text(tr("Save"))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Box {
+                val candidates = file.optJSONArray("replacement_files")
+                TextButton(enabled = !saving, onClick = {
+                    if (candidates == null) {
+                        dismiss()
+                        selectFile(JSONObject().put("mime", "*/*").put("command", JSONObject()
+                            .put("op", "replace_media_file").put("rename_token", token)))
+                    } else chooseReplacement = true
+                }) { Text(tr("Replace Source")) }
+                if (candidates != null) DropdownMenu(expanded = chooseReplacement, onDismissRequest = { chooseReplacement = false }) {
+                    if (candidates.length() == 0) DropdownMenuItem(
+                        text = { Text(tr("No compatible project files")) }, onClick = {}, enabled = false)
+                    for (index in 0 until candidates.length()) {
+                        val key = candidates.getString(index)
+                        DropdownMenuItem(text = { Text(key) }, onClick = {
+                            chooseReplacement = false
+                            applyChange("replace_media_file", "source_key" to key)
+                        })
+                    }
+                }
+            }
+            TextButton(onClick = submit, enabled = !saving && draft.isNotEmpty()) {
+                Text(tr("Save"))
+            }
         }
     }
 }
@@ -382,7 +408,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     val editable = active && control.getBoolean("editable")
     val widget = control.getString("widget")
     if (control.has("media_path")) {
-        MediaFileRow(timeline, control, active, send)
+        MediaFileRow(timeline, control, active, send, selectFile)
         return
     }
     var editor by remember { mutableStateOf<JSONObject?>(null) }
