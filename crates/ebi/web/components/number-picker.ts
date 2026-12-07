@@ -271,9 +271,11 @@ export function createNumberPicker(options: {
   let dragPointerId = -1;
   let dragStartValue = 0;
   let dragStartX = 0;
+  let lastClientX = 0;
   let accumulatedX = 0;
   let moved = false;
   let pointerLockAttempted = false;
+  let pointerLockPending = false;
 
   function applyDrag() {
     const rawSteps = Math.round(accumulatedX / DEFAULT_DRAG_PIXELS);
@@ -288,6 +290,7 @@ export function createNumberPicker(options: {
   }
 
   function releasePointerLock() {
+    pointerLockPending = false;
     if (document.pointerLockElement === display) {
       try {
         document.exitPointerLock?.();
@@ -300,13 +303,31 @@ export function createNumberPicker(options: {
   function requestPointerLock() {
     if (pointerLockAttempted || typeof display.requestPointerLock !== "function") return;
     pointerLockAttempted = true;
+    pointerLockPending = true;
     try {
       const result = display.requestPointerLock() as unknown as Promise<void> | undefined;
-      result?.catch?.(() => {});
+      result?.catch?.(() => {
+        pointerLockPending = false;
+      });
     } catch {
-      // Fall back to regular pointer-capture dragging when pointer lock is unavailable.
+      pointerLockPending = false;
     }
   }
+
+  document.addEventListener("pointerlockchange", () => {
+    const locked = document.pointerLockElement === display;
+    pointerLockPending = false;
+    if (locked && !dragging) {
+      releasePointerLock();
+    } else if (!locked && dragging) {
+      // Re-anchor absolute drag offset if pointer lock exits mid-drag (e.g. Escape).
+      dragStartX = lastClientX - accumulatedX;
+    }
+  }, { signal: options.signal });
+
+  document.addEventListener("pointerlockerror", () => {
+    pointerLockPending = false;
+  }, { signal: options.signal });
 
   display.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -319,9 +340,11 @@ export function createNumberPicker(options: {
     dragPointerId = event.pointerId;
     dragStartValue = numericValue;
     dragStartX = event.clientX;
+    lastClientX = event.clientX;
     accumulatedX = 0;
     moved = false;
     pointerLockAttempted = false;
+    pointerLockPending = false;
     try {
       display.setPointerCapture(event.pointerId);
     } catch {
@@ -329,9 +352,14 @@ export function createNumberPicker(options: {
     }
   }, { signal: options.signal });
 
-  display.addEventListener("pointermove", (event) => {
+  function onUnlockedMove(event: PointerEvent) {
     if (!dragging || event.pointerId !== dragPointerId) return;
     if (document.pointerLockElement === display) return;
+    if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+      endDrag(event.clientX, false);
+      return;
+    }
+    lastClientX = event.clientX;
     accumulatedX = event.clientX - dragStartX;
     if (!moved && Math.abs(accumulatedX) < DRAG_THRESHOLD_PIXELS) return;
     if (!moved) {
@@ -340,11 +368,17 @@ export function createNumberPicker(options: {
       if (event.pointerType === "mouse") requestPointerLock();
     }
     applyDrag();
-  }, { signal: options.signal });
+  }
+
+  window.addEventListener("pointermove", onUnlockedMove, { signal: options.signal });
 
   // Exclusively handle relative deltas while pointer lock is active (avoids double-counting with pointermove).
   document.addEventListener("mousemove", (event) => {
     if (!dragging || document.pointerLockElement !== display) return;
+    if ((event.buttons & 1) === 0) {
+      endDrag(lastClientX, false);
+      return;
+    }
     accumulatedX += event.movementX;
     if (!moved && Math.abs(accumulatedX) < DRAG_THRESHOLD_PIXELS) return;
     moved = true;
@@ -370,11 +404,13 @@ export function createNumberPicker(options: {
     }
   }
 
-  display.addEventListener("pointerup", (event) => {
-    if (event.pointerId === dragPointerId) endDrag(event.clientX, false);
+  window.addEventListener("pointerup", (event) => {
+    if (dragging && event.pointerId === dragPointerId) endDrag(event.clientX, false);
   }, { signal: options.signal });
 
   display.addEventListener("pointercancel", (event) => {
+    // Entering pointer lock releases pointer capture and fires pointercancel; keep the drag alive.
+    if (pointerLockPending || document.pointerLockElement === display) return;
     if (event.pointerId === dragPointerId) endDrag(event.clientX, true);
   }, { signal: options.signal });
 
@@ -424,7 +460,7 @@ export function createNumberPicker(options: {
       syncDisplay();
     },
     setValue(text: string) {
-      if (editing) return;
+      if (editing || dragging) return;
       applyExternalValue(text);
     },
     isEditing() {
