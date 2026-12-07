@@ -15,6 +15,8 @@ Item {
     property bool projectDialog: false
     readonly property var mediaBinActions: root.refreshed(backend.mediaBinActions())
     readonly property bool mediaBin: mediaBinActions.length > 0
+    property var selectedMediaPaths: []
+    property string mediaSelectionAnchor: ""
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
     signal error(string body)
@@ -23,11 +25,16 @@ Item {
     function closeFileMenus() {
         fileRowMenu?.close()
         replacementMenu?.close()
+        replacementDialog?.close()
         fileDetails?.close()
     }
 
     onVisibleChanged: if (!visible) closeFileMenus()
-    onMediaBinChanged: if (!mediaBin) closeFileMenus()
+    onMediaBinChanged: if (!mediaBin) {
+        selectedMediaPaths = []
+        mediaSelectionAnchor = ""
+        closeFileMenus()
+    }
 
     function refreshed(value) {
         const revision = backend.revision
@@ -547,6 +554,7 @@ Item {
             spacing: 8
 
             Repeater {
+                id: controlRows
                 model: root.refreshed(
                     backend.controlCount(parent.categoryIndex, parent.itemIndex))
                 Loader {
@@ -2399,44 +2407,90 @@ Item {
                         id: mediaFileControl
                         ItemDelegate {
                             id: mediaFile
-                            readonly property bool insertable: controlLoader.kind === InspectorBackend.Action
                             readonly property string source: root.refreshed(backend.controlTooltip(0, 0, controlLoader.index))
+                            readonly property string mediaIcon: root.refreshed(backend.controlPrefixIcon(0, 0, controlLoader.index))
+                            readonly property string mediaPath: mediaIcon.length > 0 ? controlLoader.label : ""
                             readonly property string dragPayload: root.refreshed(
                                 backend.controlDragPayload(0, 0, controlLoader.index))
-                            Drag.active: fileDrag.active
+                            property string activeDragPayload: ""
+
+                            function visibleFiles() {
+                                const files = []
+                                for (let index = 0; index < controlRows.count; ++index) {
+                                    const row = controlRows.itemAt(index)
+                                    if (row?.visible && row.item?.mediaPath)
+                                        files.push(row.item)
+                                }
+                                return files
+                            }
+
+                            function select(modifiers) {
+                                if (!mediaPath)
+                                    return
+                                const additive = !!(modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+                                if (modifiers & Qt.ShiftModifier) {
+                                    const paths = visibleFiles().map(file => file.mediaPath)
+                                    const start = paths.indexOf(root.mediaSelectionAnchor)
+                                    const end = paths.indexOf(mediaPath)
+                                    if (start >= 0 && end >= 0) {
+                                        const range = paths.slice(Math.min(start, end), Math.max(start, end) + 1)
+                                        root.selectedMediaPaths = additive
+                                            ? root.selectedMediaPaths.concat(range.filter(path => !root.selectedMediaPaths.includes(path)))
+                                            : range
+                                        return
+                                    }
+                                }
+                                root.selectedMediaPaths = !additive ? [mediaPath]
+                                    : highlighted ? root.selectedMediaPaths.filter(path => path !== mediaPath)
+                                    : root.selectedMediaPaths.concat([mediaPath])
+                                root.mediaSelectionAnchor = mediaPath
+                            }
+
+                            function dragSelection() {
+                                if (!highlighted)
+                                    return dragPayload
+                                const payloads = visibleFiles().filter(file => file.highlighted && file.dragPayload)
+                                    .map(file => file.dragPayload)
+                                return payloads.length > 1 ? JSON.stringify(payloads) : dragPayload
+                            }
+
+                            Drag.active: fileDrag.active && activeDragPayload.length > 0
                             Drag.dragType: Drag.Automatic
                             Drag.supportedActions: Qt.CopyAction
-                            Drag.mimeData: ({ "application/x-shrimply-project-file": dragPayload })
+                            Drag.mimeData: ({ "application/x-shrimply-project-file": activeDragPayload })
                             DragHandler {
                                 id: fileDrag
                                 enabled: mediaFile.dragPayload.length > 0
                                 target: null
+                                onActiveChanged: mediaFile.activeDragPayload = active ? mediaFile.dragSelection() : ""
                             }
                             MouseArea {
                                 anchors.fill: parent
-                                enabled: mediaFile.source.length > 0
-                                acceptedButtons: Qt.RightButton
+                                enabled: mediaFile.mediaPath.length > 0
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(mouse) {
-                                    fileRowMenu.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                    if (mouse.button === Qt.RightButton) {
+                                        fileRowMenu.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                    } else {
+                                        mediaFile.forceActiveFocus(Qt.MouseFocusReason)
+                                        mediaFile.select(mouse.modifiers)
+                                    }
                                 }
                             }
                             readonly property var access: root.refreshed(backend.mediaBinAccess(controlLoader.index))
-                            highlighted: insertable && hovered
+                            highlighted: mediaPath.length > 0 && root.selectedMediaPaths.includes(mediaPath)
+                            Accessible.selectable: mediaPath.length > 0
+                            Accessible.selected: highlighted
                             ToolTip.visible: hovered && source.length > 0
                             ToolTip.text: source
-                            onClicked: {
-                                if (insertable)
-                                    backend.triggerControlAction(controlLoader.categoryIndex,
-                                        controlLoader.itemIndex, controlLoader.index)
-                            }
+                            onClicked: select(Qt.NoModifier)
                             contentItem: RowLayout {
                                 spacing: 8
                                 Image {
-                                    readonly property string name: root.refreshed(backend.controlPrefixIcon(0, 0, controlLoader.index))
-                                    visible: name.length > 0
+                                    visible: mediaFile.mediaIcon.length > 0
                                     Layout.preferredWidth: 16
                                     Layout.preferredHeight: 16
-                                    source: root.iconUrl(name)
+                                    source: root.iconUrl(mediaFile.mediaIcon)
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -2447,7 +2501,7 @@ Item {
                                         elide: Text.ElideMiddle
                                     }
                                     Label {
-                                        visible: !mediaFile.insertable && text.length > 0
+                                        visible: text.length > 0
                                         text: controlLoader.value
                                         Layout.fillWidth: true
                                     }

@@ -9595,6 +9595,7 @@ dependencies = [
  "serde-value",
  "serde_json",
  "shrimply-audio-engine",
+ "shrimply-media-info",
  "shrimply-project-document",
  "shrimply-project-protocol",
  "shrimply-project-types",
@@ -9604,6 +9605,7 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tower",
+ "url",
  "uuid",
 ]
 

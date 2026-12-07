@@ -1,9 +1,9 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::SystemTime,
 };
 
@@ -13,216 +13,180 @@ use uuid::Uuid;
 use crate::{MediaBlob, ProjectClient, RequestError};
 
 const BLOCK_BYTES: u64 = 1024 * 1024;
+const CACHE_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct MediaCache(Arc<DiskCache>);
 
 struct DiskCache {
-    directory: PathBuf,
-    budget: u64,
-    index: Mutex<CacheIndex>,
+    root: PathBuf,
     fetching: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>,
 }
 
-struct CacheEntry {
-    length: u64,
-    used: SystemTime,
-}
+impl MediaCache {
+    pub fn shared() -> Result<Self, String> {
+        static CACHE: OnceLock<MediaCache> = OnceLock::new();
+        if let Some(cache) = CACHE.get() {
+            return Ok(cache.clone());
+        }
+        let root = shrimply_path_core::cache_directory()?.join("shared-blob-cache");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let cache = Self(Arc::new(DiskCache {
+            root,
+            fetching: Mutex::new(BTreeMap::new()),
+        }));
+        let lock = cache.lock().map_err(|error| error.to_string())?;
+        if !cache.0.root.join("generation").is_file() {
+            cache.rotate().map_err(|error| error.to_string())?;
+        }
+        drop(lock);
+        Ok(CACHE.get_or_init(|| cache).clone())
+    }
 
-#[derive(Default)]
-struct CacheIndex {
-    length: u64,
-    entries: BTreeMap<PathBuf, CacheEntry>,
-}
+    pub fn cached_bytes(&self) -> io::Result<u64> {
+        let _lock = self.lock()?;
+        let bytes = self.entries()?.iter().map(|(_, length, _)| length).sum();
+        Ok(bytes)
+    }
 
-impl CacheIndex {
-    fn record(&mut self, path: PathBuf, entry: CacheEntry) {
-        self.length += entry.length;
-        if let Some(previous) = self.entries.insert(path, entry) {
-            self.length -= previous.length;
+    pub fn clear(&self) -> io::Result<()> {
+        let _lock = self.lock()?;
+        self.rotate()?;
+        // Remove the original per-workspace range and complete media caches too.
+        let legacy = self.0.root.with_file_name("shared-media");
+        match fs::remove_dir_all(legacy) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
-    fn trim(&mut self, maximum: u64) -> io::Result<()> {
-        while self.length > maximum {
-            let (path, entry) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.used)
-                .expect("a nonempty cache has an entry");
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+    fn lock(&self) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.0.root.join("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn generation(&self) -> io::Result<PathBuf> {
+        let generation = fs::read_to_string(self.0.root.join("generation"))?;
+        let id = Uuid::parse_str(&generation).map_err(io::Error::other)?;
+        Ok(self.0.root.join(id.to_string()))
+    }
+
+    fn rotate(&self) -> io::Result<()> {
+        let id = Uuid::new_v4().to_string();
+        fs::create_dir(self.0.root.join(&id))?;
+        let mut marker = tempfile::NamedTempFile::new_in(&self.0.root)?;
+        marker.write_all(id.as_bytes())?;
+        marker.persist(self.0.root.join("generation"))?;
+        for entry in fs::read_dir(&self.0.root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry.file_name().to_str().is_some_and(|name| name != id)
+            {
+                fs::remove_dir_all(entry.path())?;
             }
-            self.length -= entry.length;
-            let path = path.clone();
-            self.entries.remove(&path);
         }
         Ok(())
     }
-}
 
-impl MediaCache {
-    pub fn new(directory: PathBuf, budget: u64) -> io::Result<Self> {
-        fs::create_dir_all(&directory)?;
-        let mut index = CacheIndex::default();
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            if entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "range" || extension == "asset")
-                && entry.file_type()?.is_file()
-            {
+    fn entries(&self) -> io::Result<Vec<(PathBuf, u64, SystemTime)>> {
+        fs::read_dir(self.generation()?)?
+            .map(|entry| {
+                let entry = entry?;
                 let metadata = entry.metadata()?;
-                index.record(
-                    entry.path(),
-                    CacheEntry {
-                        length: metadata.len(),
-                        used: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    },
-                );
-            }
-        }
-        index.trim(budget)?;
-        Ok(Self(Arc::new(DiskCache {
-            directory,
-            budget,
-            index: Mutex::new(index),
-            fetching: Mutex::new(BTreeMap::new()),
-        })))
+                Ok((entry.path(), metadata.len(), metadata.modified()?))
+            })
+            .collect()
     }
 
-    pub(super) fn keep_uploaded(
-        &self,
-        endpoint: &str,
-        project: Uuid,
-        blob: &MediaBlob,
-        source: &Path,
-    ) -> io::Result<()> {
-        if blob.length > self.0.budget {
-            return Ok(());
-        }
-        let destination = self.complete_path(&media_key(endpoint, project, &blob.digest));
-        match fs::hard_link(source, &destination) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => {
-                let mut temporary = tempfile::NamedTempFile::new_in(&self.0.directory)?;
-                let copied = io::copy(&mut File::open(source)?, &mut temporary)?;
-                if copied != blob.length {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "staged media changed",
-                    ));
+    fn trim(&self) -> io::Result<()> {
+        let mut entries = self.entries()?;
+        let mut total: u64 = entries.iter().map(|(_, length, _)| length).sum();
+        if total > CACHE_BUDGET {
+            entries.sort_unstable_by_key(|(_, _, used)| *used);
+            for (path, length, _) in entries {
+                fs::remove_file(path)?;
+                total -= length;
+                if total <= CACHE_BUDGET {
+                    break;
                 }
-                temporary.persist(destination.clone())?;
             }
         }
-        self.record(destination, blob.length)
-    }
-
-    fn complete_path(&self, key: &str) -> PathBuf {
-        self.0.directory.join(format!("{key}.asset"))
-    }
-
-    fn complete_file(&self, key: &str, length: u64) -> Option<File> {
-        let path = self.complete_path(key);
-        let file = File::open(&path).ok()?;
-        if file.metadata().ok()?.len() != length {
-            return None;
-        }
-        let _ = self.record(path, length);
-        Some(file)
+        Ok(())
     }
 
     fn read_block(&self, reader: &MediaReader, start: u64) -> io::Result<Vec<u8>> {
-        let cache = &self.0;
         let block = start / BLOCK_BYTES;
         let length = (reader.blob.length - start).min(BLOCK_BYTES) as usize;
-        let path = cache
-            .directory
-            .join(format!("{}-{block}.range", reader.key));
-        if let Some(bytes) = self.read_cached(&path, length) {
-            return Ok(bytes);
-        }
+        let (generation, path) = {
+            let _lock = self.lock()?;
+            let generation = self.generation()?;
+            let path = generation.join(format!("{}-{block}.range", reader.key));
+            if let Some(bytes) = read_cached(&path, length)? {
+                return Ok(bytes);
+            }
+            (generation, path)
+        };
         let fetch = {
-            let mut fetching = cache
+            let mut fetching = self
+                .0
                 .fetching
                 .lock()
                 .expect("media cache fetch list poisoned");
             fetching.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = fetching.get(&path).and_then(Weak::upgrade) {
-                lock
-            } else {
-                let lock = Arc::new(Mutex::new(()));
-                fetching.insert(path.clone(), Arc::downgrade(&lock));
-                lock
-            }
+            fetching
+                .get(&path)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let lock = Arc::new(Mutex::new(()));
+                    fetching.insert(path.clone(), Arc::downgrade(&lock));
+                    lock
+                })
         };
         let _fetch = fetch.lock().expect("media cache fetch lock poisoned");
-        if let Some(bytes) = self.read_cached(&path, length) {
-            return Ok(bytes);
+        {
+            let _lock = self.lock()?;
+            if let Some(bytes) = read_cached(&path, length)? {
+                return Ok(bytes);
+            }
         }
         let bytes = reader
             .client
             .read_range(reader.project, &reader.blob, start, length)
             .map_err(io::Error::other)?;
-        if length as u64 <= cache.budget
-            && let Err(error) = self.write_block(&path, &bytes)
-        {
-            eprintln!("Could not cache media at {}: {error}", path.display());
+        let _lock = self.lock()?;
+        if generation == self.generation()? {
+            let mut temporary = tempfile::NamedTempFile::new_in(generation)?;
+            temporary.write_all(&bytes)?;
+            temporary.persist(path)?;
+            self.trim()?;
         }
         Ok(bytes)
     }
-
-    fn read_cached(&self, path: &Path, length: usize) -> Option<Vec<u8>> {
-        let mut bytes = Vec::with_capacity(length);
-        let mut file = match File::open(path) {
-            Ok(file) => file.take(length as u64 + 1),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                eprintln!("Could not read cached media at {}: {error}", path.display());
-                return None;
-            }
-        };
-        if let Err(error) = file.read_to_end(&mut bytes) {
-            eprintln!("Could not read cached media at {}: {error}", path.display());
-            return None;
-        }
-        if bytes.len() != length {
-            return None;
-        }
-        if let Err(error) = self.record(path.to_path_buf(), length as u64) {
-            eprintln!("Could not prune media cache: {error}");
-        }
-        Some(bytes)
-    }
-
-    fn write_block(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.0.directory)?;
-        temporary.write_all(bytes)?;
-        temporary.persist(path)?;
-        self.record(path.to_path_buf(), bytes.len() as u64)
-    }
-
-    fn record(&self, path: PathBuf, length: u64) -> io::Result<()> {
-        let cache = &self.0;
-        let mut index = cache.index.lock().expect("media range cache poisoned");
-        index.record(
-            path,
-            CacheEntry {
-                length,
-                used: SystemTime::now(),
-            },
-        );
-        index.trim(cache.budget)
-    }
 }
 
-/// Seekable editor input. It keeps one active block in memory and retrieves
-/// missing byte ranges on demand. Other readers share the same disk cache.
+fn read_cached(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::with_capacity(length);
+    (&file).take(length as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() != length {
+        return Ok(None);
+    }
+    let _ = file.set_modified(SystemTime::now());
+    Ok(Some(bytes))
+}
+
+/// Seekable immutable media. Only the active decoder block is held in memory.
 pub struct MediaReader {
     client: ProjectClient,
     cache: MediaCache,
@@ -231,11 +195,6 @@ pub struct MediaReader {
     key: String,
     position: u64,
     active: Option<(u64, Vec<u8>)>,
-    complete: Option<File>,
-}
-
-fn media_key(endpoint: &str, project: Uuid, digest: &str) -> String {
-    fingerprint::digest(format!("{endpoint}\n{project}\n{digest}").as_bytes())
 }
 
 impl MediaReader {
@@ -252,8 +211,7 @@ impl MediaReader {
                 "invalid media digest",
             )));
         }
-        let key = media_key(endpoint, project, &blob.digest);
-        let complete = cache.complete_file(&key, blob.length);
+        let key = fingerprint::digest(format!("{endpoint}\n{}", blob.digest).as_bytes());
         Ok(Self {
             client,
             cache,
@@ -262,18 +220,12 @@ impl MediaReader {
             key,
             position: 0,
             active: None,
-            complete,
         })
     }
 }
 
 impl Read for MediaReader {
     fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> {
-        if let Some(file) = &mut self.complete {
-            let read = file.read(destination)?;
-            self.position += read as u64;
-            return Ok(read);
-        }
         if self.position >= self.blob.length || destination.is_empty() {
             return Ok(0);
         }
@@ -296,16 +248,12 @@ impl Read for MediaReader {
 
 impl Seek for MediaReader {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let position = match position {
+        self.position = match position {
             SeekFrom::Start(position) => Some(position),
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
             SeekFrom::End(offset) => self.blob.length.checked_add_signed(offset),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid media seek"))?;
-        if let Some(file) = &mut self.complete {
-            file.seek(SeekFrom::Start(position))?;
-        }
-        self.position = position;
         Ok(self.position)
     }
 }

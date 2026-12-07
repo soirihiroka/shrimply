@@ -31,9 +31,13 @@ service ProjectService {
   rpc PublishLive(stream LiveUpload) returns (Empty);
   rpc SubscribeLive(LiveId) returns (stream LiveFrame);
   rpc StatBlob(BlobId) returns (Blob);
+  rpc BlobMetadata(BlobId) returns (Value);
   rpc UploadProgress(BlobId) returns (UploadReceipt);
   rpc UploadBlob(stream BlobUpload) returns (UploadReceipt);
   rpc ReadBlob(BlobRange) returns (stream Chunk);
+  rpc ResolveHttpAsset(HttpAssetRequest) returns (HttpAsset);
+  rpc FinishHttpAsset(HttpAssetCapture) returns (HttpAsset);
+  rpc ListHttpAssets(ProjectId) returns (HttpAssets);
   rpc Waveforms(WaveformRequest) returns (stream shrimply.waveform.Update);
 }
 
@@ -162,6 +166,25 @@ message BlobId {
 message Blob {
   string digest = 1;
   uint64 length = 2;
+}
+message HttpAssetRequest {
+  string project = 1;
+  string url = 2;
+  string lease = 3;
+}
+message HttpAsset {
+  string url = 1;
+  Blob blob = 2;
+  optional string lease = 3;
+}
+message HttpAssetCapture {
+  string project = 1;
+  string url = 2;
+  string lease = 3;
+  optional string digest = 4;
+}
+message HttpAssets {
+  repeated HttpAsset assets = 1;
 }
 message BlobRange {
   BlobId blob = 1;

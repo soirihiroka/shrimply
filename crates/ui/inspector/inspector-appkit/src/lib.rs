@@ -57,6 +57,7 @@ struct State {
     visible_document: RefCell<Option<InspectorDocument>>,
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
     media_drop: RefCell<Weak<media_drop::MediaDrop>>,
+    media_selection: Rc<RefCell<media_drop::Selection>>,
     font_activation: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>>,
 }
 
@@ -192,6 +193,7 @@ impl Inspector {
             visible_document: RefCell::new(None),
             visible_scroll: Rc::new(RefCell::new(None)),
             media_drop: RefCell::new(Weak::default()),
+            media_selection: Default::default(),
             font_activation: RefCell::new(font_activation),
         });
         shrimply_editor_state::preferences::connect(&preferences, {
@@ -372,7 +374,10 @@ impl State {
         mtm: MainThreadMarker,
     ) -> Retained<NSView> {
         use objc2::MainThreadOnly;
-        use objc2_app_kit::{NSButton, NSMenu, NSTextAlignment, NSTextField};
+        use objc2_app_kit::{
+            NSColor, NSImageView, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow,
+            NSLayoutPriorityRequired, NSLineBreakMode, NSMenu, NSTextField,
+        };
         use objc2_foundation::{NSPoint, NSString, ns_string};
         use shrimply_components_appkit::{
             ActionButton, SingleLineTextInput, attach_menu, column_append, row_stack,
@@ -392,7 +397,10 @@ impl State {
             attach_menu(&item, move || context.activate(&action, mtm), mtm);
         }
 
-        let drop = media_drop::MediaDrop::new(context.clone(), mtm);
+        self.media_selection
+            .borrow_mut()
+            .retain(files.iter().map(|file| file.path.as_str()));
+        let drop = media_drop::MediaDrop::new(context.clone(), self.media_selection.clone(), mtm);
         self.media_drop.replace(Weak::new(&*drop));
         let toolbar = row_stack(6.0, mtm);
         let column = column_stack(4.0, mtm);
@@ -400,59 +408,56 @@ impl State {
         let rows: Vec<_> = files
             .iter()
             .map(|file| {
-                let row = if file.kind == shrimply_inspector_core::ControlKind::Action {
-                    let row = control::view(file, context, mtm);
-                    if let Some(button) = row.downcast_ref::<NSButton>() {
-                        button.setAlignment(NSTextAlignment::Left);
-                        button.setBordered(false);
-                    }
-                    row
-                } else {
-                    let row = row_stack(6.0, mtm);
-                    if !file.prefix_icon.is_empty() {
-                        row.addArrangedSubview(&objc2_app_kit::NSImageView::imageViewWithImage(
-                            &shrimply_components_appkit::symbol(&file.prefix_icon, ""),
-                            mtm,
-                        ));
-                    }
-                    row.addArrangedSubview(&NSTextField::labelWithString(
-                        &NSString::from_str(&file.label),
+                let row = row_stack(6.0, mtm);
+                row.setEdgeInsets(NSEdgeInsets {
+                    top: 4.0,
+                    left: 6.0,
+                    bottom: 4.0,
+                    right: 6.0,
+                });
+                if !file.prefix_icon.is_empty() {
+                    let icon = NSImageView::imageViewWithImage(
+                        &shrimply_components_appkit::symbol(&file.prefix_icon, ""),
                         mtm,
-                    ));
-                    if !file.value.is_empty() {
-                        row.addArrangedSubview(&NSTextField::labelWithString(
-                            &NSString::from_str(&text(&file.value)),
-                            mtm,
-                        ));
-                    }
-                    Retained::into_super(row)
-                };
+                    );
+                    icon.setContentHuggingPriority_forOrientation(
+                        NSLayoutPriorityRequired,
+                        NSLayoutConstraintOrientation::Horizontal,
+                    );
+                    row.addArrangedSubview(&icon);
+                }
+                let label = NSTextField::labelWithString(&NSString::from_str(&file.label), mtm);
+                label.setUsesSingleLineMode(true);
+                label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+                label.setContentCompressionResistancePriority_forOrientation(
+                    NSLayoutPriorityDefaultLow,
+                    NSLayoutConstraintOrientation::Horizontal,
+                );
+                row.addArrangedSubview(&label);
+                if !file.value.is_empty() {
+                    let value =
+                        NSTextField::labelWithString(&NSString::from_str(&text(&file.value)), mtm);
+                    value.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                    row.addArrangedSubview(&value);
+                }
                 if !file.tooltip.is_empty() {
                     row.setToolTip(Some(&NSString::from_str(&file.tooltip)));
                 }
-                if !file.drag_payload.is_empty() {
-                    drop.attach_source(&row, file.drag_payload.clone(), mtm);
-                }
-                let row = if let Some((icon, label)) = file.media_access {
+                if let Some((icon, label)) = file.media_access {
                     let label = text(label);
-                    let status = objc2_app_kit::NSImageView::imageViewWithImage(
+                    let status = NSImageView::imageViewWithImage(
                         &shrimply_components_appkit::symbol(icon, &label),
                         mtm,
                     );
                     status.setToolTip(Some(&NSString::from_str(&label)));
                     status.setContentHuggingPriority_forOrientation(
-                        objc2_app_kit::NSLayoutPriorityRequired,
-                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                        NSLayoutPriorityRequired,
+                        NSLayoutConstraintOrientation::Horizontal,
                     );
-                    let file_row = row_stack(6.0, mtm);
-                    file_row.addArrangedSubview(&row);
-                    file_row.addArrangedSubview(&status);
-                    Retained::into_super(file_row)
-                } else {
-                    row
-                };
+                    row.addArrangedSubview(&status);
+                }
                 if !file.path.is_empty() {
-                    drop.attach_file_menu(&row, file.path.clone(), mtm);
+                    drop.attach_row(&row, file.path.clone(), file.drag_payload.clone(), mtm);
                 }
                 column_append_intrinsic(&column, &row);
                 (file.path.clone(), row)
