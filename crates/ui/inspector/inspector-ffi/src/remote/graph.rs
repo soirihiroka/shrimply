@@ -103,12 +103,12 @@ impl GraphSession {
 
     pub fn snapshot(&self) -> Value {
         let state = self.core.status();
-        let action = |id: &str, label: &str, icon: &str, enabled: bool| json!({"label":label,"icon":icon,"enabled":enabled && self.is_editable(),"command":{"op":"framegraph_action","serial":self.serial,"action":id}});
+        let action = |id: &str, command, enabled: bool| json!({"label":state.command_label(command),"icon":state.command_icon(command),"enabled":enabled && self.is_editable(),"command":{"op":"framegraph_action","serial":self.serial,"action":id}});
         json!({"serial":self.serial,"surface":self.serial,"enabled":self.is_editable(),"height":self.core.preferred_height(),
             "actions":[
-                action("previous",state.command_label(FrameGraphCommand::PreviousKey).as_ref(),"go-previous-symbolic",state.can_previous),
-                action("toggle",state.command_label(FrameGraphCommand::ToggleKey).as_ref(),if state.key_at_playhead {"list-remove-symbolic"} else {"list-add-symbolic"},true),
-                action("next",state.command_label(FrameGraphCommand::NextKey).as_ref(),"go-next-symbolic",state.can_next)
+                action("previous",FrameGraphCommand::PreviousKey,state.can_previous),
+                action("toggle",FrameGraphCommand::ToggleKey,true),
+                action("next",FrameGraphCommand::NextKey,state.can_next)
             ],"menu":self.menu})
     }
 

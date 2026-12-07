@@ -90,7 +90,7 @@ FocusScope {
             }
             ToolButton {
                 enabled: graph.canPrevious
-                icon.source: "qrc:/shrimply/icons/go-next-symbolic-rtl.svg"
+                icon.source: "qrc:/shrimply/icons/" + graph.commandIcons[0] + ".svg"
                 icon.color: palette.buttonText
                 display: AbstractButton.IconOnly
                 ToolTip.visible: hovered
@@ -101,9 +101,7 @@ FocusScope {
                 }
             }
             ToolButton {
-                icon.source: graph.keyAtPlayhead
-                             ? "qrc:/shrimply/icons/list-remove-symbolic.svg"
-                             : "qrc:/shrimply/icons/list-add-symbolic.svg"
+                icon.source: "qrc:/shrimply/icons/" + graph.commandIcons[1] + ".svg"
                 icon.color: palette.buttonText
                 display: AbstractButton.IconOnly
                 ToolTip.visible: hovered
@@ -115,7 +113,7 @@ FocusScope {
             }
             ToolButton {
                 enabled: graph.canNext
-                icon.source: "qrc:/shrimply/icons/go-previous-symbolic-rtl.svg"
+                icon.source: "qrc:/shrimply/icons/" + graph.commandIcons[2] + ".svg"
                 icon.color: palette.buttonText
                 display: AbstractButton.IconOnly
                 ToolTip.visible: hovered
