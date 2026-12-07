@@ -958,3 +958,26 @@ fn rejected(message: impl Into<String>) -> RequestError {
 fn invalid_media(message: &'static str) -> RequestError {
     RequestError::Media(io::Error::new(io::ErrorKind::InvalidData, message))
 }
+
+#[cfg(test)]
+mod media_bin_regression {
+    use super::*;
+    use shrimply_project_document::project::{AudioItem, AudioTrack, Time, PROJECT_FORMAT_VERSION};
+
+    #[test]
+    fn media_bin_regression_migrates_shared_messagepack_integer_and_uuid() {
+        let id = Uuid::new_v4();
+        let duration = Time::from_seconds(2);
+        let mut project = Project { format_version: 33, ..Project::default() };
+        project.audio_tracks.push(AudioTrack::default());
+        project.audio_tracks[0].items.push(AudioItem::builder(Time::ZERO, duration)
+            .id(id).file(std::path::Path::new("blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.wav"))
+            .source_duration(duration).build());
+        let bytes = encode_payload(&project).unwrap();
+        let migrated = decode_document(rpc::Document { revision: 7, document: bytes }).unwrap();
+        assert_eq!(migrated.revision, 7);
+        assert_eq!(migrated.project.format_version, PROJECT_FORMAT_VERSION);
+        assert_eq!(migrated.project.audio_items().next().unwrap().id, id);
+        assert_eq!(migrated.project.asset_files.len(), 1);
+    }
+}
