@@ -82,8 +82,8 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
     val size = if (compact) 40.dp else 48.dp
     val scope = rememberCoroutineScope()
     var failure by remember { mutableStateOf<String?>(null) }
-    Surface(modifier.width(size + previewRailPadding * 2), color = MaterialTheme.colorScheme.previewBackground) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(previewRailPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(modifier.width(size), color = MaterialTheme.colorScheme.previewBackground) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = previewRailPadding), horizontalAlignment = Alignment.CenterHorizontally) {
             PreviewRailReadout(size) {
                 val loading = controls.getBoolean("loading") || pendingOperation != null
                 ActivityIndicator(
