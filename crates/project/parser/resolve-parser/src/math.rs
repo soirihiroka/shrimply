@@ -73,3 +73,10 @@ pub(super) fn clip_range(
     }
     Some(time_from_signed_frame(start, fps)?..time_from_signed_frame(end, fps)?)
 }
+
+pub(super) fn conform_range(range: Range<Time>, fps: Fraction) -> Option<Range<Time>> {
+    let step = time_from_signed_frame(1, fps)?;
+    let start = range.start.snapped(step);
+    let end = range.end.snapped(step);
+    (start < end).then_some(start..end)
+}

@@ -272,7 +272,9 @@ impl<'a> Importer<'a> {
     fn frame_range(&mut self, range: Range<Time>) -> Option<Range<Time>> {
         let aligned = math::frame_range(&range, self.frame_duration);
         if aligned.is_empty() {
-            self.warn("A Final Cut Pro edit collapsed when aligned to the frame grid and was skipped.");
+            self.warn(
+                "A Final Cut Pro edit collapsed when aligned to the frame grid and was skipped.",
+            );
             return None;
         }
         if aligned != range {

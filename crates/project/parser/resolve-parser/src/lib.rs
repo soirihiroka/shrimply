@@ -8,7 +8,7 @@ use std::path::Path;
 
 use panko_core::{Fraction, Time, time_from_signed_frame};
 use roxmltree::{Document, Node};
-use shrimply_media_import::interchange::{MediaClip, document, interchange_path};
+use shrimply_media_import::interchange::{MediaClip, document, interchange_path, pack_tracks};
 use shrimply_project_document::project::{
     AudioItem, AudioSource, AudioTrack, CanvasSize, FoldedSequence, InterchangeDocument, Project,
     SequenceReference, VideoItem, VisualSource, VisualTrack,
@@ -142,9 +142,8 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
             for record in root.descendants().filter(Node::is_element) {
                 let timeline = record.has_tag_name("Sm2MpTimelineClip");
                 let holder = if timeline {
-                    child(record, "Sm2Timeline").or_else(|| {
-                        child(record, "Timeline").and_then(|node| child(node, "Sm2Timeline"))
-                    })
+                    child(record, "TimelineSharedHandle")
+                        .and_then(|node| child(node, "Sm2Timeline"))
                 } else if record.has_tag_name("Sm2MpCompoundClip") {
                     Some(record)
                 } else {
@@ -180,11 +179,13 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
         .copied()
         .ok_or("The archive has no Resolve timeline")?;
     let selected = active
-        .and_then(|active| {
+        .into_iter()
+        .chain(handles)
+        .find_map(|handle| {
             importer
                 .sequences
                 .iter()
-                .find(|entry| entry.handle == Some(active))
+                .find(|entry| entry.handle == Some(handle))
         })
         .copied()
         .unwrap_or(first);
@@ -201,7 +202,7 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
         ..Project::default()
     };
     project.set_video_settings(metadata.canvas, metadata.fps)?;
-    let timeline = importer.import_sequence(selected, metadata)?;
+    let timeline = importer.import_sequence(selected, metadata, metadata)?;
     project.video_tracks = timeline.video_tracks;
     project.audio_tracks = timeline.audio_tracks;
     project.folded_sequences = importer.folded_sequences;
@@ -268,7 +269,7 @@ impl Sequence<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum TrackKind {
     Video,
     Audio,
@@ -318,6 +319,7 @@ impl<'a> Importer<'a> {
         &mut self,
         sequence: Sequence<'a>,
         metadata: Metadata,
+        output: Metadata,
     ) -> Result<FoldedSequence, String> {
         if self.stack.contains(&sequence.id) || self.stack.len() >= MAX_SEQUENCE_DEPTH {
             return Err("Resolve timeline has a cyclic or deeply nested sequence".into());
@@ -327,7 +329,13 @@ impl<'a> Importer<'a> {
             .containers
             .get(sequence.id)
             .copied()
-            .unwrap_or(sequence.node);
+            .or_else(|| {
+                [TrackKind::Video, TrackKind::Audio]
+                    .into_iter()
+                    .any(|kind| records(sequence.node, kind.tracks()).next().is_some())
+                    .then_some(sequence.node)
+            })
+            .ok_or("The Resolve archive is missing the timeline's track data")?;
         let mut result = FoldedSequence {
             id: Uuid::new_v4(),
             video_tracks: Vec::new(),
@@ -337,14 +345,14 @@ impl<'a> Importer<'a> {
             for track in records(root, kind.tracks()) {
                 let mut clips = Vec::new();
                 for node in records(track, "Items") {
-                    if let Some(clip) = self.clip(node, kind, metadata)? {
+                    if let Some(clip) = self.clip(node, kind, metadata, output)? {
                         clips.push(clip);
                     }
                 }
                 if number::<u32>(track, "Flags").is_some_and(|flags| flags != 0) {
                     self.warnings.insert("Resolve track flags were omitted. Check track visibility and audio routing.".into());
                 }
-                self.push_tracks(&mut result, kind, metadata.canvas, clips);
+                self.push_tracks(&mut result, kind, output.canvas, clips);
             }
         }
         if records(root, "SubtitleTrackVec").any(|track| records(track, "Items").next().is_some()) {
@@ -360,6 +368,7 @@ impl<'a> Importer<'a> {
         node: Element<'a>,
         kind: TrackKind,
         metadata: Metadata,
+        output: Metadata,
     ) -> Result<Option<Clip>, String> {
         if !node.has_tag_name(kind.clip()) {
             self.warnings.insert(format!(
@@ -375,6 +384,17 @@ impl<'a> Importer<'a> {
                 math::clip_range(start, duration, metadata.start, metadata.fps)
             })
             .ok_or_else(|| format!("Resolve clip {name} has an invalid timeline range"))?;
+        let range = if metadata.fps == output.fps {
+            range
+        } else {
+            let Some(range) = math::conform_range(range, output.fps) else {
+                self.warnings.insert(
+                    "Resolve nested clips shorter than the project frame grid were omitted.".into(),
+                );
+                return Ok(None);
+            };
+            range
+        };
         let offset = time_from_signed_frame(number(node, "In").unwrap_or(0), metadata.fps)
             .ok_or_else(|| format!("Resolve clip {name} has an invalid source trim"))?;
         let rate = text(node, "MediaFrameRate").and_then(math::frame_rate);
@@ -394,7 +414,13 @@ impl<'a> Importer<'a> {
         let source = if let Some(sequence_id) =
             text(node, "MediaRef").and_then(|media| self.media_sequences.get(media).copied())
         {
-            let (id, duration) = self.nested(sequence_id, metadata)?;
+            let (id, duration) = self.nested(sequence_id, output)?;
+            if duration <= Time::ZERO {
+                self.warnings.insert(format!(
+                    "Resolve nested clip {name} contains no supported media and was omitted."
+                ));
+                return Ok(None);
+            }
             Source::Nested { id, duration }
         } else if let Some(reference) = text(node, "MediaFilePath") {
             let base = self.path.parent().unwrap_or_else(|| Path::new("."));
@@ -429,7 +455,7 @@ impl<'a> Importer<'a> {
         }))
     }
 
-    fn nested(&mut self, id: &'a str, parent: Metadata) -> Result<(Uuid, Time), String> {
+    fn nested(&mut self, id: &'a str, output: Metadata) -> Result<(Uuid, Time), String> {
         if let Some(value) = self.folded.get(id) {
             return Ok(*value);
         }
@@ -440,24 +466,21 @@ impl<'a> Importer<'a> {
             .find(|sequence| sequence.id == id)
             .ok_or("The Resolve timeline references a missing nested sequence")?;
         let metadata = sequence.metadata()?;
-        if metadata.fps != parent.fps || metadata.canvas != parent.canvas {
+        if metadata.fps != output.fps || metadata.canvas != output.canvas {
             self.warnings.insert(
                 "Resolve nested sequence settings were conformed to the enclosing project.".into(),
             );
         }
-        let mut folded = self.import_sequence(sequence, metadata)?;
-        if metadata.fps != parent.fps {
-            conform_nested(&mut folded, parent.fps)?;
-        }
+        let folded = self.import_sequence(sequence, metadata, output)?;
         let duration = folded
             .video_tracks
             .iter()
-            .flat_map(|track| track.items.last().map(|item| item.end))
+            .filter_map(|track| track.items.last().map(|item| item.end))
             .chain(
                 folded
                     .audio_tracks
                     .iter()
-                    .flat_map(|track| track.items.last().map(|item| item.end)),
+                    .filter_map(|track| track.items.last().map(|item| item.end)),
             )
             .max()
             .unwrap_or(Time::ZERO);
@@ -472,19 +495,16 @@ impl<'a> Importer<'a> {
         result: &mut FoldedSequence,
         kind: TrackKind,
         canvas: CanvasSize,
-        mut clips: Vec<Clip>,
+        clips: Vec<Clip>,
     ) {
-        clips.sort_by_key(|clip| clip.range.start);
-        let mut lanes: Vec<Vec<Clip>> = vec![Vec::new()];
-        for clip in clips {
-            if let Some(lane) = lanes.iter_mut().find(|lane| {
-                lane.last()
-                    .is_none_or(|previous| previous.range.end <= clip.range.start)
-            }) {
-                lane.push(clip);
-            } else {
-                lanes.push(vec![clip]);
-            }
+        let mut lanes = pack_tracks(
+            clips
+                .into_iter()
+                .map(|clip| (clip.range.clone(), clip))
+                .collect(),
+        );
+        if lanes.is_empty() {
+            lanes.push(Vec::new());
         }
         if lanes.len() > 1 {
             self.warnings
@@ -509,26 +529,6 @@ impl<'a> Importer<'a> {
             }
         }
     }
-}
-
-fn conform_nested(sequence: &mut FoldedSequence, fps: Fraction) -> Result<(), String> {
-    let step = time_from_signed_frame(1, fps).ok_or("Resolve timeline frame rate is invalid")?;
-    let align = |start: &mut Time, end: &mut Time| {
-        *start = start.snapped(step);
-        *end = end.snapped(step);
-        *start < *end
-    };
-    for track in &mut sequence.video_tracks {
-        track
-            .items
-            .retain_mut(|item| align(&mut item.start, &mut item.end));
-    }
-    for track in &mut sequence.audio_tracks {
-        track
-            .items
-            .retain_mut(|item| align(&mut item.start, &mut item.end));
-    }
-    Ok(())
 }
 
 impl Clip {

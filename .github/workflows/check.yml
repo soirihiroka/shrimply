@@ -138,6 +138,30 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Verify project import round trips
+        if: matrix.platform == 'linux'
+        run: |
+          export SHRIMPLY_IMPORT_FIXTURES="$RUNNER_TEMP/project-import-fixtures"
+          mkdir -p "$SHRIMPLY_IMPORT_FIXTURES/edit.fcpxmld"
+          curl -fsSL 'https://media.githubusercontent.com/media/Pouf/py-premiere/main/samples/models/minimal/04_sequence.prproj' -o "$SHRIMPLY_IMPORT_FIXTURES/native.prproj"
+          curl -fsSL 'https://raw.githubusercontent.com/OpenTimelineIO/otio-fcp-adapter/main/tests/sample_data/premiere_example.xml' -o "$SHRIMPLY_IMPORT_FIXTURES/legacy.xml"
+          curl -fsSL 'https://raw.githubusercontent.com/higuchiki/drpkit/main/tests/fixtures/fixture_base_wav-01.drp' -o "$SHRIMPLY_IMPORT_FIXTURES/native.drp"
+          curl -fsSL 'https://raw.githubusercontent.com/samuelgursky/davinci-resolve-mcp/main/resolve-advanced/test/fixtures/E127_resolve_nested_export.drt' -o "$SHRIMPLY_IMPORT_FIXTURES/nested.drt"
+          cat > "$SHRIMPLY_IMPORT_FIXTURES/edit.fcpxmld/Info.fcpxml" <<'XML'
+          <!DOCTYPE fcpxml>
+          <fcpxml version="1.11"><resources>
+          <format id="r1" frameDuration="1001/30000s" width="1920" height="1080"/>
+          <asset id="r2" start="10s" duration="20s" hasVideo="1" hasAudio="1" format="r1"><media-rep kind="original-media" src="media%20source.mov"/></asset>
+          </resources><library><event><project name="Grading handoff">
+          <sequence format="r1" duration="1001/3000s" tcStart="3600s"><spine>
+          <asset-clip ref="r2" offset="3600s" start="12s" duration="1001/3000s"/>
+          </spine></sequence></project></event></library></fcpxml>
+          XML
+          cat > "$SHRIMPLY_IMPORT_FIXTURES/legacy.otio" <<'JSON'
+          {"OTIO_SCHEMA":"Timeline.1","name":"Legacy source timecode","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Gap.1","source_range":{"start_time":{"value":0,"rate":30},"duration":{"value":15,"rate":30}}},{"OTIO_SCHEMA":"Clip.1","name":"Clip","media_reference":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"source.mov","available_range":{"start_time":{"value":108000,"rate":30},"duration":{"value":1800,"rate":30}}},"source_range":{"start_time":{"value":108015,"rate":30},"duration":{"value":30,"rate":30}}}]}]}}
+          JSON
+          nix develop .#gtk --accept-flake-config --command make test ARGS='-p shrimply-cross-ui-core --test project_import_smoke -- --nocapture'
+
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7
