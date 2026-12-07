@@ -286,7 +286,7 @@ mod tests {
             snap_enabled: false,
             snap_radius: 0.0,
             navigation_enabled: true,
-            text_selection_color: Color::<u8>::from(Color::<f32>::WHITE),
+            text_selection_color: Color::<u8>::from(0xffff_ffff_u32),
         };
         surface.set_ocr_enabled(true);
         surface.set_text_frame(Some(Frame {

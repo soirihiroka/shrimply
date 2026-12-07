@@ -406,6 +406,7 @@ impl Selection {
     }
 
     pub fn context_at(&mut self, viewport: PreviewViewport, point: Vec2, touch: bool) -> bool {
+        self.finish_handle_drag();
         if self.contains_selection(viewport, point) {
             if let Some(range) = &mut self.range {
                 range.touch = touch;
