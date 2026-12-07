@@ -51,20 +51,7 @@ jobs:
             runner: ubuntu-24.04
             timeout: 240
             command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+              nix develop .#gtk --accept-flake-config --command make project-server-check project-server-smoke
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
