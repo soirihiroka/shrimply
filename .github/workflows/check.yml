@@ -48,7 +48,7 @@ jobs:
       matrix:
         include:
           - platform: macos
-            runner: macos-26
+            runner: macos-15
             command: make check
     runs-on: ${{ matrix.runner }}
     permissions:
