@@ -30,7 +30,7 @@ dispatch2 = { version = "0.3", optional = true }
 objc2 = { workspace = true, optional = true }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAssetWriter", "AVAssetWriterInput", "AVError", "AVCaptureDevice", "AVCaptureInput", "AVCaptureFileOutput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureSessionPreset", "AVCaptureVideoDataOutput", "AVMediaFormat", "AVVideoSettings", "block2", "dispatch2", "objc2-core-media", "objc2-core-video"], optional = true }
 objc2-foundation = { workspace = true, features = ["objc2-core-foundation"], optional = true }
-objc2-core-foundation = { version = "0.3", default-features = false, optional = true }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber"], optional = true }
 objc2-core-graphics = { workspace = true, optional = true }
 objc2-core-media = { workspace = true, features = ["objc2-core-video"], optional = true }
 objc2-core-video = { workspace = true, optional = true }

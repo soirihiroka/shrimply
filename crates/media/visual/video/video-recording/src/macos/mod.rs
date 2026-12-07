@@ -17,7 +17,7 @@ use objc2_av_foundation::{
     AVCaptureOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVErrorRecordingSuccessfullyFinishedKey,
 };
-use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType, CGRect};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::CGRectMakeWithDictionaryRepresentation;
 use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{
@@ -29,8 +29,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_screen_capture_kit::{
-    SCRecordingOutput, SCRecordingOutputDelegate, SCStream, SCStreamDelegate, SCStreamOutput,
-    SCStreamOutputType,
+    SCFrameStatus, SCRecordingOutput, SCRecordingOutputDelegate, SCStream, SCStreamDelegate,
+    SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 use shrimply_project_types::LiveDeviceDescriptor;
 
@@ -243,6 +243,23 @@ impl CaptureOutput {
         ) else {
             return;
         };
+        let full_buffer = ScreenRegion {
+            origin: (0, 0),
+            size: (width, height),
+            display_size: (width, height),
+        };
+        let region = if screen && let Some(attachments) = screen_attachments(sample) {
+            if attachments
+                .get(unsafe { SCStreamFrameInfoStatus }.as_ref())
+                .and_then(|value| value.downcast_ref::<CFNumber>()?.as_isize())
+                .is_some_and(|status| status != SCFrameStatus::Complete.0)
+            {
+                return;
+            }
+            screen_region(&attachments, (width, height)).unwrap_or(full_buffer)
+        } else {
+            full_buffer
+        };
         if width == 0
             || height == 0
             || unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) }
@@ -253,15 +270,8 @@ impl CaptureOutput {
         let base = CVPixelBufferGetBaseAddress(&buffer);
         if !base.is_null() {
             let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
-            let region = screen
-                .then(|| screen_region(sample, (width, height)))
-                .flatten()
-                .unwrap_or(ScreenRegion {
-                    origin: (0, 0),
-                    size: (width, height),
-                    display_size: (width, height),
-                });
-            let offset = region.origin.1 as usize * stride + region.origin.0 as usize * 4;
+            let offset =
+                region.origin.1 as usize * stride + region.origin.0 as usize * size_of::<u32>();
             self.ivars().preview.publish(
                 region.size,
                 region.display_size,
@@ -288,11 +298,9 @@ struct ScreenRegion {
     display_size: (u32, u32),
 }
 
-fn screen_region(sample: &CMSampleBuffer, (width, height): (u32, u32)) -> Option<ScreenRegion> {
-    use objc2_screen_capture_kit::{
-        SCStreamFrameInfoContentRect, SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor,
-    };
-
+fn screen_attachments(
+    sample: &CMSampleBuffer,
+) -> Option<CFRetained<CFDictionary<CFString, CFType>>> {
     // ScreenCaptureKit puts a dictionary of Core Foundation objects on each sample.
     let attachments = unsafe {
         sample
@@ -300,8 +308,18 @@ fn screen_region(sample: &CMSampleBuffer, (width, height): (u32, u32)) -> Option
             .cast_unchecked::<CFType>()
             .get(0)?
     };
-    let attachments = attachments.downcast_ref::<CFDictionary>()?;
-    let attachments = unsafe { attachments.cast_unchecked::<CFString, CFType>() };
+    let attachments = attachments.downcast::<CFDictionary>().ok()?;
+    Some(unsafe { CFRetained::cast_unchecked(attachments) })
+}
+
+fn screen_region(
+    attachments: &CFDictionary<CFString, CFType>,
+    (width, height): (u32, u32),
+) -> Option<ScreenRegion> {
+    use objc2_screen_capture_kit::{
+        SCStreamFrameInfoContentRect, SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor,
+    };
+
     let number = |key: &NSString| {
         attachments
             .get(key.as_ref())?
@@ -372,4 +390,47 @@ fn completed(path: &Path) -> Result<FinishedVideoRecording, String> {
         video.height,
         None,
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn screen_capturekit_crop_and_display_geometry() {
+    use objc2_core_foundation::{CGPoint, CGSize};
+    use objc2_core_graphics::CGRectCreateDictionaryRepresentation;
+    use objc2_screen_capture_kit::{
+        SCStreamFrameInfoContentRect, SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor,
+    };
+
+    let geometry = |rect, content_scale| {
+        let contents = CGRectCreateDictionaryRepresentation(rect);
+        let content_scale = CFNumber::new_f64(content_scale);
+        let pixel_scale = CFNumber::new_f64(2.0);
+        let metadata = CFDictionary::<CFString, CFType>::from_slices(
+            unsafe {
+                &[
+                    SCStreamFrameInfoContentRect.as_ref(),
+                    SCStreamFrameInfoContentScale.as_ref(),
+                    SCStreamFrameInfoScaleFactor.as_ref(),
+                ]
+            },
+            &[
+                contents.as_ref(),
+                content_scale.as_ref(),
+                pixel_scale.as_ref(),
+            ],
+        );
+        screen_region(&metadata, (1920, 1080)).unwrap()
+    };
+    let first = geometry(
+        CGRect::new(CGPoint::new(10.0, 20.0), CGSize::new(600.0, 360.0)),
+        0.75,
+    );
+    assert_eq!(first.origin, (20, 40));
+    assert_eq!(first.size, (1200, 720));
+    assert_eq!(first.display_size, (1600, 960));
+
+    let resized = geometry(CGRect::new(CGPoint::ZERO, CGSize::new(320.0, 180.0)), 1.0);
+    assert_eq!(resized.origin, (0, 0));
+    assert_eq!(resized.size, (640, 360));
+    assert_eq!(resized.display_size, (640, 360));
 }

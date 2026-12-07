@@ -1,0 +1,25 @@
+name: macOS live capture geometry
+on:
+  push:
+    branches: [codex/verify-live-display-macos]
+permissions:
+  contents: write
+jobs:
+  capture:
+    runs-on: macos-26
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - name: Exercise ScreenCaptureKit geometry independently of the editor
+        run: |
+          make --no-print-directory -f Makefile -f - verify-macos-live-display <<'MAKE'
+          .PHONY: verify-macos-live-display
+          verify-macos-live-display: appkit-ffmpeg
+          	$(APPKIT_BUILD_ENV) $(CARGO) test --locked -p shrimply-video-recording --lib screen_capturekit_crop_and_display_geometry
+          MAKE
