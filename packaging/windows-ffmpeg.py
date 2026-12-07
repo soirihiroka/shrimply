@@ -42,12 +42,15 @@ def main():
             build = build.replace(" --disable-opengl", "")
             for patch in ("prebuilt-bin2c.patch", "libmp3lame-msvc.patch"):
                 shutil.copyfile(Path(__file__).with_name("windows") / "vcpkg" / patch, overlay / patch)
+            alpha_patch = Path(__file__).with_name("ffmpeg-nvenc-alpha.patch")
+            shutil.copyfile(alpha_patch, overlay / alpha_patch.name)
             declaration += '''    PATCHES
         0003-fix-windowsinclude.patch
         0005-fix-nasm.patch
         0013-define-WINVER.patch
         prebuilt-bin2c.patch
         libmp3lame-msvc.patch
+        ffmpeg-nvenc-alpha.patch
         0046-fix-msvc-detection.patch
         0050-fix-test-ld-absolute-lib-paths.patch
         0051-fix-msvc-undef-flags.patch

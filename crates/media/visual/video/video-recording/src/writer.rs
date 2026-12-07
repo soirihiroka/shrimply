@@ -12,35 +12,33 @@ pub(super) const BYTES_PER_PIXEL: usize = 4;
 const NVENC_CONSTANT_QP: &str = "20";
 const NVENC_B_FRAMES: usize = 0;
 const NVENC_KEYFRAME_INTERVAL_SECONDS: u32 = 1;
+const NVENC_ALPHA_BITRATE_RATIO: i64 = 3;
 
-fn recording_paths() -> Result<(PathBuf, PathBuf), String> {
+fn recording_paths(extension: &str) -> Result<(PathBuf, PathBuf), String> {
     let directory = shrimply_path_core::recording_directory()?;
     let name = Uuid::new_v4().to_string();
-    let final_path = directory.join(format!("{name}.mp4"));
-    let temporary_path = directory.join(format!("{name}.mp4.part"));
+    let final_path = directory.join(format!("{name}.{extension}"));
+    let temporary_path = directory.join(format!("{name}.{extension}.part"));
     Ok((final_path, temporary_path))
 }
 
 fn open_hevc_encoder(
-    width: u32,
-    height: u32,
-    time_base: ffmpeg::Rational,
+    [width, height]: [u32; 2],
     frame_rate: ffmpeg::Rational,
-    global_header: bool,
-) -> Result<ffmpeg::codec::encoder::video::Encoder, String> {
-    let codec = ffmpeg::codec::encoder::find_by_name("hevc_nvenc")
-        .ok_or_else(|| "FFmpeg encoder hevc_nvenc was not found".to_string())?;
+    pixel: Pixel,
+) -> Result<ffmpeg::codec::encoder::video::Encoder, ffmpeg::Error> {
+    let codec =
+        ffmpeg::codec::encoder::find_by_name("hevc_nvenc").ok_or(ffmpeg::Error::EncoderNotFound)?;
     let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
         .encoder()
-        .video()
-        .map_err(|error| error.to_string())?;
+        .video()?;
     encoder.set_width(width);
     encoder.set_height(height);
-    encoder.set_format(Pixel::YUV420P);
+    encoder.set_format(pixel);
     // Match libswscale's default RGB/gray to limited-range YUV conversion at every resolution.
     encoder.set_colorspace(ffmpeg::color::Space::SMPTE170M);
     encoder.set_color_range(ffmpeg::color::Range::MPEG);
-    encoder.set_time_base(time_base);
+    encoder.set_time_base(frame_rate.invert());
     encoder.set_frame_rate(Some(frame_rate));
     encoder.set_max_b_frames(NVENC_B_FRAMES);
     encoder.set_gop(
@@ -49,9 +47,20 @@ fn open_hevc_encoder(
             .max(1)
             .min(u128::from(u32::MAX)) as u32,
     );
-    if global_header {
-        unsafe {
-            (*encoder.as_mut_ptr()).flags |= ffmpeg::sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+    unsafe {
+        let context = encoder.as_mut_ptr();
+        (*context).flags |= ffmpeg::sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+        if pixel == Pixel::BGRA {
+            // Setting the private option directly reports an unpatched system encoder.
+            let result = ffmpeg::sys::av_opt_set_int(
+                (*context).priv_data,
+                c"alpha_bitrate_ratio".as_ptr(),
+                NVENC_ALPHA_BITRATE_RATIO,
+                0,
+            );
+            if result < 0 {
+                return Err(ffmpeg::Error::from(result));
+            }
         }
     }
     let mut options = ffmpeg::Dictionary::new();
@@ -65,9 +74,7 @@ fn open_hevc_encoder(
     options.set("temporal-aq", "0");
     options.set("zerolatency", "1");
     options.set("delay", "0");
-    encoder
-        .open_as_with(codec, options)
-        .map_err(|error| format!("Could not open hevc_nvenc: {error}"))
+    encoder.open_as_with(codec, options)
 }
 
 pub(super) fn valid_fps(fps: Fraction) -> Fraction {
@@ -96,7 +103,7 @@ pub(super) struct CaptureFormat {
     pub pixel: Pixel,
     pub width: u32,
     pub height: u32,
-    /// A separate alpha track can use the fourth byte or be filled with opaque samples.
+    /// Whether alpha is available from the fourth byte or should be filled as opaque.
     pub alpha: Option<bool>,
 }
 
@@ -123,23 +130,23 @@ impl Track {
     fn new(
         output: &mut ffmpeg::format::context::Output,
         input: CaptureFormat,
-        pixel: Pixel,
-        size: [u32; 2],
-        rate: ffmpeg::Rational,
+        encoder: ffmpeg::codec::encoder::video::Encoder,
         title: Option<&str>,
     ) -> Result<Self, String> {
-        let time_base = rate.invert();
-        let global_header = output
-            .format()
-            .flags()
-            .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
-        let encoder = open_hevc_encoder(size[0], size[1], time_base, rate, global_header)?;
+        let rate = encoder.frame_rate();
+        let size = [encoder.width(), encoder.height()];
+        let pixel = encoder.format();
         let mut stream = output
             .add_stream_with(encoder.as_ref())
             .map_err(|e| e.to_string())?;
-        stream.set_time_base(time_base);
+        stream.set_time_base(encoder.time_base());
         stream.set_rate(rate);
         stream.set_avg_frame_rate(rate);
+        if pixel == Pixel::BGRA {
+            unsafe {
+                (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
+            }
+        }
         if let Some(title) = title {
             let mut metadata = ffmpeg::Dictionary::new();
             metadata.set("title", title);
@@ -151,7 +158,7 @@ impl Track {
             encoder,
             scaler,
             input: source,
-            frame: ffmpeg::frame::Video::new(Pixel::YUV420P, size[0], size[1]),
+            frame: ffmpeg::frame::Video::new(pixel, size[0], size[1]),
         })
     }
 
@@ -161,10 +168,10 @@ impl Track {
         [w, h]: [u32; 2],
     ) -> Result<(scaling::Context, ffmpeg::frame::Video), String> {
         let scaler = scaling::Context::get(
-            pixel,
+            input.pixel,
             input.width,
             input.height,
-            Pixel::YUV420P,
+            pixel,
             w,
             h,
             scaling::Flags::BILINEAR,
@@ -172,7 +179,7 @@ impl Track {
         .map_err(|e| e.to_string())?;
         Ok((
             scaler,
-            ffmpeg::frame::Video::new(pixel, input.width, input.height),
+            ffmpeg::frame::Video::new(input.pixel, input.width, input.height),
         ))
     }
 
@@ -236,58 +243,77 @@ impl VideoWriter {
         bytes: &[u8],
         stride: i32,
     ) -> Result<(Self, PathBuf), String> {
-        let (path, temp) = recording_paths()?;
-        let result = Self::new(input, valid_fps(fps), path, temp.clone()).and_then(|mut writer| {
-            writer.write_frame(bytes, stride, None)?;
-            Ok(writer)
-        });
-        if result.is_err() {
-            remove_incomplete_recording(&temp);
-        }
-        result.map(|writer| (writer, temp))
-    }
-
-    fn new(
-        input: CaptureFormat,
-        fps: Fraction,
-        final_path: PathBuf,
-        temporary_path: PathBuf,
-    ) -> Result<Self, String> {
         let size = [input.width & !1, input.height & !1];
         if size.contains(&0) {
             return Err("Screen capture frame is too small".into());
         }
-        let mut output =
-            ffmpeg::format::output_as(&temporary_path, "mp4").map_err(|e| e.to_string())?;
+        let fps = valid_fps(fps);
         let (num, den) = fps_parts_i32(fps)?;
         let rate = ffmpeg::Rational(num, den);
-        let color = Track::new(
-            &mut output,
-            input,
-            input.pixel,
-            size,
-            rate,
-            input.alpha.map(|_| "RGB"),
-        )?;
-        let alpha = input
-            .alpha
-            .map(|_| Track::new(&mut output, input, Pixel::GRAY8, size, rate, Some("Alpha")))
-            .transpose()?;
-        output.write_header().map_err(|e| e.to_string())?;
-        Ok(Self {
-            output,
-            color,
-            alpha,
-            input,
-            width: size[0],
-            height: size[1],
-            fps,
-            first_timestamp: None,
-            started: None,
-            last_pts: None,
-            final_path,
-            temporary_path,
-        })
+        let open = |pixel| open_hevc_encoder(size, rate, pixel);
+        let encoder_error = |error| format!("Could not open hevc_nvenc: {error}");
+        let (encoder, separate_alpha) = if input.alpha.is_some() {
+            match open(Pixel::BGRA) {
+                Ok(encoder) => (encoder, false),
+                Err(
+                    error @ (ffmpeg::Error::OptionNotFound
+                    | ffmpeg::Error::Other {
+                        errno: ffmpeg::error::ENOSYS,
+                    }),
+                ) => {
+                    tracing::debug!(%error, "Using a separate recording alpha track");
+                    (open(Pixel::YUV420P).map_err(encoder_error)?, true)
+                }
+                Err(error) => return Err(encoder_error(error)),
+            }
+        } else {
+            (open(Pixel::YUV420P).map_err(encoder_error)?, false)
+        };
+        let container = if encoder.format() == Pixel::BGRA {
+            "mov"
+        } else {
+            "mp4"
+        };
+        let (final_path, temporary_path) = recording_paths(container)?;
+        let result = (|| {
+            let mut output =
+                ffmpeg::format::output_as(&temporary_path, container).map_err(|e| e.to_string())?;
+            let color = Track::new(&mut output, input, encoder, separate_alpha.then_some("RGB"))?;
+            let alpha = separate_alpha
+                .then(|| {
+                    Track::new(
+                        &mut output,
+                        CaptureFormat {
+                            pixel: Pixel::GRAY8,
+                            ..input
+                        },
+                        open(Pixel::YUV420P).map_err(encoder_error)?,
+                        Some("Alpha"),
+                    )
+                })
+                .transpose()?;
+            output.write_header().map_err(|e| e.to_string())?;
+            let mut writer = Self {
+                output,
+                color,
+                alpha,
+                input,
+                width: size[0],
+                height: size[1],
+                fps,
+                first_timestamp: None,
+                started: None,
+                last_pts: None,
+                final_path,
+                temporary_path: temporary_path.clone(),
+            };
+            writer.write_frame(bytes, stride, None)?;
+            Ok(writer)
+        })();
+        if result.is_err() {
+            remove_incomplete_recording(&temporary_path);
+        }
+        result.map(|writer| (writer, temporary_path))
     }
 
     pub fn configure_input(&mut self, input: CaptureFormat) -> Result<(), String> {
@@ -295,9 +321,14 @@ impl VideoWriter {
             return Ok(());
         }
         let size = [self.width, self.height];
-        (self.color.scaler, self.color.input) = Track::scaler(input, input.pixel, size)?;
+        (self.color.scaler, self.color.input) =
+            Track::scaler(input, self.color.frame.format(), size)?;
         if let Some(track) = &mut self.alpha {
-            (track.scaler, track.input) = Track::scaler(input, Pixel::GRAY8, size)?;
+            let input = CaptureFormat {
+                pixel: Pixel::GRAY8,
+                ..input
+            };
+            (track.scaler, track.input) = Track::scaler(input, track.frame.format(), size)?;
         }
         self.input = input;
         Ok(())

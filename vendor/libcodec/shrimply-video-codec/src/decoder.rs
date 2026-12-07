@@ -202,7 +202,16 @@ impl<'a> DecoderOptions<'a> {
         if let Some(max_pixels) = max_pixels {
             unsafe { (*context.as_mut_ptr()).max_pixels = max_pixels };
         }
-        let Some(device) = device()? else {
+        let alpha_mode = unsafe { (*parameters.as_ptr()).alpha_mode };
+        let layered_alpha = parameters.id() == ffmpeg::codec::Id::HEVC
+            && matches!(
+                alpha_mode,
+                sys::AVAlphaMode::AVALPHA_MODE_STRAIGHT
+                    | sys::AVAlphaMode::AVALPHA_MODE_PREMULTIPLIED
+            );
+        // The hardware surfaces omit the HEVC auxiliary alpha layer.
+        let device = if layered_alpha { None } else { device()? };
+        let Some(device) = device else {
             use ffmpeg::codec::{Capabilities, threading};
             let codec = ffmpeg::decoder::find(parameters.id())
                 .ok_or_else(|| format!("No software video decoder for {:?}", parameters.id()))?;

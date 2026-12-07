@@ -133,6 +133,8 @@ modules:
       - type: archive
         path: '@SHRIMPLY_FFMPEG@'
         strip-components: 0
+      - type: patch
+        path: packaging/ffmpeg-nvenc-alpha.patch
       - type: shell
         commands:
           - cp RELEASE FF_VERSION
