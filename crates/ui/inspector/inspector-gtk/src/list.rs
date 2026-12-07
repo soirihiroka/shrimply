@@ -27,6 +27,9 @@ pub(super) fn render_document(
         document.target, context.list_target,
         "inspector target changed during rendering"
     );
+    if let Some((actions, files)) = document.media_bin() {
+        return vec![super::control::media_bin(actions, files, context)];
+    }
     let ebi = document.ebi;
     let mut categories = document.categories;
     if ebi.is_some()

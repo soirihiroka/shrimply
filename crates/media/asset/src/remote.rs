@@ -112,6 +112,18 @@ pub fn canonical_url(path: &str) -> Result<String, String> {
     url.set_fragment(None);
     Ok(url.to_string())
 }
+/// Preserve the shared source address without storing request credentials.
+pub fn public_source_url(value: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(value).map_err(|error| error.to_string())?;
+    url.set_password(None)
+        .map_err(|()| "The source URL cannot have a password")?;
+    url.set_username("")
+        .map_err(|()| "The source URL cannot have a username")?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.into())
+}
+
 pub fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
     request(url, max_bytes, false)
 }

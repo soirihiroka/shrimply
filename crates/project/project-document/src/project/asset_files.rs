@@ -2,6 +2,18 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use super::{Asset, Project, TextFiles, validate_text_path};
 
+/// How media entered the project. Its format and storage are independent.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetOrigin {
+    #[default]
+    Imported,
+    Recording,
+    Internet {
+        url: String,
+    },
+}
+
 impl Project {
     pub fn project_sources(&self) -> super::ProjectSources {
         super::ProjectSources {
@@ -28,6 +40,33 @@ impl Project {
                 entry.insert(register(&mut files, &self.text_files, asset.clone())?);
             }
         }
+        let recorded = self
+            .video_items()
+            .filter(|item| item.has_recorded_live_media())
+            .map(|item| &item.file)
+            .chain(
+                self.audio_tracks
+                    .iter()
+                    .chain(
+                        self.folded_sequences
+                            .iter()
+                            .flat_map(|sequence| &sequence.audio_tracks),
+                    )
+                    .flat_map(|track| &track.items)
+                    .filter(|item| item.has_recorded_live_media())
+                    .map(|item| &item.file),
+            );
+        let mut origins = self.asset_origins.clone();
+        for asset in recorded {
+            if let Some(path) = asset
+                .project_path()
+                .or_else(|| paths.get(asset.path()).map(String::as_str))
+                && !origins.contains_key(path)
+            {
+                Arc::make_mut(&mut origins).insert(path.to_owned(), AssetOrigin::Recording);
+            }
+        }
+        self.asset_origins = origins;
         self.asset_files = files;
         self.bind_assets(&paths);
         Ok(())
@@ -42,6 +81,22 @@ impl Project {
             return Ok(path.clone());
         }
         register(&mut self.asset_files, &self.text_files, asset)
+    }
+
+    pub fn register_asset_with_origin(
+        &mut self,
+        asset: Asset,
+        origin: AssetOrigin,
+    ) -> Result<String, String> {
+        let path = self.register_asset(asset)?;
+        Arc::make_mut(&mut self.asset_origins).insert(path.clone(), origin);
+        Ok(path)
+    }
+
+    pub fn asset_origin(&self, path: &str) -> &AssetOrigin {
+        self.asset_origins
+            .get(path)
+            .unwrap_or(&AssetOrigin::Imported)
     }
 
     pub fn insert_asset(&mut self, path: String, asset: Asset) -> Result<(), String> {
@@ -75,6 +130,13 @@ impl Project {
     }
 
     pub fn validate_asset_files(&self) -> Result<(), String> {
+        if let Some(path) = self
+            .asset_origins
+            .keys()
+            .find(|path| !self.asset_files.contains_key(*path))
+        {
+            return Err(format!("project asset origin {path:?} has no backing"));
+        }
         for (path, asset) in self.asset_files.iter() {
             validate_text_path(path)?;
             if asset.project_path().is_some() || asset.path().as_os_str().is_empty() {
