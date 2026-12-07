@@ -306,7 +306,8 @@ pub fn build(editor: &Editor) -> Layout {
         };
         append_preview_tool(&preview_controls, view);
     }
-    let preview_tools = Retained::from(ScrollingColumn::new(&preview_controls, mtm).view());
+    let preview_tools =
+        Retained::<NSScrollView>::from(ScrollingColumn::new(&preview_controls, mtm).view());
     preview_tools.setScrollerStyle(NSScrollerStyle::Overlay);
     preview_tools.setDrawsBackground(false);
     preview_tools
