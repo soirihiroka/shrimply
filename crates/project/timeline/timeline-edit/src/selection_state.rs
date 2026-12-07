@@ -100,6 +100,11 @@ pub fn selected_items(state: &SharedSelectionState) -> Vec<SelectedItem> {
     state.borrow().legacy_selected_items.clone()
 }
 
+pub fn has_selected_items(state: &SharedSelectionState) -> bool {
+    let state = state.borrow();
+    !state.selected_item_addresses.is_empty() || !state.legacy_selected_items.is_empty()
+}
+
 pub fn focused_nested_item(state: &SharedSelectionState) -> Option<ItemAddress> {
     state
         .borrow()

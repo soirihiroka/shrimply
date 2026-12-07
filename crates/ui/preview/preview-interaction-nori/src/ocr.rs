@@ -135,9 +135,11 @@ impl State {
         }
     }
 
-    pub fn clear_selection(&mut self) {
+    pub fn clear_selection(&mut self) -> bool {
         if let Recognition::Done(Ok(selection)) = &mut self.recognition {
-            selection.clear();
+            selection.clear()
+        } else {
+            false
         }
     }
 }

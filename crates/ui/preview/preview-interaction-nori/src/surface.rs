@@ -1,6 +1,7 @@
 //! Toolkit-independent preview lifecycle, controls, guides, navigation, and GPU overlays.
 use std::{
     cell::RefCell,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -14,10 +15,9 @@ pub use shrimply_preview_provider_nori::{
     PointerEvent, PointerInput, PointerSample, PointerTool, PreviewCanvas, PreviewExtensionKey,
     PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
 };
-use shrimply_project_document::project::{
-    ITEM_PREVIEW_FACET, ItemAddress, PreviewGuides, Project, Time, VideoItemContent,
-};
+use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
+use shrimply_timeline_edit::selection_state::{self, SelectionState, SharedSelectionState};
 
 use crate::{
     captions::{self, CaptionAppearance},
@@ -189,6 +189,7 @@ struct Stamp {
 pub struct Surface {
     core: Controller,
     text: crate::ocr::State,
+    selection_state: Weak<RefCell<SelectionState>>,
     expressions: RefCell<TransformExpressionCache>,
     audio: FrameAudioAnalysis,
     audio_revision: u64,
@@ -206,6 +207,13 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub fn new(selection_state: &SharedSelectionState) -> Self {
+        Self {
+            selection_state: Rc::downgrade(selection_state),
+            ..Self::default()
+        }
+    }
+
     pub fn paint_toolbar(
         &self,
         paint: &shrimply_project_document::project::PaintItem,
@@ -391,6 +399,7 @@ impl Surface {
         configuration: Configuration,
     ) -> Result<bool, String> {
         self.synchronize_history();
+        self.sync_text_selection();
         if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
         }
@@ -604,35 +613,7 @@ impl Surface {
         {
             return Ok(response);
         }
-        // Give editing handles priority while allowing text to take precedence over a clip's move area.
-        let provider_hover = match event {
-            PointerEvent::Hover(input) | PointerEvent::Begin(input)
-                if self.core.provider.is_some()
-                    && self.core.sequence == PointerSequence::Idle
-                    && self.text.selection(clock).is_some() =>
-            {
-                Some(
-                    self.core
-                        .pointer(project, &self.expressions, PointerEvent::Hover(input)),
-                )
-            }
-            _ => None,
-        };
-        let over_edit_control = provider_hover.is_some_and(|hover| {
-            hover.handled
-                && !(hover.cursor == CursorUpdate::Set(Cursor::Move)
-                    && self.core.provider.as_ref().is_some_and(|provider| {
-                        provider.target.facet() == ITEM_PREVIEW_FACET
-                            && project.video_item(&provider.item).is_some_and(|item| {
-                                !matches!(
-                                    item.content,
-                                    VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
-                                )
-                            })
-                    }))
-        });
-        if !over_edit_control
-            && let PointerEvent::Begin(input) = event
+        if let PointerEvent::Begin(input) = event
             && input.button == PointerButton::Secondary
             && self.core.sequence == PointerSequence::Idle
             && self.text_at(clock, layout, input.sample.position)
@@ -640,19 +621,12 @@ impl Surface {
             // Leave the secondary press available to the host's context menu.
             return Ok(response);
         }
-        if !over_edit_control && let Some(text) = self.text_pointer(clock, layout, event) {
-            if let Some(hover) = provider_hover {
-                response.merge(hover);
-            }
+        if let Some(text) = self.text_pointer(clock, layout, event) {
             self.apply_cursor(text.cursor);
             response.merge(text);
             return Ok(response);
         }
-        let mut provider = if let (PointerEvent::Hover(_), Some(hover)) = (event, provider_hover) {
-            hover
-        } else {
-            self.core.pointer(project, &self.expressions, event)
-        };
+        let mut provider = self.core.pointer(project, &self.expressions, event);
         let clear_cursor = was_guide_cursor || self.cursor == Cursor::Text;
         if clear_cursor && provider.cursor == CursorUpdate::Keep {
             provider.cursor = CursorUpdate::Clear;
@@ -676,7 +650,7 @@ impl Surface {
         event: KeyboardEvent,
     ) -> Result<PreviewResponse, String> {
         let mut response = self.ensure(project, selected, clock, configuration)?;
-        if event.key == Key::Escape && self.selecting_text() && self.clear_text_selection(clock) {
+        if event.key == Key::Escape && self.selecting_text() && self.clear_text_selection() {
             response.merge(PreviewResponse::handled().redraw());
             return Ok(response);
         }
@@ -699,7 +673,7 @@ impl Surface {
         }
         self.apply_cursor(keyboard.cursor);
         response.merge(keyboard);
-        if event.key == Key::Escape && !keyboard.handled && self.clear_text_selection(clock) {
+        if event.key == Key::Escape && !keyboard.handled && self.clear_text_selection() {
             response.merge(PreviewResponse::handled().redraw());
         }
         Ok(response)
@@ -795,6 +769,9 @@ impl Surface {
         }
         response.redraw |= self.guides.pointer_cancel(&mut project.preview_guides);
         self.navigation.cancel();
+        if self.cursor == Cursor::Text && response.cursor == CursorUpdate::Keep {
+            response.cursor = CursorUpdate::Clear;
+        }
         self.cursor = Cursor::Default;
         self.core.frame_pending |= response.redraw;
         response

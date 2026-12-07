@@ -1318,9 +1318,8 @@ impl CanvasView {
             .as_ref()
             .and_then(objc2::rc::Weak::load)
         {
-            let clock = preview.preview_clock();
             if let Content::Preview(state) = &mut *preview.ivars().content.borrow_mut()
-                && state.surface.clear_text_selection(clock)
+                && state.surface.clear_text_selection()
             {
                 preview.ivars().surface_dirty.set(true);
             }

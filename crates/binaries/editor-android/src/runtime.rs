@@ -3,6 +3,7 @@ use crate::project::ProjectBackend;
 use panko_core::{Time, time_from_frame};
 use serde_json::{Value, json};
 use shrimply_player_core::{self as player, SharedPlayerState};
+use shrimply_preview_interaction_nori::surface::Surface;
 use shrimply_project_document::{Project, time_format};
 use std::{
     sync::{Arc, Mutex},
@@ -70,7 +71,7 @@ pub(crate) struct Runtime {
     pub framegraphs: shrimply_inspector_ffi::remote::graph::Graphs,
     pub graph_dirty: bool,
     preferences_ui: shrimply_settings_ffi::Preferences,
-    pub preview_interaction: shrimply_preview_interaction_nori::surface::Surface,
+    pub preview_interaction: Surface,
     preview_size: panko::Vec2,
     preview_density: f32,
     preview_context: Option<preview::Menu>,
@@ -113,6 +114,7 @@ impl Runtime {
         let backend = ProjectBackend::new(move || notify(), mirror_listener)?;
         let status =
             serde_json::to_string(&backend.snapshot()?).map_err(|error| error.to_string())?;
+        let preview_interaction = Surface::new(&backend.selection);
         Ok(Self {
             backend,
             #[cfg(target_os = "android")]
@@ -138,7 +140,7 @@ impl Runtime {
             framegraphs: Default::default(),
             graph_dirty: true,
             preferences_ui: Default::default(),
-            preview_interaction: Default::default(),
+            preview_interaction,
             preview_size: panko::Vec2::ZERO,
             preview_density: 1.0,
             preview_context: None,
@@ -700,7 +702,7 @@ impl Runtime {
             self.discard_video_recording();
             self.framegraphs.clear();
             self.graph_dirty = true;
-            self.preview_interaction = Default::default();
+            self.preview_interaction = Surface::new(&self.backend.selection);
             self.preview_context = None;
         }
         let (duration, frame_rate, position) = {

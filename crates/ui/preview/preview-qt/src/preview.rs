@@ -52,6 +52,7 @@ impl ToolkitPreview {
         preview_focus::connect_named(&preview_focus, "Qt preview provider focus", move || {
             focus_invalidated.set(true);
         });
+        let surface = Surface::new(&selection_state);
         Ok(Self {
             project,
             player_state,
@@ -61,7 +62,7 @@ impl ToolkitPreview {
             media,
             audio_player,
             renderer: None,
-            surface: Surface::default(),
+            surface,
             frame: None,
             fullscreen: false,
             provider_invalidated,
@@ -262,8 +263,7 @@ impl ToolkitPreview {
     }
 
     pub fn clear_text_selection(&mut self) {
-        let clock = self.clock();
-        self.surface.clear_text_selection(clock);
+        self.surface.clear_text_selection();
     }
 
     pub fn create_text_selection(&self) -> Result<(), String> {

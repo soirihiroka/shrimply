@@ -2,7 +2,7 @@ use super::*;
 use crate::ocr::{Frame, Selection, Status};
 
 impl Surface {
-    pub fn set_text_selection(&mut self, enabled: bool) {
+    pub fn set_ocr_enabled(&mut self, enabled: bool) {
         if self.text.enabled != enabled {
             self.text.enabled = enabled;
             self.reset_text();
@@ -20,6 +20,7 @@ impl Surface {
     }
 
     pub fn poll_text(&mut self, clock: Clock, server: &str) {
+        self.sync_text_selection();
         if self.text.poll(clock, server) {
             self.core.frame_pending = true;
             self.suppress_text_press();
@@ -30,20 +31,37 @@ impl Surface {
         self.text.status()
     }
 
+    pub fn text_selection_blocked(&self) -> bool {
+        self.selection_state
+            .upgrade()
+            .is_some_and(|state| selection_state::has_selected_items(&state))
+    }
+
+    pub(super) fn sync_text_selection(&mut self) {
+        if self.text_selection_blocked() {
+            self.clear_text_selection();
+        }
+    }
+
     pub fn recognized_text(&self, clock: Clock) -> Option<&Selection> {
+        if self.text_selection_blocked() {
+            return None;
+        }
         self.text.selection(clock)
     }
 
     pub(super) fn text_at(&self, clock: Clock, layout: Layout, point: Vec2) -> bool {
         inside_text_preview(layout, point)
             && self
-                .text
-                .selection(clock)
+                .recognized_text(clock)
                 .is_some_and(|selection| selection.hit(layout.viewport, point))
     }
 
     pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
-        if !inside_text_preview(layout, point) || (self.active() && !self.selecting_text()) {
+        if self.text_selection_blocked()
+            || !inside_text_preview(layout, point)
+            || (self.active() && !self.selecting_text())
+        {
             return false;
         }
         let selected = self
@@ -69,9 +87,9 @@ impl Surface {
         true
     }
 
-    pub fn clear_text_selection(&mut self, clock: Clock) -> bool {
+    pub fn clear_text_selection(&mut self) -> bool {
         self.suppress_text_press();
-        let cleared = self.text.selection_mut(clock).is_some_and(Selection::clear);
+        let cleared = self.text.clear_selection();
         self.core.frame_pending |= cleared;
         cleared
     }
@@ -88,6 +106,9 @@ impl Surface {
         layout: Layout,
         event: PointerEvent<'_>,
     ) -> Option<PreviewResponse> {
+        if self.text_selection_blocked() {
+            return None;
+        }
         let text_input = |input: PointerInput| {
             input.button == PointerButton::Primary
                 && matches!(input.tool, PointerTool::Mouse | PointerTool::Touch)

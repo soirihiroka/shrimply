@@ -161,7 +161,7 @@ impl PreviewController {
             presentation: None,
             renderer: None,
             frame: None,
-            surface: Surface::default(),
+            surface: Surface::new(&selection_state),
             media,
             guides_visible: preference.preview_guides_visible,
             snap_enabled: preference.timeline_magnet == "true",
