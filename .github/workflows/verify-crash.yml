@@ -1,0 +1,25 @@
+name: Verify native crash dumps
+on:
+  push:
+    branches: [verify/crash-dump-native-test]
+permissions:
+  contents: write
+jobs:
+  native:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - name: Capture an AppKit constraint exception and test normal editor exits
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          clang -framework AppKit .github/verify-crash.m -o "$RUNNER_TEMP/shrimply-crash-fixture"
+          export SHRIMPLY_TEST_NATIVE_CRASH="$RUNNER_TEMP/shrimply-crash-fixture"
+          make -f Makefile -f .github/verify-crash.mk verify-crash-dumps
