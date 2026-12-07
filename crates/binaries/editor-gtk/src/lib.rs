@@ -731,7 +731,7 @@ fn choose_otio_settings(
     let selector = ProjectSettingsSelector::new();
     let dialog = adw::AlertDialog::builder()
         .heading(tr!("OTIO Project Settings").as_ref())
-        .body(tr!("OTIO does not include the Kdenlive project profile.").as_ref())
+        .body(tr!("Set the canvas size and frame rate for the imported timeline.").as_ref())
         .extra_child(&selector.group)
         .build();
     dialog.add_responses_i18n(&[("cancel", "Cancel"), ("import", "Import")]);

@@ -21,6 +21,10 @@ function previewMarkup() {
       </svg>
       <span class="ebi-loading-stage" role="status">Loading Ebi…</span>
     </div>
+    <button type="button" class="ebi-preview-activate" data-activate-preview>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${playIcon}"/></svg>
+      <span>Preview</span>
+    </button>
     <output class="ebi-preview-status" role="status"></output>
   </div>
   <div class="ebi-playbar" role="group" aria-label="Playback controls" aria-hidden="true" tabindex="-1">
@@ -33,11 +37,11 @@ function previewMarkup() {
 
 export type PlaygroundMode = "expression" | "animation";
 
-export function playgroundMarkup(source: string, mode: PlaygroundMode, highlighted?: string) {
+export function playgroundMarkup(source: string, mode: PlaygroundMode, highlighted?: string, active = true) {
   const height = editorHeight(source.split("\n").length);
   const preview = mode === "animation";
   return `
-  ${preview ? `<div class="ebi-preview-slot" data-loading>${previewMarkup()}</div>` : ""}
+  ${preview ? `<div class="ebi-preview-slot" ${active ? "data-loading" : "data-inactive"}>${previewMarkup()}</div>` : ""}
   <div class="ebi-editor" style="--ebi-editor-height:${height}px">
     ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
     <div class="ebi-editor-scroll" tabindex="-1"${highlighted === undefined ? "" : " hidden"}>

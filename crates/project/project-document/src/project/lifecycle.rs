@@ -595,6 +595,28 @@ impl Project {
             .flat_map(|track| &mut track.items)
     }
 
+    pub fn audio_items(&self) -> impl Iterator<Item = &AudioItem> {
+        self.audio_tracks
+            .iter()
+            .chain(
+                self.folded_sequences
+                    .iter()
+                    .flat_map(|sequence| &sequence.audio_tracks),
+            )
+            .flat_map(|track| &track.items)
+    }
+
+    pub fn audio_items_mut(&mut self) -> impl Iterator<Item = &mut AudioItem> {
+        self.audio_tracks
+            .iter_mut()
+            .chain(
+                self.folded_sequences
+                    .iter_mut()
+                    .flat_map(|sequence| &mut sequence.audio_tracks),
+            )
+            .flat_map(|track| &mut track.items)
+    }
+
     pub fn video_item_by_id(&self, id: Uuid) -> Option<&VideoItem> {
         self.video_items().find(|item| item.id == id)
     }

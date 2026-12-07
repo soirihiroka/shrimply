@@ -88,5 +88,3 @@ fn identity<T>(value: T): T { return value }
     {4}
 </collect>
 ```
-
-Continue with [Variables](variables.md).

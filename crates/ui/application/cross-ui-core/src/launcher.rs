@@ -41,7 +41,9 @@ pub fn about_version() -> &'static str {
 
 pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;
 
-pub const PROJECT_FILE_PATTERNS: [&str; 3] = ["*.shrimp", "*.otio", "*.kdenlive"];
+pub fn project_file_extensions() -> impl Iterator<Item = &'static str> {
+    std::iter::once("shrimp").chain(crate::editor::import_extensions())
+}
 
 pub const UNSUPPORTED_GPU_HEADING: &str = "GPU Not Supported";
 pub const UNSUPPORTED_GPU_MESSAGE: &str = "Your GPU is not supported or the NVIDIA driver is missing or unavailable. Shrimply requires an NVIDIA GPU with a working NVIDIA driver. Install or update the NVIDIA driver if you have an NVIDIA GPU. Shrimply will now exit.";
@@ -285,10 +287,15 @@ pub fn project_path_argument() -> Result<Option<PathBuf>, String> {
 }
 
 fn check_project_file(path: &Path) -> Result<(), String> {
-    if !path.is_file() {
-        return Err(format!("Project does not exist: {}", path.display()));
+    if path.is_file()
+        || (path.is_dir()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("fcpxmld")))
+    {
+        return Ok(());
     }
-    Ok(())
+    Err(format!("Project does not exist: {}", path.display()))
 }
 
 pub fn launch_editor(path: &Path) -> Result<Child, String> {
@@ -323,5 +330,8 @@ fn launch(
 }
 
 pub fn project_file_name_filter(label: &str) -> String {
-    format!("{label} ({})", PROJECT_FILE_PATTERNS.join(" "))
+    let patterns: Vec<_> = project_file_extensions()
+        .map(|extension| format!("*.{extension}"))
+        .collect();
+    format!("{label} ({})", patterns.join(" "))
 }

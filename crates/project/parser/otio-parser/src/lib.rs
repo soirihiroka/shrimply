@@ -1,18 +1,24 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+mod math;
 
-use panko_core::{Fraction, time_from_frame};
-use serde_json::{Map, Number, Value, json};
-use shrimply_media_import::video_dimensions;
-use shrimply_project_document::project::{
-    AudioTransition, Background, BackgroundGenerator, CanvasSize, Color, PROJECT_FORMAT_VERSION,
-    SolidColor, Time, Transform, TransitionSide, VideoItem, VideoSampleMethod, VisualSource,
-    VisualTransition, default_playback_speed, fraction_denominator, fraction_numerator,
-    native_playback_fps,
+use std::collections::BTreeSet;
+use std::fs;
+use std::ops::Range;
+use std::path::Path;
+
+use math::{duration, frame_time, number, range_field, rational_rate, rational_time};
+use panko_core::{Fraction, fraction_ratio_i128, time_from_frame};
+use serde_json::Value;
+use shrimply_media_import::interchange::{MediaClip, document, interchange_path};
+use shrimply_project_document::{
+    AudioClipTransition, AudioClipTransitionCurve, AudioItem, AudioSource, AudioTrack,
+    AudioTransition, Background, BackgroundGenerator, CanvasSize, Color, FoldedSequence, Project,
+    SequenceReference, SolidColor, Time, TransitionSide, VideoItem, VisualClipTransition,
+    VisualSource, VisualTrack, VisualTransition, default_playback_speed, scaled_time_delta,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
+use uuid::Uuid;
 
-pub use shrimply_project_document::project::InterchangeDocument as ImportResult;
+pub use shrimply_project_document::InterchangeDocument as ImportResult;
 
 pub fn from_file(
     path: &Path,
@@ -21,58 +27,31 @@ pub fn from_file(
 ) -> Result<ImportResult, String> {
     let contents = fs::read_to_string(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let document: Value = serde_json::from_str(&contents)
+    let document = serde_json::from_str(&contents)
         .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
     from_value(&document, path, canvas_size, fps)
 }
 
 pub fn from_value(
-    document: &Value,
+    timeline: &Value,
     source_path: &Path,
     canvas_size: CanvasSize,
     fps: Fraction,
 ) -> Result<ImportResult, String> {
-    require_schema(document, "Timeline.1")?;
-    let tracks = document
-        .get("tracks")
-        .ok_or_else(|| "OTIO timeline is missing tracks".to_string())?;
-    require_schema(tracks, "Stack.1")?;
-    let tracks = array_field(tracks, "children", "OTIO track stack")?;
-    let base = source_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut warnings = Vec::new();
-    let mut video_tracks = Vec::new();
-    let mut audio_tracks = Vec::new();
-    let frame_step = time_from_frame(1, fps).ok_or_else(|| "invalid project FPS".to_string())?;
-
-    for (index, track) in tracks.iter().enumerate() {
-        require_schema(track, "Track.1")?;
-        let enabled = track
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let children = array_field(track, "children", "OTIO track")?;
-        match track.get("kind").and_then(Value::as_str) {
-            Some("Video") => video_tracks.push(json!({
-                "enabled": enabled,
-                "items": import_video_items(children, canvas_size, base, frame_step, &mut warnings)?,
-            })),
-            Some("Audio") => audio_tracks.push(json!({
-                "enabled": enabled,
-                "gain_db": 0.0,
-                "items": import_audio_items(children, base, frame_step, &mut warnings)?,
-            })),
-            kind => warnings.push(format!(
-                "track {} has unsupported kind {}; it was skipped",
-                index + 1,
-                kind.unwrap_or("unknown")
-            )),
-        }
-    }
-
-    // OTIO and Shrimply both store visual tracks bottom-to-top.
-    let name = document
-        .get("name")
-        .and_then(Value::as_str)
+    require_schema(timeline, "Timeline.1")?;
+    let stack = &timeline["tracks"];
+    require_schema(stack, "Stack.1")?;
+    let mut importer = Importer {
+        base: source_path.parent().unwrap_or_else(|| Path::new(".")),
+        canvas_size,
+        fps,
+        frame_step: time_from_frame(1, fps).ok_or_else(|| "invalid project FPS".to_owned())?,
+        warnings: BTreeSet::new(),
+        folded_sequences: Vec::new(),
+    };
+    let tracks = importer.composition(stack, Kind::Video, &item_range(stack)?)?;
+    let name = timeline["name"]
+        .as_str()
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .or_else(|| {
@@ -80,562 +59,611 @@ pub fn from_value(
                 .file_stem()
                 .map(|name| name.to_string_lossy().into_owned())
         })
-        .unwrap_or_else(|| "Imported OTIO".to_string());
-    Ok(ImportResult {
-        project: json!({
-            "format_version": PROJECT_FORMAT_VERSION,
-            "name": name,
-            "fps": fraction_value(fps),
-            "canvas_size": canvas_size,
-            "caption_tracks": [],
-            "visual_tracks": video_tracks,
-            "audio_tracks": audio_tracks,
-        }),
-        warnings,
-    })
+        .unwrap_or_else(|| "Imported OTIO".into());
+    let mut project = Project {
+        name,
+        canvas_size,
+        fps,
+        video_tracks: tracks.video_tracks,
+        audio_tracks: tracks.audio_tracks,
+        folded_sequences: importer.folded_sequences,
+        ..Default::default()
+    };
+    project.normalize_clip_transitions();
+    project.prune_folded_sequences();
+    document(project, importer.warnings.into_iter().collect())
 }
 
-fn import_video_items(
-    children: &[Value],
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Video,
+    Audio,
+}
+
+enum Item {
+    Video(Box<VideoItem>),
+    Audio(Box<AudioItem>),
+}
+
+struct Importer<'a> {
+    base: &'a Path,
     canvas_size: CanvasSize,
-    base: &Path,
+    fps: Fraction,
     frame_step: Time,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
-    let mut cursor = Time::ZERO;
-    let mut pending_intro: Option<Time> = None;
-    for child in children {
-        match schema(child) {
-            Some("Gap.1") => {
-                cursor = cursor
-                    .saturating_add(item_duration(child)?)
-                    .snapped(frame_step)
-            }
-            Some("Clip.2") => {
-                let duration = item_duration(child)?;
-                let end = cursor
-                    .saturating_add(duration)
-                    .snapped(frame_step)
-                    .max(cursor.saturating_add(frame_step));
-                if child.get("enabled").and_then(Value::as_bool) == Some(false) {
-                    warnings.push(format!(
-                        "disabled clip {} was preserved as a gap",
-                        item_name(child)
-                    ));
-                } else {
-                    warn_clip_annotations(child, warnings);
-                    if let Some(mut item) =
-                        visual_clip(child, cursor, end, canvas_size, base, warnings)?
-                    {
-                        if let Some(duration) = pending_intro.take() {
-                            set_transition(
-                                &mut item,
-                                "intro",
-                                &VisualTransition::new(
-                                    TransitionSide::Intro,
-                                    duration.min(end.saturating_sub(cursor)),
-                                    canvas_size,
-                                ),
-                            )?;
-                        }
-                        items.push(item);
+    warnings: BTreeSet<String>,
+    folded_sequences: Vec<FoldedSequence>,
+}
+
+impl Importer<'_> {
+    fn composition(
+        &mut self,
+        node: &Value,
+        inherited_kind: Kind,
+        trim: &Range<Time>,
+    ) -> Result<FoldedSequence, String> {
+        self.warn_annotations(node, false);
+        let mut result = FoldedSequence {
+            id: Uuid::new_v4(),
+            video_tracks: Vec::new(),
+            audio_tracks: Vec::new(),
+        };
+        match schema(node) {
+            Some("Stack.1") => {
+                for child in children(node)? {
+                    if schema(child) == Some("Track.1") {
+                        self.warn_annotations(child, false);
+                        let range = item_range(child)?;
+                        let visible = range.start.saturating_add(trim.start)
+                            ..range.end.min(range.start.saturating_add(trim.end));
+                        self.add_track(&mut result, child, inherited_kind, &visible)?;
+                    } else {
+                        self.add_track(&mut result, child, inherited_kind, trim)?;
                     }
                 }
-                cursor = end;
             }
-            Some("Transition.1") => {
-                let (intro, outro) = transition_offsets(child)?;
-                let transition_type = child
-                    .get("transition_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("SMPTE_Dissolve");
-                if !transition_type.contains("Dissolve") {
-                    warnings.push(format!(
-                        "unsupported visual transition {transition_type} was skipped"
+            Some("Track.1") => self.add_track(&mut result, node, inherited_kind, trim)?,
+            _ => unreachable!("only OTIO Stack and Track are compositions"),
+        }
+        if disabled(node) {
+            for track in &mut result.video_tracks {
+                track.enabled = false;
+            }
+            for track in &mut result.audio_tracks {
+                track.enabled = false;
+            }
+        }
+        Ok(result)
+    }
+
+    fn add_track(
+        &mut self,
+        result: &mut FoldedSequence,
+        node: &Value,
+        inherited_kind: Kind,
+        trim: &Range<Time>,
+    ) -> Result<(), String> {
+        let is_track = schema(node) == Some("Track.1");
+        let kind = match node["kind"].as_str().filter(|_| is_track) {
+            Some("Video") => Kind::Video,
+            Some("Audio") => Kind::Audio,
+            Some(kind) => {
+                self.warnings.insert(format!(
+                    "{} has unsupported track kind {kind} and was skipped",
+                    item_name(node)
+                ));
+                return Ok(());
+            }
+            None => inherited_kind,
+        };
+        let children = if is_track {
+            children(node)?
+        } else {
+            std::slice::from_ref(node)
+        };
+        let items = self.track_items(children, kind, trim)?;
+        match kind {
+            Kind::Video => result.video_tracks.push(VisualTrack {
+                id: Uuid::new_v4(),
+                enabled: !disabled(node),
+                items: items
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Video(item) => *item,
+                        Item::Audio(_) => unreachable!("visual track only receives visual items"),
+                    })
+                    .collect(),
+            }),
+            Kind::Audio => result.audio_tracks.push(AudioTrack {
+                id: Uuid::new_v4(),
+                enabled: !disabled(node),
+                gain_db: 0.0,
+                items: items
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Audio(item) => *item,
+                        Item::Video(_) => unreachable!("audio track only receives audio items"),
+                    })
+                    .collect(),
+            }),
+        }
+        Ok(())
+    }
+
+    fn track_items(
+        &mut self,
+        children: &[Value],
+        kind: Kind,
+        trim: &Range<Time>,
+    ) -> Result<Vec<Item>, String> {
+        let mut items = Vec::new();
+        let mut cursor = Time::ZERO;
+        let mut transition = None;
+        let mut previous = false;
+        for child in children {
+            if schema(child) == Some("Transition.1") {
+                transition = if cursor >= trim.start && cursor <= trim.end {
+                    self.transition(child)?
+                } else {
+                    None
+                };
+                continue;
+            }
+            let source = item_range(child)?;
+            let end = cursor.saturating_add(duration(&source));
+            let visible = cursor.max(trim.start)..end.min(trim.end);
+            let mut item = if visible.start < visible.end {
+                let start = frame_time(visible.start.saturating_sub(trim.start), self.fps)?;
+                let visible_end = frame_time(visible.end.saturating_sub(trim.start), self.fps)?;
+                if start < visible_end {
+                    self.item(
+                        child,
+                        kind,
+                        start..visible_end,
+                        &source,
+                        visible.start.saturating_sub(cursor),
+                    )?
+                } else {
+                    if !matches!(schema(child), Some("Gap.1" | "Filler.1")) {
+                        self.warnings.insert(format!(
+                            "{} is shorter than an output frame and was skipped",
+                            item_name(child)
+                        ));
+                    }
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(transition) = transition.take() {
+                let outgoing = if previous { items.last_mut() } else { None };
+                self.apply_transition(transition, outgoing, item.as_mut());
+            }
+            previous = item.is_some();
+            items.extend(item);
+            cursor = end;
+        }
+        if let Some(transition) = transition.filter(|_| previous) {
+            self.apply_transition(transition, items.last_mut(), None);
+        }
+        Ok(items)
+    }
+
+    fn item(
+        &mut self,
+        node: &Value,
+        kind: Kind,
+        range: Range<Time>,
+        source: &Range<Time>,
+        trim_head: Time,
+    ) -> Result<Option<Item>, String> {
+        if matches!(schema(node), Some("Gap.1" | "Filler.1")) {
+            return Ok(None);
+        }
+        if disabled(node) {
+            self.warnings.insert(format!(
+                "Disabled item {} was preserved as a gap",
+                item_name(node)
+            ));
+            return Ok(None);
+        }
+        match schema(node) {
+            Some("Clip.1" | "Clip.2") => self.clip(node, kind, range, source, trim_head),
+            Some("Track.1" | "Stack.1") => self.nested(node, kind, range, source, trim_head),
+            other => {
+                self.warnings.insert(format!(
+                    "Unsupported OTIO item {} ({}) was preserved as a gap",
+                    item_name(node),
+                    other.unwrap_or("unknown schema")
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    fn clip(
+        &mut self,
+        clip: &Value,
+        kind: Kind,
+        range: Range<Time>,
+        source: &Range<Time>,
+        trim_head: Time,
+    ) -> Result<Option<Item>, String> {
+        let reference = active_reference(clip)?;
+        self.warn_annotations(clip, schema(reference) == Some("ExternalReference.1"));
+        match schema(reference) {
+            Some("ExternalReference.1") => {
+                let target = reference["target_url"]
+                    .as_str()
+                    .filter(|target| !target.is_empty())
+                    .ok_or_else(|| format!("{} is missing its media path", item_name(clip)))?;
+                if target.contains("://") && !target.to_ascii_lowercase().starts_with("file:") {
+                    self.warnings.insert(format!(
+                        "{} uses a non-local media URL and was preserved as a gap",
+                        item_name(clip)
                     ));
+                    return Ok(None);
+                }
+                let path = interchange_path(self.base, target)?;
+                if !path.is_file() {
+                    self.warnings
+                        .insert(format!("Media {} does not exist", path.display()));
+                }
+                let available = range_field(reference, "available_range")?;
+                let speed = self.playback_speed(clip)?;
+                let reference_start = available.as_ref().map_or(Time::ZERO, |range| range.start);
+                let source_start = source.start.signed_sub(reference_start);
+                let offset = source_start.saturating_add(scaled_time_delta(trim_head, speed));
+                let source_duration = available.as_ref().map(duration).unwrap_or_else(|| {
+                    source_start.saturating_add(
+                        scaled_time_delta(duration(source), speed).max(self.frame_step),
+                    )
+                });
+                let media = MediaClip {
+                    path,
+                    range,
+                    source_offset: offset,
+                    source_duration: Some(source_duration),
+                    stream: 0,
+                };
+                Ok(Some(match kind {
+                    Kind::Video => {
+                        let mut item = media.video(self.canvas_size);
+                        item.playback_speed = speed;
+                        if available.is_some() {
+                            item.playback_fps =
+                                rational_rate(&reference["available_range"]["duration"]["rate"])?;
+                        }
+                        Item::Video(Box::new(item))
+                    }
+                    Kind::Audio => {
+                        let mut item = media.audio();
+                        item.playback_speed = speed;
+                        Item::Audio(Box::new(item))
+                    }
+                }))
+            }
+            Some("GeneratorReference.1") if kind == Kind::Video => {
+                let color = (reference["generator_kind"].as_str() == Some("kdenlive:SolidColor"))
+                    .then(|| {
+                        reference
+                            .pointer("/parameters/kdenlive/color")?
+                            .as_str()
+                            .and_then(parse_kdenlive_color)
+                    })
+                    .flatten();
+                if let Some(color) = color {
+                    let mut item =
+                        VideoItem::background_item(self.canvas_size, range.start, range.end);
+                    item.source_duration = duration(&range);
+                    item.content = VisualSource::Background(Box::new(Background {
+                        generator: BackgroundGenerator::SolidColor(Box::new(SolidColor {
+                            color: TimelineValue::new_const(color),
+                        })),
+                    }));
+                    return Ok(Some(Item::Video(Box::new(item))));
+                }
+                self.warnings.insert(format!(
+                    "{} uses an unsupported generator and was preserved as a gap",
+                    item_name(clip)
+                ));
+                Ok(None)
+            }
+            None | Some("MissingReference.1") => {
+                self.warnings.insert(format!(
+                    "{} has no linked media and was preserved as a gap",
+                    item_name(clip)
+                ));
+                Ok(None)
+            }
+            Some(schema) => {
+                self.warnings.insert(format!(
+                    "{} uses unsupported media reference {schema} and was preserved as a gap",
+                    item_name(clip)
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    fn nested(
+        &mut self,
+        node: &Value,
+        kind: Kind,
+        range: Range<Time>,
+        source: &Range<Time>,
+        trim_head: Time,
+    ) -> Result<Option<Item>, String> {
+        let sequence = self.composition(node, kind, source)?;
+        let (has_video, has_audio) = (
+            sequence
+                .video_tracks
+                .iter()
+                .any(|track| !track.items.is_empty()),
+            sequence
+                .audio_tracks
+                .iter()
+                .any(|track| !track.items.is_empty()),
+        );
+        let (has_requested_media, has_other_media) = match kind {
+            Kind::Video => (has_video, has_audio),
+            Kind::Audio => (has_audio, has_video),
+        };
+        if has_other_media {
+            self.warnings.insert(format!(
+                "{} contains nested tracks of a different media kind than its parent track",
+                item_name(node)
+            ));
+        }
+        if !has_requested_media {
+            return Ok(None);
+        }
+        let reference = SequenceReference {
+            sequence_id: sequence.id,
+            instance_id: Uuid::new_v4(),
+        };
+        self.folded_sequences.push(sequence);
+        let source_duration = duration(source);
+        Ok(Some(match kind {
+            Kind::Video => {
+                let mut item = VideoItem::background_item(self.canvas_size, range.start, range.end);
+                item.source_duration = source_duration;
+                item.time_offset = trim_head;
+                item.content = VisualSource::FoldedSequence(reference);
+                Item::Video(Box::new(item))
+            }
+            Kind::Audio => Item::Audio(Box::new(
+                AudioItem::builder(range.start, range.end)
+                    .source_duration(source_duration)
+                    .time_offset(trim_head)
+                    .source(AudioSource::FoldedSequence(reference))
+                    .build(),
+            )),
+        }))
+    }
+
+    fn warn_annotations(&mut self, node: &Value, external: bool) {
+        let effects_omitted = node["effects"].as_array().is_some_and(|effects| {
+            effects.iter().any(|effect| {
+                !disabled(effect) && !(external && schema(effect) == Some("LinearTimeWarp.1"))
+            })
+        });
+        if effects_omitted {
+            self.warnings.insert(format!(
+                "{} contains unsupported OTIO effects",
+                item_name(node)
+            ));
+        }
+        if node["markers"]
+            .as_array()
+            .is_some_and(|marks| !marks.is_empty())
+        {
+            self.warnings.insert(format!(
+                "{} contains OTIO markers that were omitted",
+                item_name(node)
+            ));
+        }
+    }
+
+    fn playback_speed(&mut self, clip: &Value) -> Result<Fraction, String> {
+        let mut speed = None;
+        for effect in clip["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|effect| !disabled(effect))
+        {
+            if schema(effect) != Some("LinearTimeWarp.1") {
+                continue;
+            }
+            let value = number(&effect["time_scalar"])?;
+            if value == Fraction::from(0_u8) {
+                self.warnings.insert(format!(
+                    "{} has a zero-speed effect that was omitted",
+                    item_name(clip)
+                ));
+                continue;
+            }
+            if speed.replace(value).is_some() {
+                self.warnings.insert(format!(
+                    "{} has multiple retiming effects; only the last was applied",
+                    item_name(clip)
+                ));
+            }
+        }
+        Ok(speed.unwrap_or_else(default_playback_speed))
+    }
+
+    fn transition(&mut self, node: &Value) -> Result<Option<Range<Time>>, String> {
+        if disabled(node) {
+            return Ok(None);
+        }
+        let kind = node["transition_type"].as_str().unwrap_or("SMPTE_Dissolve");
+        if kind != "SMPTE_Dissolve" {
+            self.warnings
+                .insert(format!("Unsupported OTIO transition {kind} was skipped"));
+            return Ok(None);
+        }
+        let before = rational_time(&node["in_offset"])?;
+        let after = rational_time(&node["out_offset"])?;
+        if before < Time::ZERO || after < Time::ZERO {
+            return Err("OTIO transition offsets must be nonnegative".into());
+        }
+        Ok(Some(Time::ZERO.signed_sub(before)..after))
+    }
+
+    fn apply_transition(
+        &mut self,
+        transition: Range<Time>,
+        outgoing: Option<&mut Item>,
+        incoming: Option<&mut Item>,
+    ) {
+        match (outgoing, incoming) {
+            (Some(Item::Video(left)), Some(Item::Video(right))) => {
+                left.transitions.to_next =
+                    Some(VisualClipTransition::new(right.id, duration(&transition)));
+            }
+            (Some(Item::Audio(left)), Some(Item::Audio(right))) => {
+                left.transitions.to_next = Some(Box::new(AudioClipTransition {
+                    target_item_id: right.id,
+                    duration: duration(&transition),
+                    curve: AudioClipTransitionCurve::EqualPower,
+                }));
+            }
+            (Some(item), None) => self.apply_fade(
+                item,
+                TransitionSide::Outro,
+                Time::ZERO.signed_sub(transition.start),
+            ),
+            (None, Some(item)) => self.apply_fade(item, TransitionSide::Intro, transition.end),
+            _ => return,
+        }
+        if transition.start.saturating_add(transition.end) != Time::ZERO {
+            self.warnings.insert("Asymmetric OTIO dissolves were approximated with centered crossfades or one-sided fades".into());
+        }
+    }
+
+    fn apply_fade(&self, item: &mut Item, side: TransitionSide, length: Time) {
+        match item {
+            Item::Video(item) => {
+                let (slot, opposite) = match side {
+                    TransitionSide::Intro => (&mut item.transitions.intro, &item.transitions.outro),
+                    TransitionSide::Outro => (&mut item.transitions.outro, &item.transitions.intro),
+                };
+                let room = item
+                    .end
+                    .saturating_sub(item.start)
+                    .saturating_sub(opposite.as_ref().map_or(Time::ZERO, |fade| fade.duration));
+                let length = length.min(room);
+                if length > Time::ZERO {
+                    *slot = Some(VisualTransition::new(side, length, self.canvas_size));
+                }
+            }
+            Item::Audio(item) => {
+                let (slot, opposite) = match side {
+                    TransitionSide::Intro => (&mut item.transitions.intro, &item.transitions.outro),
+                    TransitionSide::Outro => (&mut item.transitions.outro, &item.transitions.intro),
+                };
+                let room = item
+                    .end
+                    .saturating_sub(item.start)
+                    .saturating_sub(opposite.as_ref().map_or(Time::ZERO, |fade| fade.duration));
+                let length = length.min(room);
+                if length > Time::ZERO {
+                    *slot = Some(AudioTransition::new(side, length));
+                }
+            }
+        }
+    }
+}
+
+fn item_range(node: &Value) -> Result<Range<Time>, String> {
+    if let Some(range) = range_field(node, "source_range")? {
+        return Ok(range);
+    }
+    let length = match schema(node) {
+        Some("Clip.1" | "Clip.2") => {
+            return range_field(active_reference(node)?, "available_range")?.ok_or_else(|| {
+                format!(
+                    "{} has neither a source range nor an available media range",
+                    item_name(node)
+                )
+            });
+        }
+        Some("Track.1" | "Stack.1") => {
+            let stack = schema(node) == Some("Stack.1");
+            let mut length = Time::ZERO;
+            for child in children(node)? {
+                if schema(child) == Some("Transition.1") {
                     continue;
                 }
-                if let Some(item) = items.last_mut() {
-                    let duration = value_item_duration(item)?;
-                    set_transition(
-                        item,
-                        "outro",
-                        &VisualTransition::new(
-                            TransitionSide::Outro,
-                            outro.min(duration),
-                            canvas_size,
-                        ),
-                    )?;
-                }
-                pending_intro = Some(intro);
-            }
-            other => {
-                preserve_unknown_duration(child, &mut cursor)?;
-                cursor = cursor.snapped(frame_step);
-                warnings.push(format!(
-                    "unsupported OTIO visual item {} was preserved as a gap",
-                    other.unwrap_or("without a schema")
-                ));
-            }
-        }
-    }
-    Ok(items)
-}
-
-fn import_audio_items(
-    children: &[Value],
-    base: &Path,
-    frame_step: Time,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
-    let mut cursor = Time::ZERO;
-    let mut pending_intro: Option<Time> = None;
-    for child in children {
-        match schema(child) {
-            Some("Gap.1") => {
-                cursor = cursor
-                    .saturating_add(item_duration(child)?)
-                    .snapped(frame_step)
-            }
-            Some("Clip.2") => {
-                let duration = item_duration(child)?;
-                let end = cursor
-                    .saturating_add(duration)
-                    .snapped(frame_step)
-                    .max(cursor.saturating_add(frame_step));
-                if child.get("enabled").and_then(Value::as_bool) == Some(false) {
-                    warnings.push(format!(
-                        "disabled clip {} was preserved as a gap",
-                        item_name(child)
-                    ));
+                let child_length = duration(&item_range(child)?);
+                length = if stack {
+                    length.max(child_length)
                 } else {
-                    warn_clip_annotations(child, warnings);
-                    if let Some(mut item) = audio_clip(child, cursor, end, base, warnings)? {
-                        if let Some(duration) = pending_intro.take() {
-                            set_transition(
-                                &mut item,
-                                "intro",
-                                &AudioTransition::new(
-                                    TransitionSide::Intro,
-                                    duration.min(end.saturating_sub(cursor)),
-                                ),
-                            )?;
-                        }
-                        items.push(item);
-                    }
-                }
-                cursor = end;
+                    length.saturating_add(child_length)
+                };
             }
-            Some("Transition.1") => {
-                let (intro, outro) = transition_offsets(child)?;
-                if let Some(item) = items.last_mut() {
-                    let duration = value_item_duration(item)?;
-                    set_transition(
-                        item,
-                        "outro",
-                        &AudioTransition::new(TransitionSide::Outro, outro.min(duration)),
-                    )?;
-                }
-                pending_intro = Some(intro);
-            }
-            other => {
-                preserve_unknown_duration(child, &mut cursor)?;
-                cursor = cursor.snapped(frame_step);
-                warnings.push(format!(
-                    "unsupported OTIO audio item {} was preserved as a gap",
-                    other.unwrap_or("without a schema")
-                ));
-            }
+            length
         }
-    }
-    Ok(items)
-}
-
-fn visual_clip(
-    clip: &Value,
-    start: Time,
-    end: Time,
-    canvas_size: CanvasSize,
-    base: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<Option<Value>, String> {
-    let reference = active_reference(clip)?;
-    match schema(reference) {
-        Some("ExternalReference.1") => {
-            external_visual(clip, reference, start, end, canvas_size, base, warnings).map(Some)
+        Some("Gap.1" | "Filler.1") => {
+            return Err(format!("{} has no gap duration", item_name(node)));
         }
-        Some("GeneratorReference.1") => {
-            solid_color_item(clip, reference, start, end, canvas_size, warnings)
-        }
-        Some("MissingReference.1") => {
-            warnings.push(format!(
-                "{} has a missing media reference and was preserved as a gap",
-                item_name(clip)
-            ));
-            Ok(None)
-        }
-        other => {
-            warnings.push(format!(
-                "{} uses unsupported media reference {} and was preserved as a gap",
-                item_name(clip),
-                other.unwrap_or("without a schema")
-            ));
-            Ok(None)
-        }
+        _ => Time::ZERO,
+    };
+    if fraction_ratio_i128(length.seconds).is_none() {
+        return Err(format!("{} has an out-of-range duration", item_name(node)));
     }
-}
-
-fn audio_clip(
-    clip: &Value,
-    start: Time,
-    end: Time,
-    base: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<Option<Value>, String> {
-    let reference = active_reference(clip)?;
-    if schema(reference) == Some("MissingReference.1") {
-        warnings.push(format!(
-            "{} has a missing media reference and was preserved as a gap",
-            item_name(clip)
-        ));
-        return Ok(None);
-    }
-    if schema(reference) != Some("ExternalReference.1") {
-        warnings.push(format!(
-            "{} uses an unsupported audio reference and was preserved as a gap",
-            item_name(clip)
-        ));
-        return Ok(None);
-    }
-    let path = media_path(reference, base)?;
-    warn_missing_media(&path, warnings);
-    Ok(Some(json!({
-        "start": time_value(start)?,
-        "end": time_value(end)?,
-        "time_offset": time_value(source_offset(clip)?)?,
-        "source_duration": time_value(available_duration(reference).unwrap_or_else(|| end.saturating_sub(start)))?,
-        "playback_speed": fraction_value(default_playback_speed()),
-        "repeat_strategy": "hold",
-        "speed_method": "preserve_pitch",
-        "track_id": 0,
-        "transitions": { "intro": null, "outro": null },
-        "file": path,
-    })))
-}
-
-fn external_visual(
-    clip: &Value,
-    reference: &Value,
-    start: Time,
-    end: Time,
-    canvas_size: CanvasSize,
-    base: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<Value, String> {
-    let path = media_path(reference, base)?;
-    warn_missing_media(&path, warnings);
-    let (content, dimensions) =
-        match shrimply_media_import::image_reference(&path, canvas_size, end.saturating_sub(start))
-        {
-            Some((content, size)) => (content, size.ok()),
-            None => (VisualSource::Media, video_dimensions(&path, 0)),
-        };
-    let transform = dimensions
-        .map(|size| Transform::natural_size(canvas_size, size.x, size.y))
-        .unwrap_or_else(|| Transform::fill(canvas_size));
-    let mut item = VideoItem::background_item(canvas_size, start, end);
-    if matches!(&content, VisualSource::LayeredImage(_)) {
-        item.sample_method = TimelineValue::new_const(VideoSampleMethod::Nearest);
-    }
-    let mut item = serde_json::to_value(item)
-        .map_err(|error| format!("could not create visual item: {error}"))?;
-    let fields = object_mut(&mut item, "visual item")?;
-    fields.insert("time_offset".into(), time_value(source_offset(clip)?)?);
-    fields.insert(
-        "source_duration".into(),
-        time_value(available_duration(reference).unwrap_or_else(|| end.saturating_sub(start)))?,
-    );
-    fields.insert(
-        "playback_fps".into(),
-        fraction_value(available_rate(reference).unwrap_or_else(native_playback_fps)),
-    );
-    fields.insert(
-        "transform".into(),
-        serde_json::to_value(&transform)
-            .map_err(|error| format!("could not encode visual transform: {error}"))?,
-    );
-    fields.insert(
-        "default_transform".into(),
-        serde_json::to_value(&transform)
-            .map_err(|error| format!("could not encode default visual transform: {error}"))?,
-    );
-    let dimensions = dimensions.unwrap_or_default();
-    fields.insert("source_width".into(), dimensions.x.into());
-    fields.insert("source_height".into(), dimensions.y.into());
-    fields.insert(
-        "content".into(),
-        serde_json::to_value(content)
-            .map_err(|error| format!("could not encode visual source: {error}"))?,
-    );
-    fields.insert(
-        "file".into(),
-        Value::String(path.to_string_lossy().into_owned()),
-    );
-    fields.insert("track_id".into(), 0.into());
-    Ok(item)
-}
-
-fn solid_color_item(
-    clip: &Value,
-    reference: &Value,
-    start: Time,
-    end: Time,
-    canvas_size: CanvasSize,
-    warnings: &mut Vec<String>,
-) -> Result<Option<Value>, String> {
-    let kind = reference.get("generator_kind").and_then(Value::as_str);
-    if kind != Some("kdenlive:SolidColor") {
-        warnings.push(format!(
-            "{} uses unsupported generator {} and was preserved as a gap",
-            item_name(clip),
-            kind.unwrap_or("unknown")
-        ));
-        return Ok(None);
-    }
-    let color = reference
-        .pointer("/parameters/kdenlive/color")
-        .and_then(Value::as_str)
-        .and_then(parse_kdenlive_color)
-        .unwrap_or(Color::<u8>::BLACK);
-    let mut item = VideoItem::background_item(canvas_size, start, end);
-    item.source_duration = end.saturating_sub(start);
-    item.content = VisualSource::Background(Box::new(Background {
-        generator: BackgroundGenerator::SolidColor(Box::new(SolidColor {
-            color: TimelineValue::new_const(color),
-        })),
-    }));
-    serde_json::to_value(item)
-        .map(Some)
-        .map_err(|error| format!("could not create solid-color item: {error}"))
+    Ok(Time::ZERO..length)
 }
 
 fn active_reference(clip: &Value) -> Result<&Value, String> {
-    let key = clip
-        .get("active_media_reference_key")
-        .and_then(Value::as_str)
+    if schema(clip) == Some("Clip.1") {
+        return Ok(&clip["media_reference"]);
+    }
+    let key = clip["active_media_reference_key"]
+        .as_str()
         .unwrap_or("DEFAULT_MEDIA");
-    object_field(clip, "media_references", "clip")?
-        .get(key)
-        .ok_or_else(|| {
-            format!(
-                "{} is missing active media reference {key}",
-                item_name(clip)
-            )
-        })
-}
-
-fn media_path(reference: &Value, base: &Path) -> Result<PathBuf, String> {
-    let target = reference
-        .get("target_url")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "external reference is missing target_url".to_string())?;
-    shrimply_media_import::interchange_path(base, target)
-}
-
-fn warn_missing_media(path: &Path, warnings: &mut Vec<String>) {
-    if !path.exists() {
-        warnings.push(format!("media {} does not exist", path.display()));
-    }
-}
-
-fn source_offset(clip: &Value) -> Result<Time, String> {
-    rational_time(
-        clip.pointer("/source_range/start_time")
-            .ok_or_else(|| format!("{} is missing source start time", item_name(clip)))?,
-    )
-}
-
-fn available_duration(reference: &Value) -> Option<Time> {
-    rational_time(reference.pointer("/available_range/duration")?).ok()
-}
-
-fn available_rate(reference: &Value) -> Option<Fraction> {
-    positive_fraction(reference.pointer("/available_range/duration/rate")?).ok()
-}
-
-fn item_duration(item: &Value) -> Result<Time, String> {
-    rational_time(
-        item.pointer("/source_range/duration")
-            .ok_or_else(|| format!("{} is missing source duration", item_name(item)))?,
-    )
-}
-
-fn value_item_duration(item: &Value) -> Result<Time, String> {
-    let start: Time = serde_json::from_value(
-        item.get("start")
-            .cloned()
-            .ok_or_else(|| "imported item is missing start".to_string())?,
-    )
-    .map_err(|error| format!("could not read imported item start: {error}"))?;
-    let end: Time = serde_json::from_value(
-        item.get("end")
-            .cloned()
-            .ok_or_else(|| "imported item is missing end".to_string())?,
-    )
-    .map_err(|error| format!("could not read imported item end: {error}"))?;
-    Ok(end.saturating_sub(start))
-}
-
-fn transition_offsets(transition: &Value) -> Result<(Time, Time), String> {
-    // OTIO in_offset overlaps the previous item; out_offset overlaps the next item.
-    let next_intro = rational_time(
-        transition
-            .get("out_offset")
-            .ok_or_else(|| "OTIO transition is missing out_offset".to_string())?,
-    )?;
-    let previous_outro = rational_time(
-        transition
-            .get("in_offset")
-            .ok_or_else(|| "OTIO transition is missing in_offset".to_string())?,
-    )?;
-    Ok((next_intro, previous_outro))
-}
-
-fn set_transition<T: serde::Serialize>(
-    item: &mut Value,
-    side: &str,
-    transition: &T,
-) -> Result<(), String> {
-    let transitions = object_mut(item, "imported item")?
-        .entry("transitions")
-        .or_insert_with(|| json!({ "intro": null, "outro": null }));
-    object_mut(transitions, "item transitions")?.insert(
-        side.to_string(),
-        serde_json::to_value(transition)
-            .map_err(|error| format!("could not encode transition: {error}"))?,
-    );
-    Ok(())
-}
-
-fn rational_time(value: &Value) -> Result<Time, String> {
-    let value_number = value
-        .get("value")
-        .ok_or_else(|| "rational time is missing value".to_string())?;
-    let rate_number = value
-        .get("rate")
-        .ok_or_else(|| "rational time is missing rate".to_string())?;
-    Ok(Time {
-        seconds: fraction_number(value_number)? / positive_fraction(rate_number)?,
+    clip["media_references"].get(key).ok_or_else(|| {
+        format!(
+            "{} is missing active media reference {key}",
+            item_name(clip)
+        )
     })
-}
-
-fn positive_fraction(value: &Value) -> Result<Fraction, String> {
-    let fraction = fraction_number(value)?;
-    if fraction <= Fraction::from(0u32) {
-        return Err("rational time rate must be positive".to_string());
-    }
-    Ok(fraction)
-}
-
-fn fraction_number(value: &Value) -> Result<Fraction, String> {
-    let number = value
-        .as_number()
-        .ok_or_else(|| "OTIO time component is not a number".to_string())?;
-    parse_fraction(number)
-}
-
-fn parse_fraction(number: &Number) -> Result<Fraction, String> {
-    number
-        .to_string()
-        .parse()
-        .map_err(|error| format!("invalid OTIO number {number}: {error}"))
-}
-
-fn preserve_unknown_duration(item: &Value, cursor: &mut Time) -> Result<(), String> {
-    if item.pointer("/source_range/duration").is_some() {
-        *cursor = cursor.saturating_add(item_duration(item)?);
-    }
-    Ok(())
-}
-
-fn time_value(time: Time) -> Result<Value, String> {
-    serde_json::to_value(time).map_err(|error| format!("could not encode time: {error}"))
-}
-
-fn fraction_value(value: Fraction) -> Value {
-    json!({
-        "numerator": fraction_numerator(value),
-        "denominator": fraction_denominator(value),
-    })
-}
-
-fn warn_clip_annotations(clip: &Value, warnings: &mut Vec<String>) {
-    for (field, label) in [("effects", "effects"), ("markers", "markers")] {
-        if clip
-            .get(field)
-            .and_then(Value::as_array)
-            .is_some_and(|values| !values.is_empty())
-        {
-            warnings.push(format!(
-                "{} contains OTIO {label} that were not imported",
-                item_name(clip)
-            ));
-        }
-    }
 }
 
 fn parse_kdenlive_color(value: &str) -> Option<Color<u8>> {
     let raw = u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
-    Some(Color::<u8>::from_rgba(
-        ((raw >> 16) & 0xff) as u8,
-        ((raw >> 8) & 0xff) as u8,
-        (raw & 0xff) as u8,
-        (raw >> 24) as u8,
-    ))
+    let [alpha, red, green, blue] = raw.to_be_bytes();
+    Some(Color::<u8>::from_rgba(red, green, blue, alpha))
 }
 
-fn item_name(item: &Value) -> &str {
-    item.get("name")
-        .and_then(Value::as_str)
+fn disabled(node: &Value) -> bool {
+    node["enabled"].as_bool() == Some(false)
+}
+
+fn item_name(node: &Value) -> &str {
+    node["name"]
+        .as_str()
         .filter(|name| !name.is_empty())
-        .unwrap_or("unnamed clip")
+        .or_else(|| schema(node))
+        .unwrap_or("Unnamed OTIO item")
 }
 
-fn schema(value: &Value) -> Option<&str> {
-    value.get("OTIO_SCHEMA").and_then(Value::as_str)
+fn schema(node: &Value) -> Option<&str> {
+    node["OTIO_SCHEMA"].as_str()
 }
 
-fn require_schema(value: &Value, expected: &str) -> Result<(), String> {
-    let actual = schema(value).unwrap_or("missing");
+fn require_schema(node: &Value, expected: &str) -> Result<(), String> {
+    let actual = schema(node).unwrap_or("missing");
     if actual != expected {
         return Err(format!("expected OTIO schema {expected}, found {actual}"));
     }
     Ok(())
 }
 
-fn object_field<'a>(
-    value: &'a Value,
-    field: &str,
-    label: &str,
-) -> Result<&'a Map<String, Value>, String> {
-    value
-        .get(field)
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{label} is missing object field {field}"))
-}
-
-fn object_mut<'a>(value: &'a mut Value, label: &str) -> Result<&'a mut Map<String, Value>, String> {
-    value
-        .as_object_mut()
-        .ok_or_else(|| format!("{label} is not a JSON object"))
-}
-
-fn array_field<'a>(value: &'a Value, field: &str, label: &str) -> Result<&'a [Value], String> {
-    value
-        .get(field)
-        .and_then(Value::as_array)
+fn children(node: &Value) -> Result<&[Value], String> {
+    node["children"]
+        .as_array()
         .map(Vec::as_slice)
-        .ok_or_else(|| format!("{label} is missing array field {field}"))
+        .ok_or_else(|| format!("{} is missing its children", item_name(node)))
 }

@@ -1,8 +1,9 @@
 # Editor Development
 
-## Fedora
+Building Shrimply from source requires at least **70 GB** of free disk space
+(**200 GB+ recommended**).
 
-Allow about 70 GB of free space.
+## Fedora
 
 ```console
 $ git submodule update --init --recursive

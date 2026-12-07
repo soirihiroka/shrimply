@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-resolve-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko-core.workspace = true
+roxmltree.workspace = true
+shrimply-media-import.workspace = true
+shrimply-project-document = { workspace = true, default-features = false }
+uuid.workspace = true
+zip.workspace = true

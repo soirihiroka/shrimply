@@ -56,7 +56,7 @@ which samples become curve anchors. `StreamlineFlash` animates a trace along a
 path from progress `0` to `1` (`span=1` draws the full trace before erasing),
 and `point_on_path3d` samples a world position along the curve.
 
-```ebi
+```ebi-demo-open
 fn lorenz(x: Number, y: Number, z: Number): List<Number, 3> {
     return [10 * (y - x), x * (28 - z) - y, x * y - 8 * z / 3]
 }
@@ -89,7 +89,7 @@ arrows showing flow direction. Arrows shorten smoothly near grid spacing; use
 `max_length` or `vector_scale` to control arrow lengths. Use
 `Arrow3D(start, end)` for an individual arrow in world coordinates.
 
-```ebi
+```ebi-demo-open
 fn twist(x: Number, y: Number, z: Number): List<Number, 3> {
     let radius_squared = x * x + y * y
     return [-y, x, radius_squared / (1 + radius_squared)]

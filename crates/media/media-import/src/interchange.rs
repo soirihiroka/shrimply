@@ -1,8 +1,91 @@
-//! File references shared by the Kdenlive and OpenTimelineIO importers.
+//! File references and media clips shared by timeline importers.
 use super::av::{check_cancellation, remux_to};
 use super::*;
+use percent_encoding::percent_decode_str;
+use shrimply_project_document::project::{InterchangeDocument, VisualSource};
 use shrimply_resource_pipeline::CancelToken;
 use std::io::{ErrorKind, Read};
+use std::ops::Range;
+
+pub struct MediaClip {
+    pub path: PathBuf,
+    pub range: Range<Time>,
+    pub source_offset: Time,
+    pub source_duration: Option<Time>,
+    /// Zero-based index among streams of the requested media kind.
+    pub stream: u32,
+}
+
+impl MediaClip {
+    fn source_duration(&self) -> Time {
+        self.source_duration.unwrap_or_else(|| {
+            self.source_offset
+                .saturating_add(self.range.end.saturating_sub(self.range.start))
+        })
+    }
+
+    pub fn video(&self, canvas_size: CanvasSize) -> VideoItem {
+        let duration = self.range.end.saturating_sub(self.range.start);
+        let (content, dimensions) = match image_reference(&self.path, canvas_size, duration) {
+            Some((content, size)) => (content, size.ok()),
+            None => (
+                VisualSource::Media,
+                video_dimensions(&self.path, self.stream),
+            ),
+        };
+        let transform = dimensions
+            .filter(|size| size.x > 0 && size.y > 0)
+            .map(|size| Transform::natural_size(canvas_size, size.x, size.y))
+            .unwrap_or_else(|| Transform::fill(canvas_size));
+        let mut item = VideoItem::background_item(canvas_size, self.range.start, self.range.end);
+        item.time_offset = self.source_offset;
+        item.source_duration = self.source_duration();
+        item.transform = transform.clone();
+        item.default_transform = Some(transform);
+        let size = dimensions.unwrap_or_default();
+        item.source_width = size.x;
+        item.source_height = size.y;
+        if matches!(&content, VisualSource::LayeredImage(_)) {
+            item.sample_method =
+                TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
+        }
+        item.content = content;
+        item.track_id = self.stream;
+        item.file = Asset::new(&self.path);
+        item
+    }
+
+    pub fn audio(&self) -> AudioItem {
+        AudioItem::builder(self.range.start, self.range.end)
+            .time_offset(self.source_offset)
+            .source_duration(self.source_duration())
+            .track_id(self.stream)
+            .file(Asset::new(&self.path))
+            .build()
+    }
+}
+
+pub fn document(project: Project, warnings: Vec<String>) -> Result<InterchangeDocument, String> {
+    Ok(InterchangeDocument {
+        project: serde_json::to_value(project)
+            .map_err(|error| format!("Could not encode imported project: {error}"))?,
+        warnings,
+    })
+}
+
+pub fn pack_tracks<T>(mut clips: Vec<(Range<Time>, T)>) -> Vec<Vec<T>> {
+    clips.sort_by_key(|(range, _)| range.start);
+    let mut tracks = Vec::<(Time, Vec<T>)>::new();
+    for (range, clip) in clips {
+        if let Some((end, items)) = tracks.iter_mut().find(|(end, _)| *end <= range.start) {
+            *end = range.end;
+            items.push(clip);
+        } else {
+            tracks.push((range.end, vec![clip]));
+        }
+    }
+    tracks.into_iter().map(|(_, items)| items).collect()
+}
 
 /// File-backed pictures that an interchange document can reference without running a generator.
 pub fn image_kind(path: &Path) -> Option<VisualMediaKind> {
@@ -21,10 +104,30 @@ pub fn interchange_path(base: &Path, reference: &str) -> Result<PathBuf, String>
     {
         return url::Url::parse(reference)
             .ok()
-            .and_then(|url| url.to_file_path().ok())
+            .and_then(|url| local_file_path(&url))
             .ok_or_else(|| format!("Invalid local media URL: {reference}"));
     }
     Ok(base.join(reference))
+}
+
+/// Resolve an escaped URI reference, including relative file URLs.
+pub fn interchange_url(base: &Path, reference: &str) -> Option<PathBuf> {
+    if reference.is_empty() {
+        return None;
+    }
+    let base = url::Url::from_directory_path(std::path::absolute(base).ok()?).ok()?;
+    local_file_path(&base.join(reference).ok()?)
+}
+
+fn local_file_path(url: &url::Url) -> Option<PathBuf> {
+    url.to_file_path().ok().or_else(|| {
+        if url.scheme() != "file" || url.host_str().is_some_and(|host| host != "localhost") {
+            return None;
+        }
+        // Preserve drive-less paths from macOS and Linux as offline assets on Windows.
+        let path = percent_decode_str(url.path()).decode_utf8().ok()?;
+        Some(PathBuf::from(path.as_ref()))
+    })
 }
 
 /// Keep the source type when an interchange document references an offline image.

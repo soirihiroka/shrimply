@@ -9,22 +9,26 @@ shrimply-trust-core.workspace = true
 async-channel.workspace = true
 gio.workspace = true
 glib.workspace = true
+roxmltree.workspace = true
 shrimply-asset = { workspace = true }
 shrimply-audio-engine = { workspace = true }
 shrimply-blender-core = { workspace = true }
 shrimply-i18n = { workspace = true }
 panko-core = { workspace = true }
 shrimply-media-import.workspace = true
+shrimply-fcpxml-parser.workspace = true
 shrimply-kdenlive-parser = { workspace = true }
 shrimply-launcher-ffi.workspace = true
 shrimply-otio-parser = { workspace = true }
 shrimply-playback-performance = { workspace = true }
+shrimply-premiere-parser.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-project-service.workspace = true
 shrimply-project-types = { workspace = true }
 shrimply-editor-state = { workspace = true, features = ["audio"] }
 shrimply-resource-pipeline.workspace = true
+shrimply-resolve-parser.workspace = true
 shrimply-timeline-edit = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true

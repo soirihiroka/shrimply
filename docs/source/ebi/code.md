@@ -140,7 +140,7 @@ chains resolve when their animation is placed.
 
 ## Fold and style
 
-```ebi
+```ebi-demo-open
 let alternate: "fade" | "morph" = "fade"
 let view = <Code lang="python" width={86%} h-114 font_size={12pt}
     line_numbers={true} scope_indicators={true}

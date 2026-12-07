@@ -1,6 +1,6 @@
 use hashbrown::HashMap;
 mod av;
-mod interchange;
+pub mod interchange;
 mod staging;
 pub use staging::{StagedSource, stage_source, stage_source_in};
 #[cfg(test)]
@@ -403,6 +403,15 @@ pub fn inspect(
     inspect_asset(Asset::new(path), canvas_size, default_visual_duration)
 }
 
+pub fn pdf_page_sizes(snapshot: &AssetSnapshot) -> Result<Vec<UVec2>, String> {
+    shrimply_pdf::page_sizes(snapshot.read()?).map(|pages| {
+        pages
+            .into_iter()
+            .map(|page| UVec2::new(page.width, page.height))
+            .collect()
+    })
+}
+
 pub fn inspect_asset(
     source: Asset,
     canvas_size: CanvasSize,
@@ -545,7 +554,7 @@ pub fn inspect_asset(
         });
     }
     if file_kind == FileKind::Visual(VisualMediaKind::Pdf) {
-        let pages = shrimply_pdf::page_sizes(snapshot.read()?)?;
+        let pages = pdf_page_sizes(&snapshot)?;
         let first = pages
             .first()
             .expect("PDF inspection requires at least one page");
@@ -557,7 +566,7 @@ pub fn inspect_asset(
             duration: default_visual_duration,
             visual_kind: Some(VisualMediaKind::Pdf),
             video_streams: 1,
-            video_sizes: vec![UVec2::new(first.width, first.height)],
+            video_sizes: vec![*first],
             video_fps: None,
             audio_streams: 0,
             layered_image_layers: Vec::new(),

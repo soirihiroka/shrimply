@@ -80,5 +80,3 @@ valid inside the bounds, and Ebi checks bounds on both defaults and overrides.
   stable across variable renames; duplicate keys fail.
 - `reflect` must execute once at module scope—never inside helpers, loops,
   branches, or signal initializers.
-
-Continue with [Functions](functions.md).

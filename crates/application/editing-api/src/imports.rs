@@ -16,7 +16,7 @@ use panko_core::{Time, time_from_frame};
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{
     AudioItem, AudioSource, ItemKind, Project, ProjectItem, SequenceScopeId,
-    TrackAddress as ModelTrackAddress,
+    TrackAddress as ModelTrackAddress, VideoItemContent,
 };
 use shrimply_timeline_edit::TrackKind;
 use shrimply_timeline_edit::edit as timeline_edit;
@@ -618,8 +618,10 @@ pub struct BinFileStamp {
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame_rate: panko_core::Fraction,
     sources: shrimply_project_document::project::ProjectSources,
-    clip_bindings: Option<HashSet<(Uuid, u32)>>,
+    clip_bindings: Option<HashSet<ClipBinding>>,
 }
+
+type ClipBinding = (Uuid, u32, Option<u32>);
 
 impl BinFileStamp {
     pub fn new(project: &Project, path: String) -> Self {
@@ -662,30 +664,28 @@ impl BinFileStamp {
                 .as_ref()
                 .is_some_and(|bindings| *bindings != bin_clip_bindings(project, &self.path))
         {
-            return Err("Project media changed during inspection. Import the file again.".into());
+            return Err("Project media changed during inspection. Try again.".into());
         }
         Ok(())
     }
 }
 
-fn bin_clip_bindings(project: &Project, path: &str) -> HashSet<(Uuid, u32)> {
+fn bin_clip_bindings(project: &Project, path: &str) -> HashSet<ClipBinding> {
     project
         .video_items()
         .filter(|clip| clip.file.project_path() == Some(path))
-        .map(|clip| (clip.id, clip.track_id))
+        .map(|clip| {
+            let page = match &clip.content {
+                VideoItemContent::Pdf(pdf) => Some(pdf.page),
+                _ => None,
+            };
+            (clip.id, clip.track_id, page)
+        })
         .chain(
             project
-                .audio_tracks
-                .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|sequence| &sequence.audio_tracks),
-                )
-                .flat_map(|track| &track.items)
+                .audio_items()
                 .filter(|clip| clip.file.project_path() == Some(path))
-                .map(|clip| (clip.id, clip.track_id)),
+                .map(|clip| (clip.id, clip.track_id, None)),
         )
         .collect()
 }

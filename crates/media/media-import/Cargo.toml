@@ -16,6 +16,8 @@ shrimply-3dgs-core = { workspace = true }
 shrimply-blender-core.workspace = true
 shrimply-property-model = { workspace = true }
 panko-core = { workspace = true }
+percent-encoding = "2"
+serde_json.workspace = true
 shrimply-pdf.workspace = true
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-resource-pipeline = { workspace = true }

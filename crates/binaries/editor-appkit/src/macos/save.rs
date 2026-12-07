@@ -8,19 +8,34 @@ use objc2_foundation::{NSArray, NSString, NSURL, ns_string};
 use objc2_uniform_type_identifiers::{UTType, UTTypeData};
 use shrimply_cross_ui_core::editor::{EditorSession, suggested_save_as_path};
 use shrimply_project_document::project::with_project_extension;
+use std::path::{Path, PathBuf};
 
 pub(super) fn show(window: &NSWindow, session: &EditorSession) -> Result<(), String> {
-    let mtm = window.mtm();
     let suggested = suggested_save_as_path();
+    if let Some((path, _scope)) = choose(window, "Save Project As", &suggested)? {
+        session.save_as(path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn choose(
+    window: &NSWindow,
+    title: &str,
+    suggested: &Path,
+) -> Result<Option<(PathBuf, ScopedUrl)>, String> {
+    let mtm = window.mtm();
     let panel = NSSavePanel::savePanel(mtm);
-    panel.setTitle(Some(ns_string!("Save Project As")));
+    panel.setTitle(Some(&NSString::from_str(title)));
     panel.setNameFieldStringValue(&NSString::from_str(
         &suggested
             .file_name()
             .expect("save suggestion has a filename")
             .to_string_lossy(),
     ));
-    if let Some(parent) = suggested.parent() {
+    if let Some(parent) = suggested
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         panel.setDirectoryURL(NSURL::from_directory_path(parent).as_deref());
     }
     panel.setCanCreateDirectories(true);
@@ -36,7 +51,7 @@ pub(super) fn show(window: &NSWindow, session: &EditorSession) -> Result<(), Str
     });
     panel.beginSheetModalForWindow_completionHandler(window, &completion);
     if panel.runModal() != NSModalResponseOK {
-        return Ok(());
+        return Ok(None);
     }
     let url = panel
         .URL()
@@ -44,7 +59,7 @@ pub(super) fn show(window: &NSWindow, session: &EditorSession) -> Result<(), Str
     let selected = url
         .to_file_path()
         .ok_or("Projects must be saved to a local file.")?;
-    let _scope = ScopedUrl::new(url)?;
+    let scope = ScopedUrl::new(url)?;
     let path = with_project_extension(selected.clone());
     if path != selected && path.exists() {
         let alert = NSAlert::new(mtm);
@@ -53,9 +68,8 @@ pub(super) fn show(window: &NSWindow, session: &EditorSession) -> Result<(), Str
         alert.addButtonWithTitle(ns_string!("Cancel"));
         alert.addButtonWithTitle(ns_string!("Replace"));
         if alert.runModal() != NSAlertSecondButtonReturn {
-            return Ok(());
+            return Ok(None);
         }
     }
-    session.save_as(path)?;
-    Ok(())
+    Ok(Some((path, scope)))
 }

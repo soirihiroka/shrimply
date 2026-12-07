@@ -33,7 +33,13 @@ export const sections = [
 
 export const children: Record<string, string[]> = {
   "editor/install": platformPages,
-  "editor/import": ["editor/import/kdenlive"],
+  "editor/import": [
+    "editor/import/kdenlive",
+    "editor/import/otio",
+    "editor/import/premiere",
+    "editor/import/final-cut-pro",
+    "editor/import/davinci-resolve",
+  ],
   "editor/integrations": [
     "editor/integrations/blender",
     "editor/integrations/manim",

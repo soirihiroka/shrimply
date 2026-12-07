@@ -4,9 +4,9 @@ Ebi (**Expression-based Interpreter**) is Shrimply's language for procedural
 motion graphics and property expressions.
 
 ```ebi-demo-open
-let google_fonts = reflect(false, label="Google font demo")
-let sans = google_fonts ? Font(["Noto Sans JP", "sans-serif"]) : Font(["sans-serif"])
-let greeting = reflect("Hello World", label="Greeting")
+let remote_fonts = reflect(false, label="Remote font")
+let sans = remote_fonts ? Font(["Noto Sans JP", "sans-serif"]) : Font(["sans-serif"])
+let greeting = reflect("Hello World")
 let title = <Text font={sans} font_size={72pt} font_weight={650} fill="light1">{greeting}</Text>
 
 let seed = 51
@@ -57,7 +57,7 @@ wait(550ms)
 title.edit("Hello Ebi!", animation = "type", duration = 550ms)
 
 wait(100ms)
-if google_fonts {
+if remote_fonts {
     let fonts = [
         Font(["Lobster", "sans-serif"]),
         Font(["Playfair Display", "serif"]),
@@ -128,7 +128,7 @@ wait(200ms)
 
 - Use the **Greeting** control to change the opening text, or edit the
   replacement string in `title.edit("Hello Ebi!", ...)`.
-- Toggle **Google font demo** to download and cycle through web fonts on the
+- Toggle **Remote font** to download and cycle through web fonts on the
   title.
 - Change `seed` to generate a different repeatable set of launch directions,
   arcs, and spins.
@@ -138,9 +138,10 @@ wait(200ms)
 ## What this scene uses
 
 - **Reflected inputs and animated variables:** `reflect(...)` exposes
-  **Greeting** and **Google font demo** to the playground and Shrimply's
-  inspector, while `mut tonal_radius` drives the orange shape's corner radius
-  mid-flight. See [Variables](variables.md).
+  **Remote font** (with an explicit `label`) and **Greeting** (labeled
+  automatically from the variable name `greeting`) to the playground and
+  Shrimply's inspector, while `mut tonal_radius` drives the orange shape's
+  corner radius mid-flight. See [Variables](variables.md).
 - **Deterministic randomness:** `Random(seed)` produces repeatable positions,
   durations, and rotations across renders. See [Random values](types.md#random-values).
 - **Elements and surface materials:** `<Text>` and `<Box>` elements combine

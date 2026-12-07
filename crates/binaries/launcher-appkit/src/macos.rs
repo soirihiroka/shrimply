@@ -285,10 +285,10 @@ define_class!(
     unsafe impl NSOpenSavePanelDelegate for Delegate {
         #[unsafe(method(panel:shouldEnableURL:))]
         fn should_enable_project(&self, _sender: &objc2::runtime::AnyObject, url: &NSURL) -> bool {
-            url.hasDirectoryPath() || url.lastPathComponent().is_some_and(|name| {
-                let name = name.to_string().to_lowercase();
-                launcher::PROJECT_FILE_PATTERNS.iter()
-                    .any(|pattern| name.ends_with(pattern.trim_start_matches('*')))
+            url.hasDirectoryPath() || url.pathExtension().is_some_and(|extension| {
+                let extension = extension.to_string();
+                launcher::project_file_extensions()
+                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
             })
         }
     }

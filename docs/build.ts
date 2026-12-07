@@ -66,6 +66,7 @@ export async function renderSite() {
       const links: URL[] = [];
       const base = new URL(file, site);
       let codeIndex = 0;
+      let animationCount = 0;
       const html = new HTMLRewriter()
         .on("pre", {
           element(element) {
@@ -77,7 +78,8 @@ export async function renderSite() {
               ? highlightSignature(block.code)
               : highlightCode(block.code, mode ? "ebi" : block.language);
             if (mode) {
-              const widget = playgroundMarkup(block.code, mode, html);
+              const active = mode !== "animation" || animationCount++ === 0;
+              const widget = playgroundMarkup(block.code, mode, html, active);
               element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
             } else {
               element.setInnerContent(`<code class="language-${block.language}">${html}</code>`, { html: true });
@@ -134,9 +136,6 @@ export async function renderSite() {
 
       const rendered = await html.text();
       if (codeIndex !== codeBlocks.length) throw new Error(file + " contains an unprocessed code fence");
-      if (codeBlocks.filter(({ language }) => playgroundModes.get(language) === "animation").length > 1) {
-        errors.push(file + " opens more than one demo");
-      }
       return [id, {
         id, title: title.title, headings, searchText, ids, links, html: rendered, installCommands, obtainium,
       }] as const;

@@ -78,8 +78,11 @@ members = [
     "crates/panko/crates/panko-interpolation",
     "crates/project/project-document",
     "crates/project/project-types",
+    "crates/project/parser/fcpxml-parser",
     "crates/project/parser/kdenlive-parser",
     "crates/project/parser/otio-parser",
+    "crates/project/parser/premiere-parser",
+    "crates/project/parser/resolve-parser",
     "crates/project/property-transfer",
     "crates/ui/preview/preview-provider-nori",
     "crates/ui/preview/preview-interaction-nori",
@@ -258,6 +261,7 @@ shrimply-inspector-core = { path = "crates/ui/inspector/inspector-core", default
 shrimply-inspector-ffi = { path = "crates/ui/inspector/inspector-ffi" }
 shrimply-inspector-gtk = { path = "crates/ui/inspector/inspector-gtk" }
 shrimply-inspector-qt = { path = "crates/ui/inspector/inspector-qt" }
+shrimply-fcpxml-parser = { path = "crates/project/parser/fcpxml-parser" }
 shrimply-kdenlive-parser = { path = "crates/project/parser/kdenlive-parser" }
 shrimply-keyframe-graph-nori = { path = "crates/ui/keyframe-graph/keyframe-graph-nori" }
 shrimply-launcher-ffi = { path = "crates/ui/application/launcher-ffi" }
@@ -278,6 +282,8 @@ shrimply-editing-api = { path = "crates/application/editing-api", default-featur
 shrimply-media-info = { path = "crates/media/media-info" }
 shrimply-mesh-flow-stabilization = { path = "crates/media/visual/stabilization/mesh-flow-stabilization" }
 shrimply-otio-parser = { path = "crates/project/parser/otio-parser" }
+shrimply-premiere-parser = { path = "crates/project/parser/premiere-parser" }
+shrimply-resolve-parser = { path = "crates/project/parser/resolve-parser" }
 shrimply-paint-edit-nori = { path = "crates/ui/paint/paint-edit-nori" }
 shrimply-paint-geometry = { path = "crates/media/visual/paint/paint-geometry" }
 shrimply-paint-interpolation = { path = "crates/media/visual/paint/paint-interpolation" }
@@ -419,6 +425,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 poppler = { package = "poppler-rs", version = "0.26", features = ["v0_82"] }
 psd = "0.3"
 quick-xml = "0.42"
+roxmltree = "0.21"
 rangemap = "1"
 rayon = "1"
 realfft = "3"

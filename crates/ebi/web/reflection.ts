@@ -1,3 +1,6 @@
+import { createColorPicker, type ColorPickerControl } from "./components/color-picker";
+import { createNumberPicker, defaultNumberConfig, digitsForStep, type NumberPickerControl } from "./components/number-picker";
+
 type EditorKind = "text" | "number" | "boolean" | "color" | "json";
 
 export type ReflectedInput = {
@@ -14,29 +17,16 @@ type Field = {
   schema: ReflectedInput;
   row: HTMLElement;
   label: HTMLLabelElement;
-  input: HTMLInputElement;
-  picker?: HTMLInputElement;
-  suffix?: HTMLElement;
+  input?: HTMLInputElement;
+  colorPicker?: ColorPickerControl;
+  numberPicker?: NumberPickerControl;
   edited?: string;
 };
 
 let nextId = 0;
 
-function decimalText(text: string) {
-  text = text.replace(/^(-?)\./, (_, sign) => sign + "0.");
-  const [mantissa, exponent] = text.toLowerCase().split("e");
-  if (exponent === undefined || Math.abs(Number(exponent)) > 20) return text;
-  const negative = mantissa.startsWith("-");
-  const [whole, fraction = ""] = (negative ? mantissa.slice(1) : mantissa).split(".");
-  const digits = whole + fraction;
-  const point = whole.length + Number(exponent);
-  const magnitude = point <= 0 ? "0." + "0".repeat(-point) + digits :
-    point >= digits.length ? digits.padEnd(point, "0") : digits.slice(0, point) + "." + digits.slice(point);
-  return (negative ? "-" : "") + magnitude;
-}
-
 function defaultText({ default: value, editor, color, range }: ReflectedInput) {
-  if (range) return String(range.default);
+  if (range) return String(range.default) + range.suffix;
   if (editor === "color") return color ?? "";
   if (!value) return "";
   return editor !== "json" && value.startsWith('"') ? JSON.parse(value) as string : value;
@@ -48,61 +38,93 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
   const fields = new Map<string, Field>();
 
   function write(field: Field) {
-    const { input, picker, schema } = field;
+    const { input, colorPicker, numberPicker, schema } = field;
     const value = field.edited === undefined ? defaultText(schema) :
-      schema.range ? String(schema.range.value) : field.edited;
-    if (schema.editor === "boolean") {
-      input.checked = value === "true";
-    } else if (input.value !== value) {
-      input.value = value;
+      schema.range ? String(schema.range.value) + schema.range.suffix : field.edited;
+    if (colorPicker) {
+      colorPicker.setColor(schema.color ?? value);
+    } else if (numberPicker) {
+      numberPicker.setValue(value);
+    } else if (input) {
+      if (schema.editor === "boolean") {
+        input.checked = value === "true";
+      } else if (input.value !== value) {
+        input.value = value;
+      }
     }
-    if (picker && schema.color) picker.value = schema.color.slice(0, 7);
   }
 
   function makeField(schema: ReflectedInput): Field {
+    const id = `ebi-input-${nextId++}`;
     const label = document.createElement("label");
+    label.htmlFor = id;
     const row = document.createElement("div");
     row.className = "ebi-input-row";
     row.dataset.editor = schema.editor;
     const control = document.createElement("div");
     control.className = "ebi-input-control";
-    const input = document.createElement("input");
-    input.id = `ebi-input-${nextId++}`;
-    label.htmlFor = input.id;
-    input.type = schema.range ? "number" : schema.editor === "boolean" ? "checkbox" : "text";
-    if (schema.editor === "boolean") input.setAttribute("role", "switch");
-    input.spellcheck = false;
-    input.autocomplete = "off";
-    const field: Field = { schema, row, label, input };
-    input.addEventListener("input", () => {
-      if (input.validity.badInput) return;
-      const { editor, range } = field.schema;
-      field.edited = editor === "boolean" ? String(input.checked) :
-        range && input.value ? decimalText(input.value) + range.suffix :
-        input.value || (editor === "text" ? "" : undefined);
-      if (field.picker && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(input.value)) {
-        field.picker.value = input.value.slice(0, 7);
-      }
-      reset.disabled = false;
-      changed();
-    }, { signal });
+    const field: Field = { schema, row, label };
+
     if (schema.editor === "color") {
-      const picker = document.createElement("input");
-      picker.type = "color";
-      field.picker = picker;
-      picker.addEventListener("input", () => {
-        const current = /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(input.value) ? input.value : field.schema.color;
-        field.edited = input.value = picker.value + (current?.slice(7) ?? "");
+      const colorPicker = createColorPicker({
+        id,
+        label: schema.label,
+        initial: schema.color,
+        withAlpha: true,
+        signal,
+        onChange(hex) {
+          field.edited = hex;
+          reset.disabled = false;
+          changed();
+        },
+      });
+      field.colorPicker = colorPicker;
+      control.append(colorPicker.element);
+    } else if (schema.editor === "number") {
+      const config = schema.range
+        ? {
+            min: schema.range.min,
+            max: schema.range.max,
+            step: schema.range.step,
+            suffix: schema.range.suffix,
+            ranged: true,
+            digits: digitsForStep(schema.range.step),
+          }
+        : defaultNumberConfig();
+      const numberPicker = createNumberPicker({
+        id,
+        label: schema.label,
+        title: schema.type,
+        config,
+        initial: defaultText(schema),
+        signal,
+        onChange(value) {
+          field.edited = value;
+          reset.disabled = false;
+          changed();
+        },
+      });
+      field.numberPicker = numberPicker;
+      control.append(numberPicker.element);
+    } else {
+      const input = document.createElement("input");
+      input.id = id;
+      input.type = schema.editor === "boolean" ? "checkbox" : "text";
+      if (schema.editor === "boolean") input.setAttribute("role", "switch");
+      input.spellcheck = false;
+      input.autocomplete = "off";
+      field.input = input;
+      input.addEventListener("input", () => {
+        if (input.validity.badInput) return;
+        const { editor } = field.schema;
+        field.edited = editor === "boolean" ? String(input.checked) :
+          input.value || (editor === "text" ? "" : undefined);
         reset.disabled = false;
         changed();
       }, { signal });
-      control.append(picker);
+      control.append(input);
     }
-    control.append(input);
-    if (schema.range) {
-      field.suffix = document.createElement("span");
-      control.append(field.suffix);
-    }
+
     row.append(label, control);
     return field;
   }
@@ -124,15 +146,23 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       }
       field.schema = schema;
       field.label.textContent = schema.label;
-      field.input.title = schema.type;
-      if (schema.range) {
-        field.input.min = String(schema.range.min);
-        field.input.max = String(schema.range.max);
-        field.input.step = String(schema.range.step);
-        field.suffix!.textContent = schema.range.suffix;
-        field.suffix!.hidden = !schema.range.suffix;
+      if (field.input) field.input.title = schema.type;
+      if (field.colorPicker) field.colorPicker.setLabel(schema.label);
+      if (field.numberPicker) {
+        if (schema.range) {
+          field.numberPicker.configure({
+            min: schema.range.min,
+            max: schema.range.max,
+            step: schema.range.step,
+            suffix: schema.range.suffix,
+            ranged: true,
+            digits: digitsForStep(schema.range.step),
+            title: schema.type,
+          });
+        } else {
+          field.numberPicker.configure({ ranged: false, title: schema.type });
+        }
       }
-      if (field.picker) field.picker.setAttribute("aria-label", `Choose ${schema.label.toLowerCase()}`);
       field.edited = edits.get(schema.key);
       write(field);
       if (rows.children[index] !== field.row) rows.insertBefore(field.row, rows.children[index] ?? null);

@@ -212,5 +212,3 @@ group 0 binding 0 and dispatches in 8×8 workgroups. Binding 1 is a read-only
 packed 32-bit float buffer starting with DPI followed by the bound arguments at
 the offsets named in the generated source (`Bool` uses 0/1; `Color` uses
 straight sRGBA channels).
-
-Continue with [Data Types](types.md).

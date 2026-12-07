@@ -8070,21 +8070,25 @@ dependencies = [
  "glib",
  "libloading 0.9.1",
  "panko-core",
+ "roxmltree 0.21.2",
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-blender-core",
  "shrimply-editing-runtime",
  "shrimply-editor-state",
+ "shrimply-fcpxml-parser",
  "shrimply-i18n",
  "shrimply-kdenlive-parser",
  "shrimply-launcher-ffi",
  "shrimply-media-import",
  "shrimply-otio-parser",
  "shrimply-playback-performance",
+ "shrimply-premiere-parser",
  "shrimply-project-document",
  "shrimply-project-service",
  "shrimply-project-types",
  "shrimply-property-transfer",
+ "shrimply-resolve-parser",
  "shrimply-resource-pipeline",
  "shrimply-timeline-edit",
  "shrimply-trust-core",
@@ -8515,6 +8519,18 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-export-core",
  "shrimply-i18n-qt",
+]
+
+[[package]]
+name = "shrimply-fcpxml-parser"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "panko-core",
+ "roxmltree 0.21.2",
+ "shrimply-media-import",
+ "shrimply-project-document",
+ "shrimply-property-model",
 ]
 
 [[package]]
@@ -9002,6 +9018,8 @@ dependencies = [
  "ika",
  "panko",
  "panko-core",
+ "percent-encoding",
+ "serde_json",
  "shrimply-3dgs-core",
  "shrimply-blender-core",
  "shrimply-layered-image-loader",
@@ -9050,11 +9068,11 @@ name = "shrimply-otio-parser"
 version = "0.1.0"
 dependencies = [
  "panko-core",
- "serde",
  "serde_json",
  "shrimply-media-import",
  "shrimply-project-document",
  "shrimply-property-model",
+ "uuid",
 ]
 
 [[package]]
@@ -9242,6 +9260,18 @@ version = "0.1.0"
 dependencies = [
  "cxx-qt",
  "cxx-qt-build",
+]
+
+[[package]]
+name = "shrimply-premiere-parser"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "panko-core",
+ "roxmltree 0.21.2",
+ "shrimply-media-import",
+ "shrimply-project-document",
+ "shrimply-property-model",
 ]
 
 [[package]]
@@ -9731,6 +9761,18 @@ dependencies = [
  "shrimply-visual-frame",
  "tracing",
  "wgpu",
+]
+
+[[package]]
+name = "shrimply-resolve-parser"
+version = "0.1.0"
+dependencies = [
+ "panko-core",
+ "roxmltree 0.21.2",
+ "shrimply-media-import",
+ "shrimply-project-document",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

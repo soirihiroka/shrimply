@@ -16,15 +16,54 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-const KDENLIVE_READING: &str = "Reading and converting Kdenlive timeline…";
-const OTIO_READING: &str = "Reading and converting OTIO timeline…";
 const PROJECT_READING: &str = "Loading project…";
 const PROJECT_WRITING: &str = "Writing Shrimply project…";
+const IMPORT_READING: &str = "Reading and converting timeline…";
+const IMPORT_SAVING: &str = "Import Timeline as Shrimply Project";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ImportKind {
+enum ImportKind {
     Kdenlive,
     Otio,
+    Premiere,
+    FinalCut,
+    Xml,
+    Resolve,
+}
+
+const IMPORT_EXTENSIONS: &[(&str, ImportKind)] = &[
+    ("kdenlive", ImportKind::Kdenlive),
+    ("otio", ImportKind::Otio),
+    ("prproj", ImportKind::Premiere),
+    ("fcpxml", ImportKind::FinalCut),
+    ("fcpxmld", ImportKind::FinalCut),
+    ("xml", ImportKind::Xml),
+    ("drp", ImportKind::Resolve),
+    ("drt", ImportKind::Resolve),
+];
+
+pub(crate) fn import_extensions() -> impl Iterator<Item = &'static str> {
+    IMPORT_EXTENSIONS.iter().map(|(extension, _)| *extension)
+}
+
+impl ImportKind {
+    fn for_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?;
+        IMPORT_EXTENSIONS.iter().find_map(|(candidate, kind)| {
+            extension.eq_ignore_ascii_case(candidate).then_some(*kind)
+        })
+    }
+
+    fn error_heading(self) -> &'static str {
+        match self {
+            Self::Kdenlive => "Could not import Kdenlive project",
+            Self::Otio => "Could not import OTIO",
+            Self::Premiere => "Could not import Premiere Pro project",
+            Self::FinalCut => "Could not import FCPXML",
+            Self::Xml => "Could not import timeline XML",
+            Self::Resolve => "Could not import DaVinci Resolve project",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -525,15 +564,29 @@ impl ProjectLoader {
             matches!(self.state, State::Idle),
             "project loader already started"
         );
-        if has_extension(&self.path, "kdenlive") {
-            self.state = State::WaitingForKdenlive;
-            LoadEvent::ConfirmKdenlive
-        } else if has_extension(&self.path, "otio") {
-            self.state = State::WaitingForOtioSettings;
-            LoadEvent::ChooseOtioSettings
-        } else {
-            self.start_native_load(None);
-            LoadEvent::Progress(PROJECT_READING)
+        match ImportKind::for_path(&self.path) {
+            Some(ImportKind::Kdenlive) => {
+                self.state = State::WaitingForKdenlive;
+                LoadEvent::ConfirmKdenlive
+            }
+            Some(ImportKind::Otio) => {
+                self.state = State::WaitingForOtioSettings;
+                LoadEvent::ChooseOtioSettings
+            }
+            Some(kind @ ImportKind::Premiere) => {
+                self.start_import(kind, shrimply_premiere_parser::from_file)
+            }
+            Some(kind @ ImportKind::FinalCut) => {
+                self.start_import(kind, shrimply_fcpxml_parser::from_file)
+            }
+            Some(kind @ ImportKind::Xml) => self.start_import(kind, import_xml),
+            Some(kind @ ImportKind::Resolve) => {
+                self.start_import(kind, shrimply_resolve_parser::from_file)
+            }
+            None => {
+                self.start_native_load(None);
+                LoadEvent::Progress(PROJECT_READING)
+            }
         }
     }
 
@@ -590,20 +643,20 @@ impl ProjectLoader {
     ) -> LoadEvent {
         let source = self.path.clone();
         self.start_worker(move || {
-            let result = parse(&source).and_then(|import| {
+            let result = (|| {
+                let path = std::path::absolute(&source)
+                    .map_err(|error| format!("Could not resolve {}: {error}", source.display()))?;
+                let import = parse(&path)?;
                 let project = project::from_json_value_with_frame_grid_repair(import.project)?;
                 Ok((project, import.warnings))
-            });
+            })();
             Pending::Import {
                 kind,
                 source,
                 result,
             }
         });
-        LoadEvent::Progress(match kind {
-            ImportKind::Kdenlive => KDENLIVE_READING,
-            ImportKind::Otio => OTIO_READING,
-        })
+        LoadEvent::Progress(IMPORT_READING)
     }
 
     pub fn confirm_frame_grid_repair(&mut self, repair: bool) -> LoadEvent {
@@ -620,15 +673,10 @@ impl ProjectLoader {
         if !repair {
             return LoadEvent::Canceled;
         }
-        let title = if matches!(&save_kind, SaveKind::Repair) {
-            "Save Fixed Project"
-        } else {
-            match error_heading {
-                "Could not import Kdenlive project" => "Import Kdenlive as Shrimply Project",
-                _ => "Import OTIO as Shrimply Project",
-            }
+        let (title, suggested_name) = match &save_kind {
+            SaveKind::Repair => ("Save Fixed Project", fixed_project_filename(&source)),
+            SaveKind::Import(_) => (IMPORT_SAVING, imported_project_filename(&source)),
         };
-        let suggested_name = fixed_project_filename(&source);
         self.state = State::WaitingForDestination {
             project,
             error_heading,
@@ -825,10 +873,7 @@ impl ProjectLoader {
         source: PathBuf,
         result: Result<(project::ProjectValidationOutcome, Vec<String>), String>,
     ) -> LoadEvent {
-        let error_heading = match kind {
-            ImportKind::Kdenlive => "Could not import Kdenlive project",
-            ImportKind::Otio => "Could not import OTIO",
-        };
+        let error_heading = kind.error_heading();
         let (outcome, warnings) = match result {
             Ok(result) => result,
             Err(body) => {
@@ -839,10 +884,7 @@ impl ProjectLoader {
                 };
             }
         };
-        let save_kind = SaveKind::Import(match kind {
-            ImportKind::Otio => warnings,
-            ImportKind::Kdenlive => Vec::new(),
-        });
+        let save_kind = SaveKind::Import(warnings);
         match outcome {
             project::ProjectValidationOutcome::Valid(project) => {
                 self.state = State::WaitingForDestination {
@@ -851,10 +893,7 @@ impl ProjectLoader {
                     save_kind,
                 };
                 LoadEvent::ChooseDestination {
-                    title: match kind {
-                        ImportKind::Kdenlive => "Import Kdenlive as Shrimply Project",
-                        ImportKind::Otio => "Import OTIO as Shrimply Project",
-                    },
+                    title: IMPORT_SAVING,
                     suggested_name: imported_project_filename(&source),
                 }
             }
@@ -899,10 +938,22 @@ impl ProjectLoader {
     }
 }
 
-fn has_extension(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+fn import_xml(path: &Path) -> Result<project::InterchangeDocument, String> {
+    let xml = std::fs::read_to_string(path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let xml = roxmltree::Document::parse_with_options(
+        &xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    match xml.root_element().tag_name().name() {
+        "fcpxml" => shrimply_fcpxml_parser::from_document(path, &xml),
+        "xmeml" => shrimply_premiere_parser::from_xmeml_document(path, &xml),
+        _ => Err("Choose an FCPXML or Final Cut Pro 7 XML timeline.".into()),
+    }
 }
 
 fn imported_project_filename(source: &Path) -> String {

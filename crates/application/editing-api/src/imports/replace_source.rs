@@ -55,8 +55,25 @@ pub fn replace_bin_local_file(
     if native::file_kind(&source.inspect).is_some() {
         prepare_import_source(&mut source, false)?;
     }
-    let probe = Asset::new(source.inspect);
-    update_bin_clip_metadata(&mut edit.project, path, probe, default_duration)?;
+    let executable = matches!(
+        native::file_kind(&source.inspect),
+        Some(native::FileKind::Visual(
+            native::VisualMediaKind::Manim | native::VisualMediaKind::Blender
+        ))
+    );
+    let probe = if executable {
+        // Trust is scoped to the final file path. Return the copy to staging
+        // before handing the edit to the queue for its rebase and commit.
+        edit.promote()?;
+        Asset::new(&source.stored)
+    } else {
+        Asset::new(source.inspect)
+    };
+    let metadata = update_bin_clip_metadata(&mut edit.project, path, probe, default_duration);
+    if executable {
+        edit.discard_promoted();
+    }
+    metadata?;
     edit.project
         .replace_asset_backing(path, Asset::new(source.stored), AssetOrigin::Imported)?;
     Ok(edit)
@@ -93,8 +110,29 @@ fn update_bin_clip_metadata(
     probe: Asset,
     default_duration: Time,
 ) -> Result<(), String> {
-    if native::file_kind(probe.path()).is_none() {
-        return Ok(());
+    match native::file_kind(probe.path()) {
+        None => return Ok(()),
+        Some(native::FileKind::Visual(native::VisualMediaKind::Pdf)) => {
+            let pages = native::pdf_page_sizes(&probe.snapshot()?)?;
+            for clip in project
+                .video_items_mut()
+                .filter(|clip| clip.file.project_path() == Some(path))
+            {
+                let VideoItemContent::Pdf(pdf) = &clip.content else {
+                    return Err(
+                        "The replacement has a different visual type from the timeline source"
+                            .into(),
+                    );
+                };
+                let size = pages
+                    .get(pdf.page as usize)
+                    .ok_or("The replacement PDF is missing a page used by the timeline")?;
+                clip.source_width = size.x;
+                clip.source_height = size.y;
+            }
+            return Ok(());
+        }
+        _ => {}
     }
     native::approve_inspection(probe.path())?;
     let info = native::inspect_asset(probe, project.canvas_size, default_duration)?;
@@ -116,14 +154,8 @@ fn update_bin_clip_metadata(
         clip.source_height = size.y;
         clip.source_duration = info.duration;
     }
-    let audio_tracks = project.audio_tracks.iter_mut().chain(
-        project
-            .folded_sequences
-            .iter_mut()
-            .flat_map(|sequence| &mut sequence.audio_tracks),
-    );
-    for clip in audio_tracks
-        .flat_map(|track| &mut track.items)
+    for clip in project
+        .audio_items_mut()
         .filter(|clip| clip.file.project_path() == Some(path))
     {
         if clip.track_id as usize >= info.audio_streams {

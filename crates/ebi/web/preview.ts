@@ -79,6 +79,19 @@ export function mountPreview(
   const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = panel.querySelector<HTMLOutputElement>("output")!;
   const stage = panel.querySelector<HTMLElement>(".ebi-loading-stage")!;
+  const session = new AbortController();
+  const onOuterAbort = () => { void dispose(false); };
+  signal.addEventListener("abort", onOuterAbort, { once: true });
+  const activeSignal = session.signal;
+
+  panel.removeAttribute("data-inactive");
+  playback.setAttribute("aria-label", "Pause");
+  playback.title = "Pause";
+  icon.setAttribute("d", pauseIcon);
+  playback.hidden = timeline.hidden = true;
+  playbar.setAttribute("aria-hidden", "true");
+  status.textContent = "";
+
   let requested: Evaluation | undefined;
   let applied: Evaluation | undefined;
   let player: Promise<Player> | undefined;
@@ -97,6 +110,7 @@ export function mountPreview(
   let recovering = false;
   let onScreen = false;
   let preparing = false;
+  let disposed: Promise<void> | undefined;
   let frameRate = defaultFrameRate;
   void refreshRate.then((rate) => { frameRate = rate; });
 
@@ -126,7 +140,7 @@ export function mountPreview(
 
   let videoPending = false;
   function schedule() {
-    if (!signal.aborted && onScreen && requested && !failed && !frame && !drawing &&
+    if (!activeSignal.aborted && onScreen && requested && !failed && !frame && !drawing &&
         (applied !== requested || dirtySize || seekTime !== undefined || videoPending || !paused && !playback.hidden)) {
       frame = requestAnimationFrame((now) => {
         frame = 0;
@@ -145,7 +159,7 @@ export function mountPreview(
     try {
       if (!applied) setRenderStage("Starting WebGPU…");
       renderer = await preparePlayer();
-      if (signal.aborted || requested !== evaluation) return;
+      if (activeSignal.aborted || requested !== evaluation) return;
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
         setRenderStage("Preparing graphics…");
@@ -153,7 +167,7 @@ export function mountPreview(
         const nextIndefinite = renderer.indefinite;
         const start = seekTime ?? position;
         await renderer.prepare_playback(applied ? undefined : nextIndefinite ? start : Math.min(start, nextDuration));
-        if (signal.aborted || requested !== evaluation) return;
+        if (activeSignal.aborted || requested !== evaluation) return;
         duration = nextDuration;
         indefinite = nextIndefinite;
         frameCount = indefinite ? 0 : Number(renderer.frame_count);
@@ -196,10 +210,10 @@ export function mountPreview(
       if (advancing && !painted && renderer.video_pending) {
         // A decoder reply just after rAF can still make this display deadline.
         await new Promise<void>((resolve) => setTimeout(resolve, step / 8));
-        if (signal.aborted || requested !== evaluation || seekTime !== undefined || paused) return;
+        if (activeSignal.aborted || requested !== evaluation || seekTime !== undefined || paused) return;
         painted = await renderer.draw_async(time, true, false, frameIndex);
       }
-      if (signal.aborted || requested !== evaluation) return;
+      if (activeSignal.aborted || requested !== evaluation) return;
       videoPending = renderer.video_pending;
       if (!painted) {
         if (resizing) {
@@ -220,7 +234,7 @@ export function mountPreview(
     } catch (error) {
       videoPending = false;
       if (!renderer) player = undefined;
-      if (signal.aborted || requested !== evaluation) return;
+      if (activeSignal.aborted || requested !== evaluation) return;
       if (renderer?.needs_recovery && !recovering) {
         recovering = true;
         seekTime ??= seek;
@@ -235,7 +249,7 @@ export function mountPreview(
       if (!preparing) stopLoading();
       status.textContent = describe(error);
     } finally {
-      if (!signal.aborted && requested !== evaluation) seekTime ??= seek;
+      if (!activeSignal.aborted && requested !== evaluation) seekTime ??= seek;
     }
   }
 
@@ -247,12 +261,12 @@ export function mountPreview(
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
       resize();
       watchPixelDensity();
-    }, { once: true, signal });
+    }, { once: true, signal: activeSignal });
   }
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   const visibility = new IntersectionObserver(([entry]) => {
-    if (signal.aborted) return;
+    if (activeSignal.aborted) return;
     onScreen = entry.isIntersecting;
     nextFrameAt = undefined;
     if (onScreen && !failed) {
@@ -264,31 +278,47 @@ export function mountPreview(
     schedule();
   });
   visibility.observe(canvas);
-  addEventListener("resize", resize, { signal });
+  addEventListener("resize", resize, { signal: activeSignal });
   watchPixelDensity();
-  playback.addEventListener("click", () => setPaused(!paused), { signal });
+  playback.addEventListener("click", () => setPaused(!paused), { signal: activeSignal });
   playbar.addEventListener("keydown", (event) => {
     if (event.key !== " " || event.target === playback || playback.hidden ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     if (!event.repeat) playback.click();
-  }, { signal });
+  }, { signal: activeSignal });
   timeline.addEventListener("input", () => {
     seekTime = timeline.valueAsNumber * 1000;
     setPosition(seekTime);
     schedule();
-  }, { signal });
+  }, { signal: activeSignal });
 
-  signal.addEventListener("abort", () => {
+  function dispose(showInactive = true): Promise<void> {
+    if (disposed) return disposed;
+    signal.removeEventListener("abort", onOuterAbort);
+    session.abort();
     observer.disconnect();
     visibility.disconnect();
     cancelAnimationFrame(frame);
-    void Promise.allSettled([drawing, player]).then(([, initialized]) => {
+    frame = 0;
+    if (showInactive) {
+      panel.removeAttribute("data-loading");
+      panel.removeAttribute("data-preview-ready");
+      panel.setAttribute("data-inactive", "");
+      playback.hidden = timeline.hidden = true;
+      playbar.setAttribute("aria-hidden", "true");
+      status.textContent = "";
+    }
+    disposed = Promise.allSettled([drawing, player]).then(([, initialized]) => {
       if (initialized.status === "fulfilled" && initialized.value) {
         freePlayer(canvas, initialized.value);
       }
+      if (showInactive && canvas.isConnected) {
+        canvas.replaceWith(canvas.cloneNode(false));
+      }
     });
-  }, { once: true });
+    return disposed;
+  }
 
   function show(evaluation: Evaluation) {
     preparing = false;
@@ -319,5 +349,5 @@ export function mountPreview(
     panel.removeAttribute("data-loading");
   }
 
-  return { prepareAnimation, show, stopLoading };
+  return { prepareAnimation, show, stopLoading, dispose };
 }

@@ -31,7 +31,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
     NSString, NSTimer, ns_string,
 };
-use shrimply_cross_ui_core::editor::EditorSession;
+use shrimply_cross_ui_core::editor::{EditorSession, ProjectLoader};
 use shrimply_editor_state::player_state;
 use shrimply_preview_render_core::playback::toolbar;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -62,7 +62,8 @@ struct EditorIvars {
     project_path: std::path::PathBuf,
     trust_requests: std::sync::mpsc::Receiver<shrimply_trust_core::Request>,
     trust_dialog_open: Cell<bool>,
-    preparation: RefCell<Option<loading::Preparation>>,
+    project_loader: RefCell<ProjectLoader>,
+    import_destination: RefCell<Option<media::ScopedUrl>>,
     loading: RefCell<Option<loading::View>>,
     outcome: Cell<Result<bool, ()>>,
 }
@@ -736,7 +737,8 @@ pub fn run(path: &Path) -> Result<bool, ()> {
         project_path: path.to_path_buf(),
         trust_requests: shrimply_trust_core::interactive_requests(),
         trust_dialog_open: Cell::new(false),
-        preparation: RefCell::new(None),
+        project_loader: RefCell::new(ProjectLoader::new(path.to_path_buf())),
+        import_destination: RefCell::new(None),
         loading: RefCell::new(None),
         outcome: Cell::new(Ok(false)),
     });

@@ -33,7 +33,7 @@ Use [colors and gradients](../types/colors.md) for fills and [animation methods]
 
 Use `Icon` to draw from a bundled icon set. Use `fill` or gradient utilities to color the artwork, including its strokes. Icons are vector paths and scale with the scene.
 
-```ebi
+```ebi-demo-open
 <Box w-240 h-100 rounded-xl bg-dark4 flex-row items-center justify-center gap-20
     x_align={Align.Center} y_align={Align.Center}>
     <Icon name="document-open-symbolic" set="adw" w-40 fill="blue2"/>

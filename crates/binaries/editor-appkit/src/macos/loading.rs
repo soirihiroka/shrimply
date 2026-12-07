@@ -1,17 +1,15 @@
 use super::*;
-use block2::RcBlock;
-use objc2::rc::Weak;
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
     NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling, NSImageView,
     NSLayoutConstraint, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSData, NSSize};
-use shrimply_cross_ui_core::editor::{
-    MatchVersion, OpenError, VersionMismatch, activate_project_session, load_project_session,
+use shrimply_cross_ui_core::editor::{LoadEvent, VersionChoice};
+use shrimply_project_document::project::{
+    CanvasSize, DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, MAX_CANVAS_DIMENSION,
+    MIN_CANVAS_DIMENSION, frame_rate_choices,
 };
-use shrimply_project_document::project::Project;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const SHRIMP_SIZE: NSSize = NSSize::new(160.0, 180.0);
 const CONTENT_SPACING: f64 = 16.0;
@@ -39,7 +37,7 @@ define_class!(
 pub(super) struct View {
     pub root: Retained<NSView>,
     image: Retained<LoadingImage>,
-    subtitle: Retained<NSTextField>,
+    heading: Retained<NSTextField>,
 }
 
 impl View {
@@ -111,141 +109,156 @@ impl View {
         Self {
             root,
             image,
-            subtitle,
+            heading,
         }
     }
 
     pub fn set_status(&self, status: &str) {
-        self.subtitle.setStringValue(&NSString::from_str(status));
+        self.heading.setStringValue(&NSString::from_str(status));
     }
 }
 
-pub(super) type Preparation = Receiver<(Vec<VersionMismatch>, Result<Option<Project>, OpenError>)>;
-
 impl Editor {
     pub(super) fn begin_project_load(&self) {
-        self.prepare_project(Vec::new(), None);
-    }
-
-    fn prepare_project(&self, forced: Vec<VersionMismatch>, action: Option<MatchVersion>) {
-        let path = self.ivars().project_path.clone();
-        let (sender, receiver) = mpsc::channel();
-        self.ivars().preparation.replace(Some(receiver));
-        std::thread::Builder::new()
-            .name("project-load".into())
-            .spawn(move || {
-                let result = load_project_session(&path, &forced, action);
-                let _ = sender.send((forced, result));
-            })
-            .expect("start project loading worker");
+        let event = self.ivars().project_loader.borrow_mut().begin();
+        self.handle_load_event(event);
     }
 
     pub(super) fn poll_project_load(&self) {
-        let (forced, result) = {
-            let mut pending = self.ivars().preparation.borrow_mut();
-            let Some(receiver) = pending.as_ref() else {
-                return;
-            };
-            let result = match receiver.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => (
-                    Vec::new(),
-                    Err(OpenError::Failed(
-                        "Project loading worker stopped unexpectedly".into(),
-                    )),
-                ),
-            };
-            pending.take();
-            result
-        };
-        match result {
-            Ok(Some(project)) => {
-                loop {
-                    let review =
-                        match shrimply_trust_core::Review::new(project.executable_sources()) {
-                            Ok(review) => review,
-                            Err(error) => {
-                                self.fail_startup(&error);
-                                return;
-                            }
-                        };
-                    if review.files.is_empty() {
-                        break;
-                    }
-                    let Some(kind) = trust::confirm(&review, self.mtm()) else {
-                        self.stop_loading(Ok(false));
-                        return;
-                    };
-                    if let Err(error) = review.approve(kind) {
-                        self.fail_startup(&error);
-                        return;
-                    }
+        let event = self.ivars().project_loader.borrow_mut().poll();
+        if let Some(event) = event {
+            self.handle_load_event(event);
+        }
+    }
+
+    fn handle_load_event(&self, mut event: LoadEvent) {
+        let mtm = self.mtm();
+        let window = self.ivars().window.get().expect("loading window installed");
+        loop {
+            event = match event {
+                LoadEvent::ConfirmTrust(review) => {
+                    let decision = trust::confirm(&review, mtm);
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .confirm_trust(decision)
                 }
-                activate_project_session(&self.ivars().project_path, &project);
-                let session = match EditorSession::new(project, &forced) {
-                    Ok(session) => Rc::new(session),
-                    Err(error) => {
-                        self.fail_startup(&error);
-                        return;
+                LoadEvent::ConfirmVersion(prompt) => {
+                    let alert = NSAlert::new(mtm);
+                    alert.setMessageText(ns_string!("Service Version Mismatch"));
+                    alert.setInformativeText(&NSString::from_str(&prompt.to_string()));
+                    alert.addButtonWithTitle(ns_string!("Close"));
+                    let can_open_anyway = prompt.can_open_anyway();
+                    if can_open_anyway {
+                        alert.addButtonWithTitle(ns_string!("Open Anyway"));
                     }
-                };
-                let window = self.ivars().window.get().expect("loading window installed");
-                window.setTitle(&NSString::from_str(&session.title().text));
-                self.ivars()
-                    .session
-                    .set(session)
-                    .unwrap_or_else(|_| panic!("session already installed"));
-                let layout = layout::build(self);
-                // Keep editor controls out of the window until its first frame is ready.
-                self.ivars()
-                    .layout
-                    .set(layout)
-                    .unwrap_or_else(|_| panic!("layout already installed"));
-            }
-            Ok(None) => self.stop_loading(Ok(true)),
-            Err(OpenError::Version(prompt)) => {
-                let alert = NSAlert::new(self.mtm());
-                alert.setMessageText(ns_string!("Service Version Mismatch"));
-                alert.setInformativeText(&NSString::from_str(&prompt.to_string()));
-                alert.addButtonWithTitle(ns_string!("Close"));
-                let can_open_anyway = prompt.can_open_anyway();
-                if can_open_anyway {
-                    alert.addButtonWithTitle(ns_string!("Open Anyway"));
-                }
-                if let Some(action) = &prompt.action {
-                    alert.addButtonWithTitle(&NSString::from_str(action.label()));
-                }
-                let action_response = if can_open_anyway {
-                    NSAlertThirdButtonReturn
-                } else {
-                    NSAlertSecondButtonReturn
-                };
-                let editor = Weak::new(self);
-                let completion = RcBlock::new(move |response| {
-                    let Some(editor) = editor.load() else {
-                        return;
-                    };
-                    match response {
-                        response if response == NSAlertSecondButtonReturn && can_open_anyway => {
-                            let mut forced = forced.clone();
-                            forced.push(prompt.mismatch.clone());
-                            editor.prepare_project(forced, None);
+                    if let Some(action) = &prompt.action {
+                        alert.addButtonWithTitle(&NSString::from_str(action.label()));
+                    }
+                    let choice = match alert.runModal() {
+                        NSAlertSecondButtonReturn if can_open_anyway => VersionChoice::Force,
+                        NSAlertSecondButtonReturn | NSAlertThirdButtonReturn
+                            if prompt.action.is_some() =>
+                        {
+                            VersionChoice::Match
                         }
-                        response if response == action_response => {
-                            editor.prepare_project(forced.clone(), prompt.action.clone());
-                        }
-                        _ => editor.stop_loading(Ok(false)),
-                    }
-                });
-                alert.beginSheetModalForWindow_completionHandler(
-                    self.ivars().window.get().expect("loading window installed"),
-                    Some(&completion),
-                );
-            }
-            Err(OpenError::Failed(error)) => {
-                self.fail_startup(&format!("Could not open project: {error}"))
-            }
+                        _ => VersionChoice::Close,
+                    };
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .confirm_version(choice)
+                }
+                LoadEvent::ConfirmKdenlive => {
+                    let convert = confirm(
+                        mtm,
+                        "Convert Kdenlive Project?",
+                        "Unsupported content may be changed or omitted.",
+                        "Convert",
+                    );
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .confirm_kdenlive(convert)
+                }
+                LoadEvent::ChooseOtioSettings => {
+                    let settings = otio_settings(mtm);
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .choose_otio_settings(settings)
+                }
+                LoadEvent::ConfirmFrameGridRepair => {
+                    let repair = confirm(
+                        mtm,
+                        "Project Timing Needs Repair",
+                        "Some clips are outside the project frame grid. Shrimply can align their boundaries and save a new project.",
+                        "Repair",
+                    );
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .confirm_frame_grid_repair(repair)
+                }
+                LoadEvent::ChooseDestination {
+                    title,
+                    suggested_name,
+                } => {
+                    let suggested = self.ivars().project_path.with_file_name(suggested_name);
+                    let destination = match save::choose(window, title, &suggested) {
+                        Ok(value) => value.map(|(path, scope)| {
+                            self.ivars().import_destination.replace(Some(scope));
+                            path
+                        }),
+                        Err(error) => return self.fail_startup(&error),
+                    };
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .choose_destination(destination)
+                }
+                LoadEvent::ImportWarnings(warnings) => {
+                    self.show_error(&format!("Import warnings\n\n{}", warnings.join("\n")));
+                    self.ivars()
+                        .project_loader
+                        .borrow_mut()
+                        .acknowledge_warnings()
+                }
+                LoadEvent::Progress(status) => {
+                    self.ivars()
+                        .loading
+                        .borrow()
+                        .as_ref()
+                        .expect("loading view installed")
+                        .set_status(status);
+                    return;
+                }
+                LoadEvent::Ready {
+                    project, forced, ..
+                } => {
+                    let session = match EditorSession::new(*project, &forced) {
+                        Ok(session) => Rc::new(session),
+                        Err(error) => return self.fail_startup(&error),
+                    };
+                    window.setTitle(&NSString::from_str(&session.title().text));
+                    self.ivars()
+                        .session
+                        .set(session)
+                        .unwrap_or_else(|_| panic!("session already installed"));
+                    let layout = layout::build(self);
+                    // Keep editor controls out of the window until its first frame is ready.
+                    self.ivars()
+                        .layout
+                        .set(layout)
+                        .unwrap_or_else(|_| panic!("layout already installed"));
+                    return;
+                }
+                LoadEvent::Error { heading, body } => {
+                    return self.fail_startup(&format!("{heading}: {body}"));
+                }
+                LoadEvent::Canceled => return self.stop_loading(Ok(false)),
+                LoadEvent::HandedOff => return self.stop_loading(Ok(true)),
+            };
         }
     }
 
@@ -335,4 +348,70 @@ impl Editor {
         ).expect("application wake event");
         app.postEvent_atStart(&event, true);
     }
+}
+
+fn confirm(mtm: MainThreadMarker, title: &str, body: &str, action: &str) -> bool {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(body));
+    alert.addButtonWithTitle(ns_string!("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str(action));
+    alert.runModal() == NSAlertSecondButtonReturn
+}
+
+fn otio_settings(mtm: MainThreadMarker) -> Option<(CanvasSize, panko_core::Fraction)> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("OTIO Project Settings"));
+    alert.setInformativeText(ns_string!(
+        "Set the canvas size and frame rate for the imported timeline."
+    ));
+    alert.addButtonWithTitle(ns_string!("Import"));
+    alert.addButtonWithTitle(ns_string!("Cancel"));
+
+    let options = NSStackView::new(mtm);
+    options.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    options.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(240.0, 152.0)));
+    let [width, height] = [
+        (ns_string!("Width"), DEFAULT_CANVAS_SIZE.width),
+        (ns_string!("Height"), DEFAULT_CANVAS_SIZE.height),
+    ]
+    .map(|(label, value)| {
+        let field = NSTextField::textFieldWithString(&NSString::from_str(&value.to_string()), mtm);
+        options.addArrangedSubview(&NSTextField::labelWithString(label, mtm));
+        options.addArrangedSubview(&field);
+        field
+    });
+    options.addArrangedSubview(&NSTextField::labelWithString(ns_string!("Frame rate"), mtm));
+    let rates = frame_rate_choices(DEFAULT_PROJECT_FPS);
+    let fps = shrimply_components_appkit::menu::popup(NSRect::ZERO, false, mtm);
+    for (index, (value, label)) in rates.iter().enumerate() {
+        fps.addItemWithTitle(&NSString::from_str(label));
+        if *value == DEFAULT_PROJECT_FPS {
+            fps.selectItemAtIndex(index as isize);
+        }
+    }
+    options.addArrangedSubview(&fps);
+    alert.setAccessoryView(Some(&options));
+    while alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn {
+        let dimension = |field: &NSTextField| {
+            field
+                .stringValue()
+                .to_string()
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|value| (MIN_CANVAS_DIMENSION..=MAX_CANVAS_DIMENSION).contains(value))
+        };
+        if let (Some(width), Some(height), Some((rate, _))) = (
+            dimension(&width),
+            dimension(&height),
+            rates.get(fps.indexOfSelectedItem() as usize),
+        ) {
+            return Some((CanvasSize { width, height }, *rate));
+        }
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "Width and height must be between {MIN_CANVAS_DIMENSION} and {MAX_CANVAS_DIMENSION} pixels."
+        )));
+    }
+    None
 }

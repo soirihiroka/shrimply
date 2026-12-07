@@ -45,14 +45,7 @@ impl Project {
             .filter(|item| item.has_recorded_live_media())
             .map(|item| &item.file)
             .chain(
-                self.audio_tracks
-                    .iter()
-                    .chain(
-                        self.folded_sequences
-                            .iter()
-                            .flat_map(|sequence| &sequence.audio_tracks),
-                    )
-                    .flat_map(|track| &track.items)
+                self.audio_items()
                     .filter(|item| item.has_recorded_live_media())
                     .map(|item| &item.file),
             );

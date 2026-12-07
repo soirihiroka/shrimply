@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-premiere-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2.workspace = true
+panko-core.workspace = true
+roxmltree.workspace = true
+shrimply-media-import.workspace = true
+shrimply-project-document = { workspace = true, default-features = false }
+shrimply-property-model.workspace = true

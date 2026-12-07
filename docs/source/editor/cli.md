@@ -27,7 +27,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Import OpenTimelineIO and Kdenlive timelines in the editor and save them as
+Import [external timelines](import.md) in the editor and save them as
 `.shrimp` before rendering. If a project needs frame-grid repair, save the
 repaired copy in the editor first. Blender and Manim sources must already be
 approved in Shrimply's source trust controls.

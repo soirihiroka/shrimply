@@ -74,7 +74,7 @@ Nest the two flows to build independent sequences inside one parallel group. In 
 
 Set a group’s `duration` to give it a time window. Use `justify` to distribute spare time inside that window, after padding, gaps, and margins. Each square below has the same rise, return, and three-second window.
 
-```ebi
+```ebi-demo-open
 type Alignment = "start" | "center" | "end" | "between" | "around" | "evenly"
 
 fn compare(x: Percent, mode: Alignment): Animation {
@@ -118,7 +118,7 @@ fn compare(x: Percent, mode: Alignment): Animation {
 
 The blue square takes the full padded window to go up and down. The purple square’s rise starts `250ms` early in its sequence, and its return keeps its original start. The orange square freezes halfway down when its group ends. The green square completes the same move because its group allows overflow.
 
-```ebi
+```ebi-demo-open
 fn marker(x: Percent, color: Color): Element {
     return <Box w-30 h-30 rounded-6 fill={color} position={[x, 18%]}
         x_align={Align.Center} y_align={Align.Center} />
