@@ -514,7 +514,7 @@ pub(crate) mod qobject {
             category: i32,
             item: i32,
             control: i32,
-        ) -> QMap<QMapPair_QString_QVariant>;
+        ) -> QMap_QString_QVariant;
         #[qinvokable]
         #[cxx_name = "controlHasAction"]
         fn control_has_action(
