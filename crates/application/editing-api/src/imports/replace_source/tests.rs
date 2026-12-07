@@ -460,3 +460,53 @@ fn replace_clip_source_ebi_retains_vector_capabilities_and_rejects_unavailable_p
             .contains("recorded Ebi drawing commands")
     );
 }
+
+#[test]
+fn media_bin_regression_renames_and_replaces_blob_without_moving_existing_clip() {
+    fn blob(path: &str, samples: u32) -> Asset {
+        let data_bytes = samples * 2;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + data_bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(96_000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(data_bytes.to_le_bytes());
+        wav.resize(wav.len() + data_bytes as usize, 0);
+        let bytes: std::sync::Arc<[u8]> = wav.into();
+        let mut asset = Asset::new(path);
+        asset.bind_reader(bytes.len() as u64, move || Ok(Box::new(std::io::Cursor::new(bytes.clone()))));
+        asset
+    }
+    use shrimply_project_document::project::{AudioItem, AudioTrack};
+    let mut project = Project::default();
+    let original = blob("blobs/original.wav", 48_000);
+    let replacement = blob("blobs/replacement.wav", 96_000);
+    let from = "media/original.wav";
+    let to = "clips/voice";
+    let choose = "media/replacement.wav";
+    project.insert_asset(from.into(), original.clone()).unwrap();
+    project.insert_asset(choose.into(), replacement.clone()).unwrap();
+    project.audio_tracks.push(AudioTrack::default());
+    project.audio_tracks[0].items.push(AudioItem::builder(Time::ZERO, Time::from_seconds(1))
+        .file(original.clone().with_project_path(from)).source_duration(Time::from_seconds(1)).build());
+    project.rename_project_file(from, to).unwrap();
+    let renamed = project.audio_items().next().unwrap();
+    assert_eq!(renamed.file.project_path(), Some(to));
+    assert_eq!(renamed.file.path(), original.path());
+    assert!(!project.asset_files.contains_key(from));
+    let edit = replace_bin_with_blob(project, to, choose, Time::from_seconds(3)).unwrap();
+    let clip = edit.project.audio_items().next().unwrap();
+    assert_eq!(clip.file.project_path(), Some(to));
+    assert_eq!(clip.file.path(), replacement.path());
+    assert!(clip.file.has_bound_reader());
+    assert_eq!(clip.end, Time::from_seconds(1));
+    assert_eq!(clip.source_duration, Time::from_seconds(2));
+    edit.project.validate().unwrap();
+}
