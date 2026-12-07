@@ -34,6 +34,14 @@ impl Surface {
         self.text.selection(clock)
     }
 
+    pub(super) fn text_at(&self, clock: Clock, layout: Layout, point: Vec2) -> bool {
+        inside_text_preview(layout, point)
+            && self
+                .text
+                .selection(clock)
+                .is_some_and(|selection| selection.hit(layout.viewport, point))
+    }
+
     pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
         if !inside_text_preview(layout, point) || (self.active() && !self.selecting_text()) {
             return false;

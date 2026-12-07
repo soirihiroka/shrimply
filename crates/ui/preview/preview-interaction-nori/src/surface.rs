@@ -631,6 +631,15 @@ impl Surface {
                             })
                     }))
         });
+        if !over_edit_control
+            && let PointerEvent::Begin(input) = event
+            && input.button == PointerButton::Secondary
+            && self.core.sequence == PointerSequence::Idle
+            && self.text_at(clock, layout, input.sample.position)
+        {
+            // Leave the secondary press available to the host's context menu.
+            return Ok(response);
+        }
         if !over_edit_control && let Some(text) = self.text_pointer(clock, layout, event) {
             if let Some(hover) = provider_hover {
                 response.merge(hover);
