@@ -308,6 +308,10 @@ mod tests {
                 })
                 .collect(),
         }]);
+        surface
+            .prepare_overlay(&mut project, None, clock, configuration, 1.0)
+            .unwrap();
+        let initial = surface.overlay().unwrap().clone();
         let layout = surface.layout(&project, configuration);
         let screen = |x, y| {
             layout
@@ -315,10 +319,10 @@ mod tests {
                 .canvas_point_to_screen(Vec2::new(x, y) * layout.viewport.canvas_size)
         };
         let word = screen(0.30, 0.50);
-        let mut touch = |surface: &mut Surface, id, point, phase| {
+        let touch = |surface: &mut Surface, project: &mut Project, id, point, phase| {
             surface
                 .touch(
-                    &mut project,
+                    project,
                     None,
                     clock,
                     configuration,
@@ -326,7 +330,7 @@ mod tests {
                 )
                 .unwrap();
         };
-        touch(&mut surface, 1, word, TouchPhase::Begin);
+        touch(&mut surface, &mut project, 1, word, TouchPhase::Begin);
         assert!(!surface.recognized_text(clock).unwrap().has_selection());
         std::thread::sleep(Duration::from_millis(520));
         assert_eq!(
@@ -337,35 +341,41 @@ mod tests {
             surface.recognized_text(clock).unwrap().text().as_deref(),
             Some("hello")
         );
-        touch(&mut surface, 1, word, TouchPhase::End);
+        assert!(surface.frame_pending());
+        surface
+            .prepare_overlay(&mut project, None, clock, configuration, 1.0)
+            .unwrap();
+        assert!(*surface.overlay().unwrap() != initial);
+        assert!(!surface.frame_pending());
+        touch(&mut surface, &mut project, 1, word, TouchPhase::End);
         let bounds = surface.touch_text_bounds(clock, layout).unwrap();
         let right = bounds.max + Vec2::new(4.2, 9.0);
-        touch(&mut surface, 2, right, TouchPhase::Begin);
-        touch(&mut surface, 2, right, TouchPhase::End);
+        touch(&mut surface, &mut project, 2, right, TouchPhase::Begin);
+        touch(&mut surface, &mut project, 2, right, TouchPhase::End);
         assert_eq!(
             surface.recognized_text(clock).unwrap().text().as_deref(),
             Some("hello")
         );
         let farther = Vec2::new(screen(0.82, 0.6).x + 4.2, right.y);
-        touch(&mut surface, 3, right, TouchPhase::Begin);
-        touch(&mut surface, 3, farther, TouchPhase::Move);
-        touch(&mut surface, 3, farther, TouchPhase::End);
+        touch(&mut surface, &mut project, 3, right, TouchPhase::Begin);
+        touch(&mut surface, &mut project, 3, farther, TouchPhase::Move);
+        touch(&mut surface, &mut project, 3, farther, TouchPhase::End);
         assert_eq!(
             surface.recognized_text(clock).unwrap().text().as_deref(),
             Some("hello world")
         );
         let left = Vec2::new(bounds.min.x - 4.2, right.y);
         let closer = left + Vec2::new((screen(0.8, 0.6).x - screen(0.2, 0.6).x) * 2.0 / 11.0, 0.0);
-        touch(&mut surface, 4, left, TouchPhase::Begin);
-        touch(&mut surface, 4, closer, TouchPhase::Move);
-        touch(&mut surface, 4, closer, TouchPhase::End);
+        touch(&mut surface, &mut project, 4, left, TouchPhase::Begin);
+        touch(&mut surface, &mut project, 4, closer, TouchPhase::Move);
+        touch(&mut surface, &mut project, 4, closer, TouchPhase::End);
         assert_eq!(
             surface.recognized_text(clock).unwrap().text().as_deref(),
             Some("llo world")
         );
         let away = screen(0.5, 0.15);
-        touch(&mut surface, 5, away, TouchPhase::Begin);
-        touch(&mut surface, 5, away, TouchPhase::End);
+        touch(&mut surface, &mut project, 5, away, TouchPhase::Begin);
+        touch(&mut surface, &mut project, 5, away, TouchPhase::End);
         assert!(surface.touch_text_bounds(clock, layout).is_none());
     }
 }

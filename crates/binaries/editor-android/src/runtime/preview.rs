@@ -519,7 +519,10 @@ impl Runtime {
     pub(super) fn preview_context_request(&mut self, request: &Value) -> Result<Value, String> {
         let serial = request["serial"].as_u64();
         if request["op"] == "preview_context_dismiss"
-            && self.preview_context.as_ref().is_none_or(|menu| serial != Some(menu.serial))
+            && self
+                .preview_context
+                .as_ref()
+                .is_none_or(|menu| serial != Some(menu.serial))
         {
             return Ok(self.preview_controls());
         }

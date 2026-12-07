@@ -837,7 +837,7 @@ fn run_project(
                 changed = true;
             }
         }
-        preview_dirty |= runtime.preview_interaction.take_frame_pending();
+        preview_dirty |= runtime.preview_interaction.frame_pending();
         changed |= had_text_selection != runtime.preview_has_selected_text();
         if runtime.foreground && preview_dirty && preview_viewport.visible {
             let size = panko::vec2(
