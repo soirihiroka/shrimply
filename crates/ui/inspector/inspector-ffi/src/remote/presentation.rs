@@ -231,15 +231,14 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
     if shared::stacked_editor(control) {
         result["wide"] = json!(true);
     }
-    if TimelineToggle::Keyframes.presentation(control).is_some() {
-        result["toggles"] = json!(
-            TimelineToggle::ANIMATION.into_iter().filter_map(|action| {
-                let toggle = action.presentation(control)?;
-                let mut next = command(action.action());
-                next["enabled"] = json!(!toggle.selected);
-                Some(json!({"label":text(toggle.name),"icon":toggle.icon,"selected":toggle.selected,"command":next,"editable":toggle.enabled}))
-            }).collect::<Vec<_>>()
-        );
+    let toggles = TimelineToggle::ANIMATION.into_iter().filter_map(|action| {
+        let toggle = action.presentation(control)?;
+        let mut next = command(action.action());
+        next["enabled"] = json!(!toggle.selected);
+        Some(json!({"label":text(toggle.name),"icon":toggle.icon,"selected":toggle.selected,"command":next,"editable":toggle.enabled}))
+    }).collect::<Vec<_>>();
+    if !toggles.is_empty() {
+        result["toggles"] = json!(toggles);
         result["reveal_duration_ms"] = json!(shrimply_components_core::layered::REVEAL_DURATION_MS);
         if control.layered.expression {
             let mut next = command("edit");

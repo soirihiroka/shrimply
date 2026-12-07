@@ -2195,7 +2195,8 @@ Item {
                             Component {
                                 id: labeledActionButton
                                 ControlRow {
-                                    label: controlLoader.label
+                                    label: controlLoader.label === actionLoader.presentation.label
+                                        ? "" : controlLoader.label
                                     subtitle: root.refreshed(backend.controlSubtitle(
                                         controlLoader.categoryIndex,
                                         controlLoader.itemIndex, controlLoader.index))

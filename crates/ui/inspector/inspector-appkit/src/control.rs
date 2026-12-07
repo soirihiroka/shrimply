@@ -308,38 +308,41 @@ fn editor_view(
                 );
                 context.refresh(result);
             };
-            let button: Retained<objc2_app_kit::NSButton> =
-                if let Some(analysis) = &control.analysis {
-                    use shrimply_components_appkit::{ProgressButton, ProgressButtonState};
-                    let button = ProgressButton::new(&analysis.label, mtm);
-                    button.connect_action(on_action, mtm);
-                    button.set_state(if !analysis.active() {
-                        ProgressButtonState::Idle
-                    } else if analysis.progress < 0.0 {
-                        ProgressButtonState::Indeterminate
-                    } else {
-                        ProgressButtonState::Progress(analysis.progress)
-                    });
-                    Retained::from(button.view())
+            let button: Retained<objc2_app_kit::NSButton> = if let Some(analysis) =
+                &control.analysis
+            {
+                use shrimply_components_appkit::{ProgressButton, ProgressButtonState};
+                let button = ProgressButton::new(&analysis.label, mtm);
+                button.connect_action(on_action, mtm);
+                button.set_state(if !analysis.active() {
+                    ProgressButtonState::Idle
+                } else if analysis.progress < 0.0 {
+                    ProgressButtonState::Indeterminate
                 } else {
-                    let title = shrimply_i18n::text(model.label);
-                    let button = ActionButton::new(&title, on_action, mtm);
-                    if let Some(icon) = model.icon {
-                        use objc2_app_kit::NSCellImagePosition;
-                        button
-                            .view()
-                            .setImage(Some(&shrimply_components_appkit::symbol(icon, &title)));
-                        button.view().setImagePosition(if model.icon_only {
-                            NSCellImagePosition::ImageOnly
-                        } else {
-                            NSCellImagePosition::ImageLeading
-                        });
-                        button
-                            .view()
-                            .setAccessibilityLabel(Some(&NSString::from_str(&title)));
+                    ProgressButtonState::Progress(analysis.progress)
+                });
+                Retained::from(button.view())
+            } else {
+                let title = shrimply_i18n::text(model.label);
+                let button = match model.icon {
+                    Some(icon) if model.icon_only => {
+                        ActionButton::symbol(icon, &title, on_action, mtm)
                     }
-                    Retained::from(button.view())
+                    icon => {
+                        let button = ActionButton::new(&title, on_action, mtm);
+                        if let Some(icon) = icon {
+                            button
+                                .view()
+                                .setImage(Some(&shrimply_components_appkit::symbol(icon, &title)));
+                            button
+                                .view()
+                                .setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+                        }
+                        button
+                    }
                 };
+                Retained::from(button.view())
+            };
             button.setEnabled(model.enabled);
             let tooltip = control
                 .analysis

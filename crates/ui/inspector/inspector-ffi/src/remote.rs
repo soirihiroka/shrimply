@@ -444,7 +444,10 @@ fn apply_expression(
     control: &InspectorControl,
     request: &Value,
 ) -> Result<(), String> {
-    if !control.editable || !control.sensitive || control.timeline_path.is_none() {
+    if !TimelineToggle::Expression
+        .presentation(control)
+        .is_some_and(|toggle| toggle.enabled)
+    {
         return Err("Expression control is unavailable".into());
     }
     let values = request["values"]
