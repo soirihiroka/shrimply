@@ -331,6 +331,10 @@ impl Surface {
         std::mem::take(&mut self.core.frame_pending)
     }
 
+    pub fn frame_pending(&self) -> bool {
+        self.core.frame_pending
+    }
+
     pub fn navigation_active(&self) -> bool {
         self.navigation.active()
     }

@@ -1,13 +1,14 @@
-use panko::{Color, LayerBlendMode, Vec2};
+use panko::{Color, Vec2};
 use shrimply_project_document::project::{
-    ItemAddress, Project, ProjectItem, ResolvedTransform, Time, Transform, VideoItem,
+    ItemAddress, Project, ProjectItem, ResolvedTransform, Time, TrackAddress, Transform, VideoItem,
     VideoItemContent,
 };
+use shrimply_project_document::timeline_search::{collides, overlapping_disjoint};
 use shrimply_property_model::timeline_value::{
-    Interpolation, TimelineBase, TimelineValue, TimelineVectorKeyframe,
+    Interpolation, TimelineBase, TimelineBool, TimelineValue, TimelineVectorKeyframe,
 };
 
-use super::{Selection, math};
+use super::{HIGHLIGHT_ALPHA, Selection, math};
 
 impl Selection {
     /// Insert each detected region above the source layers in the same edit.
@@ -39,6 +40,35 @@ impl Selection {
         if rectangles.is_empty() {
             return Err("The selection has no usable text bounds".into());
         }
+        let first_overlay_track = project
+            .video_tracks
+            .iter()
+            .rposition(|track| {
+                track.enabled
+                    && overlapping_disjoint(&track.items, start, end).any(|(_, item)| {
+                        item.start < end
+                            && item.end > start
+                            && (!matches!(
+                                item.visibility.base,
+                                TimelineBase::Const(TimelineBool::False)
+                            ) || item
+                                .visibility
+                                .expression
+                                .as_ref()
+                                .is_some_and(|expression| expression.enabled))
+                    })
+            })
+            .map_or(0, |index| index + 1);
+        let mut tracks = project.video_tracks[first_overlay_track..]
+            .iter()
+            .filter(|track| track.enabled && !collides(&track.items, start, end))
+            .take(rectangles.len())
+            .map(|track| TrackAddress::Video {
+                sequence_path: Vec::new(),
+                track_id: track.id,
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
         let group = (rectangles.len() > 1).then(|| shrimply_timeline_edit::next_group_id(project));
         rectangles
             .into_iter()
@@ -50,7 +80,7 @@ impl Selection {
                     ..ResolvedTransform::IDENTITY
                 });
                 item.group_id = group;
-                item.compositing.blend_mode = TimelineValue::new_const(LayerBlendMode::Darken);
+                item.compositing.opacity = TimelineValue::new_const(HIGHLIGHT_ALPHA);
                 let VideoItemContent::Shape(shape) = &mut item.content else {
                     unreachable!("shape constructor must create a shape")
                 };
@@ -73,9 +103,13 @@ impl Selection {
                         },
                     ]))
                 };
-                project
-                    .insert_item_on_new_track(&[], ProjectItem::Video(Box::new(item)))
-                    .ok_or_else(|| "Could not add the selection to the timeline".into())
+                let item = ProjectItem::Video(Box::new(item));
+                if let Some(track) = tracks.next() {
+                    project.insert_item(&track, item)
+                } else {
+                    project.insert_item_on_new_track(&[], item)
+                }
+                .ok_or_else(|| "Could not add the selection to the timeline".into())
             })
             .collect()
     }
