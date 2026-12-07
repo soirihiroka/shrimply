@@ -537,10 +537,14 @@ fn run_project(
                     }
                     crate::input::Input::PreviewTouch { changes, size } => {
                         preview_input = true;
+                        let previously_active = runtime.preview_interaction.touch_active();
                         match runtime.preview_touch(&changes, size) {
                             Ok(timeline_changed) => {
                                 timeline_dirty |= timeline_changed;
-                                changed |= timeline_changed || begins_edit;
+                                changed |= timeline_changed
+                                    || begins_edit
+                                    || previously_active
+                                        != runtime.preview_interaction.touch_active();
                             }
                             Err(error) => {
                                 runtime.error = Some(error);

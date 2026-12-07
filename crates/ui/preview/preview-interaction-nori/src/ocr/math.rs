@@ -1,5 +1,5 @@
 use panko::Vec2;
-use panko_geometry::distance_to_segment;
+use panko_geometry::{Rect, distance_to_segment};
 use shrimply_preview_provider_nori::PreviewViewport;
 
 pub(super) fn usable_quad(quad: [[f32; 2]; 4]) -> bool {
@@ -46,6 +46,12 @@ pub(super) fn line_band_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2) -> f3
 
 pub(super) fn caret_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2, at: f32) -> f32 {
     distance_to_segment(point, tl.lerp(tr, at), bl.lerp(br, at))
+}
+
+pub(super) fn touch_handle_center(anchor: Vec2, surface: Rect, radius: f32, side: f32) -> Vec2 {
+    let inset = Vec2::splat(radius).min(surface.size() * 0.5);
+    (anchor + Vec2::new(side * radius * 0.6, radius + 2.0))
+        .clamp(surface.min + inset, surface.max - inset)
 }
 
 /// Fit an editable rectangle to the OCR region in the direction of the text.
