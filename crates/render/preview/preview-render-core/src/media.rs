@@ -69,6 +69,7 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
     a == b
         || (a.time_accurate()
             && b.time_accurate()
+            && a.content_accurate() == b.content_accurate()
             && !a.continuous_playback()
             && !b.continuous_playback())
 }
@@ -571,7 +572,7 @@ fn load(
         let frame = match source.kind {
             Kind::Video => {
                 let reduced_raw = batch.reduced_raw
-                    && source.is_red()
+                    && source.is_raw_video()
                     && !source.native_pixels
                     && request.id.plane == Plane::Content;
                 if entry.decoder.is_none() {
@@ -601,7 +602,12 @@ fn load(
                     ),
                     None => return Err("video contains no decodable frame".into()),
                 };
-                let display_scale = if reduced_raw && source.width > 0 && source.height > 0 {
+                let display_scale = if reduced_raw
+                    && source.width > 0
+                    && source.height > 0
+                    && (image.width() as u32 != source.width
+                        || image.height() as u32 != source.height)
+                {
                     panko::vec2(
                         source.width as f32 / image.width() as f32,
                         source.height as f32 / image.height() as f32,

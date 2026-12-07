@@ -51,6 +51,8 @@ DesktopWindow {
     function update(next) {
         serialized = next
         document = JSON.parse(next)
+        if (root.visible && document.async_dialog)
+            notice.showMessage(document.async_dialog)
     }
 
     function openPreferences(pageId) {
@@ -577,11 +579,17 @@ DesktopWindow {
         modal: true
         standardButtons: message.choices ? Dialog.Cancel : Dialog.Close
         contentItem: ColumnLayout {
-            Label {
+            ScrollView {
                 Layout.fillWidth: true
-                text: notice.message.body || ""
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
+                Layout.maximumHeight: Math.max(120, root.height - 200)
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                Label {
+                    width: parent.width
+                    text: notice.message.body || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
             }
             Repeater {
                 model: notice.message.choices || []

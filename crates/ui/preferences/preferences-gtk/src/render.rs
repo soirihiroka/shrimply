@@ -237,8 +237,10 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
                         let Some(choice) = choices.get(value as usize) else {
                             return false;
                         };
-                        weak.upgrade()
-                            .is_some_and(|bridge| bridge.send(&choice["command"]))
+                        let sent = weak
+                            .upgrade()
+                            .is_some_and(|bridge| bridge.send(&choice["command"]));
+                        sent && choice["transient"] != true
                     },
                     |previous| row.set_selected(previous),
                 );

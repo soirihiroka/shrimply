@@ -14,7 +14,8 @@ pub mod lut;
 pub mod packet;
 
 pub use color::{
-    DevelopOptions, Gamut, TransferCurve, apply_transfer_curve, kelvin_tint_relative_gains,
+    DecodeScale, DevelopOptions, Gamut, TransferCurve, apply_transfer_curve,
+    kelvin_tint_relative_gains,
 };
 pub use container::{
     ClipIndex, ClipMetadata, FrameLocation, FrameMetadata, ToneCurveMetadata, is_braw_fourcc,
@@ -134,6 +135,15 @@ enum OutputKind {
 }
 
 #[cfg(feature = "wgpu")]
+struct ParsedPacket<'a> {
+    frame_meta: FrameMetadata,
+    payload: &'a [u8],
+    header: FrameHeader,
+    crop_origin: [u32; 2],
+    out_size: [u32; 2],
+}
+
+#[cfg(feature = "wgpu")]
 impl Decoder {
     /// Use an existing WebGPU device and queue so decoded textures stay on the GPU.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
@@ -152,8 +162,8 @@ impl Decoder {
         packet: &[u8],
         options: &DevelopOptions,
     ) -> Result<wgpu::TextureView, &'static str> {
-        let (frame_meta, payload, header, crop_origin, [out_w, out_h]) =
-            self.parse_packet(packet, options, OutputKind::Texture)?;
+        let parsed = self.parse_packet(packet, options, OutputKind::Texture)?;
+        let [out_w, out_h] = parsed.out_size;
 
         let view = self
             .device
@@ -174,15 +184,7 @@ impl Decoder {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        self.dispatch(
-            payload,
-            &header,
-            crop_origin,
-            [out_w, out_h],
-            frame_meta,
-            options,
-            DevelopTarget::Rgba8Texture(&view),
-        )?;
+        self.dispatch(&parsed, options, DevelopTarget::Rgba8Texture(&view))?;
         Ok(view)
     }
 
@@ -248,8 +250,8 @@ impl Decoder {
         extra_tail_padding: usize,
         out: &mut Vec<u8>,
     ) -> Result<(u32, u32), &'static str> {
-        let (frame_meta, payload, header, crop_origin, [out_w, out_h]) =
-            self.parse_packet(packet, options, kind)?;
+        let parsed = self.parse_packet(packet, options, kind)?;
+        let [out_w, out_h] = parsed.out_size;
         let (byte_len, target) = match kind {
             OutputKind::Rgba8Readback => {
                 let bytes = u64::from(out_w) * u64::from(out_h) * 4;
@@ -261,15 +263,7 @@ impl Decoder {
             }
             OutputKind::Texture => unreachable!(),
         };
-        self.dispatch(
-            payload,
-            &header,
-            crop_origin,
-            [out_w, out_h],
-            frame_meta,
-            options,
-            target,
-        )?;
+        self.dispatch(&parsed, options, target)?;
         self.readback_into(byte_len, extra_tail_padding, out)?;
         Ok((out_w, out_h))
     }
@@ -330,20 +324,28 @@ impl Decoder {
         packet: &'a [u8],
         options: &DevelopOptions,
         kind: OutputKind,
-    ) -> Result<(FrameMetadata, &'a [u8], FrameHeader, [u32; 2], [u32; 2]), &'static str> {
+    ) -> Result<ParsedPacket<'a>, &'static str> {
         let (frame_meta, payload) = split_frame_packet(packet)?;
         let header = FrameHeader::parse(payload)?;
-        let (crop_origin, [mut out_w, out_h]) =
-            options.resolve_viewport(header.width, header.height);
+        let (crop_origin, [out_w, out_h]) = options.resolve_viewport(header.width, header.height);
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(kind, OutputKind::Rgb48Readback) {
-            out_w &= !1;
-            if out_w < 2 {
+        let out_w = if matches!(kind, OutputKind::Rgb48Readback) {
+            let aligned = out_w & !1;
+            if aligned < 2 {
                 return Err("BRAW RGB48 output width must be at least 2 pixels");
             }
-        }
+            aligned
+        } else {
+            out_w
+        };
         self.check_limits(&header, payload.len(), out_w, out_h, kind)?;
-        Ok((frame_meta, payload, header, crop_origin, [out_w, out_h]))
+        Ok(ParsedPacket {
+            frame_meta,
+            payload,
+            header,
+            crop_origin,
+            out_size: [out_w, out_h],
+        })
     }
 
     fn storage_limit(&self) -> u64 {
@@ -389,17 +391,17 @@ impl Decoder {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch(
         &mut self,
-        payload: &[u8],
-        header: &FrameHeader,
-        crop_origin: [u32; 2],
-        out_size: [u32; 2],
-        frame_meta: FrameMetadata,
+        parsed: &ParsedPacket<'_>,
         options: &DevelopOptions,
         target: DevelopTarget<'_>,
     ) -> Result<(), &'static str> {
+        let payload = parsed.payload;
+        let header = &parsed.header;
+        let crop_origin = parsed.crop_origin;
+        let out_size = parsed.out_size;
+        let frame_meta = parsed.frame_meta;
         let storage_limit = self.storage_limit();
         let pipelines = self.pipelines.get_or_insert_with(|| {
             let entropy_shader = self
@@ -453,7 +455,13 @@ impl Decoder {
             }
         });
 
-        let (decode_uniforms, frame_tables_data) = prepare_tile_dispatch(header, &mut self.tiles);
+        let active_streams = match options.scale {
+            DecodeScale::Full => header.num_streams as u32,
+            DecodeScale::Half => (header.num_streams as u32).min(2),
+            DecodeScale::Quarter => 1,
+        };
+        let (decode_uniforms, frame_tables_data) =
+            prepare_tile_dispatch(header, active_streams, &mut self.tiles);
         let tile_count = self.tiles.len() as u32;
         let mb_cols = header.mb_cols() as u32;
         let mb_rows = header.mb_rows() as u32;
@@ -822,12 +830,12 @@ impl Decoder {
                     pass.set_bind_group(0, &gpu.bg_idct_chroma, &[]);
                     pass.dispatch_workgroups(mb_cols.div_ceil(8), mb_rows, 2);
 
-                    if mb_rows > 1 {
+                    if options.scale == DecodeScale::Full && mb_rows > 1 {
                         pass.set_pipeline(&pipelines.deblock_v);
                         pass.set_bind_group(0, &gpu.bg_deblock_v, &[]);
                         pass.dispatch_workgroups(mb_cols.div_ceil(8), (mb_rows - 1).div_ceil(8), 1);
                     }
-                    if mb_cols > 0 {
+                    if options.scale == DecodeScale::Full && mb_cols > 0 {
                         pass.set_pipeline(&pipelines.deblock_h);
                         pass.set_bind_group(0, &gpu.bg_deblock_h, &[]);
                         pass.dispatch_workgroups(mb_cols.div_ceil(8), mb_rows.div_ceil(8), 1);

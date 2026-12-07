@@ -121,11 +121,37 @@ impl TransferCurve {
     }
 }
 
+/// Output resolution divisor for BRAW decoding.
+///
+/// Reduced scales skip higher-frequency bitstream bands on multi-stream frames
+/// and sample proportionally fewer output pixels for fast interactive playback.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DecodeScale {
+    /// Full native sensor resolution.
+    #[default]
+    Full,
+    /// Half width and height (1/4 pixels; skips high-frequency streams 2–3 on multi-stream frames).
+    Half,
+    /// Quarter width and height (1/16 pixels; decodes only stream 0 on multi-stream frames).
+    Quarter,
+}
+
+impl DecodeScale {
+    pub const fn factor(self) -> u32 {
+        match self {
+            Self::Full => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
+}
+
 /// User- and metadata-configurable RAW development settings.
 #[derive(Clone, Debug)]
 pub struct DevelopOptions {
     pub crop_origin: Option<[u32; 2]>,
     pub crop_size: Option<[u32; 2]>,
+    pub scale: DecodeScale,
     pub kelvin: Option<f32>,
     pub tint: Option<f32>,
     pub exposure: f32,
@@ -149,6 +175,7 @@ impl Default for DevelopOptions {
         Self {
             crop_origin: None,
             crop_size: None,
+            scale: DecodeScale::Full,
             kelvin: None,
             tint: None,
             exposure: 0.0,
@@ -210,7 +237,8 @@ impl DevelopOptions {
         opts
     }
 
-    /// Resolve effective `(crop_origin, output_size)` clamped within coded frame bounds.
+    /// Resolve effective `(crop_origin, output_size)` clamped within coded frame bounds
+    /// and scaled by `self.scale`.
     pub fn resolve_viewport(&self, coded_w: u32, coded_h: u32) -> ([u32; 2], [u32; 2]) {
         let [ox, oy] = self.crop_origin.unwrap_or([0, 0]);
         let cx = ox.min(coded_w.saturating_sub(1));
@@ -220,7 +248,8 @@ impl DevelopOptions {
         let [rw, rh] = self.crop_size.unwrap_or([max_w, max_h]);
         let ow = if rw == 0 { max_w } else { rw.min(max_w) };
         let oh = if rh == 0 { max_h } else { rh.min(max_h) };
-        ([cx, cy], [ow, oh])
+        let scale = self.scale.factor();
+        ([cx, cy], [(ow / scale).max(1), (oh / scale).max(1)])
     }
 }
 
@@ -264,7 +293,8 @@ pub struct GpuParams {
     /// bit 3 = linear pass-through (skip 1D transfer curve clamping to `[0, 1]`).
     pub grade: [f32; 4],
 
-    /// 3D/1D LUT metadata: `domain_min.xyz` + `lut_size` in `.w`, `domain_inv_span.xyz` + `0`.
+    /// 3D/1D LUT metadata: `domain_min.xyz` + `lut_size` in `.w`,
+    /// `domain_inv_span.xyz` + `decode_scale` in `.w`.
     pub lut_domain_min: [f32; 4],
     pub lut_domain_inv_span: [f32; 4],
 }
@@ -460,6 +490,7 @@ pub(crate) fn build_gpu_params(
         0.0,
     ];
 
+    let scale_f = options.scale.factor() as f32;
     let (lut_flags_bits, lut_domain_min, lut_domain_inv_span) = if let Some(lut) = &options.lut {
         let mut inv_span = [1.0_f32; 3];
         for c in 0..3 {
@@ -474,10 +505,10 @@ pub(crate) fn build_gpu_params(
                 lut.domain_min[2],
                 lut.size as f32,
             ],
-            [inv_span[0], inv_span[1], inv_span[2], 0.0],
+            [inv_span[0], inv_span[1], inv_span[2], scale_f],
         )
     } else {
-        (0_u32, [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0])
+        (0_u32, [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, scale_f])
     };
     let mut flags_bits = lut_flags_bits;
     if options.video_black_level && options.transfer != TransferCurve::BmdCustom {

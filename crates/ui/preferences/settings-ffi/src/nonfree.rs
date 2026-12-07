@@ -80,8 +80,45 @@ impl Settings {
         };
         let busy = self.task.is_some() || self.offer.is_some();
         let controls = Codec::ALL.map(|codec| {
-            let enabled = !busy && !base.is_empty() && codec.directory().is_some();
-            if codec.installed() {
+            let installed = codec.installed();
+            let enabled = !busy && codec.directory().is_some() && (installed || !base.is_empty());
+            if codec == Codec::Blackmagic {
+                let (vendor_label, vendor_command) = if installed {
+                    (
+                        "Blackmagic".to_owned(),
+                        json!({"action": "desktop_codec_enable", "codec": codec.extension(), "value": true}),
+                    )
+                } else {
+                    (
+                        format!("Blackmagic ({})", text("Install")),
+                        json!({"action": "desktop_codec_install", "codec": codec.extension()}),
+                    )
+                };
+                let selected = usize::from(installed && codec.enabled());
+                let display = if selected == 1 {
+                    vendor_label.as_str()
+                } else {
+                    "libcodec"
+                };
+                json!({
+                    "widget": "choice",
+                    "label": codec.title(),
+                    "enabled": enabled,
+                    "selected_index": selected,
+                    "display": display,
+                    "choices": [
+                        {
+                            "label": "libcodec",
+                            "command": {"action": "desktop_codec_enable", "codec": codec.extension(), "value": false}
+                        },
+                        {
+                            "label": vendor_label,
+                            "command": vendor_command,
+                            "transient": !installed
+                        }
+                    ]
+                })
+            } else if installed {
                 json!({
                     "widget": "toggle", "label": codec.title(), "enabled": enabled,
                     "selected": codec.enabled(),
@@ -130,15 +167,17 @@ impl Settings {
             }
             "desktop_codec_enable" => {
                 let codec = codec()?;
-                if !codec.installed() {
-                    return Err("Install the codec before enabling it".into());
-                }
                 let enabled = request["value"]
                     .as_bool()
                     .ok_or("Codec setting is required")?;
-                codec
-                    .set_enabled(enabled)
-                    .map_err(|error| error.to_string())?;
+                if enabled && !codec.installed() {
+                    return Err("Install the codec before enabling it".into());
+                }
+                if codec.installed() {
+                    codec
+                        .set_enabled(enabled)
+                        .map_err(|error| error.to_string())?;
+                }
             }
             _ => return Err("Codec action is unavailable".into()),
         }

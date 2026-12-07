@@ -10,10 +10,14 @@ pub const FRAME_TABLES_LEN: usize = 144 + 72;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct DecodeUniforms {
-    /// `[mb_cols, tile_count, num_streams, 0]`
+    /// `[mb_cols, tile_count, num_streams, active_streams]`
     pub grid: [u32; 4],
     /// `[luma_len, chroma_len, 0, 0]`
     pub sizes: [u32; 4],
+    /// Monotonic stream switch positions `[s1, s2, s3, max_pos + 1]` for luma.
+    pub y_splits: [u32; 4],
+    /// Monotonic stream switch positions `[s1, s2, s3, max_pos + 1]` for chroma.
+    pub c_splits: [u32; 4],
 }
 
 #[repr(C)]
@@ -97,6 +101,7 @@ pub fn build_gpu_vlc_tables() -> Vec<u32> {
 /// Prepare tile descriptors, flat per-frame scan+quant tables, and decode uniforms.
 pub fn prepare_tile_dispatch(
     header: &FrameHeader,
+    active_streams: u32,
     tiles: &mut Vec<TileDesc>,
 ) -> (DecodeUniforms, [[u32; 2]; FRAME_TABLES_LEN]) {
     let (mb_px_w, mb_px_h) = header.mode.mb_size();
@@ -132,15 +137,16 @@ pub fn prepare_tile_dispatch(
                     .unwrap_or(header.payload_size as u32);
                 ranges[0] = (start, end.max(start));
             } else {
-                let base = (cx * header.tiles_y + cy) * 4;
+                let col_base = cx * 4 * header.tiles_y;
                 for (s, slot) in ranges.iter_mut().enumerate().take(header.num_streams) {
-                    let start = header.tile_offsets[base + s];
-                    let end = header
-                        .tile_offsets
-                        .get(base + s + 1)
+                    let off_idx = col_base + s * header.tiles_y + cy;
+                    let start = header.tile_offsets[off_idx];
+                    let end = header.tile_offsets[off_idx + 1..]
+                        .iter()
                         .copied()
+                        .find(|&offset| offset >= start)
                         .unwrap_or(header.payload_size as u32);
-                    *slot = (start, end.max(start));
+                    *slot = (start, end);
                 }
             }
 
@@ -161,32 +167,39 @@ pub fn prepare_tile_dispatch(
         }
     }
 
-    let (scan_y, scan_c, sw_y, sw_c): (&[u8], &[u8], &[u8], &[u8]) = match header.mode {
-        CodingMode::BayerSingle => (&SCAN_Y8_V1, &SCAN_C48_V1, &SWITCH_Y8, &SWITCH_C48),
-        CodingMode::BayerMulti => (&SCAN_Y8_V3, &SCAN_C48_V3, &SWITCH_Y8, &SWITCH_C48),
-        CodingMode::Rgbw12k | CodingMode::Rgbw24x6 => {
-            (&SCAN_Y12, &SCAN_C612, &SWITCH_Y12, &SWITCH_C612)
-        }
+    let (scan_y, scan_c, raw_y_splits, raw_c_splits): (&[u8], &[u8], [u32; 3], [u32; 3]) =
+        match header.mode {
+            CodingMode::BayerSingle => (&SCAN_Y8_V1, &SCAN_C48_V1, [64, 64, 64], [32, 32, 32]),
+            CodingMode::BayerMulti => (&SCAN_Y8_V3, &SCAN_C48_V3, [3, 15, 31], [1, 7, 15]),
+            CodingMode::Rgbw12k | CodingMode::Rgbw24x6 => {
+                (&SCAN_Y12, &SCAN_C612, [3, 15, 63], [1, 7, 31])
+            }
+        };
+    let clamp_splits = |raw: [u32; 3], len: u32, streams: u32| -> [u32; 4] {
+        [
+            if streams <= 1 { len } else { raw[0] },
+            if streams <= 2 { len } else { raw[1] },
+            if streams <= 3 { len } else { raw[2] },
+            len,
+        ]
     };
+    let num_streams = header.num_streams as u32;
+    let active = active_streams.clamp(1, num_streams.max(1));
 
     let uniforms = DecodeUniforms {
-        grid: [mb_cols, tiles.len() as u32, header.num_streams as u32, 0],
+        grid: [mb_cols, tiles.len() as u32, num_streams, active],
         sizes: [luma_len as u32, chroma_len as u32, 0, 0],
+        y_splits: clamp_splits(raw_y_splits, luma_len as u32, num_streams),
+        c_splits: clamp_splits(raw_c_splits, chroma_len as u32, num_streams),
     };
     let mut tables = [[0_u32; 2]; FRAME_TABLES_LEN];
     for pos in 0..luma_len {
         let idx = usize::from(scan_y[pos]);
-        tables[pos] = [
-            header.q_luma[idx] as u32,
-            u32::from(scan_y[pos]) | (u32::from(sw_y[pos]) << 8),
-        ];
+        tables[pos] = [header.q_luma[idx] as u32, u32::from(scan_y[pos])];
     }
     for pos in 0..chroma_len {
         let idx = usize::from(scan_c[pos]);
-        tables[144 + pos] = [
-            header.q_chroma[idx] as u32,
-            u32::from(scan_c[pos]) | (u32::from(sw_c[pos]) << 8),
-        ];
+        tables[144 + pos] = [header.q_chroma[idx] as u32, u32::from(scan_c[pos])];
     }
 
     (uniforms, tables)
@@ -432,15 +445,6 @@ const SCAN_C48_V3: [u8; 32] = [
     26, 30, 19, 23, 27, 31,
 ];
 
-const SWITCH_Y8: [u8; 64] = [
-    0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-];
-
-const SWITCH_C48: [u8; 32] = [
-    0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-];
-
 const SCAN_Y12: [u8; 144] = [
     0, 12, 1, 13, 2, 24, 36, 25, 14, 3, 15, 26, 37, 38, 27, 39, 4, 48, 60, 49, 16, 5, 6, 17, 28,
     50, 61, 72, 84, 73, 62, 51, 40, 29, 18, 7, 19, 30, 41, 52, 63, 74, 85, 86, 75, 64, 53, 42, 31,
@@ -455,18 +459,4 @@ const SCAN_C612: [u8; 72] = [
     0, 6, 12, 18, 1, 7, 13, 19, 2, 8, 24, 30, 36, 42, 25, 31, 14, 20, 3, 9, 15, 21, 26, 32, 37, 43,
     38, 44, 27, 33, 39, 45, 4, 10, 48, 54, 60, 66, 49, 55, 16, 22, 5, 11, 17, 23, 28, 34, 50, 56,
     61, 67, 62, 68, 51, 57, 40, 46, 29, 35, 41, 47, 52, 58, 63, 69, 64, 70, 53, 59, 65, 71,
-];
-
-const SWITCH_Y12: [u8; 144] = [
-    0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-];
-
-const SWITCH_C612: [u8; 72] = [
-    0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3,
 ];

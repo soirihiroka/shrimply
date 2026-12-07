@@ -74,6 +74,7 @@ struct CachedFrame {
     end: Time,
     image: DecodedImage,
     bytes: u64,
+    content_accurate: bool,
 }
 
 pub struct Decoder {
@@ -137,16 +138,20 @@ impl Decoder {
         if self.cancellation.superseded() || control.superseded() {
             return Err("preview request superseded".into());
         }
-        if let Some(cached) = self
-            .history
-            .iter()
-            .find(|frame| frame.start <= time && time < frame.end)
-        {
+        if let Some(cached) = self.history.iter().find(|frame| {
+            frame.start <= time
+                && time < frame.end
+                && (frame.content_accurate || !accuracy.content_accurate())
+        }) {
             return Ok(Some((cached.start, cached.image.clone())));
         }
         let mode = if accuracy.continuous_playback() {
-            DecodeMode::Continuous
-        } else if accuracy.local_scrub() {
+            if accuracy.content_accurate() {
+                DecodeMode::ContinuousAccurate
+            } else {
+                DecodeMode::Continuous
+            }
+        } else if accuracy.local_scrub() && !accuracy.content_accurate() {
             DecodeMode::LocalScrub
         } else if accuracy.time_accurate() {
             DecodeMode::Accurate
@@ -178,34 +183,52 @@ impl Decoder {
         } else {
             self.image_for_frame(&frame.1)?
         };
-        if let Some(end) = self.session.next_frame_time().filter(|end| *end > frame.0)
-            && !self.history.iter().any(|cached| cached.start == frame.0)
-        {
-            let bytes = u64::try_from(image.width()).expect("positive image width")
-                * u64::try_from(image.height()).expect("positive image height")
-                * RGBA_CHANNELS as u64;
-            #[cfg(target_os = "android")]
-            let bytes = match &image {
-                DecodedImage::Video(frame) => frame.bytes(),
-                DecodedImage::Raster(_) => bytes,
-            };
-            if bytes <= SCRUB_CACHE_BYTES_PER_DECODER {
-                while self.history_bytes + bytes > SCRUB_CACHE_BYTES_PER_DECODER
-                    || self.history.len() >= SCRUB_CACHE_FRAME_LIMIT
-                {
+        if let Some(end) = self.session.next_frame_time().filter(|end| *end > frame.0) {
+            let content_accurate = !mode.allow_reduced_resolution();
+            let should_insert = match self
+                .history
+                .iter()
+                .position(|cached| cached.start == frame.0)
+            {
+                Some(existing) if content_accurate && !self.history[existing].content_accurate => {
                     let old = self
                         .history
-                        .pop_front()
-                        .expect("scrub cache accounts for retained frames");
+                        .remove(existing)
+                        .expect("existing scrub cache entry");
                     self.history_bytes -= old.bytes;
+                    true
                 }
-                self.history.push_back(CachedFrame {
-                    start: frame.0,
-                    end,
-                    image: image.clone(),
-                    bytes,
-                });
-                self.history_bytes += bytes;
+                Some(_) => false,
+                None => true,
+            };
+            if should_insert {
+                let bytes = u64::try_from(image.width()).expect("positive image width")
+                    * u64::try_from(image.height()).expect("positive image height")
+                    * RGBA_CHANNELS as u64;
+                #[cfg(target_os = "android")]
+                let bytes = match &image {
+                    DecodedImage::Video(frame) => frame.bytes(),
+                    DecodedImage::Raster(_) => bytes,
+                };
+                if bytes <= SCRUB_CACHE_BYTES_PER_DECODER {
+                    while self.history_bytes + bytes > SCRUB_CACHE_BYTES_PER_DECODER
+                        || self.history.len() >= SCRUB_CACHE_FRAME_LIMIT
+                    {
+                        let old = self
+                            .history
+                            .pop_front()
+                            .expect("scrub cache accounts for retained frames");
+                        self.history_bytes -= old.bytes;
+                    }
+                    self.history.push_back(CachedFrame {
+                        start: frame.0,
+                        end,
+                        image: image.clone(),
+                        bytes,
+                        content_accurate,
+                    });
+                    self.history_bytes += bytes;
+                }
             }
         }
         let position = frame.0;

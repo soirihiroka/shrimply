@@ -47,6 +47,7 @@ pub enum DecodeMode {
     BestEffort,
     Accurate,
     Continuous,
+    ContinuousAccurate,
     LocalScrub,
 }
 
@@ -56,11 +57,11 @@ impl DecodeMode {
     }
 
     pub const fn continuous(self) -> bool {
-        matches!(self, Self::Continuous)
+        matches!(self, Self::Continuous | Self::ContinuousAccurate)
     }
 
-    pub const fn realtime(self) -> bool {
-        matches!(self, Self::Continuous | Self::LocalScrub)
+    pub const fn allow_reduced_resolution(self) -> bool {
+        matches!(self, Self::BestEffort | Self::Continuous | Self::LocalScrub)
     }
 }
 
@@ -104,7 +105,7 @@ impl VideoDecoderSession {
         {
             return Ok(Some(Self(Session::Vendor(Box::new(decoder)))));
         }
-        crate::braw::BrawSession::open(source, track, max_pixels, cancellation)
+        crate::braw::BrawSession::open(source, track, max_pixels, cancellation, false)
             .map(|decoder| decoder.map(|decoder| Self(Session::Braw(Box::new(decoder)))))
     }
 
@@ -186,9 +187,13 @@ impl VideoDecoderSession {
             let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
             return Ok(Self(Session::Vendor(Box::new(decoder))));
         }
-        if let Some(decoder) =
-            crate::braw::BrawSession::open(source, track, max_pixels, cancellation.as_ref())?
-        {
+        if let Some(decoder) = crate::braw::BrawSession::open(
+            source,
+            track,
+            max_pixels,
+            cancellation.as_ref(),
+            matches!(mode, OpenMode::Preview),
+        )? {
             return Ok(Self(Session::Braw(Box::new(decoder))));
         }
         FfmpegSession::open_inner(
@@ -263,7 +268,9 @@ impl VideoDecoderSession {
     ) -> Result<DecodeOutcome, String> {
         match &mut self.0 {
             Session::Ffmpeg(decoder) => decoder.frame_by_index(index, controls),
-            Session::Braw(decoder) => decoder.frame_at(index, None, controls).map(frame_outcome),
+            Session::Braw(decoder) => decoder
+                .frame_at(index, None, controls, DecodeMode::Accurate)
+                .map(frame_outcome),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => decoder.frame_at(index, None, controls).map(frame_outcome),
         }
@@ -280,7 +287,9 @@ impl VideoDecoderSession {
             Session::Ffmpeg(decoder) => decoder.frame(position, cached, controls, mode),
             Session::Braw(decoder) => {
                 let index = position.as_frame(decoder.frame_rate());
-                decoder.frame_at(index, cached, controls).map(frame_outcome)
+                decoder
+                    .frame_at(index, cached, controls, mode)
+                    .map(frame_outcome)
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Session::Vendor(decoder) => {

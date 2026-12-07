@@ -5,10 +5,13 @@
 // buffers so only the compact compressed packet crosses PCIe.
 
 struct DecodeUniforms {
-    // x = mb_cols, y = tile_count, z = num_streams, w = unused
+    // x = mb_cols, y = tile_count, z = num_streams, w = active_streams
     grid: vec4<u32>,
     // x = luma_len (64 or 144), y = chroma_len (32 or 72), z = unused, w = unused
     sizes: vec4<u32>,
+    // Monotonic stream switch thresholds [s1, s2, s3, max_pos + 1]
+    y_splits: vec4<u32>,
+    c_splits: vec4<u32>,
 }
 
 struct TileDesc {
@@ -27,8 +30,8 @@ struct TileDesc {
 }
 
 // Flat per-frame scan+quant table:
-// [0..144]:   vec2(q_y[pos], scan_y[pos] | (switch_y[pos] << 8))
-// [144..216]: vec2(q_c[pos], scan_c[pos] | (switch_c[pos] << 8))
+// [0..144]:   vec2(q_y[pos], scan_y[pos])
+// [144..216]: vec2(q_c[pos], scan_c[pos])
 const CHROMA_TAB_OFFSET: u32 = 144u;
 
 @group(0) @binding(0) var<uniform> u: DecodeUniforms;
@@ -134,27 +137,38 @@ fn decode_dc(br: ptr<function, BitReader>, prev_dc: i32) -> i32 {
     return prev_dc + diff;
 }
 
-fn decode_ac_loop_single(br: ptr<function, BitReader>, tab_offset: u32, max_pos: u32) {
+// Register-resident AC band decoder shared by both single-stream and multi-stream paths.
+// Consumes symbols from `br` while `pos < limit` (and `pos <= max_pos`), returning the
+// updated `pos` or `0xffffu` on EOB / stream exhaustion.
+fn decode_ac_band(
+    br: ptr<function, BitReader>,
+    tab_offset: u32,
+    start_pos: u32,
+    limit: u32,
+    max_pos: u32,
+) -> u32 {
     var wp = (*br).word_pos;
     let end_byte = (*br).end_byte;
     var cw = (*br).cur_w;
     var nw = (*br).next_w;
     var sh = (*br).shift;
     var rem = (*br).rem_bits;
-    var pos = 0u;
+    var pos = start_pos;
 
-    while rem > 0u {
+    while pos < limit && rem > 0u {
         let bits = select((cw << sh) | (nw >> (32u - sh)), cw, sh == 0u);
         var entry = vlc_tables[AC_ROOT_OFFSET + (bits >> 22u)];
         var code_bits = entry & 0xffu;
         if code_bits == 0u {
             let sub_table = entry >> 16u;
             if sub_table == 0xffffu {
+                pos = 0xffffu;
                 break;
             }
             entry = vlc_tables[AC_SUB_OFFSET + sub_table * 256u + ((bits >> 14u) & 0xffu)];
             code_bits = entry & 0xffu;
             if code_bits == 0u {
+                pos = 0xffffu;
                 break;
             }
         }
@@ -173,10 +187,12 @@ fn decode_ac_loop_single(br: ptr<function, BitReader>, tab_offset: u32, max_pos:
             sh = s;
         }
         if is_eob {
+            pos = 0xffffu;
             break;
         }
         pos = pos + run_u8 + 1u;
         if pos > max_pos {
+            pos = 0xffffu;
             break;
         }
         if extra != 0u {
@@ -195,6 +211,7 @@ fn decode_ac_loop_single(br: ptr<function, BitReader>, tab_offset: u32, max_pos:
     (*br).next_w = nw;
     (*br).shift = sh;
     (*br).rem_bits = rem;
+    return select(pos, 0xffffu, pos < limit);
 }
 
 fn decode_luma_single(br: ptr<function, BitReader>, prev_dc: i32, out_base: u32) -> i32 {
@@ -206,7 +223,7 @@ fn decode_luma_single(br: ptr<function, BitReader>, prev_dc: i32, out_base: u32)
     }
     let dc = decode_dc(br, prev_dc);
     blk[0] = u32(dequant(dc, frame_tables[0].x)) & 0xffffu;
-    decode_ac_loop_single(br, 0u, 63u);
+    let _end = decode_ac_band(br, 0u, 0u, 64u, 63u);
     let vbase = out_base >> 2u;
     for (var i = 0u; i < 8u; i = i + 1u) {
         let j = i << 2u;
@@ -229,7 +246,7 @@ fn decode_chroma_single(
     }
     let dc = decode_dc(br, prev_dc);
     blk[0] = u32(dequant(dc, frame_tables[CHROMA_TAB_OFFSET].x)) & 0xffffu;
-    decode_ac_loop_single(br, CHROMA_TAB_OFFSET, 31u);
+    let _end = decode_ac_band(br, CHROMA_TAB_OFFSET, 0u, 32u, 31u);
     let vbase = out_base >> 2u;
     if is_c2 {
         for (var i = 0u; i < 4u; i = i + 1u) {
@@ -275,76 +292,36 @@ fn decode_tiles_single(@builtin(workgroup_id) wg: vec3<u32>) {
     }
 }
 
-fn decode_ac_multi(br: ptr<function, BitReader>) -> vec2<i32> {
-    let bits = br_peek32(br);
-    var entry = vlc_tables[AC_ROOT_OFFSET + (bits >> 22u)];
-    var code_bits = entry & 0xffu;
-    if code_bits == 0u {
-        let sub_table = entry >> 16u;
-        if sub_table == 0xffffu {
-            return vec2<i32>(-1, 0);
-        }
-        entry = vlc_tables[AC_SUB_OFFSET + sub_table * 256u + ((bits >> 14u) & 0xffu)];
-        code_bits = entry & 0xffu;
-        if code_bits == 0u {
-            return vec2<i32>(-1, 0);
-        }
-    }
-    let run_u8 = (entry >> 8u) & 0xffu;
-    if run_u8 == 0xffu {
-        br_consume(br, code_bits);
-        return vec2<i32>(-1, 0);
-    }
-    let extra = entry >> 16u;
-    var level = 0;
-    if extra != 0u {
-        let v = (bits << code_bits) >> (32u - extra);
-        level = extend(v, extra);
-    }
-    br_consume(br, code_bits + extra);
-    return vec2<i32>(i32(run_u8), level);
-}
-
 fn decode_block_multi(
-    readers: ptr<function, array<BitReader, 4>>,
-    max_stream: u32,
+    r0: ptr<function, BitReader>,
+    r1: ptr<function, BitReader>,
+    r2: ptr<function, BitReader>,
+    r3: ptr<function, BitReader>,
+    active_streams: u32,
     tab_offset: u32,
+    splits: vec4<u32>,
     max_pos: u32,
     words: u32,
     prev_dc: i32,
 ) -> i32 {
-    for (var i = 0u; i < words; i = i + 1u) {
+    for (var i = 0u; i < words; i = i + 4u) {
         blk[i] = 0u;
+        blk[i + 1u] = 0u;
+        blk[i + 2u] = 0u;
+        blk[i + 3u] = 0u;
     }
-    var r0 = (*readers)[0];
-    let dc = decode_dc(&r0, prev_dc);
-    (*readers)[0] = r0;
+    let dc = decode_dc(r0, prev_dc);
     blk[0] = u32(dequant(dc, frame_tables[tab_offset].x)) & 0xffffu;
 
-    var pos = 0u;
-    loop {
-        let p = min(pos, max_pos);
-        let stream_idx = min(frame_tables[tab_offset + p].y >> 8u, max_stream);
-        var r = (*readers)[stream_idx];
-        if r.rem_bits == 0u {
-            break;
-        }
-        let sym = decode_ac_multi(&r);
-        (*readers)[stream_idx] = r;
-        if sym.x < 0 {
-            break;
-        }
-        pos = pos + u32(sym.x) + 1u;
-        if pos > max_pos {
-            break;
-        }
-        if sym.y != 0 {
-            let qt = frame_tables[tab_offset + pos];
-            let idx = qt.y & 0xffu;
-            let val = u32(dequant(sym.y, qt.x)) & 0xffffu;
-            let w = idx >> 1u;
-            blk[w] = blk[w] | (val << ((idx & 1u) * 16u));
-        }
+    var pos = decode_ac_band(r0, tab_offset, 0u, splits.x, max_pos);
+    if active_streams >= 2u && pos <= max_pos {
+        pos = decode_ac_band(r1, tab_offset, pos, splits.y, max_pos);
+    }
+    if active_streams >= 3u && pos <= max_pos {
+        pos = decode_ac_band(r2, tab_offset, pos, splits.z, max_pos);
+    }
+    if active_streams >= 4u && pos <= max_pos {
+        let _end = decode_ac_band(r3, tab_offset, pos, splits.w, max_pos);
     }
     return dc;
 }
@@ -357,18 +334,20 @@ fn decode_tiles_multi(@builtin(workgroup_id) wg: vec3<u32>) {
     }
     let tile = tiles[ti];
     let mb_cols = u.grid.x;
-    let max_stream = max(u.grid.z, 1u) - 1u;
+    let active_streams = u.grid.w;
     let luma_len = u.sizes.x;
     let chroma_len = u.sizes.y;
     let luma_words = luma_len >> 1u;
     let chroma_words = chroma_len >> 1u;
+    let l_vwords = luma_words >> 2u;
+    let c_vwords = chroma_words >> 2u;
+    let y_splits = u.y_splits;
+    let c_splits = u.c_splits;
 
-    var readers = array<BitReader, 4>(
-        br_init(tile.s0_start, tile.s0_end),
-        br_init(tile.s1_start, tile.s1_end),
-        br_init(tile.s2_start, tile.s2_end),
-        br_init(tile.s3_start, tile.s3_end),
-    );
+    var r0 = br_init(tile.s0_start, tile.s0_end);
+    var r1 = br_init(tile.s1_start, tile.s1_end);
+    var r2 = br_init(tile.s2_start, tile.s2_end);
+    var r3 = br_init(tile.s3_start, tile.s3_end);
     var py = 0;
     var pc1 = 0;
     var pc2 = 0;
@@ -377,34 +356,30 @@ fn decode_tiles_multi(@builtin(workgroup_id) wg: vec3<u32>) {
         let row_mb = (tile.mb_y0 + ly) * mb_cols + tile.mb_x0;
         for (var lx = 0u; lx < tile.mb_w; lx = lx + 1u) {
             let mb = row_mb + lx;
-            let l_vwords = luma_words >> 2u;
             let l_vbase = mb * (l_vwords * 2u);
-            py = decode_block_multi(&readers, max_stream, 0u, luma_len - 1u, luma_words, py);
+            py = decode_block_multi(&r0, &r1, &r2, &r3, active_streams, 0u, y_splits, luma_len - 1u, luma_words, py);
             for (var i = 0u; i < l_vwords; i = i + 1u) {
                 let j = i << 2u;
                 luma_coeffs[l_vbase + i] = vec4<u32>(blk[j], blk[j + 1u], blk[j + 2u], blk[j + 3u]);
             }
-            py = decode_block_multi(&readers, max_stream, 0u, luma_len - 1u, luma_words, py);
+            py = decode_block_multi(&r0, &r1, &r2, &r3, active_streams, 0u, y_splits, luma_len - 1u, luma_words, py);
             for (var i = 0u; i < l_vwords; i = i + 1u) {
                 let j = i << 2u;
                 luma_coeffs[l_vbase + l_vwords + i] = vec4<u32>(blk[j], blk[j + 1u], blk[j + 2u], blk[j + 3u]);
             }
-            let c_vwords = chroma_words >> 2u;
             let c_vbase = mb * c_vwords;
-            pc1 = decode_block_multi(&readers, max_stream, CHROMA_TAB_OFFSET, chroma_len - 1u, chroma_words, pc1);
+            pc1 = decode_block_multi(&r0, &r1, &r2, &r3, active_streams, CHROMA_TAB_OFFSET, c_splits, chroma_len - 1u, chroma_words, pc1);
             for (var i = 0u; i < c_vwords; i = i + 1u) {
                 let j = i << 2u;
                 chroma1_coeffs[c_vbase + i] = vec4<u32>(blk[j], blk[j + 1u], blk[j + 2u], blk[j + 3u]);
             }
-            pc2 = decode_block_multi(&readers, max_stream, CHROMA_TAB_OFFSET, chroma_len - 1u, chroma_words, pc2);
+            pc2 = decode_block_multi(&r0, &r1, &r2, &r3, active_streams, CHROMA_TAB_OFFSET, c_splits, chroma_len - 1u, chroma_words, pc2);
             for (var i = 0u; i < c_vwords; i = i + 1u) {
                 let j = i << 2u;
                 chroma2_coeffs[c_vbase + i] = vec4<u32>(blk[j], blk[j + 1u], blk[j + 2u], blk[j + 3u]);
             }
-            var r0 = readers[0];
             let flag_bits = br_peek32(&r0);
             br_consume(&r0, 8u);
-            readers[0] = r0;
             deblock_flags[mb] = flag_bits >> 24u;
         }
     }

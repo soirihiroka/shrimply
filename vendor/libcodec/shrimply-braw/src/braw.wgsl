@@ -741,8 +741,9 @@ fn develop_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= out_w || gid.y >= out_h {
         return;
     }
-    let sx = i32(gid.x + params.crop_rect.x);
-    let sy = i32(gid.y + params.crop_rect.y);
+    let scale = max(u32(params.lut_domain_inv_span.w), 1u);
+    let sx = i32(gid.x * scale + params.crop_rect.x);
+    let sy = i32(gid.y * scale + params.crop_rect.y);
     let rgb = develop_pixel(sx, sy);
     textureStore(out_rgba8, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(rgb, 1.0));
 }
@@ -754,8 +755,9 @@ fn develop_rgba8_buf(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= out_w || gid.y >= out_h {
         return;
     }
-    let sx = i32(gid.x + params.crop_rect.x);
-    let sy = i32(gid.y + params.crop_rect.y);
+    let scale = max(u32(params.lut_domain_inv_span.w), 1u);
+    let sx = i32(gid.x * scale + params.crop_rect.x);
+    let sy = i32(gid.y * scale + params.crop_rect.y);
     let rgb = develop_pixel(sx, sy);
     let r = u32(round(rgb.x * 255.0));
     let g = u32(round(rgb.y * 255.0));
@@ -775,10 +777,11 @@ fn develop_rgb48(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ox0 + 1u >= out_w || py >= out_h {
         return;
     }
-    let sx0 = i32(ox0 + params.crop_rect.x);
-    let sy = i32(py + params.crop_rect.y);
+    let scale = max(u32(params.lut_domain_inv_span.w), 1u);
+    let sx0 = i32(ox0 * scale + params.crop_rect.x);
+    let sy = i32(py * scale + params.crop_rect.y);
     let c0 = develop_pixel(sx0, sy);
-    let c1 = develop_pixel(sx0 + 1, sy);
+    let c1 = develop_pixel(sx0 + i32(scale), sy);
     let r0 = u32(round(c0.x * 65535.0));
     let g0 = u32(round(c0.y * 65535.0));
     let b0 = u32(round(c0.z * 65535.0));
