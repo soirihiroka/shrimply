@@ -18,7 +18,6 @@ use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
 use shrimply_preview_render_core::playback::toolbar::{self, RailSlot, SideRail};
 
 const PREVIEW_RAIL: SideRail = SideRail::APPKIT;
-const PREVIEW_FPS_MAX_FONT_SIZE: f64 = 10.0;
 
 pub const WINDOW_SIZE: NSSize = NSSize::new(1280.0, 800.0);
 pub const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(
@@ -258,7 +257,7 @@ pub fn build(editor: &Editor) -> Layout {
     };
     frame_rate.setAlignment(NSTextAlignment::Center);
     frame_rate.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
-        NSFont::smallSystemFontSize().min(PREVIEW_FPS_MAX_FONT_SIZE),
+        f64::from(PREVIEW_RAIL.fps_font_size),
         unsafe { objc2_app_kit::NSFontWeightRegular },
     )));
     frame_rate.setToolTip(Some(&NSString::from_str("Performance")));

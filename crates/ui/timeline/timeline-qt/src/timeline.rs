@@ -541,8 +541,20 @@ impl ToolkitTimeline {
         let deletion = self.deletion.take().ok_or("No track deletion is pending")?;
         self.scene.confirm_delete_selected_tracks(deletion)
     }
-    pub fn drop_project_file(&mut self, payload: &str, x: f32, y: f32) -> Result<(), String> {
-        self.scene.drop_project_file(payload, vec2(x, y)).map(drop)
+    pub fn project_file_drag(
+        &mut self,
+        payload: &str,
+        x: f32,
+        y: f32,
+        commit: bool,
+    ) -> Result<bool, String> {
+        let point = vec2(x, y);
+        if commit {
+            self.scene.drop_project_file(payload, point)?;
+            Ok(true)
+        } else {
+            Ok(self.scene.update_project_file_preview(payload, point))
+        }
     }
 
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {

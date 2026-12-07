@@ -1,8 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use shrimply_components_gtk::drag_drop::ProjectFileDrag;
 
 use uuid::Uuid;
 
@@ -10,72 +11,6 @@ use super::TimelineRuntime;
 use super::external_content::{self, Content, Origin, Placement};
 
 pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
-    use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
-    const MAX_PROJECT_FILE_DRAG_BYTES: usize = 64 * 1024;
-    let bin_drop = gtk::DropTargetAsync::new(
-        Some(gdk::ContentFormats::new(&[PROJECT_FILE_DRAG_MIME])),
-        gdk::DragAction::COPY,
-    );
-    bin_drop.connect_drop({
-        let area = area.downgrade();
-        let runtime = runtime.clone();
-        move |_, drop, x, y| {
-            let point = super::vec2(x as f32, y as f32);
-            if !runtime.borrow().scene.external_drop_target(point) {
-                return false;
-            }
-            let drop = drop.clone();
-            let runtime = runtime.clone();
-            let area = area.clone();
-            glib::spawn_future_local(async move {
-                let payload = async {
-                    let (stream, _) = drop
-                        .read_future(&[PROJECT_FILE_DRAG_MIME], glib::Priority::DEFAULT)
-                        .await
-                        .ok()?;
-                    let (mut bytes, read, error) = stream
-                        .read_all_future(
-                            vec![0; MAX_PROJECT_FILE_DRAG_BYTES],
-                            glib::Priority::DEFAULT,
-                        )
-                        .await
-                        .ok()?;
-                    if error.is_some() || read == bytes.len() {
-                        return None;
-                    }
-                    bytes.truncate(read);
-                    String::from_utf8(bytes).ok()
-                }
-                .await;
-                let result = payload
-                    .ok_or_else(|| "Could not read the project file drag".to_owned())
-                    .and_then(|payload| {
-                        runtime
-                            .borrow_mut()
-                            .scene
-                            .drop_project_file(&payload, point)
-                    });
-                drop.finish(if result.is_ok() {
-                    gdk::DragAction::COPY
-                } else {
-                    gdk::DragAction::empty()
-                });
-                if let Some(area) = area.upgrade() {
-                    if let Err(error) = result {
-                        super::interaction::show_error_dialog(
-                            &area,
-                            "Could not insert timeline content",
-                            &error,
-                        );
-                    }
-                    area.queue_render();
-                }
-            });
-            true
-        }
-    });
-    area.add_controller(bin_drop);
-
     let mask_drop = gtk::DropTarget::new(glib::Bytes::static_type(), gdk::DragAction::COPY);
     mask_drop.set_preload(true);
     let mask_motion_runtime = runtime.clone();
@@ -112,7 +47,8 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
     });
     area.add_controller(mask_drop);
 
-    let formats = gdk::ContentFormats::for_type(gdk::FileList::static_type())
+    let formats = gdk::ContentFormats::for_type(ProjectFileDrag::static_type())
+        .union(&gdk::ContentFormats::for_type(gdk::FileList::static_type()))
         .union(&gdk::ContentFormats::for_type(gio::File::static_type()))
         .union(&gdk::ContentFormats::for_type(gdk::Texture::static_type()))
         .union(&gdk::ContentFormats::for_type(String::static_type()))
@@ -125,37 +61,45 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
         .actions(gdk::DragAction::COPY)
         .preload(true)
         .build();
-    let enter_area = area.clone();
-    let enter_runtime = runtime.clone();
-    drop.connect_enter(move |target, x, y| {
-        let accepted = update_preview(target.value().as_ref(), &enter_runtime, x, y);
-        enter_area.queue_render();
-        if accepted {
-            gdk::DragAction::COPY
-        } else {
-            gdk::DragAction::empty()
+    let position = Rc::new(Cell::new(None));
+    let preview = {
+        let area = area.clone();
+        let runtime = runtime.clone();
+        let position = position.clone();
+        move |target: &gtk::DropTarget, x, y| {
+            position.set(Some((x, y)));
+            let accepted = update_preview(target.value().as_ref(), &runtime, x, y);
+            area.queue_render();
+            if accepted {
+                gdk::DragAction::COPY
+            } else {
+                gdk::DragAction::empty()
+            }
         }
-    });
-    let motion_area = area.clone();
-    let motion_runtime = runtime.clone();
-    drop.connect_motion(move |target, x, y| {
-        let accepted = update_preview(target.value().as_ref(), &motion_runtime, x, y);
-        motion_area.queue_render();
-        if accepted {
-            gdk::DragAction::COPY
-        } else {
-            gdk::DragAction::empty()
+    };
+    drop.connect_enter(preview.clone());
+    drop.connect_motion(preview.clone());
+    drop.connect_value_notify({
+        let position = position.clone();
+        move |target| {
+            if let Some((x, y)) = position.get() {
+                preview(target, x, y);
+            }
         }
     });
     let leave_area = area.clone();
     let leave_runtime = runtime.clone();
-    drop.connect_leave(move |_| {
-        let mut runtime = leave_runtime.borrow_mut();
-        runtime.scene.clear_drop_preview();
-        leave_area.queue_render();
+    drop.connect_leave({
+        let position = position.clone();
+        move |_| {
+            position.set(None);
+            leave_runtime.borrow_mut().scene.clear_drop_preview();
+            leave_area.queue_render();
+        }
     });
     let drop_area = area.clone();
     drop.connect_drop(move |target, value, x, y| {
+        position.set(None);
         let Some(content) = external_content::from_value(value) else {
             runtime.borrow_mut().scene.clear_drop_preview();
             let source_formats = target
@@ -170,9 +114,8 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
             return false;
         };
         let content_kind = content.label();
-        {
-            let mut runtime = runtime.borrow_mut();
-            runtime.scene.clear_drop_preview();
+        if !matches!(content, Content::ProjectFile(_)) {
+            runtime.borrow_mut().scene.clear_drop_preview();
         }
         let inserted = external_content::insert(
             &drop_area,
@@ -227,6 +170,9 @@ fn update_preview(
     match value.and_then(external_content::from_value) {
         Some(Content::Text(text)) => runtime.scene.update_text_drop_preview(text, point),
         Some(Content::Files(paths)) => runtime.scene.update_external_files_preview(&paths, point),
+        Some(Content::ProjectFile(payload)) => {
+            runtime.scene.update_project_file_preview(&payload, point)
+        }
         Some(Content::Image(_) | Content::Texture(_) | Content::Url(_)) => {
             runtime.scene.clear_drop_preview();
             runtime.scene.external_drop_target(point)

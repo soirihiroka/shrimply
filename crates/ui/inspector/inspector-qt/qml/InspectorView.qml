@@ -23,6 +23,7 @@ Item {
     function closeFileMenus() {
         fileRowMenu?.close()
         replacementMenu?.close()
+        replacementDialog?.close()
         fileDetails?.close()
     }
 

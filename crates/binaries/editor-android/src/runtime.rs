@@ -352,7 +352,8 @@ impl Runtime {
             | "file_drop_commit"
             | "file_drop_cancel"
             | "file_drop_remux"
-            | "file_drop_project_file" => self.file_drop_request(request, source),
+            | "file_drop_project_file"
+            | "file_drop_project_preview" => self.file_drop_request(request, source),
             "timeline_service_action" | "timeline_service_file" => {
                 self.timeline_service_request(request, source)
             }
