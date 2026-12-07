@@ -3,8 +3,8 @@ use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc:
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton,
     NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
-    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL,
+    NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize, NSString, NSURL};
 use objc2_foundation::{NSArray, NSObjectProtocol};
@@ -721,13 +721,7 @@ impl CanvasView {
         if !files.is_empty() {
             return Some(DropPayload::Files(files));
         }
-        if pasteboard
-            .dataForType(unsafe { NSPasteboardTypePNG })
-            .is_some()
-            || pasteboard
-                .dataForType(unsafe { NSPasteboardTypeTIFF })
-                .is_some()
-        {
+        if super::media::clipboard_image_type(pasteboard).is_some() {
             return Some(DropPayload::Image);
         }
         if let Some(url) = pasteboard.stringForType(unsafe { NSPasteboardTypeURL }) {
@@ -1342,14 +1336,15 @@ pub fn new(
     if matches!(*view.ivars().content.borrow(), Content::Timeline(_)) {
         view.setAllowedTouchTypes(objc2_app_kit::NSTouchTypeMask::Direct);
         let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
-        view.registerForDraggedTypes(&NSArray::from_slice(&[
+        let image_types: Vec<_> = super::media::clipboard_image_types().collect();
+        let mut types: Vec<&NSString> = vec![
             unsafe { NSPasteboardTypeFileURL },
             unsafe { NSPasteboardTypeURL },
             unsafe { NSPasteboardTypeString },
-            unsafe { NSPasteboardTypePNG },
-            unsafe { NSPasteboardTypeTIFF },
             &mask_type,
-        ]));
+        ];
+        types.extend(image_types.iter().map(|kind| &**kind));
+        view.registerForDraggedTypes(&NSArray::from_slice(&types));
     }
     view
 }

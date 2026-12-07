@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use shrimply_timeline_nori::external_content::MAX_CLIPBOARD_IMAGE_BYTES;
 
 use super::TimelineRuntime;
 use super::external_content::{self, Content, Origin, Placement};
@@ -19,12 +20,57 @@ pub(super) fn paste(area: &gtk::GLArea, runtime: &Rc<RefCell<TimelineRuntime>>) 
             .any(|mime| formats.contain_mime_type(mime))
     {
         paste_file(clipboard, area, runtime);
-    } else if formats.contains_type(gdk::Texture::static_type())
-        || formats
-            .mime_types()
-            .iter()
-            .any(|mime| mime.starts_with("image/"))
-    {
+        return;
+    }
+    let mime_types = formats.mime_types();
+    let has_texture = formats.contains_type(gdk::Texture::static_type());
+    let mut image_types: Vec<_> = mime_types
+        .iter()
+        .filter(|mime| mime.starts_with("image/"))
+        .map(|mime| mime.as_str())
+        .collect();
+    image_types.sort_by_key(|&mime| mime != "image/png");
+    if !image_types.is_empty() && (!has_texture || image_types[0] == "image/png") {
+        let stream = clipboard.read_future(&image_types, glib::Priority::DEFAULT);
+        let area = area.clone();
+        let runtime = runtime.clone();
+        glib::spawn_future_local(async move {
+            let result = async {
+                let (stream, _) = stream.await?;
+                let mut bytes = Vec::new();
+                while bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
+                    let to_read = (MAX_CLIPBOARD_IMAGE_BYTES + 1 - bytes.len()).min(64 * 1024);
+                    let chunk = stream
+                        .read_bytes_future(to_read, glib::Priority::DEFAULT)
+                        .await?;
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    bytes.extend_from_slice(chunk.as_ref());
+                }
+                Ok::<_, glib::Error>(glib::Bytes::from_owned(bytes))
+            }
+            .await;
+            match result {
+                Ok(bytes) => {
+                    external_content::insert(
+                        &area,
+                        &runtime,
+                        Content::Image(bytes),
+                        Origin::Clipboard,
+                        Placement::Playhead,
+                    );
+                }
+                Err(error) => {
+                    super::interaction::show_error_dialog(
+                        &area,
+                        "Could not paste image",
+                        &error.to_string(),
+                    );
+                }
+            }
+        });
+    } else if has_texture {
         let area = area.clone();
         let runtime = runtime.clone();
         clipboard.read_texture_async(None::<&gio::Cancellable>, move |result| {

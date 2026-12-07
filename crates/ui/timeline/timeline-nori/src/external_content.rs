@@ -4,14 +4,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use imagesize::ImageType;
 use shrimply_player_core as player_state;
 use shrimply_project_document::project::project_directory;
 
 use super::*;
 
 const CLIPBOARD_MEDIA_DIR: &str = "media/clipboard";
-const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
 
 pub enum ExternalText {
     Text(String),
@@ -89,68 +88,20 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
 
 fn download_image(url: &str) -> Result<OwnedFile, String> {
     let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    let extension = response
-        .content_type
-        .as_deref()
-        .and_then(image_extension_for_content_type)
-        .or_else(|| image_extension_for_url(url))
-        .ok_or("the dropped URL did not resolve to a supported image")?;
-    validate_clipboard_image_length(response.bytes.len())?;
-    store_clipboard_image_with_extension(&response.bytes, extension).map(OwnedFile::new)
+    store_clipboard_image(&response.bytes).map(OwnedFile::new)
 }
 
 pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
-    store_clipboard_raster(bytes, None)
-}
-
-fn store_clipboard_image_with_extension(
-    bytes: &[u8],
-    extension_hint: &str,
-) -> Result<PathBuf, String> {
-    if extension_hint.eq_ignore_ascii_case("svg") {
-        validate_clipboard_image_length(bytes.len())?;
-        let text = std::str::from_utf8(bytes)
-            .map_err(|error| format!("clipboard SVG is not UTF-8: {error}"))?;
-        if !text.contains("<svg") {
-            return Err("clipboard SVG does not contain an SVG document".into());
+    validate_clipboard_image_length(bytes.len())?;
+    let invalid = |error| format!("clipboard image is invalid: {error}");
+    let extension = match ika::image::codecs::probe_extension(bytes).map_err(invalid)? {
+        Some(extension) => extension,
+        None => {
+            ika::media::prepare(bytes).map_err(invalid)?;
+            "svg"
         }
-        return store_clipboard_bytes(bytes, "svg");
-    }
-    store_clipboard_raster(bytes, Some(extension_hint))
-}
-
-fn image_extension_for_content_type(content_type: &str) -> Option<&'static str> {
-    match content_type.split(';').next()?.trim() {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/avif" => Some("avif"),
-        "image/heic" | "image/heif" => Some("heif"),
-        "image/jxl" => Some("jxl"),
-        "image/svg+xml" => Some("svg"),
-        _ => None,
-    }
-}
-
-fn image_extension_for_url(url: &str) -> Option<&'static str> {
-    let extension = url
-        .split(['?', '#'])
-        .next()?
-        .rsplit_once('.')?
-        .1
-        .to_ascii_lowercase();
-    match extension.as_str() {
-        "png" => Some("png"),
-        "jpg" | "jpeg" => Some("jpg"),
-        "gif" => Some("gif"),
-        "webp" => Some("webp"),
-        "avif" => Some("avif"),
-        "heic" | "heif" => Some("heif"),
-        "jxl" => Some("jxl"),
-        "svg" => Some("svg"),
-        _ => None,
-    }
+    };
+    store_clipboard_bytes(bytes, extension)
 }
 
 pub fn validate_clipboard_image_length(length: usize) -> Result<(), String> {
@@ -176,12 +127,11 @@ pub fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, Strin
         return Ok(Some(path.to_owned()));
     }
     let bytes = read_clipboard_file(path)?;
-    if matches!(kind, VisualMediaKind::Image | VisualMediaKind::Gif) {
-        return store_clipboard_raster(
-            &bytes,
-            path.extension().and_then(|extension| extension.to_str()),
-        )
-        .map(Some);
+    if matches!(
+        kind,
+        VisualMediaKind::Image | VisualMediaKind::Gif | VisualMediaKind::Svg
+    ) {
+        return store_clipboard_image(&bytes).map(Some);
     }
 
     let extension = path
@@ -213,35 +163,6 @@ fn read_clipboard_file(path: &Path) -> Result<Vec<u8>, String> {
         })?;
     validate_clipboard_image_length(bytes.len())?;
     Ok(bytes)
-}
-
-fn store_clipboard_raster(bytes: &[u8], extension_hint: Option<&str>) -> Result<PathBuf, String> {
-    validate_clipboard_image_length(bytes.len())?;
-
-    let extension = match imagesize::image_type(bytes)
-        .map_err(|error| format!("clipboard image cannot be parsed: {error}"))?
-    {
-        ImageType::Png => "png",
-        ImageType::Jpeg => "jpg",
-        ImageType::Webp => "webp",
-        ImageType::Gif => "gif",
-        ImageType::Jxl => "jxl",
-        ImageType::Heif(imagesize::Compression::Hevc) => "heic",
-        ImageType::Heif(imagesize::Compression::Av1) => "avif",
-        ImageType::Heif(_)
-            if extension_hint.is_some_and(|extension| extension.eq_ignore_ascii_case("avif")) =>
-        {
-            "avif"
-        }
-        _ => return Err("clipboard image uses an unsupported format".into()),
-    };
-    let size = imagesize::blob_size(bytes)
-        .map_err(|error| format!("clipboard image is invalid: {error}"))?;
-    if size.width == 0 || size.height == 0 {
-        return Err("clipboard image has no pixels".into());
-    }
-
-    store_clipboard_bytes(bytes, extension)
 }
 
 fn store_clipboard_bytes(bytes: &[u8], extension: &str) -> Result<PathBuf, String> {

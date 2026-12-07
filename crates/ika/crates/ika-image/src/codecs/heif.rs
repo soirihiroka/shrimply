@@ -10,50 +10,82 @@ use imgalifier_heif::{
     },
 };
 
-pub(super) fn decode(bytes: &[u8], budget: DecodeLimits) -> Result<Raster, String> {
-    let max_pixels = budget.pixel_budget(COLOR_WORKING_BYTES_PER_PIXEL);
-    let limits = Limits {
-        max_pixels: max_pixels as u64,
-        max_item_bytes: super::MAX_SOURCE_BYTES.min(budget.max_bytes),
-        max_threads: if cfg!(target_arch = "wasm32") { 1 } else { 0 },
-        ..Default::default()
-    };
-    let hevc =
-        Decoder::new(bytes, BoundedHevc(max_pixels as u64), limits).map_err(|e| e.to_string())?;
-    let container = hevc.container();
-    let avif = [*b"avif", *b"avis"]
-        .into_iter()
-        .any(|brand| container.has_brand(brand));
-    let heif = [
-        *b"mif1", *b"msf1", *b"mif2", *b"heic", *b"heix", *b"heim", *b"heis", *b"hevc", *b"hevx",
-        *b"hevm", *b"hevs",
-    ]
-    .into_iter()
-    .any(|brand| container.has_brand(brand));
-    if !heif && !avif {
-        return Err("ISO media file is not a HEIF or AVIF image".into());
-    }
-    if avif
-        || (container
-            .items
-            .iter()
-            .any(|item| item.item_type == *b"av01")
-            && !container
-                .items
-                .iter()
-                .any(|item| matches!(&item.item_type, b"hvc1" | b"hev1")))
-    {
-        drop(hevc);
-        let backend = imgalifier_avif::Av1Backend {
-            max_pixels: max_pixels as u32,
+pub(super) struct Heif<'a> {
+    bytes: &'a [u8],
+    hevc: Decoder<'a, BoundedHevc>,
+    avif: bool,
+    limits: Limits,
+    budget: DecodeLimits,
+}
+
+impl<'a> Heif<'a> {
+    pub(super) fn open(bytes: &'a [u8], budget: DecodeLimits) -> Result<Self, String> {
+        let limits = Limits {
+            max_pixels: budget.pixel_budget(COLOR_WORKING_BYTES_PER_PIXEL) as u64,
+            max_item_bytes: super::MAX_SOURCE_BYTES.min(budget.max_bytes),
+            max_threads: if cfg!(target_arch = "wasm32") { 1 } else { 0 },
             ..Default::default()
         };
-        render(
-            Decoder::new(bytes, backend, limits).map_err(|e| e.to_string())?,
+        let hevc = Decoder::new(bytes, BoundedHevc(limits.max_pixels), limits)
+            .map_err(|e| e.to_string())?;
+        let container = hevc.container();
+        let avif_brand = [*b"avif", *b"avis"]
+            .into_iter()
+            .any(|brand| container.has_brand(brand));
+        let heif_brand = [
+            *b"mif1", *b"msf1", *b"mif2", *b"heic", *b"heix", *b"heim", *b"heis", *b"hevc",
+            *b"hevx", *b"hevm", *b"hevs",
+        ]
+        .into_iter()
+        .any(|brand| container.has_brand(brand));
+        if !heif_brand && !avif_brand {
+            return Err("ISO media file is not a HEIF or AVIF image".into());
+        }
+        let avif = avif_brand
+            || (container.primary_item.is_none()
+                && container
+                    .sequence
+                    .as_ref()
+                    .is_some_and(|frame| frame.codec == *b"av01"))
+            || (container
+                .items
+                .iter()
+                .any(|item| item.item_type == *b"av01")
+                && !container
+                    .items
+                    .iter()
+                    .any(|item| matches!(&item.item_type, b"hvc1" | b"hev1")));
+        Ok(Self {
+            bytes,
+            hevc,
+            avif,
+            limits,
             budget,
-        )
-    } else {
-        render(hevc, budget)
+        })
+    }
+
+    pub(super) fn extension(&self) -> &'static str {
+        if self.avif { "avif" } else { "heic" }
+    }
+
+    pub(super) fn dimensions(&self) -> Result<[u32; 2], String> {
+        dimensions(&self.hevc, self.budget)
+    }
+
+    pub(super) fn decode(self) -> Result<Raster, String> {
+        if self.avif {
+            drop(self.hevc);
+            let backend = imgalifier_avif::Av1Backend {
+                max_pixels: self.limits.max_pixels as u32,
+                ..Default::default()
+            };
+            render(
+                Decoder::new(self.bytes, backend, self.limits).map_err(|e| e.to_string())?,
+                self.budget,
+            )
+        } else {
+            render(self.hevc, self.budget)
+        }
     }
 }
 
@@ -95,9 +127,18 @@ impl CodecBackend for BoundedHevc {
     }
 }
 
-fn render(decoder: Decoder<'_, impl CodecBackend>, budget: DecodeLimits) -> Result<Raster, String> {
+fn dimensions(
+    decoder: &Decoder<'_, impl CodecBackend>,
+    budget: DecodeLimits,
+) -> Result<[u32; 2], String> {
     let info = decoder.info().map_err(|e| e.to_string())?;
-    budget.check_size([info.width, info.height], COLOR_WORKING_BYTES_PER_PIXEL)?;
+    let size = [info.width, info.height];
+    budget.check_size(size, COLOR_WORKING_BYTES_PER_PIXEL)?;
+    Ok(size)
+}
+
+fn render(decoder: Decoder<'_, impl CodecBackend>, budget: DecodeLimits) -> Result<Raster, String> {
+    dimensions(&decoder, budget)?;
     let container = decoder.container();
     let color_space = container
         .primary()

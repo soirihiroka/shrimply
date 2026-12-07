@@ -12,6 +12,7 @@ use super::interaction::show_error_dialog;
 pub(super) enum Content {
     Text(String),
     Files(Vec<PathBuf>),
+    Image(glib::Bytes),
     Texture(gdk::Texture),
     Url(String),
 }
@@ -21,7 +22,7 @@ impl Content {
         match self {
             Self::Text(_) => "text",
             Self::Files(_) => "file",
-            Self::Texture(_) => "texture",
+            Self::Image(_) | Self::Texture(_) => "image",
             Self::Url(_) => "URL",
         }
     }
@@ -54,12 +55,8 @@ pub(super) fn insert(
         Content::Text(text) => {
             Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
         }
-        Content::Texture(texture) => {
-            let bytes = texture.save_to_png_bytes();
-            shrimply_timeline_nori::external_content::store_clipboard_image(bytes.as_ref()).map(
-                |path| shrimply_timeline_nori::external_content::ExternalDrop::Files(vec![path]),
-            )
-        }
+        Content::Image(bytes) => stage_clipboard_image(&bytes),
+        Content::Texture(texture) => stage_clipboard_image(&texture.save_to_png_bytes()),
         Content::Files(paths) => stage_clipboard_paths(paths, origin)
             .map(shrimply_timeline_nori::external_content::ExternalDrop::Files),
         Content::Url(url) => {
@@ -162,6 +159,13 @@ pub(super) fn confirm_source_deletion(
             }
         },
     );
+}
+
+fn stage_clipboard_image(
+    bytes: &[u8],
+) -> Result<shrimply_timeline_nori::external_content::ExternalDrop, String> {
+    use shrimply_timeline_nori::external_content::{ExternalDrop, store_clipboard_image};
+    store_clipboard_image(bytes).map(|path| ExternalDrop::Files(vec![path]))
 }
 
 fn stage_clipboard_paths(paths: Vec<PathBuf>, origin: Origin) -> Result<Vec<PathBuf>, String> {

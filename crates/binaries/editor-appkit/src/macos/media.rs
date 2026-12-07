@@ -1,9 +1,9 @@
 use objc2::{ClassType, rc::Retained};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSBitmapImageFileType, NSBitmapImageRep, NSModalResponseOK,
-    NSOpenPanel, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
+    NSAlert, NSAlertFirstButtonReturn, NSModalResponseOK, NSOpenPanel, NSPasteboard,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSDictionary, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::preferences;
 use shrimply_timeline_nori::{
@@ -221,23 +221,29 @@ pub fn stage_clipboard_file_urls(
         .collect()
 }
 
+pub(super) fn clipboard_image_types() -> impl Iterator<Item = Retained<NSString>> {
+    ika_image::codecs::RASTER_EXTENSIONS
+        .iter()
+        .copied()
+        .chain(std::iter::once("svg"))
+        .filter_map(|extension| {
+            let extension = NSString::from_str(extension);
+            UTType::typeWithFilenameExtension_conformingToType(&extension, unsafe { UTTypeImage })
+        })
+        .filter(|kind| !kind.isDynamic())
+        .map(|kind| kind.identifier())
+}
+
+pub(super) fn clipboard_image_type(pasteboard: &NSPasteboard) -> Option<Retained<NSString>> {
+    let types: Vec<_> = clipboard_image_types().collect();
+    pasteboard.availableTypeFromArray(&NSArray::from_retained_slice(&types))
+}
+
 pub fn clipboard_image_path(pasteboard: &NSPasteboard) -> Result<Option<PathBuf>, String> {
-    let data = if let Some(data) = pasteboard.dataForType(unsafe { NSPasteboardTypePNG }) {
-        data
-    } else {
-        let Some(tiff) = pasteboard.dataForType(unsafe { NSPasteboardTypeTIFF }) else {
-            return Ok(None);
-        };
-        shrimply_timeline_nori::external_content::validate_clipboard_image_length(tiff.length())?;
-        let image = NSBitmapImageRep::imageRepWithData(&tiff)
-            .ok_or("clipboard TIFF image cannot be decoded")?;
-        unsafe {
-            image.representationUsingType_properties(
-                NSBitmapImageFileType::PNG,
-                &NSDictionary::new(),
-            )
-        }
-        .ok_or("clipboard image cannot be encoded as PNG")?
+    let Some(data) =
+        clipboard_image_type(pasteboard).and_then(|kind| pasteboard.dataForType(&kind))
+    else {
+        return Ok(None);
     };
     let bytes = unsafe { data.as_bytes_unchecked() };
     shrimply_timeline_nori::external_content::store_clipboard_image(bytes).map(Some)
