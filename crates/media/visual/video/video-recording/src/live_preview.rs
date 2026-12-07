@@ -62,6 +62,7 @@ impl CapturedFrame {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PixelFormat {
     Rgba,
+    RgbaPremultiplied,
     Rgbx,
     Bgra,
     BgraPremultiplied,
@@ -73,6 +74,7 @@ impl PixelFormat {
         !matches!(self, Self::Rgbx | Self::Bgrx)
     }
 }
+
 pub enum LivePreviewPixels {
     /// Tightly packed, top-down, unpremultiplied RGBA8888 pixels.
     Rgba(Vec<u8>),
@@ -717,6 +719,10 @@ pub(crate) fn convert_to_rgba(
         format,
         PixelFormat::Bgra | PixelFormat::BgraPremultiplied | PixelFormat::Bgrx
     );
+    let premultiplied = matches!(
+        format,
+        PixelFormat::RgbaPremultiplied | PixelFormat::BgraPremultiplied
+    );
     for row in 0..height_usize {
         let src_row = if bottom_up {
             height_usize - 1 - row
@@ -736,7 +742,7 @@ pub(crate) fn convert_to_rgba(
             if !format.has_alpha() {
                 pixel[3] = u8::MAX;
             }
-            if format == PixelFormat::BgraPremultiplied {
+            if premultiplied {
                 *pixel = panko::Color::from(*pixel).unpremultiply().to_array();
             }
         }

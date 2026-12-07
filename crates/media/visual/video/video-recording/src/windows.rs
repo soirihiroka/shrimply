@@ -1,6 +1,6 @@
 use crate::{
     LiveSessionEvent, LiveVideoConfig, live_preview,
-    screen::ScreenRecorder,
+    screen::{ScreenFormat, ScreenRecorder},
     writer::{BYTES_PER_PIXEL, CaptureFormat},
 };
 
@@ -501,7 +501,10 @@ fn run_live_windows_inner(
                     alpha: config.capture_alpha.then_some(true),
                 };
                 recorder.push_frame(
-                    input,
+                    ScreenFormat {
+                        capture: input,
+                        premultiplied_alpha: true,
+                    },
                     captured.stride,
                     Cow::Owned(captured.bytes),
                     captured.timestamp,

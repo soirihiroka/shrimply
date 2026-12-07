@@ -8,6 +8,12 @@ use crate::{
     writer::{CaptureFormat, VideoWriter},
 };
 
+#[derive(Clone, Copy)]
+pub(super) struct ScreenFormat {
+    pub capture: CaptureFormat,
+    pub premultiplied_alpha: bool,
+}
+
 struct ScreenFrame {
     format: CaptureFormat,
     stride: i32,
@@ -64,7 +70,10 @@ impl ScreenRecorder {
 
     pub fn push_frame(
         &mut self,
-        format: CaptureFormat,
+        ScreenFormat {
+            capture: format,
+            premultiplied_alpha,
+        }: ScreenFormat,
         stride: i32,
         bytes: Cow<'_, [u8]>,
         timestamp: Option<i64>,
@@ -78,11 +87,14 @@ impl ScreenRecorder {
             .as_ref()
             .is_none_or(|frame| (frame.format.width, frame.format.height) != (width, height));
         let preview_format = match (format.pixel, format.alpha == Some(true)) {
+            (Pixel::RGBA, true) if premultiplied_alpha => {
+                live_preview::PixelFormat::RgbaPremultiplied
+            }
             (Pixel::RGBA, true) => live_preview::PixelFormat::Rgba,
             (Pixel::RGBA | Pixel::RGBZ, false) => live_preview::PixelFormat::Rgbx,
-            #[cfg(target_os = "windows")]
-            (Pixel::BGRA, true) => live_preview::PixelFormat::BgraPremultiplied,
-            #[cfg(not(target_os = "windows"))]
+            (Pixel::BGRA, true) if premultiplied_alpha => {
+                live_preview::PixelFormat::BgraPremultiplied
+            }
             (Pixel::BGRA, true) => live_preview::PixelFormat::Bgra,
             _ => live_preview::PixelFormat::Bgrx,
         };

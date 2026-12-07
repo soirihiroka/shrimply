@@ -1,6 +1,6 @@
 use crate::{
     LiveSessionEvent, LiveVideoConfig, live_preview,
-    screen::ScreenRecorder,
+    screen::{ScreenFormat, ScreenRecorder},
     writer::{CaptureFormat, valid_fps},
 };
 use hashbrown::HashMap;
@@ -631,7 +631,7 @@ async fn run_live_portal(
 }
 
 struct LivePipeWireState {
-    format: Option<CaptureFormat>,
+    format: Option<ScreenFormat>,
     recorder: ScreenRecorder,
     error: Option<String>,
 }
@@ -728,7 +728,12 @@ fn run_live_pipewire(
                 if !config.capture_alpha {
                     input.alpha = None;
                 }
-                st.format = Some(input);
+                st.format = Some(ScreenFormat {
+                    capture: input,
+                    premultiplied_alpha: info
+                        .flags()
+                        .contains(spa::param::video::VideoFlags::PREMULTIPLIED_ALPHA),
+                });
                 Ok(())
             })();
             if let Err(error) = result {
