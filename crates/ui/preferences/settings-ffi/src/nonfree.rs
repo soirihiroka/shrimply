@@ -92,9 +92,7 @@ impl Settings {
             return;
         };
         let busy = self.task.is_some() || self.offer.is_some();
-        let mut controls: Vec<_> = Codec::ALL.into_iter().filter(|codec| {
-            cfg!(target_os = "linux") || *codec == Codec::Red
-        }).map(|codec| {
+        let mut controls: Vec<_> = Codec::ALL.into_iter().map(|codec| {
             let installed = codec.installed();
             let enabled = !busy && codec.directory().is_some() && (installed || !base.is_empty());
             if codec == Codec::Blackmagic {

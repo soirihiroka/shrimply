@@ -209,4 +209,3 @@ jobs:
           for package in r3d r3d-macos-arm64 r3d-windows-x86_64; do
             bash vendor/nonfree-codec/publish-release.sh codecs "$package"
           done
-          gh release edit "$CODEC_RELEASE" --notes "Optional RED R3D decoder downloads for Linux x86-64, Apple Silicon macOS, and Windows x86-64. In Shrimply, open Settings → Integrations → Nonfree Codecs to review the agreement and install."

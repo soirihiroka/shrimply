@@ -30,7 +30,7 @@ elif [[ $(jq -r '.state' <<< "$zip_asset") == starter ]]; then
     gh release upload "$CODEC_RELEASE" "$archive" --clobber
 else
     jq -e --arg digest "sha256:$hash" '.state == "uploaded" and .digest == $digest' \
-        <<< "$zip_asset" >/dev/null || { echo "Existing RED archive failed digest verification" >&2; exit 1; }
+        <<< "$zip_asset" >/dev/null || { echo "Existing codec archive failed digest verification" >&2; exit 1; }
 fi
 
 current=$(jq -c --arg name "${catalog##*/}" '.assets[] | select(.name == $name)' <<< "$release")
@@ -77,5 +77,5 @@ verify_download() {
 }
 verify_download "$catalog"
 verify_download "$archive"
-printf '\nVerified the public RED downloads in [Shrimply Nonfree Codecs](%s/tag/%s).\n' \
-    "$release_url" "$CODEC_RELEASE" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+printf '\nVerified the %s downloads in [Shrimply Nonfree Codecs](%s/tag/%s).\n' \
+    "$package" "$release_url" "$CODEC_RELEASE" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"

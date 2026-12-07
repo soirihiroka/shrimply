@@ -37,11 +37,35 @@ impl Codec {
     pub fn download_name(self) -> &'static str {
         match self {
             #[cfg(target_os = "macos")]
+            Self::Blackmagic => "braw-macos-arm64",
+            #[cfg(windows)]
+            Self::Blackmagic => "braw-windows-x86_64",
+            #[cfg(target_os = "macos")]
             Self::Red => "r3d-macos-arm64",
             #[cfg(windows)]
             Self::Red => "r3d-windows-x86_64",
             _ => self.extension(),
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn bundled_worker(self) -> Option<PathBuf> {
+        let executable = env::current_exe().ok()?;
+        let directory = executable.parent()?;
+        #[cfg(target_os = "macos")]
+        if !directory.ends_with("Contents/MacOS") {
+            return None;
+        }
+        #[cfg(windows)]
+        if !directory.join("shrimply.exe").is_file() {
+            return None;
+        }
+        let worker = match self {
+            Self::Blackmagic => "shrimply-braw-worker",
+            Self::Red => "shrimply-red-worker",
+        };
+        let worker = directory.join(format!("{worker}{}", env::consts::EXE_SUFFIX));
+        worker.is_file().then_some(worker)
     }
 
     pub fn runtime(self) -> (&'static str, &'static str) {
@@ -78,7 +102,7 @@ impl Codec {
             #[cfg(windows)]
             Self::Red => &["REDR3D-x64.dll", "REDDecoder-x64.dll"][..],
             #[cfg(target_os = "macos")]
-            Self::Blackmagic => &["libBlackmagicRawAPI.dylib"][..],
+            Self::Blackmagic => &["BlackmagicRawAPI.framework/Versions/A/BlackmagicRawAPI"][..],
             #[cfg(target_os = "linux")]
             Self::Blackmagic => &["libBlackmagicRawAPI.so"][..],
             #[cfg(windows)]
@@ -119,25 +143,12 @@ pub fn remote() -> Option<String> {
         all(windows, target_arch = "x86_64")
     ))]
     let base = base.or_else(|| {
-        bundled_red_worker().map(|_| {
-            "https://github.com/soirihiroka/shrimply/releases/download/nonfree-codecs-v1".into()
-        })
+        Codec::ALL
+            .iter()
+            .find_map(|codec| codec.bundled_worker())
+            .map(|_| {
+                "https://github.com/soirihiroka/shrimply/releases/download/nonfree-codecs-v1".into()
+            })
     });
     base
-}
-
-#[cfg(any(target_os = "macos", windows))]
-pub fn bundled_red_worker() -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    #[cfg(target_os = "macos")]
-    if !directory.ends_with("Contents/MacOS") {
-        return None;
-    }
-    #[cfg(windows)]
-    if !directory.join("shrimply.exe").is_file() {
-        return None;
-    }
-    let worker = directory.join(format!("shrimply-red-worker{}", env::consts::EXE_SUFFIX));
-    worker.is_file().then_some(worker)
 }

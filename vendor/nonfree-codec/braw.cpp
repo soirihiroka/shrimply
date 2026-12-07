@@ -51,7 +51,9 @@ struct BrawRuntime {
         const auto root = runtime_path("BRAW_RUNTIME_DIR");
         if (root.empty()) return nullptr;
 #ifdef __APPLE__
-        const auto file = root / "BlackmagicRawAPI.framework/BlackmagicRawAPI";
+        const auto framework = root / "BlackmagicRawAPI.framework";
+        auto file = framework / "Versions/A/BlackmagicRawAPI";
+        if (!std::filesystem::is_regular_file(file)) file = framework / "BlackmagicRawAPI";
 #else
         const auto file = root / "libBlackmagicRawAPI.so";
 #endif

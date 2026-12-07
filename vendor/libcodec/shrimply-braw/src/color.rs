@@ -146,12 +146,21 @@ impl DecodeScale {
     }
 }
 
+/// Sensor calibration selected from the BRAW camera type.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CameraModel {
+    #[default]
+    Generic,
+    PocketCinema6K,
+}
+
 /// User- and metadata-configurable RAW development settings.
 #[derive(Clone, Debug)]
 pub struct DevelopOptions {
     pub crop_origin: Option<[u32; 2]>,
     pub crop_size: Option<[u32; 2]>,
     pub scale: DecodeScale,
+    pub camera_model: CameraModel,
     pub kelvin: Option<f32>,
     pub tint: Option<f32>,
     pub exposure: f32,
@@ -176,6 +185,7 @@ impl Default for DevelopOptions {
             crop_origin: None,
             crop_size: None,
             scale: DecodeScale::Full,
+            camera_model: CameraModel::Generic,
             kelvin: None,
             tint: None,
             exposure: 0.0,
@@ -214,6 +224,10 @@ impl DevelopOptions {
         let mut opts = Self {
             crop_origin: meta.crop_origin,
             crop_size: meta.crop_size,
+            camera_model: match meta.camera_type.as_deref() {
+                Some("Blackmagic Pocket Cinema Camera 6K") => CameraModel::PocketCinema6K,
+                _ => CameraModel::Generic,
+            },
             kelvin: meta.white_balance_kelvin,
             tint: meta.white_balance_tint,
             exposure: meta.exposure.unwrap_or(0.0),
@@ -362,26 +376,48 @@ struct CameraProfile {
     fm_6500: [[f64; 3]; 3],
 }
 
-fn default_camera_profile() -> CameraProfile {
-    // Standard DNG dual-illuminant calibration for Blackmagic cinema sensors.
-    CameraProfile {
-        base_iso: 800.0,
-        radiance_scale: 10.880,
-        lin_knee: 128.0,
-        lin_v_shift: 32.0,
-        lin_black_sq: 4096.0,
-        wb_2856: [1.08645, 1.0, 1.58810],
-        wb_6500: [1.52214, 1.0, 1.12622],
-        fm_2856: [
-            [0.30243, 0.33021, 0.31783],
-            [-0.13743, 1.35037, -0.21294],
-            [-1.05870, -1.75613, 3.90367],
-        ],
-        fm_6500: [
-            [0.80828, 0.12863, 0.01356],
-            [0.16338, 1.22166, -0.38504],
-            [-0.23848, -0.71377, 2.04108],
-        ],
+fn camera_profile(model: CameraModel) -> CameraProfile {
+    match model {
+        CameraModel::Generic => CameraProfile {
+            base_iso: 800.0,
+            radiance_scale: 10.880,
+            lin_knee: 128.0,
+            lin_v_shift: 32.0,
+            lin_black_sq: 4096.0,
+            wb_2856: [1.08645, 1.0, 1.58810],
+            wb_6500: [1.52214, 1.0, 1.12622],
+            fm_2856: [
+                [0.30243, 0.33021, 0.31783],
+                [-0.13743, 1.35037, -0.21294],
+                [-1.05870, -1.75613, 3.90367],
+            ],
+            fm_6500: [
+                [0.80828, 0.12863, 0.01356],
+                [0.16338, 1.22166, -0.38504],
+                [-0.23848, -0.71377, 2.04108],
+            ],
+        },
+        // Fit sensor linearization and D65 forward matrices to scene-linear reference
+        // renders of Train and Emerald Lake at tungsten and daylight white balance.
+        CameraModel::PocketCinema6K => CameraProfile {
+            base_iso: 800.0,
+            radiance_scale: 23.67606,
+            lin_knee: 0.0,
+            lin_v_shift: -35.0,
+            lin_black_sq: 17_225.0,
+            wb_2856: [1.4470089, 1.0, 1.9748629],
+            wb_6500: [2.1034300, 1.0, 1.2323253],
+            fm_2856: [
+                [0.5124234, 0.2226687, 0.2188199],
+                [0.0619564, 1.0821469, -0.1404820],
+                [-0.1903117, -1.3826037, 2.6656884],
+            ],
+            fm_6500: [
+                [0.9104219, 0.0172685, 0.0183146],
+                [0.2930699, 1.0319078, -0.3296753],
+                [-0.0180958, -0.6673618, 1.7691728],
+            ],
+        },
     }
 }
 
@@ -398,7 +434,7 @@ pub(crate) fn build_gpu_params(
     frame_meta: FrameMetadata,
     options: &DevelopOptions,
 ) -> GpuParams {
-    let profile = default_camera_profile();
+    let profile = camera_profile(options.camera_model);
 
     // C1-continuous piecewise linear-quadratic 12-bit linearization:
     // Above knee: q(v) = (v - s)^2 - black_sq = v^2 - 2*s*v + (s^2 - black_sq).

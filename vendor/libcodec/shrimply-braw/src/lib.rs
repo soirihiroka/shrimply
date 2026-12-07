@@ -14,7 +14,7 @@ pub mod lut;
 pub mod packet;
 
 pub use color::{
-    DecodeScale, DevelopOptions, Gamut, TransferCurve, apply_transfer_curve,
+    CameraModel, DecodeScale, DevelopOptions, Gamut, TransferCurve, apply_transfer_curve,
     kelvin_tint_relative_gains,
 };
 pub use container::{
