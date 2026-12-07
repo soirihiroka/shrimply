@@ -146,6 +146,99 @@ DesktopWindow {
         }
     }
 
+    headerTitle: Component {
+        Item {
+            id: titleControl
+            property bool editing: false
+
+            function finish(commit) {
+                if (!editing) return
+                const value = nameField.text
+                editing = false
+                if (commit) backend.renameProject(value)
+            }
+
+            Item {
+                anchors.centerIn: parent
+                width: Math.min(220, Math.max(0, parent.width - 72))
+                height: parent.height
+
+                ToolButton {
+                    anchors.fill: parent
+                    visible: !titleControl.editing
+                    text: backend.projectTitle
+                    Accessible.name: backend.translate("Rename project")
+                    onClicked: {
+                        nameField.text = backend.projectName
+                        titleControl.editing = true
+                        nameField.forceActiveFocus()
+                        nameField.selectAll()
+                    }
+                }
+                TextField {
+                    id: nameField
+                    anchors.fill: parent
+                    visible: titleControl.editing
+                    horizontalAlignment: Text.AlignHCenter
+                    onAccepted: titleControl.finish(true)
+                    onActiveFocusChanged: if (!activeFocus) titleControl.finish(true)
+                    Keys.onEscapePressed: titleControl.finish(false)
+                }
+                ToolButton {
+                    anchors.left: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon.source: "qrc:/shrimply/icons/sliders-horizontal-symbolic.svg"
+                    display: AbstractButton.IconOnly
+                    text: backend.translate("Project Settings")
+                    ToolTip.visible: hovered
+                    ToolTip.text: text
+                    onClicked: {
+                        projectSettingsWindow.show()
+                        projectSettingsWindow.raise()
+                        projectSettingsWindow.requestActivate()
+                    }
+                }
+            }
+        }
+    }
+
+    DesktopWindow {
+        id: projectSettingsWindow
+        title: backend.translate("Project Settings")
+        width: 480
+        height: 560
+        minimumWidth: 360
+        minimumHeight: 360
+        transientParent: window
+        dialogWindow: true
+        modality: Qt.WindowModal
+        Dialog {
+            id: projectSettingsError
+            anchors.centerIn: parent
+            title: backend.translate("Project Settings")
+            modal: true
+            standardButtons: Dialog.Ok
+            contentItem: Label {
+                text: projectSettingsError.message
+                wrapMode: Text.WordWrap
+            }
+            property string message
+        }
+        Item { id: projectCategories; visible: false }
+        Loader {
+            anchors.fill: parent
+            active: projectSettingsWindow.visible
+            sourceComponent: InspectorView {
+                projectDialog: true
+                categoryBarParent: projectCategories
+                onError: function(body) {
+                    projectSettingsError.message = body
+                    projectSettingsError.open()
+                }
+            }
+        }
+    }
+
     headerControls: [
         MenuBar {
             background: null
@@ -456,12 +549,12 @@ DesktopWindow {
                                         busy: backend.previewLoading
                                     }
                                 }
-                                Label {
+                                ToolButton {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: previewStatus.implicitHeight
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                     text: backend.frameRateLabel
+                                    Accessible.name: backend.translate("Performance")
+                                    onClicked: backend.togglePerformanceInspector()
                                     font.family: backend.fixedFontFamily
                                     font.pixelSize: previewToolColumn.statusTextPixelSize
                                     ToolTip.visible: fpsHover.hovered

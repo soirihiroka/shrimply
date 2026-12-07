@@ -91,6 +91,10 @@ pub fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
     rmp_serde::from_slice::<Project>(&bytes)
         .map(Project::upgrade_recorded_controls)
         .map_err(|error| format!("could not decode converted MessagePack project: {error}"))
+        .and_then(|mut project| {
+            project.index_assets()?;
+            Ok(project)
+        })
 }
 
 fn to_latest(mut project: Value) -> Result<Value, String> {
@@ -99,6 +103,10 @@ fn to_latest(mut project: Value) -> Result<Value, String> {
         if version == 32 {
             // Project-owned text files are an additive field with an empty default.
             set_project_version(&mut project, 33)?;
+            continue;
+        }
+        if version == 33 {
+            set_project_version(&mut project, 34)?;
             continue;
         }
         let converter = CONVERTERS

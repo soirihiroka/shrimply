@@ -656,6 +656,24 @@ pub fn prepare_uploads(
     directory: &Path,
     project: &mut Project,
 ) -> Result<(Vec<MediaBlob>, MediaRewrites), String> {
+    for clip in project.video_items() {
+        use shrimply_project_document::project::VideoItemContent;
+        match &clip.content {
+            VideoItemContent::Ebi(_) if clip.project_text_path().is_none() => {
+                return Err(format!(
+                    "Shared source projects require project-owned Ebi files. Import {} into the project",
+                    clip.file.path().display()
+                ));
+            }
+            VideoItemContent::Manim(_) | VideoItemContent::Blender(_) => {
+                return Err(format!(
+                    "Shared source projects require a media export before importing {}",
+                    clip.file.path().display()
+                ));
+            }
+            _ => {}
+        }
+    }
     let mut uploads = BTreeMap::<PathBuf, MediaBlob>::new();
     let mut rewrites = MediaRewrites::new();
     let mut result = Ok(());
@@ -667,22 +685,6 @@ pub fn prepare_uploads(
             return;
         }
         let source = asset.path().to_path_buf();
-        let extension = source.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase);
-        let unsupported = match extension.as_deref() {
-            Some("ebi" | "sanim") => Some(format!(
-                "Shared source projects require project-owned Ebi files. Use `shrimply project files write` and `shrimply ebi insert` to add {}",
-                source.display()
-            )),
-            Some("blend" | "py") => Some(format!(
-                "Shared source projects require a media export before importing {}",
-                source.display()
-            )),
-            _ => None,
-        };
-        if let Some(error) = unsupported {
-            result = Err(error);
-            return;
-        }
         let blob = uploads
             .get(&source)
             .cloned()

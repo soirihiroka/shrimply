@@ -485,6 +485,7 @@ impl ImportQueue {
             .iter()
             .map(|inspection| inspection.path.clone())
             .collect();
+        let mut ebi_imports = Vec::new();
         let result = prepared.and_then(|()| {
             let mut candidate = project.clone();
             let mut imported = import::ImportResult {
@@ -497,6 +498,21 @@ impl ImportQueue {
                 let info = inspection
                     .info
                     .expect("completed inspection has media info");
+                let info = if info.visual_kind == Some(import::VisualMediaKind::Ebi) {
+                    let (mut assets, registered) =
+                        shrimply_editing_api::imports::prepare_ebi_asset(
+                            candidate,
+                            info.source.path(),
+                            &project::active_project_path(),
+                            info.duration,
+                        )?;
+                    assets.promote()?;
+                    candidate = assets.project.clone();
+                    ebi_imports.push(assets);
+                    Arc::new(registered)
+                } else {
+                    info
+                };
                 let (next, end) = apply_pending(&mut candidate, &target, start, collision, &info)
                     .map_err(|error| format!("{}: {error}", info.source.display()))?;
                 imported.selection.extend(next.selection);
@@ -505,6 +521,7 @@ impl ImportQueue {
                 imported.captions |= next.captions;
                 start = end;
             }
+            candidate.index_assets()?;
             project::commit_edit_checked(&candidate, "import-media")?;
             let duration = candidate.duration();
             *project = candidate;
@@ -514,6 +531,11 @@ impl ImportQueue {
             self.source_deletions.extend(source_deletions);
             Ok((imported, duration))
         });
+        if result.is_err() {
+            for stage in ebi_imports.iter_mut().rev() {
+                stage.discard_promoted();
+            }
+        }
         Some(Completion {
             batch,
             paths,

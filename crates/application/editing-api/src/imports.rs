@@ -39,6 +39,15 @@ struct ImportStarts {
 }
 
 impl PreparedEdit {
+    fn new(project: Project) -> Self {
+        Self {
+            project,
+            mutations: Vec::new(),
+            operations: Vec::new(),
+            staged: Vec::new(),
+            linked_sources: Vec::new(),
+        }
+    }
     pub fn promote(&mut self) -> Result<(), String> {
         for index in 0..self.staged.len() {
             if let Err(error) = self.staged[index].promote() {
@@ -126,13 +135,7 @@ pub fn prepare(
             concrete_path: active_scope.is_root().then(Vec::new),
             logical: active_scope,
         });
-    let mut prepared = PreparedEdit {
-        project,
-        mutations: Vec::new(),
-        operations: Vec::new(),
-        staged: Vec::new(),
-        linked_sources: Vec::new(),
-    };
+    let mut prepared = PreparedEdit::new(project);
     for (index, operation) in request.operations.iter().enumerate() {
         let name: &str = operation.into();
         let result = match operation {
@@ -201,6 +204,7 @@ pub fn prepare(
             .push(result.map_err(|error| format!("operation {index} ({name}) failed: {error}"))?);
         prepared.operations.push(name);
     }
+    prepared.project.index_assets()?;
     prepared
         .project
         .validate()
@@ -436,7 +440,169 @@ fn insert_tts_item(
 
 enum ImportSource {
     File(SourcePaths),
-    ProjectEbi(Box<native::MediaInfo>),
+    Registered(Box<native::MediaInfo>),
+}
+
+pub fn add_bin_file(
+    project: Project,
+    source: &Path,
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<PreparedEdit, String> {
+    let mut prepared = PreparedEdit::new(project);
+    if native::file_kind(source) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi)) {
+        import_ebi(&mut prepared, source, None, project_path, default_duration)?;
+    } else {
+        let entry = bin_entry(source.to_str().ok_or("source path must be UTF-8")?);
+        let (sources, stages) = stage_sources(&[entry], false, None, project_path)?;
+        prepared.staged.extend(stages);
+        for source in sources {
+            prepared.project.register_asset(Asset::new(source.stored))?;
+        }
+    }
+    prepared.project.validate()?;
+    Ok(prepared)
+}
+
+pub fn insert_bin_file(
+    project: Project,
+    source: &str,
+    frame: u64,
+    scope: SequenceScopeId,
+    default_duration: Time,
+) -> Result<PreparedEdit, String> {
+    let mut prepared = PreparedEdit::new(project);
+    prepared.project.index_assets()?;
+    apply_import(
+        &mut prepared,
+        &crate::protocol::InsertFilesRequest {
+            files: vec![bin_entry(source)],
+            frame: Some(frame),
+            scope: None,
+            link: false,
+            copy_root: None,
+            collision: Default::default(),
+        },
+        frame,
+        &ResolvedScope {
+            concrete_path: scope.is_root().then(Vec::new),
+            logical: scope,
+        },
+        default_duration,
+        None,
+    )?;
+    prepared.project.index_assets()?;
+    prepared.project.validate()?;
+    Ok(prepared)
+}
+
+fn bin_entry(source: &str) -> ImportEntry {
+    ImportEntry {
+        source: source.to_owned(),
+        offset_frames: 0,
+        targets: Vec::new(),
+        properties: Default::default(),
+    }
+}
+
+pub fn prepare_ebi_asset(
+    project: Project,
+    source: &Path,
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<(PreparedEdit, native::MediaInfo), String> {
+    let mut prepared = PreparedEdit::new(project);
+    let info = import_ebi(&mut prepared, source, None, project_path, default_duration)?;
+    Ok((prepared, info))
+}
+
+fn import_ebi(
+    prepared: &mut PreparedEdit,
+    source: &Path,
+    copy_root: Option<&str>,
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<native::MediaInfo, String> {
+    use shrimply_project_document::project::validate_text_path;
+
+    let source = source
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", source.display()))?;
+    let root = copy_root
+        .map(|root| Path::new(root).canonicalize())
+        .transpose()
+        .map_err(|error| format!("could not resolve Ebi import root: {error}"))?
+        .unwrap_or_else(|| {
+            source
+                .parent()
+                .expect("canonical source has a parent")
+                .to_owned()
+        });
+    let project = &mut prepared.project;
+    if project.text_files.get("ebi").is_some() || project.asset_files.contains_key("ebi") {
+        return Err("The project path ebi is already a file".into());
+    }
+    let (mut info, dependencies) =
+        native::inspect_ebi_bundle(&source, &root, project.canvas_size, default_duration)?;
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("scene");
+    let stem = sanitized_name(stem);
+    let prefix = (1..)
+        .map(|index| {
+            if index == 1 {
+                "ebi".into()
+            } else {
+                format!("ebi/{stem}-{index}")
+            }
+        })
+        .find(|prefix: &String| {
+            dependencies.iter().all(|dependency| {
+                let path = format!("{prefix}/{dependency}");
+                !project.project_path_conflicts(&path)
+            })
+        })
+        .expect("an Ebi import directory can be allocated");
+    let mut stage = None;
+    for dependency in dependencies {
+        let path = format!("{prefix}/{dependency}");
+        validate_text_path(&path)?;
+        let input = root.join(&dependency);
+        let resolved = input
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", input.display()))?;
+        if !resolved.starts_with(&root) || !resolved.is_file() {
+            return Err(format!(
+                "Ebi dependency {dependency:?} is outside the import root or is not a regular file"
+            ));
+        }
+        if native::file_kind(&input) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
+        {
+            let text = fs::read_to_string(&resolved)
+                .map_err(|error| format!("{}: {error}", input.display()))?;
+            project.text_files.write(path, text.into(), None)?;
+        } else {
+            if stage.is_none() {
+                let directory = project_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("media/imported");
+                stage = Some(stage_directory(&directory)?);
+            }
+            let stage = stage.as_ref().expect("Ebi dependency storage is staged");
+            let output = stage.staging.join(&dependency);
+            fs::create_dir_all(output.parent().expect("dependency output has a parent"))
+                .and_then(|()| fs::copy(&resolved, &output).map(|_| ()))
+                .map_err(|error| {
+                    format!("could not store Ebi dependency {dependency:?}: {error}")
+                })?;
+            project.insert_asset(path, Asset::new(stage.final_path.join(dependency)))?;
+        }
+    }
+    prepared.staged.extend(stage);
+    info.project_file = info.project_file.map(|entry| format!("{prefix}/{entry}"));
+    Ok(info)
 }
 
 fn apply_import(
@@ -447,12 +613,6 @@ fn apply_import(
     default_visual_duration: Time,
     project_path: Option<&Path>,
 ) -> Result<MutationResult, String> {
-    let PreparedEdit {
-        project,
-        staged,
-        linked_sources,
-        ..
-    } = prepared;
     if request.files.is_empty() {
         return Err("insert_files requires at least one source file".to_string());
     }
@@ -462,35 +622,83 @@ fn apply_import(
     let scope = request
         .scope
         .as_ref()
-        .map(|scope| resolve_scope(project, scope))
+        .map(|scope| resolve_scope(&prepared.project, scope))
         .transpose()?
         .unwrap_or_else(|| script_scope.clone());
-    validate_targets(project, &request.files, &scope.logical)?;
+    validate_targets(&prepared.project, &request.files, &scope.logical)?;
     let anchor = request.frame.unwrap_or(script_anchor);
     let sources = if let Some(project_path) = project_path {
-        let (sources, staging) = stage_sources(
-            &request.files,
-            request.link,
-            request.copy_root.as_deref(),
-            project_path,
-        )?;
-        if let Some(staging) = staging {
-            staged.push(staging);
+        let is_project_ebi = |entry: &ImportEntry| {
+            !request.link
+                && native::file_kind(Path::new(&entry.source))
+                    == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
+        };
+        let regular = request
+            .files
+            .iter()
+            .filter(|entry| !is_project_ebi(entry))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut ordinary = if regular.is_empty() {
+            Vec::new()
+        } else {
+            let (sources, stage) = stage_sources(
+                &regular,
+                request.link,
+                request.copy_root.as_deref(),
+                project_path,
+            )?;
+            prepared.staged.extend(stage);
+            sources
         }
-        sources
-            .into_iter()
-            .map(ImportSource::File)
-            .collect::<Vec<_>>()
+        .into_iter();
+        request
+            .files
+            .iter()
+            .map(|entry| {
+                if is_project_ebi(entry) {
+                    import_ebi(
+                        prepared,
+                        Path::new(&entry.source),
+                        request.copy_root.as_deref(),
+                        project_path,
+                        default_visual_duration,
+                    )
+                    .map(|info| ImportSource::Registered(Box::new(info)))
+                } else {
+                    Ok(ImportSource::File(
+                        ordinary.next().expect("file was staged"),
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?
     } else {
         request
             .files
             .iter()
             .map(|entry| {
-                native::inspect_project_ebi(project, &entry.source, default_visual_duration)
-                    .map(|info| ImportSource::ProjectEbi(Box::new(info)))
+                let info = if let Some(asset) = prepared.project.asset_files.get(&entry.source) {
+                    native::inspect_asset(
+                        asset.clone().with_project_path(entry.source.as_str()),
+                        prepared.project.canvas_size,
+                        default_visual_duration,
+                    )
+                } else {
+                    native::inspect_project_ebi(
+                        &prepared.project,
+                        &entry.source,
+                        default_visual_duration,
+                    )
+                }?;
+                Ok(ImportSource::Registered(Box::new(info)))
             })
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, String>>()?
     };
+    let PreparedEdit {
+        project,
+        linked_sources,
+        ..
+    } = prepared;
     let original_project = project.clone();
     let original_track_ids = track_ids(project);
     let mut changed_item_ids = Vec::new();
@@ -507,32 +715,29 @@ fn apply_import(
                     if request.link {
                         linked_sources.push(Asset::new(source.inspect.clone()).snapshot()?);
                     }
-                    let kind = prepare_import_source(&mut source, request.link)?;
-                    if kind == native::FileKind::Vtt {
-                        if !scope.logical.is_root() {
-                            return Err("VTT imports are only supported in the root scope".into());
-                        }
-                        overwritten_item_ids.extend(apply_vtt(
-                            project,
-                            &source.inspect,
-                            entry,
-                            projected_start,
-                            request.collision,
-                        )?);
-                        None
-                    } else {
-                        let mut info = native::inspect(
-                            source.inspect,
-                            project.canvas_size,
-                            default_visual_duration,
-                        )?;
-                        info.source = Asset::new(source.stored);
-                        Some(info)
-                    }
+                    prepare_import_source(&mut source, request.link)?;
+                    let mut info = native::inspect(
+                        source.inspect,
+                        project.canvas_size,
+                        default_visual_duration,
+                    )?;
+                    info.source = Asset::new(source.stored);
+                    info
                 }
-                ImportSource::ProjectEbi(info) => Some(*info),
+                ImportSource::Registered(info) => *info,
             };
-            if let Some(info) = info {
+            if native::file_kind(info.source.path()) == Some(native::FileKind::Vtt) {
+                if !scope.logical.is_root() {
+                    return Err("VTT imports are only supported in the root scope".into());
+                }
+                overwritten_item_ids.extend(apply_vtt(
+                    project,
+                    &info.caption_cues,
+                    entry,
+                    projected_start,
+                    request.collision,
+                )?);
+            } else {
                 let starts = ImportStarts {
                     video: import_start(
                         &original_project,
@@ -712,7 +917,7 @@ fn apply_media_automatically(
 
 fn apply_vtt(
     project: &mut Project,
-    path: &Path,
+    cues: &[native::VttCue],
     entry: &ImportEntry,
     start: Time,
     collision: CollisionBehavior,
@@ -724,7 +929,7 @@ fn apply_vtt(
     {
         return Err("VTT files can target only caption tracks".to_string());
     }
-    let ranges = native::vtt_ranges(path)?;
+    let ranges = native::vtt_ranges(cues);
     let mut indices = if entry.targets.is_empty() {
         match collision {
             CollisionBehavior::Reject => {
@@ -774,7 +979,7 @@ fn apply_vtt(
         }
         CollisionBehavior::NewTrack => {}
     }
-    native::apply_vtt_to_tracks(project, path, &indices, start)?;
+    native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
     Ok(overwritten)
 }
 
@@ -1284,17 +1489,9 @@ fn stage_sources(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("media/imported");
-    fs::create_dir_all(&imported)
-        .map_err(|error| format!("could not create {}: {error}", imported.display()))?;
-    let imported = imported
-        .canonicalize()
-        .map_err(|error| format!("could not resolve {}: {error}", imported.display()))?;
-    let id = Uuid::new_v4().to_string();
-    let final_path = imported.join(&id);
-    let staging = imported.join(format!(".{id}.staging"));
-    if final_path.exists() || staging.exists() {
-        return Err("generated import directory already exists".to_string());
-    }
+    let guard = stage_directory(&imported)?;
+    let final_path = &guard.final_path;
+    let staging = &guard.staging;
     if let Some(root) = copy_root {
         let root = Path::new(root)
             .canonicalize()
@@ -1314,14 +1511,7 @@ fn stage_sources(
                 ));
             }
         }
-        fs::create_dir(&staging)
-            .map_err(|error| format!("could not create {}: {error}", staging.display()))?;
-        let guard = StagedDirectory {
-            staging: staging.clone(),
-            final_path: final_path.clone(),
-            promoted: false,
-        };
-        copy_tree(&root, &staging)?;
+        copy_tree(&root, staging)?;
         let mapped = sources
             .into_iter()
             .map(|source| {
@@ -1336,13 +1526,6 @@ fn stage_sources(
             .collect();
         return Ok((mapped, Some(guard)));
     }
-    fs::create_dir(&staging)
-        .map_err(|error| format!("could not create {}: {error}", staging.display()))?;
-    let guard = StagedDirectory {
-        staging: staging.clone(),
-        final_path: final_path.clone(),
-        promoted: false,
-    };
     let mapped = sources
         .into_iter()
         .enumerate()
@@ -1353,7 +1536,11 @@ fn stage_sources(
                     .and_then(|name| name.to_str())
                     .unwrap_or("import"),
             );
-            let name = format!("{index}-{name}");
+            let name = if staging.join(&name).exists() {
+                format!("{index}-{name}")
+            } else {
+                name
+            };
             let inspect = staging.join(&name);
             fs::copy(&source, &inspect)
                 .map_err(|error| format!("could not copy {}: {error}", source.display()))?;
@@ -1364,6 +1551,27 @@ fn stage_sources(
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok((mapped, Some(guard)))
+}
+
+fn stage_directory(parent: &Path) -> Result<StagedDirectory, String> {
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| format!("could not resolve {}: {error}", parent.display()))?;
+    let id = Uuid::new_v4();
+    let final_path = parent.join(id.to_string());
+    let staging = parent.join(format!(".{id}.staging"));
+    if final_path.exists() {
+        return Err("generated import directory already exists".into());
+    }
+    fs::create_dir(&staging)
+        .map_err(|error| format!("could not create {}: {error}", staging.display()))?;
+    Ok(StagedDirectory {
+        staging,
+        final_path,
+        promoted: false,
+    })
 }
 
 fn copy_tree(root: &Path, destination: &Path) -> Result<(), String> {

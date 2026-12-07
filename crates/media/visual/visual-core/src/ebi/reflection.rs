@@ -5,7 +5,7 @@ use ebi_core::cache::Cache;
 pub use ebi_core::reflection::Declaration;
 pub use ebi_core::{Diagnostic, ReflectedInput, Type, Unit, Value, math, reflection::Schema};
 pub use ebi_runtime::{Observation, Snapshot, ebi_lang};
-use shrimply_project_document::project::{TextFiles, VideoItem, VideoItemContent};
+use shrimply_project_document::project::{ProjectSources, VideoItem, VideoItemContent};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -159,7 +159,7 @@ pub struct Discovery {
     item_id: uuid::Uuid,
     path: PathBuf,
     viewport: Viewport,
-    files: Option<TextFiles>,
+    files: Option<ProjectSources>,
     inputs: Arc<Mutex<BTreeMap<String, serde_json::Value>>>,
     notify: std::sync::mpsc::SyncSender<()>,
     result: Arc<Mutex<Result<Option<Arc<Observation>>, String>>>,
@@ -172,7 +172,7 @@ impl Discovery {
     pub fn for_project(
         item: &VideoItem,
         viewport: Viewport,
-        files: Option<&TextFiles>,
+        files: Option<&ProjectSources>,
     ) -> Result<Self, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("reflection discovery requires a Ebi clip".into());
@@ -241,7 +241,7 @@ impl Discovery {
         &self,
         item: &VideoItem,
         viewport: &Viewport,
-        files: Option<&TextFiles>,
+        files: Option<&ProjectSources>,
     ) -> bool {
         self.item_id == item.id
             && self.path == item.source_path()
@@ -294,7 +294,7 @@ pub fn inspect_project(
     viewport: Viewport,
     canceled: &std::sync::atomic::AtomicBool,
     inspection: Inspection,
-    files: Option<&TextFiles>,
+    files: Option<&ProjectSources>,
 ) -> Result<Snapshot, String> {
     let VideoItemContent::Ebi(settings) = &item.content else {
         return Err("reflection inspection requires a Ebi clip".into());
@@ -319,9 +319,7 @@ pub fn inspect_project(
                 && prepared.animation.rate == viewport.rate
                 && prepared.animation.dpi == viewport.dpi
                 && if let Some(files) = files {
-                    prepared
-                        .validate_dependencies(&ebi_lang::TextSources(files.snapshot()))
-                        .is_ok()
+                    prepared.validate_dependencies(files).is_ok()
                 } else {
                     let parent = path
                         .parent()
