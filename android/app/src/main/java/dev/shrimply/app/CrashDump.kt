@@ -37,11 +37,11 @@ internal object CrashDumps {
     fun install(context: Context) {
         if (installed) return
         installed = true
-        val pending = File(context.filesDir, "config/managed-crash-${Process.myPid()}.txt")
+        val config = File(context.filesDir, "config").apply { mkdirs() }
+        val pending = File(config, "managed-crash-${Process.myPid()}.txt")
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                pending.parentFile?.mkdirs()
                 pending.writeText("Thread: ${thread.name}\n${error.stackTraceToString()}")
             }
             previous?.uncaughtException(thread, error)
