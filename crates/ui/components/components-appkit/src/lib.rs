@@ -34,5 +34,5 @@ pub use number_picker::{
     NumberPickerHandle, NumberPickerParts,
 };
 pub use scrolling::ScrollingColumn;
-pub use spinner::{ActivityIndicator, ActivityStyle, Spinner};
+pub use spinner::{ActivityIndicator, Spinner};
 pub use text_input::{MultilineTextInput, SingleLineTextInput};

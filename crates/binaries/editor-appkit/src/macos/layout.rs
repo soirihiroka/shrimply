@@ -10,7 +10,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
-use shrimply_components_appkit::{ActivityIndicator, ActivityStyle, EffectRole, EffectView};
+use shrimply_components_appkit::{ActivityIndicator, EffectRole, EffectView};
 
 const PREVIEW_ACTIVITY_ICON_SIZE: f64 = 16.0;
 const SOLID_SELECTION_CORNER_RADIUS: f64 = 7.0;
@@ -222,7 +222,6 @@ pub fn build(editor: &Editor) -> Layout {
         shrimply_preview_render_core::playback::toolbar::READY_ICON,
         "Preview ready",
         PREVIEW_ACTIVITY_ICON_SIZE,
-        ActivityStyle::Spinner,
         mtm,
     );
     loading_indicator.set_tint(Some(&NSColor::secondaryLabelColor()));
@@ -266,7 +265,6 @@ pub fn build(editor: &Editor) -> Layout {
         shrimply_i18n::text(shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_LABEL)
             .as_ref(),
         PREVIEW_ACTIVITY_ICON_SIZE,
-        ActivityStyle::RotateIcon,
         mtm,
     );
     text_selection.setImage(None);

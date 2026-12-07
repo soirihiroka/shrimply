@@ -85,7 +85,6 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                         text.getString("icon"),
                         text.getString(if (recognizing) "recognizing_label" else "label"),
                         busy = recognizing,
-                        rotateIcon = true,
                     )
                 }
             }

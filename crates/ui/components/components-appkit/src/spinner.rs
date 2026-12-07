@@ -3,10 +3,7 @@ use objc2::{MainThreadOnly, define_class, msg_send, runtime::NSObjectProtocol};
 use objc2_app_kit::{
     NSColor, NSControlSize, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSNumber, NSPoint, NSRect, ns_string};
-use objc2_quartz_core::{
-    CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, kCAMediaTimingFunctionLinear,
-};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 use std::cell::Cell;
 
 pub struct Spinner {
@@ -64,34 +61,20 @@ define_class!(
     }
 );
 
-#[derive(Clone, Copy)]
-pub enum ActivityStyle {
-    Spinner,
-    RotateIcon,
-}
-
 /// A fixed-size activity slot for a symbolic indicator.
 pub struct ActivityIndicator {
     view: Retained<ActivityIndicatorView>,
     icon: Retained<NSImageView>,
-    spinner: Option<Spinner>,
+    spinner: Spinner,
     busy: Cell<bool>,
 }
 
 impl ActivityIndicator {
-    pub fn new(
-        name: &str,
-        label: &str,
-        size: f64,
-        style: ActivityStyle,
-        mtm: MainThreadMarker,
-    ) -> Self {
+    pub fn new(name: &str, label: &str, size: f64, mtm: MainThreadMarker) -> Self {
         let view: Retained<ActivityIndicatorView> = unsafe {
             msg_send![super(ActivityIndicatorView::alloc(mtm)), initWithFrame: NSRect::ZERO]
         };
-        view.setClipsToBounds(true);
         let icon = NSImageView::imageViewWithImage(&crate::symbol(name, label), mtm);
-        icon.setWantsLayer(true);
         view.widthAnchor()
             .constraintEqualToConstant(size)
             .setActive(true);
@@ -105,15 +88,9 @@ impl ActivityIndicator {
             constraint.setActive(true);
         }
         center_in(&view, &icon);
-        let spinner = match style {
-            ActivityStyle::Spinner => {
-                let spinner = Spinner::with_size(Some(size), mtm);
-                spinner.view().setHidden(true);
-                center_in(&view, spinner.view());
-                Some(spinner)
-            }
-            ActivityStyle::RotateIcon => None,
-        };
+        let spinner = Spinner::with_size(Some(size), mtm);
+        spinner.view().setHidden(true);
+        center_in(&view, spinner.view());
         Self {
             view,
             icon,
@@ -134,31 +111,9 @@ impl ActivityIndicator {
         if self.busy.replace(busy) == busy {
             return;
         }
-        if let Some(spinner) = &self.spinner {
-            self.icon.setHidden(busy);
-            spinner.view().setHidden(!busy);
-            spinner.set_active(busy);
-            return;
-        }
-
-        let layer = self.icon.layer().expect("activity icon is layer backed");
-        let key = ns_string!("activityIconRotation");
-        if busy {
-            let animation =
-                CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform.rotation.z")));
-            animation.setDuration(1.0);
-            animation.setRepeatCount(f32::INFINITY);
-            animation.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe {
-                kCAMediaTimingFunctionLinear
-            })));
-            unsafe {
-                animation.setFromValue(Some(&NSNumber::new_f64(0.0)));
-                animation.setToValue(Some(&NSNumber::new_f64(std::f64::consts::TAU)));
-            }
-            layer.addAnimation_forKey(&animation, Some(key));
-        } else {
-            layer.removeAnimationForKey(key);
-        }
+        self.icon.setHidden(busy);
+        self.spinner.view().setHidden(!busy);
+        self.spinner.set_active(busy);
     }
 }
 

@@ -501,7 +501,6 @@ DesktopWindow {
                                         iconSource: "qrc:/shrimply/icons/scanner-symbolic.svg"
                                         iconColor: ocrToggle.palette.buttonText
                                         busy: previewLoader.item ? previewLoader.item.recognizingText : false
-                                        rotateIcon: true
                                     }
                                 }
                                 ToolSeparator {}

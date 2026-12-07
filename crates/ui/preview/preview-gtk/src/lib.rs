@@ -49,7 +49,7 @@ use crate::timeline::renderer::vec2;
 use adw::prelude::AdwDialogExt;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use shrimply_components_gtk::ui::{ActivityIndicator, ActivityStyle};
+use shrimply_components_gtk::ui::ActivityIndicator;
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
 use shrimply_preview_runtime::VideoEvent;
@@ -223,11 +223,8 @@ fn player(
     left_bar_divider.set_margin_start(0);
     left_bar_divider.set_margin_end(0);
 
-    let loading_indicator = ActivityIndicator::new(
-        preview_toolbar::READY_ICON,
-        PREVIEW_ACTIVITY_ICON_SIZE,
-        ActivityStyle::Spinner,
-    );
+    let loading_indicator =
+        ActivityIndicator::new(preview_toolbar::READY_ICON, PREVIEW_ACTIVITY_ICON_SIZE);
     let loading_status = gtk::Box::new(gtk::Orientation::Vertical, 0);
     loading_status.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
     loading_status.set_halign(gtk::Align::Center);

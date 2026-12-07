@@ -1,6 +1,6 @@
 use super::*;
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::{ActivityIndicator, ActivityStyle};
+use shrimply_components_gtk::ui::ActivityIndicator;
 use shrimply_preview_interaction_nori::ocr::Status;
 use shrimply_preview_render_core::playback::toolbar;
 
@@ -14,7 +14,6 @@ pub(crate) fn button(
     let indicator = ActivityIndicator::new(
         toolbar::TEXT_SELECTION_ICON,
         crate::PREVIEW_ACTIVITY_ICON_SIZE,
-        ActivityStyle::RotateIcon,
     );
     button.set_child(Some(indicator.widget()));
     button.update_property(&[gtk::accessible::Property::Label(
