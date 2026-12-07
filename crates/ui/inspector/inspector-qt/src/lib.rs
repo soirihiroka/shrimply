@@ -73,7 +73,8 @@ pub fn install(session: &EditorSession) {
             session.selection_state.clone(),
         )
         .with_default_text_font(default_font.clone())
-        .with_property_clipboard(session.property_clipboard.clone());
+        .with_property_clipboard(session.property_clipboard.clone())
+        .with_preferences(session.preferences.clone());
         #[cfg(any(target_os = "linux", windows))]
         let core = core.with_analysis_backend(
             shrimply_inspector_core::InspectorAnalysisBackend::default()
@@ -155,6 +156,21 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
             .expect("Qt inspector target requested before installation")
             .target()
             != *current
+    })
+}
+
+fn project_dialog_document() -> Option<InspectorDocument> {
+    CONTROLLER.with_borrow(|controller| {
+        let snapshot = controller
+            .as_ref()?
+            .snapshot_for(InspectorTarget::Project, None);
+        let document = shrimply_inspector_ffi::basic(snapshot);
+        Some(InspectorDocument {
+            target: document.target,
+            title: document.title,
+            categories: document.categories,
+            preview_item: None,
+        })
     })
 }
 
@@ -653,7 +669,11 @@ fn select_control_file(
         .map(|ext| format!("*.{ext}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let filter = format!("{} ({patterns})", selection.title);
+    let filter = if patterns.is_empty() {
+        "All files (*)".to_owned()
+    } else {
+        format!("{} ({patterns})", selection.title)
+    };
     let Some(path) = shrimply_components_qt::file_picker::open(label, selection.title, &filter)
     else {
         return Ok(());

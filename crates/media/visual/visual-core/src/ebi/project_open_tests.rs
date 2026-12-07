@@ -16,7 +16,7 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
     };
     settings.project_file = Some("scenes/main.ebi".into());
     item.file = Asset::default();
-    let mut files = TextFiles::default();
+    let mut files = shrimply_project_document::project::TextFiles::default();
     files
         .write(
             "scenes/main.ebi".into(),
@@ -34,12 +34,25 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
     let mut source = Source::for_project(
         &item,
         reflection::viewport(100, 100, 30.into()),
-        Some(&files),
+        Some(&ProjectSources {
+            text: files.snapshot(),
+            ..Default::default()
+        }),
     )
     .unwrap();
     assert!(matches!(
         source
-            .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+            .poll_in_project(
+                &item,
+                Time::ZERO,
+                canvas,
+                30.into(),
+                true,
+                Some(&ProjectSources {
+                    text: files.snapshot(),
+                    ..Default::default()
+                })
+            )
             .unwrap(),
         Status::Ready(_)
     ));
@@ -55,7 +68,17 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
         .unwrap();
     assert!(matches!(
         source
-            .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+            .poll_in_project(
+                &item,
+                Time::ZERO,
+                canvas,
+                30.into(),
+                true,
+                Some(&ProjectSources {
+                    text: files.snapshot(),
+                    ..Default::default()
+                })
+            )
             .unwrap(),
         Status::Ready(_)
     ));
@@ -73,7 +96,17 @@ fn project_text_reloads_a_module_and_keeps_the_last_good_scene() {
         )
         .unwrap();
     let error = source
-        .poll_in_project(&item, Time::ZERO, canvas, 30.into(), true, Some(&files))
+        .poll_in_project(
+            &item,
+            Time::ZERO,
+            canvas,
+            30.into(),
+            true,
+            Some(&ProjectSources {
+                text: files.snapshot(),
+                ..Default::default()
+            }),
+        )
         .err()
         .expect("strict rendering reports a source error");
     assert!(error.contains(module), "{error}");

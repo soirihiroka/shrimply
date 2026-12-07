@@ -69,6 +69,19 @@ impl qobject::InspectorBackend {
     }
 
     pub fn poll(mut self: Pin<&mut Self>, scroll_position: f64) {
+        if *self.project_dialog() {
+            let next = crate::project_dialog_document();
+            if next.as_ref() != self.document() {
+                let revision = self.revision().wrapping_add(1);
+                let document_revision = self.document_revision().wrapping_add(1);
+                let ready = next.is_some();
+                self.as_mut().rust_mut().document = next;
+                self.as_mut().set_ready(ready);
+                self.as_mut().set_document_revision(document_revision);
+                self.as_mut().set_revision(revision);
+            }
+            return;
+        }
         let (font_browser_changed, font_edits) = crate::receive_font_browser();
         for (edit, activation) in font_edits {
             let result = activation.and_then(|()| crate::apply_font_browser_edit(&edit));
@@ -215,8 +228,10 @@ impl qobject::InspectorBackend {
     }
 
     pub fn target_change_pending(&self) -> bool {
-        self.document()
-            .is_some_and(|document| crate::target_change_pending(&document.target))
+        !*self.project_dialog()
+            && self
+                .document()
+                .is_some_and(|document| crate::target_change_pending(&document.target))
     }
 
     pub fn destructive_foreground(&self) -> QColor {

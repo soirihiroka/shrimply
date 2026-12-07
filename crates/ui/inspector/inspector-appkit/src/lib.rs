@@ -108,45 +108,55 @@ impl Inspector {
         player: player_state::SharedPlayerState,
         selection: selection_state::SharedSelectionState,
         clipboard: shrimply_property_transfer::SharedClipboard,
-        preview_focus: shrimply_editor_state::preview_focus::SharedPreviewFocus,
+        preview_focus: Option<shrimply_editor_state::preview_focus::SharedPreviewFocus>,
         preferences: shrimply_editor_state::preferences::SharedPreferences,
         mtm: MainThreadMarker,
     ) -> Self {
+        let project_dialog = preview_focus.is_none();
+        let preview_focus = preview_focus.unwrap_or_else(shrimply_editor_state::preview_focus::new);
         let dirty = Rc::new(Cell::new(true));
-        selection_state::connect_named(&selection, "AppKit inspector selection", {
-            let dirty = dirty.clone();
-            move || dirty.set(true)
-        });
-        player_state::connect_named(&player, "AppKit inspector project", {
-            let dirty = dirty.clone();
-            move |event| {
-                if matches!(
-                    event,
-                    player_state::PlayerEvent::Project(player_state::ProjectChange {
-                        inspector: true,
-                        ..
-                    })
-                ) || matches!(
-                    event,
-                    player_state::PlayerEvent::State(player_state::StateChange {
-                        position: Some(
-                            player_state::PositionChange::Seek | player_state::PositionChange::Step
-                        ),
-                        ..
-                    })
-                ) {
-                    dirty.set(true);
+        if !project_dialog {
+            selection_state::connect_named(&selection, "AppKit inspector selection", {
+                let dirty = dirty.clone();
+                move || dirty.set(true)
+            });
+            player_state::connect_named(&player, "AppKit inspector project", {
+                let dirty = dirty.clone();
+                move |event| {
+                    if matches!(
+                        event,
+                        player_state::PlayerEvent::Project(player_state::ProjectChange {
+                            inspector: true,
+                            ..
+                        })
+                    ) || matches!(
+                        event,
+                        player_state::PlayerEvent::State(player_state::StateChange {
+                            position: Some(
+                                player_state::PositionChange::Seek
+                                    | player_state::PositionChange::Step
+                            ),
+                            ..
+                        })
+                    ) {
+                        dirty.set(true);
+                    }
                 }
-            }
-        });
+            });
+        }
         let snapshot = shrimply_editor_state::preferences::snapshot(&preferences);
-        let font_activation = shrimply_inspector_core::font_cache::activate_project_google_fonts(
-            &project.borrow(),
-            &snapshot.default_text_font_family,
-        );
+        let font_activation = (!project_dialog)
+            .then(|| {
+                shrimply_inspector_core::font_cache::activate_project_google_fonts(
+                    &project.borrow(),
+                    &snapshot.default_text_font_family,
+                )
+            })
+            .flatten();
         let controller = InspectorController::new(project, player.clone(), selection)
             .with_default_text_font(snapshot.default_text_font_family)
             .with_property_clipboard(clipboard)
+            .with_preferences(preferences.clone())
             .with_analysis_backend(
                 shrimply_inspector_core::InspectorAnalysisBackend::default()
                     .camera(shrimply_preview_render_metal::camera_reconstruction::analyze)
@@ -155,6 +165,11 @@ impl Inspector {
                     )
                     .visual_cache(shrimply_preview_render_metal::modifier_cache::bake),
             );
+        let controller = if project_dialog {
+            controller.for_project_dialog()
+        } else {
+            controller
+        };
         let state = Rc::new(State {
             #[cfg(debug_assertions)]
             layout_diagnostic_pending: Cell::new(

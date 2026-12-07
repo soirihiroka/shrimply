@@ -8,7 +8,7 @@ use panko_core::{Fraction, GenericFraction};
 pub use panko_geometry::{ResolvedTransform2D as ResolvedTransform, Transform2D};
 pub use panko_interpolation::Interpolation;
 use serde::{Deserialize, Serialize};
-pub use shrimply_asset::{Asset, AssetSnapshot};
+pub use shrimply_asset::{Asset, AssetSnapshot, ProjectSources};
 pub use shrimply_property_model::{
     Color, FRACTION_ZERO, LayerBlendMode, TextureAddressMode, Time, VideoSampleMethod, VisualEdges,
     deserialize_fraction, fraction_as_f64, fraction_as_label, fraction_denominator,
@@ -32,6 +32,7 @@ pub mod creation;
 pub use changes::{ChangeError, ProjectChanges};
 pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
 pub use comment::{CommentColor, CommentItem, CommentTrack};
+mod asset_files;
 mod generated;
 #[cfg(feature = "editor")]
 mod history;
@@ -124,7 +125,7 @@ pub use tags::{TagEdit, edit_tags, normalize_tags};
 pub use text_files::{TextFiles, text_digest, validate_text_path};
 pub use timing::*;
 
-pub const PROJECT_FORMAT_VERSION: u32 = 33;
+pub const PROJECT_FORMAT_VERSION: u32 = 34;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES: u32 = 180;
 pub const DEFAULT_MOTION_BLUR_SHUTTER_PHASE_DEGREES: i32 = -90;
 pub const DEFAULT_MOTION_BLUR_SAMPLES: u32 = 8;
@@ -172,6 +173,10 @@ pub struct Project {
     #[serde(default)]
     pub text_files: TextFiles,
     #[serde(default)]
+    pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
+    #[serde(skip)]
+    pub asset_source_revision: u64,
+    #[serde(default)]
     pub expanded_sequence_paths: Vec<Vec<Uuid>>,
     #[serde(default)]
     pub cursor_position: Option<Time>,
@@ -195,6 +200,8 @@ impl Default for Project {
             audio_tracks: Vec::new(),
             folded_sequences: Vec::new(),
             text_files: TextFiles::default(),
+            asset_files: Default::default(),
+            asset_source_revision: 0,
             expanded_sequence_paths: Vec::new(),
             cursor_position: None,
             timeline_zoom: None,

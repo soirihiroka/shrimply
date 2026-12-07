@@ -8,6 +8,19 @@ pub(super) fn apply(
     project_path: &Path,
 ) -> Result<MutationResult, String> {
     let address = crate::edit::source_replacement_target(&prepared.project, request)?;
+    if !request.link
+        && native::file_kind(Path::new(&request.source))
+            == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
+    {
+        let info = import_ebi(
+            prepared,
+            Path::new(&request.source),
+            request.copy_root.as_deref(),
+            project_path,
+            default_duration,
+        )?;
+        return replace(&mut prepared.project, &address, &info);
+    }
     let entry = ImportEntry {
         source: request.source.clone(),
         offset_frames: 0,

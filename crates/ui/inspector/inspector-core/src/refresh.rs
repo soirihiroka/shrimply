@@ -20,7 +20,7 @@ pub(crate) fn target_change(
             item: ItemAddress::Comment { .. },
             ..
         } => unreachable!("comments do not have transitions"),
-        InspectorTarget::Project => {
+        InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
             if inspector {
                 change.audio = true;
                 change.audio_beats = true;

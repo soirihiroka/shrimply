@@ -5,17 +5,14 @@ import dev.shrimply.components
 import QtQuick.Controls
 import QtQuick.Layouts
 
-InspectorCard {
+ColumnLayout {
     id: root
-    title: ComponentTranslations.text("Live Performance")
-    expanded: false
-    resetVisible: false
 
     LivePerformanceBackend { id: backend }
     Timer {
         interval: backend.refreshInterval()
         repeat: true
-        running: root.visible && root.expanded
+        running: root.visible
         triggeredOnStart: true
         onTriggered: backend.refresh()
     }
@@ -24,7 +21,13 @@ InspectorCard {
         visible: false
     }
 
-    afterReset: [
+    RowLayout {
+        Layout.fillWidth: true
+        Label {
+            text: ComponentTranslations.text("Live Performance")
+            font.bold: true
+            Layout.fillWidth: true
+        }
         ToolButton {
             icon.source: "qrc:/shrimply/icons/edit-clear-symbolic.svg"
             icon.color: palette.buttonText
@@ -33,10 +36,9 @@ InspectorCard {
             ToolTip.text: ComponentTranslations.text("Clear")
             onClicked: {
                 backend.clear()
-                if (root.expanded)
-                    backend.refresh()
+                backend.refresh()
             }
-        },
+        }
         ToolButton {
             icon.source: "qrc:/shrimply/icons/edit-copy-symbolic.svg"
             icon.color: palette.buttonText
@@ -50,42 +52,31 @@ InspectorCard {
                 clipboard.deselect()
             }
         }
-    ]
+    }
 
-    Loader {
-        Layout.fillWidth: true
-        active: root.expanded
-        visible: active
-        Layout.preferredHeight: active && item ? item.implicitHeight : 0
-        sourceComponent: Component {
-            ColumnLayout {
-                spacing: 0
-                Repeater {
-                    model: backend.titles.length
-                    delegate: ColumnLayout {
-                        required property int index
-                        Layout.fillWidth: true
-                        Layout.topMargin: 6
-                        Layout.bottomMargin: 6
-                        spacing: 2
-                        Label {
-                            text: backend.titles[index]
-                            Layout.fillWidth: true
-                        }
-                        Label {
-                            text: backend.subtitles[index]
-                            color: palette.placeholderText
-                            font.pixelSize: Math.max(10, Application.font.pixelSize - 2)
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: palette.mid
-                        }
-                    }
-                }
+    Repeater {
+        model: backend.titles.length
+        delegate: ColumnLayout {
+            required property int index
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            Layout.bottomMargin: 6
+            spacing: 2
+            Label {
+                text: backend.titles[index]
+                Layout.fillWidth: true
+            }
+            Label {
+                text: backend.subtitles[index]
+                color: palette.placeholderText
+                font.pixelSize: Math.max(10, Application.font.pixelSize - 2)
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: palette.mid
             }
         }
     }

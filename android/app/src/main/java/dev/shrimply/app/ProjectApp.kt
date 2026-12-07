@@ -18,11 +18,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
@@ -680,6 +690,41 @@ private fun ActionIcon(icon: String, description: String, enabled: Boolean = tru
     IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(targetSize)) { Icon(iconVector(icon), tr(description), Modifier.size(iconSize)) }
 }
 
+@Composable
+private fun ProjectTitle(name: String, enabled: Boolean, modifier: Modifier, rename: (String) -> Unit) {
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    val request = remember { FocusRequester() }
+    val style = MaterialTheme.typography.titleMedium.copy(
+        color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center,
+    )
+    fun finish(commit: Boolean) {
+        if (!editing) return
+        editing = false
+        focused = false
+        if (commit && draft != name) rename(draft)
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        if (editing) {
+            BasicTextField(
+                value = draft, onValueChange = { draft = it }, textStyle = style, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { finish(true) }),
+                modifier = Modifier.focusRequester(request).onFocusChanged {
+                    if (it.isFocused) focused = true else if (focused) finish(true)
+                }.onPreviewKeyEvent {
+                    if (it.key == Key.Escape) { finish(false); true } else false
+                }.background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
+            )
+            LaunchedEffect(Unit) { request.requestFocus() }
+        } else {
+            Text(name, modifier = Modifier.clickable(enabled = enabled) { draft = name; editing = true },
+                style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSONObject, playback: JSONObject, status: JSONObject, enabled: Boolean,
@@ -689,6 +734,18 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     val inspectorState = rememberSaveableStateHolder()
+    val projectScope = rememberCoroutineScope()
+    var settingsDocument by remember(project.getString("path")) { mutableStateOf<JSONObject?>(null) }
+    var settingsOpen by remember(project.getString("path")) { mutableStateOf(false) }
+    fun settingsRequest(request: JSONObject = JSONObject()) {
+        request.put("op", "project_settings_dialog").put("project_path", project.getString("path"))
+        projectScope.launch {
+            try {
+                val document = timeline.request(request)
+                if (settingsOpen && !request.optBoolean("close")) settingsDocument = document
+            } catch (error: Exception) { onError(error.message.orEmpty()) }
+        }
+    }
     val paneDividerSize = remember { NativeLayout.panelDividerWidth().dp }
     BackHandler(fullscreen) { fullscreen = false }
     DisposableEffect(fullscreen) {
@@ -722,6 +779,25 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         command("inspector_visible", arrayOf("visible" to inspectorOpen, "project_path" to project.getString("path")))
     }
     val density = LocalDensity.current.density
+    settingsDocument?.let { document ->
+        val close = {
+            settingsOpen = false
+            settingsDocument = null
+            settingsRequest(JSONObject().put("close", true))
+        }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text(tr("Project Settings")) },
+            text = {
+                Inspector(timeline, document, enabled, { fields ->
+                    val payload = JSONObject()
+                    fields.forEach { (key, value) -> payload.put(key, value) }
+                    settingsRequest(JSONObject().put("command", payload))
+                }, Modifier.fillMaxWidth().heightIn(max = 480.dp), {})
+            },
+            confirmButton = { TextButton(onClick = close) { Text(tr("Done")) } },
+        )
+    }
     val divider = MaterialTheme.colorScheme.outlineVariant
     val caption = if (!fullscreen) windowCaption else WindowCaption()
     val systemInsets = ComposeInsets.systemBars.union(ComposeInsets.displayCutout)
@@ -745,8 +821,13 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                         if (timeline.snapshot.value.optBoolean("has_collaborators")) {
                             Icon(iconVector("system-users-symbolic"), tr("Collaborators are editing this project"), Modifier.size(16.dp))
                         }
-                        Text(project.getString("name"), style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f, fill = false)) { name ->
+                            command("rename_project", arrayOf("name" to name, "project_path" to project.getString("path")))
+                        }
+                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = toolSize) {
+                            settingsOpen = true
+                            settingsRequest()
+                        }
                     }
                 },
                 left = { modifier, targetSize -> Row(modifier) {

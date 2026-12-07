@@ -1772,73 +1772,30 @@ pub fn choice_menu(
 }
 
 pub fn live_performance(mtm: MainThreadMarker) -> Retained<NSView> {
-    let card = crate::InspectorCard::without_reset("Live Performance", false, mtm);
+    let root = column_stack(6.0, mtm);
+    let header = row_stack(4.0, mtm);
+    header.addArrangedSubview(&NSTextField::labelWithString(
+        &NSString::from_str("Live Performance"),
+        mtm,
+    ));
     let rows = column_stack(4.0, mtm);
-    rows.setHuggingPriority_forOrientation(
-        NSLayoutPriorityRequired,
-        NSLayoutConstraintOrientation::Vertical,
-    );
-    card.append(&rows);
-    let expanded = Rc::new(std::cell::Cell::new(false));
     let performance = Rc::new(RefCell::new(
         shrimply_components_core::performance::PerformanceRows::default(),
     ));
-    let refresh_timer = RefCell::new(None::<Retained<NSTimer>>);
-    card.connect_expansion({
-        let weak_root = Weak::new(card.view());
-        let rows = rows.clone();
-        let performance = performance.clone();
-        let expanded = expanded.clone();
-        move |is_expanded, completed| {
-            expanded.set(is_expanded);
-            if !completed && let Some(timer) = refresh_timer.borrow_mut().take() {
-                timer.invalidate();
-            }
-            if is_expanded && !completed {
-                refresh_performance(&rows, &performance, mtm);
-                let weak_root = weak_root.clone();
-                let weak_rows = Weak::new(&*rows);
-                let performance = performance.clone();
-                let callback = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
-                    let (Some(root), Some(rows)) = (weak_root.load(), weak_rows.load()) else {
-                        unsafe { timer.as_ref() }.invalidate();
-                        return;
-                    };
-                    if root.window().is_some() && !root.isHiddenOrHasHiddenAncestor() {
-                        refresh_performance(&rows, &performance, mtm);
-                    }
-                });
-                *refresh_timer.borrow_mut() = Some(unsafe {
-                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                        shrimply_components_core::performance::REFRESH_INTERVAL.as_secs_f64(),
-                        true,
-                        &callback,
-                    )
-                });
-            } else if !is_expanded && completed {
-                clear_stack(&rows);
-                *performance.borrow_mut() = Default::default();
-            }
-        }
-    });
     let clear = ActionButton::symbol(
         "trash",
         "Clear",
         {
             let rows = rows.clone();
             let performance = performance.clone();
-            let expanded = expanded.clone();
             move || {
                 shrimply_components_core::performance::clear();
-                *performance.borrow_mut() = Default::default();
-                if expanded.get() {
-                    refresh_performance(&rows, &performance, mtm);
-                }
+                refresh_performance(&rows, &performance, mtm);
             }
         },
         mtm,
     );
-    card.append_after_reset(clear.view());
+    header.addArrangedSubview(clear.view());
     let copy = ActionButton::symbol(
         "doc.on.doc",
         "Copy JSON",
@@ -1850,13 +1807,33 @@ pub fn live_performance(mtm: MainThreadMarker) -> Retained<NSView> {
                     &NSString::from_str(&shrimply_components_core::performance::report_json()),
                     unsafe { NSPasteboardTypeString },
                 ),
-                "could not copy the performance report",
+                "could not copy the performance report"
             );
         },
         mtm,
     );
-    card.append_after_reset(copy.view());
-    card.view().into()
+    header.addArrangedSubview(copy.view());
+    column_append(&root, &header);
+    column_append(&root, &rows);
+    let weak_root = Weak::new(&*root);
+    let weak_rows = Weak::new(&*rows);
+    let callback = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
+        let (Some(root), Some(rows)) = (weak_root.load(), weak_rows.load()) else {
+            unsafe { timer.as_ref() }.invalidate();
+            return;
+        };
+        if root.window().is_some() && !root.isHiddenOrHasHiddenAncestor() {
+            refresh_performance(&rows, &performance, mtm);
+        }
+    });
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+            shrimply_components_core::performance::REFRESH_INTERVAL.as_secs_f64(),
+            true,
+            &callback,
+        );
+    }
+    root.into()
 }
 
 fn refresh_performance(

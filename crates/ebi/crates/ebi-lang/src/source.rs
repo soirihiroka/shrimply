@@ -174,6 +174,30 @@ impl Sources for TextSources {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl Sources for shrimply_asset::ProjectSources {
+    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
+        if path.starts_with("https://") || path.starts_with("http://") {
+            return remote::open_seekable(path);
+        }
+        self.assets
+            .get(path)
+            .ok_or_else(|| format!("project video {path:?} does not exist"))?
+            .snapshot()
+    }
+
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if let Some(text) = self.text.get(path) {
+            return Ok(text.as_bytes().to_vec());
+        }
+        self.assets
+            .get(path)
+            .ok_or_else(|| format!("project resource {path:?} does not exist"))?
+            .snapshot()?
+            .read_bounded(64 * 1024 * 1024)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 type SourceSnapshot = (Arc<Vec<u8>>, String);
 
 #[cfg(not(target_arch = "wasm32"))]
