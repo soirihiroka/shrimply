@@ -1,0 +1,58 @@
+name: Qt Fluent preview smoke test
+on:
+  push:
+    branches: [verify/qt-fluent-preview-20261207T050459Z]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [Light, Dark]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.11.1
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          aqtsource: https://github.com/miurahr/aqtinstall/archive/076e1659807d0b362a3ed684d54c2e9c775eb9c7.zip
+          cache: true
+      - name: Verify native Fluent ring
+        shell: pwsh
+        env:
+          QT_QUICK_CONTROLS_STYLE: FluentWinUI3
+          QT_SCALE_FACTOR: "1"
+          QT_TEST_SCHEME: ${{ matrix.scheme }}
+        run: |
+          $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Path $theme -Force | Out-Null
+          Set-ItemProperty -Path $theme -Name AppsUseLightTheme -Value ([int]($env:QT_TEST_SCHEME -eq 'Light')) -Type DWord
+          Copy-Item crates/ui/components/components-qt/qml/ActivityIndicator.qml .github/verify-qt-fluent/
+          Copy-Item assets/icons/ruler-angled-symbolic.svg,assets/icons/check-plain-symbolic.svg .github/verify-qt-fluent/
+          git submodule update --init --depth=1 external/adwaita-icon-theme
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item external/adwaita-icon-theme/Adwaita/symbolic/devices/scanner-symbolic.svg .github/verify-qt-fluent/
+          Set-Location .github/verify-qt-fluent
+          $fixture = Get-Content tst_FluentPreview.qml -Raw
+          $fixture = $fixture.Replace('function test_palette_data()', "function initTestCase() { Application.styleHints.colorScheme = Qt.$($env:QT_TEST_SCHEME); tryCompare(Application.styleHints, 'colorScheme', Qt.$($env:QT_TEST_SCHEME)) }`n    function test_palette_data()")
+          Set-Content tst_FluentPreview.qml $fixture
+          $runner = (Get-Command qmltestrunner.exe -ErrorAction Stop).Source
+          $result = Start-Process -Wait -PassThru -FilePath $runner -ArgumentList '-input', 'tst_FluentPreview.qml', '-o', 'qt-fluent.txt,txt'
+          Get-Content qt-fluent.txt
+          if ($result.ExitCode -ne 0) { exit $result.ExitCode }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fluent-preview-${{ matrix.scheme }}
+          path: |
+            .github/verify-qt-fluent/*.png
+            .github/verify-qt-fluent/qt-fluent.txt
+          if-no-files-found: ignore
