@@ -3,16 +3,88 @@ use super::Runtime;
 use serde_json::{Value, json};
 use shrimply_media_import::OwnedFile;
 use shrimply_timeline_nori::import_queue::BatchId;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub(super) struct BinInput {
+    path: PathBuf,
+    name: String,
+    source: Option<fs::File>,
+}
+
+impl BinInput {
+    pub(super) fn new(request: &Value, source: Option<fs::File>) -> Result<Self, String> {
+        let path = PathBuf::from(
+            request["path"]
+                .as_str()
+                .ok_or("File selection requires a path")?,
+        );
+        let name = request["name"]
+            .as_str()
+            .or_else(|| path.file_name().and_then(|name| name.to_str()))
+            .ok_or("File selection requires a name")?
+            .to_owned();
+        Ok(Self { path, name, source })
+    }
+}
+
+struct BinFile {
+    path: PathBuf,
+    _directory: Arc<tempfile::TempDir>,
+}
+
+impl AsRef<Path> for BinFile {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
 
 pub(super) struct Session {
     id: String,
     destination: Option<shrimply_timeline_nori::import_queue::Destination>,
     files: Vec<OwnedFile>,
+    bin_inputs: Vec<BinInput>,
     remux: Option<BatchId>,
 }
 
 impl Runtime {
+    pub(super) fn queue_bin_inputs(&self, inputs: Vec<BinInput>) -> Result<(), String> {
+        let inspector = self.inspector.as_ref().ok_or("Open the Media Bin first")?;
+        let parent = self
+            .backend
+            .path()
+            .ok_or("Open a project first")?
+            .parent()
+            .expect("project directory")
+            .to_owned();
+        inspector.add_bin_files_from(move || {
+            let directory = Arc::new(
+                tempfile::Builder::new()
+                    .prefix(".media-bin-")
+                    .tempdir_in(parent)
+                    .map_err(|error| format!("Could not stage Media Bin files: {error}"))?,
+            );
+            inputs
+                .into_iter()
+                .map(|input| {
+                    let staged = shrimply_media_import::stage_source_in(
+                        &input.path,
+                        input.source,
+                        &input.name,
+                        directory.path(),
+                    )?;
+                    Ok(BinFile {
+                        path: staged.path,
+                        _directory: directory.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+
     pub(super) fn file_drop_request(
         &mut self,
         request: &Value,
@@ -34,20 +106,18 @@ impl Runtime {
                 id: id.clone(),
                 destination,
                 files: Vec::new(),
+                bin_inputs: Vec::new(),
                 remux: None,
             });
             return Ok(json!({"id": id}));
         }
         if operation == "file_drop_project_file" {
             let payload = request["payload"].as_str().ok_or("Missing project file")?;
-            let path = shrimply_timeline_nori::external_content::dragged_bin_file(payload)
-                .ok_or("The file belongs to a different project")?;
             let point = drop_point(request)?.ok_or("Missing timeline drop position")?;
             self.timeline
                 .as_mut()
                 .ok_or("Open a project first")?
-                .drop_project_file(&path, point)?;
-            self.timeline_changed()?;
+                .drop_project_file(payload, point)?;
             return Ok(json!({}));
         }
         let session = self.file_drop.as_ref().ok_or("The file drop is closed")?;
@@ -59,16 +129,17 @@ impl Runtime {
                 if session.remux.is_some() {
                     return Err("The file drop is already being imported".into());
                 }
-                let name = request["name"]
-                    .as_str()
-                    .ok_or("dropped file requires a name")?;
-                if session.destination.is_some() {
-                    shrimply_media_import::file_kind(Path::new(name))
-                        .ok_or("unsupported file type")?;
+                let input = BinInput::new(request, source)?;
+                if session.destination.is_none() {
+                    self.file_drop
+                        .as_mut()
+                        .expect("validated drop session")
+                        .bin_inputs
+                        .push(input);
+                    return Ok(json!({}));
                 }
-                let path = request["path"]
-                    .as_str()
-                    .ok_or("dropped file requires a path")?;
+                shrimply_media_import::file_kind(Path::new(&input.name))
+                    .ok_or("unsupported file type")?;
                 let directory = self
                     .backend
                     .path()
@@ -76,16 +147,12 @@ impl Runtime {
                     .parent()
                     .expect("project directory")
                     .join("media/dropped")
-                    .join(&session.id);
-                let directory = if session.destination.is_some() {
-                    directory.join(session.files.len().to_string())
-                } else {
-                    directory
-                };
+                    .join(&session.id)
+                    .join(session.files.len().to_string());
                 let staged = shrimply_media_import::stage_source_in(
-                    Path::new(path),
-                    source,
-                    name,
+                    &input.path,
+                    input.source,
+                    &input.name,
                     &directory,
                 )?;
                 if !staged.created {
@@ -105,11 +172,7 @@ impl Runtime {
                     return Err("The file drop is already being imported".into());
                 }
                 let Some(destination) = session.destination.take() else {
-                    let inspector = self.inspector.as_ref().ok_or("Open the Media Bin first")?;
-                    let paths: Vec<_> = session.files.iter().map(|file| file.path()).collect();
-                    inspector.add_bin_files(&paths)?;
-                    self.inspector_stamp = None;
-                    self.timeline_changed()?;
+                    self.queue_bin_inputs(session.bin_inputs)?;
                     return Ok(json!({}));
                 };
                 let started = self

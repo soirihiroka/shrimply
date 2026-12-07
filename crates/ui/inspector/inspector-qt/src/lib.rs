@@ -174,6 +174,10 @@ fn project_dialog_document() -> Option<InspectorDocument> {
     })
 }
 
+pub fn poll_bin_import() -> Option<Result<(), String>> {
+    CONTROLLER.with_borrow(|controller| controller.as_ref()?.poll_bin_import())
+}
+
 fn take_document() -> Option<InspectorDocument> {
     receive_project_fonts();
     receive_cache_statuses();
