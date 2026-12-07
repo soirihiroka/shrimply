@@ -1,3 +1,4 @@
+use super::desktop::action_row;
 use serde_json::{Value, json};
 use shrimply_components_core::{
     copilot::client::{Account, Client, with_client},
@@ -103,10 +104,11 @@ pub(super) fn settings_group() -> Value {
         } else {
             json!({"action":action})
         };
-        let mut controls = vec![json!({
-            "widget":"button","label":text(account.label()),"enabled":account != Account::LoggingOut,
-            "subtitle":text("Account"),"command":command
-        })];
+        let mut controls = vec![action_row(
+            &text("Account"),
+            "",
+            &[json!({"label":text(account.label()),"enabled":account != Account::LoggingOut,"command":command})],
+        )];
         if account == Account::LoggedIn {
             let enabled = client.enabled();
             controls.push(

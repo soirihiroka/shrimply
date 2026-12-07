@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
     NSTextField, NSTextFieldBezelStyle, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarItem,
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
-    NSWindowDelegate, NSWindowTitleVisibility, NSWorkspace,
+    NSWindowDelegate, NSWindowOrderingMode, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -143,6 +143,7 @@ pub struct PreferencesIvars {
     copilot_alert: RefCell<Option<Retained<NSAlert>>>,
     copilot_notice: RefCell<Value>,
     timer: RefCell<Option<Retained<NSTimer>>>,
+    closing: Cell<bool>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
 
@@ -162,12 +163,15 @@ define_class!(
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _event: &NSNotification) {
+            let window = &self.ivars().layout.get().expect("settings layout").window;
+            if let Some(parent) = window.parentWindow() {
+                parent.removeChildWindow(window);
+            }
+            self.ivars().closing.set(true);
             let _ = self.ivars().settings.borrow_mut().apply(
                 &self.ivars().store, &json!({"action":"preferences_close"}),
             );
-            if !self.ivars().settings.borrow().has_pending_changes() {
-                self.finish_closing();
-            }
+            self.finish_closing();
         }
     }
 
@@ -280,11 +284,7 @@ define_class!(
         #[unsafe(method(pollSettings:))]
         fn poll_settings(&self, _timer: &NSTimer) {
             self.refresh();
-            if !self.ivars().layout.get().expect("settings layout").window.isVisible()
-                && !self.ivars().settings.borrow().has_pending_changes()
-            {
-                self.finish_closing();
-            }
+            self.finish_closing();
         }
 
         #[unsafe(method(selectSettingsPage:))]
@@ -371,23 +371,38 @@ impl SettingsWindow {
             copilot_alert: RefCell::new(None),
             copilot_notice: RefCell::new(Value::Null),
             timer: RefCell::new(None),
+            closing: Cell::new(false),
             on_close: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
 
-    pub fn present_from_launcher(&self, on_close: impl Fn() + 'static) {
+    pub fn present_from_launcher(&self, parent: &NSWindow, on_close: impl Fn() + 'static) {
         self.ivars().on_close.replace(Some(Box::new(on_close)));
-        self.present();
+        self.present(parent);
     }
 
-    pub fn present(&self) {
+    pub fn present(&self, parent: &NSWindow) {
         let layout = self.ivars().layout.get_or_init(|| self.build());
-        if layout.window.toolbar().is_none() {
-            chrome::install_toolbar(&layout.window, chrome::WindowRole::Settings, Some(self));
+        let window = &layout.window;
+        self.ivars().closing.set(false);
+        if window.toolbar().is_none() {
+            chrome::install_toolbar(window, chrome::WindowRole::Settings, Some(self));
+        }
+        if window.parentWindow().is_none() {
+            let mut frame = window.frame();
+            let center = parent.frame().mid();
+            frame.origin = NSPoint::new(
+                center.x - frame.size.width / 2.0,
+                center.y - frame.size.height / 2.0,
+            );
+            let frame = window.constrainFrameRect_toScreen(frame, parent.screen().as_deref());
+            window.setFrame_display(frame, false);
+            // Each Settings window has its own controller and cannot own the launcher or editor.
+            unsafe { parent.addChildWindow_ordered(window, NSWindowOrderingMode::Above) };
         }
         self.resize_navigation();
-        layout.window.makeKeyAndOrderFront(None);
+        window.makeKeyAndOrderFront(None);
         self.refresh();
         let mut timer = self.ivars().timer.borrow_mut();
         if timer.is_none() {
@@ -404,6 +419,10 @@ impl SettingsWindow {
     }
 
     fn finish_closing(&self) {
+        if !self.ivars().closing.get() || self.ivars().settings.borrow().has_pending_changes() {
+            return;
+        }
+        self.ivars().closing.set(false);
         if let Some(alert) = self.ivars().copilot_alert.take() {
             self.ivars()
                 .layout
@@ -493,7 +512,6 @@ impl SettingsWindow {
             .setPosition_ofDividerAtIndex(initial_sidebar_width, 0);
         split.view().layoutSubtreeIfNeeded();
         navigation.sizeLastColumnToFit();
-        window.center();
         Layout {
             window,
             sidebar,
@@ -1037,6 +1055,13 @@ impl SettingsWindow {
                 }
                 settings_row(title, subtitle, Some((*button).as_ref()))
             }
+            "action_row" => {
+                let buttons = items(&control["actions"])
+                    .iter()
+                    .map(|action| self.command_button(action))
+                    .collect::<Vec<_>>();
+                settings_row(title, subtitle, buttons.iter().map(|button| button.view().as_ref()))
+            }
             "button" => {
                 let button = self.command_button(control);
                 settings_row(subtitle, "", Some(button.view().as_ref()))
@@ -1053,15 +1078,16 @@ impl SettingsWindow {
     fn command_button(&self, control: &Value) -> ActionButton {
         let command = control["command"].clone();
         let weak = Weak::new(self);
-        let button = ActionButton::new(
-            string(&control["label"]),
-            move || {
-                if let Some(settings) = weak.load() {
-                    settings.apply(&command);
-                }
-            },
-            self.mtm(),
-        );
+        let activate = move || {
+            if let Some(settings) = weak.load() {
+                settings.apply(&command);
+            }
+        };
+        let label = string(&control["label"]);
+        let button = match control["icon"].as_str() {
+            Some(icon) => ActionButton::symbol(icon, label, activate, self.mtm()),
+            None => ActionButton::new(label, activate, self.mtm()),
+        };
         button
             .view()
             .setEnabled(control["enabled"].as_bool().unwrap_or(true));
@@ -1428,10 +1454,14 @@ fn settings_label(title: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     label
 }
 
-fn settings_row(title: &str, subtitle: &str, value: Option<&AnyObject>) -> Retained<FormParts> {
+fn settings_row<'a>(
+    title: &str,
+    subtitle: &str,
+    accessories: impl IntoIterator<Item = &'a AnyObject>,
+) -> Retained<FormParts> {
     let title = NSString::from_str(title);
     let subtitle = NSString::from_str(subtitle);
     let mut parts: Vec<&AnyObject> = vec![title.as_ref(), subtitle.as_ref()];
-    parts.extend(value);
+    parts.extend(accessories);
     NSArray::from_slice(&parts)
 }

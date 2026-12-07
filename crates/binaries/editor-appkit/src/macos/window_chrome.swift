@@ -5,12 +5,14 @@ enum WindowRole: Int32 {
 
     var style: NSWindow.StyleMask {
         switch self {
-        case .launcher, .settings:
+        case .launcher:
             [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         case .editor:
             [.titled, .closable, .miniaturizable, .resizable]
         case .about:
             [.titled, .closable, .fullSizeContentView]
+        case .settings:
+            [.titled, .closable, .resizable, .fullSizeContentView]
         case .sheet:
             [.titled]
         }

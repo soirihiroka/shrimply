@@ -471,6 +471,7 @@ impl Editor {
     }
 
     fn show_settings(&self) {
+        let window = self.ivars().window.get().expect("window created");
         self.ivars()
             .settings
             .get_or_init(|| {
@@ -482,7 +483,7 @@ impl Editor {
                     .preferences;
                 settings::SettingsWindow::new(self.mtm(), Some(store.clone()))
             })
-            .present();
+            .present(window);
     }
 
     fn show_shortcuts(&self) {

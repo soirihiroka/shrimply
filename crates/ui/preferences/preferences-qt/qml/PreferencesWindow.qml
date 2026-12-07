@@ -252,7 +252,7 @@ DesktopWindow {
                 Label {
                     visible: root.wide && text.length > 0
                     text: root.page?.label || ""
-                    font.pixelSize: 28
+                    font.pixelSize: 20
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -260,9 +260,6 @@ DesktopWindow {
                     ColumnLayout {
                         id: section
                         required property var modelData
-                        readonly property var controls: modelData.controls || []
-                        readonly property var inlineActions: modelData.inline_actions
-                            ? controls.filter(control => control.widget === "button") : []
                         width: pageContent.innerWidth
                         spacing: 6
 
@@ -275,7 +272,8 @@ DesktopWindow {
                             Label {
                                 id: title
                                 Layout.fillWidth: true
-                                text: section.modelData.label || ""
+                                text: root.wide && section.modelData.label === root.page?.label
+                                    ? "" : section.modelData.label || ""
                                 font.weight: Font.DemiBold
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WordWrap
@@ -287,13 +285,21 @@ DesktopWindow {
                                 onClicked: root.activateSetting(heading.action)
                             }
                         }
-                        Repeater {
-                            model: section.inlineActions.length
-                                ? section.controls.filter(control => control.widget !== "button")
-                                : section.controls
-                            SettingRow {
-                                required property int index
-                                actions: index === 0 ? section.inlineActions : []
+                        Control {
+                            Layout.fillWidth: true
+                            visible: rows.count > 0
+                            background: Rectangle {
+                                color: root.palette.base
+                                border.color: root.palette.mid
+                                radius: 8
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 0
+                                Repeater {
+                                    id: rows
+                                    model: section.modelData.controls || []
+                                    SettingRow {}
+                                }
                             }
                         }
                     }
@@ -302,10 +308,11 @@ DesktopWindow {
         }
     }
 
-    component SettingRow: Frame {
+    component SettingRow: Control {
         id: row
         required property var modelData
-        property var actions: []
+        required property int index
+        readonly property var actions: modelData.actions || []
         readonly property string kind: modelData.widget
         Layout.fillWidth: true
         Layout.minimumHeight: 56
@@ -314,6 +321,15 @@ DesktopWindow {
         topPadding: 10
         bottomPadding: 10
         enabled: modelData.enabled !== false
+        background: Item {
+            Rectangle {
+                visible: row.index > 0
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: row.palette.mid
+            }
+        }
 
         contentItem: RowLayout {
             spacing: 12
@@ -329,7 +345,7 @@ DesktopWindow {
                 }
                 Label {
                     visible: row.kind !== "button" && text.length > 0
-                    text: (row.actions.length ? row.modelData.display : row.modelData.subtitle) || ""
+                    text: row.modelData.subtitle || ""
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
@@ -443,7 +459,7 @@ DesktopWindow {
                 }
             }
             Label {
-                visible: row.kind === "text" && !row.actions.length
+                visible: row.kind === "text"
                 text: row.modelData.display || ""
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
