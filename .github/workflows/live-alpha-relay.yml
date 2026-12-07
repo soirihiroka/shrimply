@@ -1,0 +1,17 @@
+name: Live alpha relay smoke
+on:
+  push:
+    branches: [codex/live-alpha-relay]
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
+      - uses: docker/setup-buildx-action@v4
+      - name: Test the relay in a disposable server
+        run: docker buildx build --progress=plain --file Dockerfile.project-server --target runtime --cache-from type=registry,ref=ghcr.io/soirihiroka/shrimply-project:buildcache .
