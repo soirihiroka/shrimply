@@ -481,11 +481,11 @@ impl Scene {
 
     /// Poll background results without requiring a live graphics context.
     pub fn update_media(&mut self) -> bool {
+        let mut changed = self.poll_external_content();
         if self.suspended {
-            return false;
+            return changed;
         }
         let playing = player_state::snapshot(&self.player).playing;
-        let mut changed = false;
         if let Some(point) = self.touch_input.poll_long_press() {
             self.event(Event::ContextMenu { point, touch: true });
             changed = true;
@@ -500,7 +500,6 @@ impl Scene {
         }
         changed |= self.maintain_video_recording();
         changed |= self.poll_drop_preview();
-        changed |= self.poll_external_content();
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
         changed |= self.performance.updated();

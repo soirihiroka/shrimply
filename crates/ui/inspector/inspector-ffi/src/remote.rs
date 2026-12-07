@@ -62,12 +62,16 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
     }).collect();
     let mut snapshot =
         json!({"target":format!("{:?}",document.target),"title":text(&document.title)});
-    if let Some((actions, files)) = document.media_bin() {
-        let controls = categories[0]["items"][0]["controls"]
-            .as_array_mut()
-            .expect("media bin controls");
-        let actions: Vec<_> = controls.drain(..actions.len()).collect();
-        for (model, control) in controls.iter_mut().zip(files) {
+    if let Some((actions, files)) = document.media_bin()
+        && let Some(controls) = categories
+            .first_mut()
+            .and_then(|category| category["items"][0]["controls"].as_array_mut())
+    {
+        let actions: Vec<_> = controls
+            .drain(..actions.iter().filter(|control| control.visible).count())
+            .collect();
+        let files = files.iter().filter(|control| control.visible);
+        for (model, control) in controls.iter_mut().zip(files.clone()) {
             model["media_path"] = json!(control.path);
             model["media_icon"] = json!(control.prefix_icon);
             model["media_source"] = json!(control.tooltip);
@@ -81,7 +85,7 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
             "search_label": text("Search files"),
             "add_label": text("Add to Media Bin"),
             "actions": actions,
-            "paths": files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+            "paths": files.map(|file| &file.path).collect::<Vec<_>>(),
         });
     }
     snapshot["categories"] = json!(categories);

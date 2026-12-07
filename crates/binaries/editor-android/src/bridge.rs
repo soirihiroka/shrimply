@@ -701,6 +701,12 @@ fn run_project(
                     timeline_dirty = false;
                 }
             }
+            if runtime.foreground
+                && !(viewport.visible && viewport.width > 0 && viewport.height > 0)
+            {
+                changed |= scene.poll_external_content();
+            }
+            while scene.take_external_import_event().is_some() {}
             requests = Some(scene.take_requests());
             while let Some(error) = scene.take_error() {
                 runtime.error = Some(error);

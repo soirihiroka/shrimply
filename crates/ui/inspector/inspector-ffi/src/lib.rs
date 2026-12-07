@@ -65,7 +65,20 @@ pub fn media_bin_controls(
     let [InspectorListItem::Flat(section)] = category.items.as_slice() else {
         return None;
     };
-    section.controls.split_at_checked(2)
+    let actions = section
+        .controls
+        .iter()
+        .take_while(|control| {
+            matches!(
+                control.action,
+                Some(
+                    shrimply_inspector_core::InspectorControlAction::AddBinFile
+                        | shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile
+                )
+            )
+        })
+        .count();
+    Some(section.controls.split_at(actions))
 }
 
 pub fn media_bin_matches(path: &str, query: &str) -> bool {

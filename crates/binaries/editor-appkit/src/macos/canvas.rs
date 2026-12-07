@@ -727,12 +727,10 @@ impl CanvasView {
     }
 
     fn drop_payload(pasteboard: &NSPasteboard) -> Option<DropPayload> {
-        if let Some(text) = pasteboard.stringForType(&NSString::from_str(
+        if let Some(payload) = pasteboard.stringForType(&NSString::from_str(
             shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME,
-        )) && let Some(path) =
-            shrimply_timeline_nori::external_content::dragged_bin_file(&text.to_string())
-        {
-            return Some(DropPayload::ProjectFile(path));
+        )) {
+            return Some(DropPayload::ProjectFile(payload.to_string()));
         }
         let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
         if let Some(mask) = pasteboard.stringForType(&mask_type) {
@@ -799,7 +797,8 @@ impl CanvasView {
                     {
                         self.ivars().drop_source.replace(Some((
                             path.clone(),
-                            super::media::ScopedUrl::new(files[0].clone()),
+                            super::media::ScopedUrl::new(files[0].clone())
+                                .expect("local drag file URL"),
                         )));
                     }
                     scene.update_external_files_preview(&paths, point)
@@ -1195,14 +1194,10 @@ impl CanvasView {
         }
         self.handle_timeline_requests()?;
         self.update_video_recording()?;
-        let (external_error, external_imports, caption_speech_updates, transcription_updates) = {
+        let (caption_speech_updates, transcription_updates) = {
             let mut content = self.ivars().content.borrow_mut();
             match &mut *content {
                 Content::Timeline(scene) => {
-                    let mut imports = Vec::new();
-                    while let Some(event) = scene.take_external_import_event() {
-                        imports.push(event);
-                    }
                     let mut transcription = Vec::new();
                     while let Some(update) = scene.take_transcription_update() {
                         transcription.push(update);
@@ -1211,11 +1206,9 @@ impl CanvasView {
                     while let Some(update) = scene.take_caption_speech_update() {
                         caption_speech.push(update);
                     }
-                    (scene.take_error(), imports, caption_speech, transcription)
+                    (caption_speech, transcription)
                 }
-                Content::Preview(_) | Content::Meter(_) => {
-                    (None, Vec::new(), Vec::new(), Vec::new())
-                }
+                Content::Preview(_) | Content::Meter(_) => (Vec::new(), Vec::new()),
             }
         };
         let source_deletion = if self.ivars().imports.borrow().source_deletion_open {
@@ -1229,12 +1222,6 @@ impl CanvasView {
             && let Err(error) =
                 super::media::confirm_source_deletion(request, &self.ivars().imports, self.mtm())
         {
-            self.show_error(&error);
-        }
-        for event in external_imports {
-            self.ivars().imports.borrow_mut().finish_external(event);
-        }
-        if let Some(error) = external_error {
             self.show_error(&error);
         }
         for update in caption_speech_updates {
@@ -1252,13 +1239,28 @@ impl CanvasView {
 }
 
 impl CanvasView {
+    pub(super) fn poll_timeline_imports(&self) -> Option<String> {
+        let mut content = self.ivars().content.borrow_mut();
+        let Content::Timeline(scene) = &mut *content else {
+            return None;
+        };
+        scene.poll_external_content();
+        self.finish_external_imports(scene);
+        scene.take_error()
+    }
+
+    fn finish_external_imports(&self, scene: &mut shrimply_timeline_nori::scene::Scene) {
+        let mut imports = self.ivars().imports.borrow_mut();
+        while let Some(event) = scene.take_external_import_event() {
+            imports.finish_external(event);
+        }
+    }
+
     pub fn suspend_timeline(&self) {
         if let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
             self.release_relative_pan(scene);
             scene.suspend();
-            while let Some(event) = scene.take_external_import_event() {
-                self.ivars().imports.borrow_mut().finish_external(event);
-            }
+            self.finish_external_imports(scene);
         }
         if let Err(error) = self.update_video_recording() {
             self.show_error(&error);

@@ -293,6 +293,12 @@ impl ToolkitTimeline {
             .ok_or("Track remux request is no longer active")?;
         self.scene.confirm_import_remux(batch, remux)
     }
+    pub fn poll_external_imports(&mut self) -> Option<String> {
+        self.scene.poll_external_content();
+        while self.scene.take_external_import_event().is_some() {}
+        self.scene.take_error()
+    }
+
     pub fn take_error(&mut self) -> Option<String> {
         self.interaction_error
             .take()
@@ -536,9 +542,7 @@ impl ToolkitTimeline {
         self.scene.confirm_delete_selected_tracks(deletion)
     }
     pub fn drop_project_file(&mut self, payload: &str, x: f32, y: f32) -> Result<(), String> {
-        let path = shrimply_timeline_nori::external_content::dragged_bin_file(payload)
-            .ok_or("The file belongs to a different project")?;
-        self.scene.drop_project_file(&path, vec2(x, y))
+        self.scene.drop_project_file(payload, vec2(x, y)).map(drop)
     }
 
     pub fn paste_context_clipboard_text(&mut self, text: String) -> Result<(), String> {
