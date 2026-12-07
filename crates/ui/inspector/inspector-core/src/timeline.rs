@@ -100,7 +100,10 @@ impl InspectorController {
             InspectorTarget::Item(address) | InspectorTarget::Transition { item: address, .. } => {
                 address
             }
-            InspectorTarget::Project | InspectorTarget::Track(_) => {
+            InspectorTarget::Project
+            | InspectorTarget::MediaBin
+            | InspectorTarget::Performance
+            | InspectorTarget::Track(_) => {
                 return Err("inspector target has no keyframe time".to_string());
             }
         };

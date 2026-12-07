@@ -1,7 +1,7 @@
 //! Typed reflected Ebi settings use the same metadata and validation as the inspector.
 use super::*;
 use shrimply_editing_api::protocol::{EbiClipResponse, GetEbiClipRequest, SetEbiClipRequest};
-use shrimply_project_document::project::{TextFiles, VideoItem};
+use shrimply_project_document::project::{ProjectSources, VideoItem};
 use shrimply_visual_core::ebi::reflection;
 
 async fn inspect_ebi(
@@ -19,7 +19,7 @@ async fn inspect_ebi(
         if !matches!(item.content, VideoItemContent::Ebi(_)) {
             return Err("addressed clip is not a Ebi clip".into());
         }
-        let files = item.project_text_path().map(|_| project.text_files.clone());
+        let files = item.project_text_path().map(|_| project.project_sources());
         (
             item,
             files,
@@ -58,10 +58,12 @@ async fn inspect_ebi(
         else {
             return Err("clip stopped being a Ebi clip during inspection".into());
         };
-        let current_files = current.project_text_path().map(|_| &project.text_files);
+        let current_files = current
+            .project_text_path()
+            .map(|_| project.project_sources());
         if current.file != expected.file
             || a.project_file != b.project_file
-            || files.as_ref() != current_files
+            || files != current_files
             || (current_files.is_none() && current.file.snapshot()?.revision() != source_revision)
             || a.parameters != b.parameters
         {
@@ -77,10 +79,10 @@ async fn inspect_ebi(
     ))
 }
 
-fn source_revision(item: &VideoItem, files: Option<&TextFiles>) -> Result<u64, String> {
+fn source_revision(item: &VideoItem, files: Option<&ProjectSources>) -> Result<u64, String> {
     if let Some(path) = item.project_text_path() {
         let text = files
-            .and_then(|files| files.get(path))
+            .and_then(|files| files.text.get(path))
             .ok_or_else(|| format!("Missing Ebi project file {path:?}"))?;
         let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(text.as_bytes());
         return Ok(u64::from_be_bytes(
@@ -203,7 +205,7 @@ pub(super) async fn set_ebi_clip(
     if content_revision(&project)? != original {
         return Err("project changed while the Ebi edit was being prepared; retry".into());
     }
-    let files = project.text_files.clone();
+    let files = project.project_sources();
     let item = project
         .video_item_mut(address)
         .ok_or("Ebi clip is no longer available")?;

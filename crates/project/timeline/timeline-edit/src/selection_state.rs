@@ -35,6 +35,7 @@ pub struct SelectionState {
     selected_gap_address: Option<TrackAddressGap>,
     legacy_selected_gap: Option<SelectedGap>,
     listeners: Vec<SelectionListener>,
+    performance_inspector: bool,
 }
 
 #[derive(Clone)]
@@ -49,6 +50,7 @@ pub struct SelectionSnapshot(SelectionState);
 pub fn snapshot(state: &SharedSelectionState) -> SelectionSnapshot {
     let mut snapshot = state.borrow().clone();
     snapshot.listeners.clear();
+    snapshot.performance_inspector = false;
     SelectionSnapshot(snapshot)
 }
 
@@ -58,6 +60,7 @@ pub fn restore(state: &SharedSelectionState, snapshot: SelectionSnapshot) {
         let listeners = std::mem::take(&mut state.listeners);
         *state = snapshot.0;
         state.listeners = listeners;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -78,6 +81,7 @@ pub fn new() -> SharedSelectionState {
         selected_gap_address: None,
         legacy_selected_gap: None,
         listeners: Vec::new(),
+        performance_inspector: false,
     }))
 }
 
@@ -90,6 +94,28 @@ pub fn connect_named(
         label,
         callback: Rc::new(listener),
     });
+}
+
+pub fn performance_inspector(state: &SharedSelectionState) -> bool {
+    state.borrow().performance_inspector
+}
+
+pub fn toggle_performance_inspector(state: &SharedSelectionState) -> bool {
+    let visible = !performance_inspector(state);
+    set_performance_inspector(state, visible);
+    visible
+}
+
+pub fn set_performance_inspector(state: &SharedSelectionState, visible: bool) {
+    let listeners = {
+        let mut state = state.borrow_mut();
+        if state.performance_inspector == visible {
+            return;
+        }
+        state.performance_inspector = visible;
+        state.listeners.clone()
+    };
+    notify_listeners(listeners);
 }
 
 pub fn focused_item(state: &SharedSelectionState) -> Option<SelectedItem> {
@@ -134,6 +160,7 @@ pub fn set_active_scope(state: &SharedSelectionState, scope: SequenceScopeId) {
             return;
         }
         state.active_scope = scope;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -192,6 +219,7 @@ pub fn set_focused_transition(
             return;
         }
         state.focused_transition = Some(side);
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -203,6 +231,7 @@ pub fn clear_focused_transition(state: &SharedSelectionState) {
         if state.focused_transition.take().is_none() {
             return;
         }
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -300,6 +329,7 @@ pub fn set_selected_items(
         state.legacy_focused_track = None;
         state.selected_gap_address = None;
         state.legacy_selected_gap = None;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
 
@@ -347,6 +377,7 @@ pub fn set_selected_nested_items(
         state.legacy_focused_track = None;
         state.selected_gap_address = None;
         state.legacy_selected_gap = None;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -422,6 +453,7 @@ pub fn set_selected_item_addresses(
         state.legacy_focused_track = None;
         state.selected_gap_address = None;
         state.legacy_selected_gap = None;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -465,6 +497,7 @@ pub fn set_selected_tracks(
         state.legacy_focused_track = focused_track;
         state.selected_gap_address = None;
         state.legacy_selected_gap = None;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
 
@@ -535,6 +568,7 @@ pub fn set_selected_track_addresses(
         state.legacy_focused_track = legacy_focused_track;
         state.selected_gap_address = None;
         state.legacy_selected_gap = None;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);
@@ -575,6 +609,7 @@ pub fn set_selected_gap(state: &SharedSelectionState, selected_gap: Option<Selec
         state.legacy_focused_track = None;
         state.selected_gap_address = None;
         state.legacy_selected_gap = selected_gap;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
 
@@ -633,6 +668,7 @@ pub fn set_selected_gap_address(
         state.legacy_focused_track = None;
         state.selected_gap_address = selected_gap;
         state.legacy_selected_gap = legacy_selected_gap;
+        state.performance_inspector = false;
         state.listeners.clone()
     };
     notify_listeners(listeners);

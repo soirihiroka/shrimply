@@ -97,6 +97,9 @@ impl ProjectChanges {
 fn shared_value(project: &Project) -> Result<Value, serde_json::Error> {
     let mut project = project.clone();
     project.clear_view_state();
+    project
+        .index_assets()
+        .map_err(|error| serde_json::Error::io(std::io::Error::other(error)))?;
     serde_json::to_value(project)
 }
 

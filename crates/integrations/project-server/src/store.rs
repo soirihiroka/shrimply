@@ -163,6 +163,7 @@ impl PreparedDocument {
             let typed: shrimply_project_document::project::Project =
                 decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
             typed.validate_text_files().map_err(Failure::BadRequest)?;
+            typed.validate_asset_files().map_err(Failure::BadRequest)?;
         }
         let (root, objects) = Objects::pack(&document, previous)?;
         Ok(Self {

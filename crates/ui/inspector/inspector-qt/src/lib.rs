@@ -158,6 +158,21 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
     })
 }
 
+fn project_dialog_document() -> Option<InspectorDocument> {
+    CONTROLLER.with_borrow(|controller| {
+        let snapshot = controller
+            .as_ref()?
+            .snapshot_for(InspectorTarget::Project, None);
+        let document = shrimply_inspector_ffi::basic(snapshot);
+        Some(InspectorDocument {
+            target: document.target,
+            title: document.title,
+            categories: document.categories,
+            preview_item: None,
+        })
+    })
+}
+
 fn take_document() -> Option<InspectorDocument> {
     receive_project_fonts();
     receive_cache_statuses();

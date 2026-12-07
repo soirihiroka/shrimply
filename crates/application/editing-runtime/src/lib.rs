@@ -896,6 +896,7 @@ async fn commit_candidate(
     operation_id: Option<Uuid>,
     canceled: &AtomicBool,
 ) -> Result<(Project, MediaRewrites), String> {
+    candidate.index_assets()?;
     let (media, rewrites) = if let Some(remote) = remote
         && candidate
             .assets()

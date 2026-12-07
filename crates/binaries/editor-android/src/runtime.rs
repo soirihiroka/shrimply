@@ -63,6 +63,7 @@ pub(crate) struct Runtime {
     pub player: SharedPlayerState,
     pub timeline: Option<shrimply_timeline_nori::scene::Scene>,
     inspector: Option<shrimply_inspector_core::InspectorController>,
+    project_inspector: Option<shrimply_inspector_core::InspectorController>,
     inspector_document: Option<shrimply_inspector_ffi::InspectorDocument>,
     inspector_interaction: shrimply_inspector_ffi::remote::Interaction,
     inspector_fonts: shrimply_inspector_ffi::remote::Fonts,
@@ -132,6 +133,7 @@ impl Runtime {
             status,
             timeline: None,
             inspector: None,
+            project_inspector: None,
             inspector_document: None,
             inspector_interaction: Default::default(),
             inspector_fonts: Default::default(),
@@ -414,10 +416,36 @@ impl Runtime {
             "preview_text_selection" => self.preview_text_request(request),
             "preview_copy_text" => Ok(json!({"clipboard_text":self.preview_selected_text()})),
             "preview_paint" => self.preview_paint_request(request),
+            "rename_project" => {
+                let project = self
+                    .backend
+                    .shared_project()
+                    .ok_or("Open a project first")?;
+                let name = request["name"].as_str().ok_or("Enter a project name")?;
+                project.borrow_mut().rename(name)?;
+                self.backend.snapshot()
+            }
+            "project_settings_dialog" => self.project_settings_dialog(request),
+            "toggle_performance_inspector" => {
+                if shrimply_timeline_edit::selection_state::toggle_performance_inspector(
+                    &self.backend.selection,
+                ) {
+                    self.inspector_visible = true;
+                    self.inspect_serial = self.inspect_serial.wrapping_add(1);
+                }
+                self.inspector_stamp = None;
+                Ok(self.preview_controls())
+            }
             "inspector_visible" => {
                 self.inspector_visible = request["visible"]
                     .as_bool()
                     .ok_or("inspector visibility requires a boolean")?;
+                if !self.inspector_visible {
+                    shrimply_timeline_edit::selection_state::set_performance_inspector(
+                        &self.backend.selection,
+                        false,
+                    );
+                }
                 self.inspector_stamp = None;
                 self.backend.snapshot()
             }
@@ -726,6 +754,7 @@ impl Runtime {
                 self.error = Some(error);
             }
             self.inspector = None;
+            self.project_inspector = None;
             self.inspector_document = None;
             self.inspector_interaction.clear();
             self.inspector_fonts = Default::default();
@@ -771,6 +800,10 @@ impl Runtime {
                             .default_text_font_family,
                     ),
                 );
+                self.project_inspector = self
+                    .inspector
+                    .clone()
+                    .map(|controller| controller.for_project_dialog());
                 #[cfg(target_os = "android")]
                 {
                     let audio = std::rc::Rc::new(

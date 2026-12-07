@@ -247,7 +247,7 @@ pub fn inspect_project_ebi(
     asset.bind_reader(bytes.len() as u64, move || {
         Ok(Box::new(std::io::Cursor::new(bytes.clone())))
     });
-    let sources = ebi_lang::TextSources(project.text_files.snapshot());
+    let sources = project.project_sources();
     inspect_ebi(
         asset.snapshot()?,
         entry,
@@ -256,6 +256,48 @@ pub fn inspect_project_ebi(
         default_visual_duration,
         true,
     )
+}
+
+pub fn inspect_ebi_bundle(
+    source: &Path,
+    root: &Path,
+    canvas_size: CanvasSize,
+    default_duration: Time,
+) -> Result<(MediaInfo, Vec<String>), String> {
+    let entry = source
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is outside the Ebi import root", source.display()))?
+        .to_str()
+        .ok_or("Ebi source path must be UTF-8")?
+        .replace('\\', "/");
+    let sources = ebi_lang::FileSources::new(root)?;
+    let snapshot = Asset::new(source).snapshot()?;
+    let info = inspect_ebi(
+        snapshot,
+        &entry,
+        &sources,
+        canvas_size,
+        default_duration,
+        true,
+    )?;
+    let mut engine = ebi_lang::Engine::default();
+    engine.viewport.width = canvas_size.width.max(1);
+    engine.viewport.height = canvas_size.height.max(1);
+    engine.available_duration = Some(info.duration.seconds);
+    let prepared = engine
+        .prepare(&entry, &sources, &Default::default())
+        .map_err(|error| error.to_string())?;
+    let mut paths: Vec<_> = prepared
+        .dependencies
+        .keys()
+        .map(|path| ebi_lang::source::dependency_path(path))
+        .filter(|path| shrimply_project_document::project::validate_text_path(path).is_ok())
+        .map(str::to_owned)
+        .collect();
+    paths.push(entry);
+    paths.sort();
+    paths.dedup();
+    Ok((info, paths))
 }
 
 fn inspect_ebi(
@@ -326,7 +368,14 @@ pub fn inspect(
     canvas_size: CanvasSize,
     default_visual_duration: Time,
 ) -> Result<MediaInfo, String> {
-    let source = Asset::new(path);
+    inspect_asset(Asset::new(path), canvas_size, default_visual_duration)
+}
+
+pub fn inspect_asset(
+    source: Asset,
+    canvas_size: CanvasSize,
+    default_visual_duration: Time,
+) -> Result<MediaInfo, String> {
     let snapshot = source.snapshot()?;
     let path = snapshot.path();
     let file_kind = file_kind(path).ok_or_else(|| "unsupported file type".to_string())?;

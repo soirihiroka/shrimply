@@ -41,6 +41,7 @@ pub mod qobject {
         #[qproperty(bool, ready)]
         #[qproperty(QString, loading_text, cxx_name = "loadingText")]
         #[qproperty(QString, project_title, cxx_name = "projectTitle")]
+        #[qproperty(QString, project_name, cxx_name = "projectName")]
         #[qproperty(bool, playing)]
         #[qproperty(bool, preview_controls_visible, cxx_name = "previewControlsVisible")]
         #[qproperty(bool, inspector_visible, cxx_name = "inspectorVisible")]
@@ -70,6 +71,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "toggleInspector"]
         fn toggle_inspector(self: Pin<&mut EditorBackend>);
+        #[qinvokable]
+        #[cxx_name = "renameProject"]
+        fn rename_project(self: Pin<&mut EditorBackend>, name: &QString);
+        #[qinvokable]
+        #[cxx_name = "togglePerformanceInspector"]
+        fn toggle_performance_inspector(self: Pin<&mut EditorBackend>);
         #[qinvokable]
         #[cxx_name = "toggleTimeline"]
         fn toggle_timeline(self: Pin<&mut EditorBackend>);
@@ -283,6 +290,7 @@ pub struct EditorBackendRust {
     ready: bool,
     loading_text: QString,
     project_title: QString,
+    project_name: QString,
     playing: bool,
     preview_controls_visible: bool,
     inspector_visible: bool,
@@ -326,6 +334,7 @@ impl Default for EditorBackendRust {
                 "Loading project…"
             }),
             project_title: QString::from("Shrimply"),
+            project_name: QString::from("Shrimply"),
             playing: false,
             preview_controls_visible: true,
             inspector_visible: layout.inspector_visible,
@@ -460,6 +469,14 @@ impl qobject::EditorBackend {
         if let Some(title) = session_update.title {
             self.as_mut()
                 .set_project_title(QString::from(title.text.as_str()));
+            let name = self
+                .rust()
+                .session
+                .as_deref()
+                .map(|session| QString::from(session.project.borrow().name.as_str()));
+            if let Some(name) = name {
+                self.as_mut().set_project_name(name);
+            }
         }
         let event = self
             .as_mut()
@@ -1013,7 +1030,37 @@ impl qobject::EditorBackend {
     }
 
     fn toggle_inspector(self: Pin<&mut Self>) {
+        if self.rust().inspector_visible
+            && let Some(session) = self.rust().session.as_deref()
+        {
+            session.dismiss_performance_inspector();
+        }
         self.update_editor_layout(|layout| layout.inspector_visible = !layout.inspector_visible);
+    }
+
+    fn rename_project(mut self: Pin<&mut Self>, name: &QString) {
+        let Some(result) = self
+            .rust()
+            .session
+            .as_deref()
+            .map(|session| session.rename_project(&name.to_string()))
+        else {
+            return;
+        };
+        if let Err(error) = result {
+            self.as_mut().emit_error("Could not rename project", &error);
+        }
+    }
+
+    fn toggle_performance_inspector(self: Pin<&mut Self>) {
+        let visible = self
+            .rust()
+            .session
+            .as_deref()
+            .is_some_and(EditorSession::toggle_performance_inspector);
+        if visible {
+            self.update_editor_layout(|layout| layout.inspector_visible = true);
+        }
     }
 
     fn toggle_timeline(self: Pin<&mut Self>) {

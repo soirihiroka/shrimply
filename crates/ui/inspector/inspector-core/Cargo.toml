@@ -27,6 +27,8 @@ shrimply-keyframe-graph-nori = { workspace = true }
 shrimply-manim-bridge = { workspace = true }
 panko-core = { workspace = true }
 shrimply-media-info = { workspace = true }
+shrimply-media-import.workspace = true
+shrimply-editing-api.workspace = true
 shrimply-pdf = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-property-transfer = { workspace = true }

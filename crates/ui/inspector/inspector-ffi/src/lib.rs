@@ -62,6 +62,7 @@ pub struct InspectorCategory {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CategoryIcon {
     Project,
+    MediaBin,
     Track,
     Text,
     Visual,
@@ -76,6 +77,7 @@ impl CategoryIcon {
     pub const fn symbolic_name(self) -> &'static str {
         match self {
             Self::Project | Self::Track => "sliders-horizontal-symbolic",
+            Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
             Self::Visual => "blend-tool-symbolic",
             Self::Audio => "audio-volume-high-symbolic",
@@ -171,6 +173,20 @@ pub enum InspectorListItem {
 
 pub fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
     let categories = match &snapshot.target {
+        InspectorTarget::MediaBin => vec![InspectorCategory {
+            key: "media-bin",
+            label: "Media Bin",
+            icon: CategoryIcon::MediaBin,
+            items: vec![InspectorListItem::Flat(snapshot.media_bin)],
+        }],
+        InspectorTarget::Performance => vec![InspectorCategory {
+            key: "performance",
+            label: "Performance",
+            icon: CategoryIcon::Performance,
+            items: vec![InspectorListItem::Flat(
+                shrimply_inspector_core::benchmarking::section(),
+            )],
+        }],
         InspectorTarget::Project => project::categories(
             snapshot
                 .project

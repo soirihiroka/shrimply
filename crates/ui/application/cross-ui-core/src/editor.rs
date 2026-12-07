@@ -95,6 +95,18 @@ pub struct EditorSession {
 }
 
 impl EditorSession {
+    pub fn rename_project(&self, name: &str) -> Result<(), String> {
+        self.project.borrow_mut().rename(name)
+    }
+
+    pub fn toggle_performance_inspector(&self) -> bool {
+        selection_state::toggle_performance_inspector(&self.selection_state)
+    }
+
+    pub fn dismiss_performance_inspector(&self) {
+        selection_state::set_performance_inspector(&self.selection_state, false);
+    }
+
     /// Execute shared menu commands and return window-level requests to the host.
     pub fn activate_project_menu(
         &self,

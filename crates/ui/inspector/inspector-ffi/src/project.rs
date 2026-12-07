@@ -21,33 +21,15 @@ pub(super) fn categories(project: &ProjectPresentation) -> Vec<InspectorCategory
     ));
     let mut tags = InspectorControl::new(ControlKind::Tags, "/tags", "Tags");
     tags.values.clone_from(&project.tags);
-    let config = InspectorSection {
-        controls: vec![
-            InspectorControl::new(ControlKind::Text, "/name", "Name").value(&project.name),
-            tags,
-            settings,
+    vec![InspectorCategory {
+        key: "project",
+        label: "Project",
+        icon: CategoryIcon::Project,
+        items: vec![
+            InspectorListItem::Flat(InspectorSection {
+                controls: vec![tags, settings],
+            }),
+            detail_item(&project.details()),
         ],
-    };
-    vec![
-        InspectorCategory {
-            key: "project",
-            label: "Project",
-            icon: CategoryIcon::Project,
-            items: vec![InspectorListItem::Flat(config)],
-        },
-        InspectorCategory {
-            key: "info",
-            label: "Info",
-            icon: CategoryIcon::Info,
-            items: vec![detail_item(&project.details())],
-        },
-        InspectorCategory {
-            key: "performance",
-            label: "Performance",
-            icon: CategoryIcon::Performance,
-            items: vec![InspectorListItem::Flat(
-                shrimply_inspector_core::benchmarking::section(),
-            )],
-        },
-    ]
+    }]
 }

@@ -208,6 +208,7 @@ fn build_ui(
         preferences.clone(),
         video_player.clone(),
         property_clipboard.clone(),
+        false,
     );
     let inspector_width = editor_layout.inspector_width.round() as i32;
     let inspector_pane = panel_pane(&inspector, PanelSide::Start);
@@ -246,12 +247,33 @@ fn build_ui(
     layout.set_shrink_start_child(false);
     layout.set_shrink_end_child(false);
 
-    let (header_bar, title, connection_indicator) = header_bar();
+    let (header_bar, title, connection_indicator) = header_bar(window, &session);
     let inspector_toggle = gtk::ToggleButton::builder()
         .active(editor_layout.inspector_visible)
         .icon_name("dock-left-symbolic")
         .tooltip_text(tr!("Toggle Inspector").as_ref())
         .build();
+    let performance = gtk::gio::SimpleAction::new("performance", None);
+    performance.connect_activate({
+        let session = session.clone();
+        let toggle = inspector_toggle.downgrade();
+        move |_, _| {
+            if session.toggle_performance_inspector()
+                && let Some(toggle) = toggle.upgrade()
+            {
+                toggle.set_active(true);
+            }
+        }
+    });
+    window.add_action(&performance);
+    inspector_toggle.connect_toggled({
+        let session = session.clone();
+        move |toggle| {
+            if !toggle.is_active() {
+                session.dismiss_performance_inspector();
+            }
+        }
+    });
     let stop_inspector = connect_panel_toggle(
         &inspector_toggle,
         &top,
@@ -894,22 +916,129 @@ fn project_loading_view_with_subtitle(subtitle: &str) -> adw::ToolbarView {
     toolbar
 }
 
-fn header_bar() -> (adw::HeaderBar, gtk::Label, gtk::Image) {
+fn header_bar(
+    window: &adw::ApplicationWindow,
+    session: &Rc<EditorSession>,
+) -> (adw::HeaderBar, gtk::Label, gtk::Image) {
     let title = gtk::Label::builder()
-        .label(tr!("Shrimply").as_ref())
+        .label(&session.title().text)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["title"])
         .build();
+    let title_button = gtk::Button::builder()
+        .child(&title)
+        .css_classes(["flat"])
+        .tooltip_text(tr!("Rename project").as_ref())
+        .build();
+    let entry = gtk::Entry::builder().xalign(0.5).width_chars(16).build();
+    let stack = gtk::Stack::new();
+    stack.add_named(&title_button, Some("title"));
+    stack.add_named(&entry, Some("edit"));
+    title_button.connect_clicked({
+        let stack = stack.downgrade();
+        let entry = entry.clone();
+        let session = session.clone();
+        move |_| {
+            let Some(stack) = stack.upgrade() else { return };
+            entry.set_text(&session.project.borrow().name);
+            stack.set_visible_child_name("edit");
+            entry.grab_focus();
+            entry.select_region(0, -1);
+        }
+    });
+    let finish = Rc::new({
+        let stack = stack.downgrade();
+        let entry = entry.downgrade();
+        let session = session.clone();
+        move |commit| {
+            let (Some(stack), Some(entry)) = (stack.upgrade(), entry.upgrade()) else {
+                return;
+            };
+            if stack.visible_child_name().as_deref() != Some("edit") {
+                return;
+            }
+            stack.set_visible_child_name("title");
+            if commit && let Err(error) = session.rename_project(&entry.text()) {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&stack, &error);
+            }
+        }
+    });
+    entry.connect_activate({
+        let finish = finish.clone();
+        move |_| finish(true)
+    });
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave({
+        let finish = finish.clone();
+        move |_| finish(true)
+    });
+    entry.add_controller(focus);
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            finish(false);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    entry.add_controller(keys);
+
+    let settings = gtk::Button::builder()
+        .icon_name("sliders-horizontal-symbolic")
+        .tooltip_text(tr!("Project Settings").as_ref())
+        .css_classes(["flat"])
+        .build();
+    let dialog = Rc::new(gtk::glib::WeakRef::<adw::Dialog>::new());
+    settings.connect_clicked({
+        let window = window.downgrade();
+        let session = session.clone();
+        move |button| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.present(Some(&window));
+                return;
+            }
+            let content = inspector::new(
+                session.project.clone(),
+                session.player_state.clone(),
+                inspector::selection_state::new(),
+                inspector::preview_focus::new(),
+                session.preferences.clone(),
+                button.clone().upcast(),
+                session.property_clipboard.clone(),
+                true,
+            );
+            let toolbar = adw::ToolbarView::new();
+            toolbar.add_top_bar(&adw::HeaderBar::new());
+            toolbar.set_content(Some(&content));
+            let window_dialog = adw::Dialog::builder()
+                .title(tr!("Project Settings").as_ref())
+                .content_width(480)
+                .content_height(560)
+                .child(&toolbar)
+                .build();
+            dialog.set(Some(&window_dialog));
+            window_dialog.present(Some(&window));
+        }
+    });
+
     let connection_indicator = gtk::Image::builder()
         .icon_name("system-users-symbolic")
         .pixel_size(16)
         .tooltip_text(tr!("Collaborators are editing this project").as_ref())
         .visible(false)
         .build();
-    let title_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    title_box.append(&connection_indicator);
-    title_box.append(&title);
-
+    let leading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    leading.set_width_request(34);
+    leading.append(&connection_indicator);
+    let title_box = gtk::CenterBox::builder()
+        .start_widget(&leading)
+        .center_widget(&stack)
+        .end_widget(&settings)
+        .build();
     (
         adw::HeaderBar::builder().title_widget(&title_box).build(),
         title,

@@ -192,6 +192,7 @@ pub fn build(editor: &Editor) -> Layout {
         session.property_clipboard.clone(),
         session.preview_focus.clone(),
         session.preferences.clone(),
+        false,
         mtm,
     );
 
@@ -229,23 +230,34 @@ pub fn build(editor: &Editor) -> Layout {
     loading_indicator.set_tint(Some(&NSColor::secondaryLabelColor()));
     loading_indicator.mount(&loading_status);
     preview_tools.addArrangedSubview(&loading_status);
-    let [frame_rate, speed] = ["--", "x1"].map(|text| {
-        let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-        label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        label
-            .heightAnchor()
-            .constraintEqualToConstant(BUTTON_SIZE)
-            .setActive(true);
-        preview_tools.addArrangedSubview(&label);
-        label
-    });
+    let frame_rate = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("--"),
+            Some(editor),
+            Some(sel!(togglePerformanceInspector:)),
+            mtm,
+        )
+    };
+    frame_rate.setBordered(false);
     frame_rate.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
         NSFont::systemFontSize(),
         unsafe { objc2_app_kit::NSFontWeightRegular },
     )));
-    frame_rate.setToolTip(Some(&NSString::from_str("Frame rate")));
+    frame_rate.setToolTip(Some(&NSString::from_str("Performance")));
+    frame_rate
+        .heightAnchor()
+        .constraintEqualToConstant(BUTTON_SIZE)
+        .setActive(true);
+    preview_tools.addArrangedSubview(&frame_rate);
+    let speed = NSTextField::labelWithString(&NSString::from_str("x1"), mtm);
+    speed.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    speed.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+    speed
+        .heightAnchor()
+        .constraintEqualToConstant(BUTTON_SIZE)
+        .setActive(true);
     speed.setToolTip(Some(&NSString::from_str("Playback speed")));
+    preview_tools.addArrangedSubview(&speed);
     let guides = button(toolbar::GUIDE_ICON, "Guides", mtm);
     guides.setBordered(false);
     guides.setEnabled(true);
