@@ -1,14 +1,27 @@
 use super::InspectorContext;
 use adw::prelude::*;
 use shrimply_components_gtk::{tr, ui::SingleLineTextInput};
-use shrimply_inspector_core::MediaFileProperties;
+use shrimply_inspector_core::{InspectorController, MediaFileProperties};
 use shrimply_inspector_ffi::MediaFileAction;
 use std::rc::Rc;
+
+#[derive(Clone)]
+struct FileMenu {
+    controller: InspectorController,
+    refresh: Rc<dyn Fn()>,
+    visible: Rc<gtk::glib::WeakRef<gtk::Popover>>,
+    error_anchor: gtk::glib::WeakRef<gtk::Box>,
+}
 
 pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext) {
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
-    let context = context.clone();
+    let context = FileMenu {
+        controller: context.inspector_core.clone(),
+        refresh: context.refresh.clone(),
+        visible: context.media_properties.clone(),
+        error_anchor: context.category_bar.downgrade(),
+    };
     click.connect_pressed(move |gesture, _, x, y| {
         let Some(row) = gesture.widget() else { return };
         gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -29,11 +42,11 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
 fn activate(
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
-    context: &InspectorContext,
+    context: &FileMenu,
     path: &str,
     action: MediaFileAction,
 ) {
-    let properties = match context.inspector_core.media_file_properties(path) {
+    let properties = match context.controller.media_file_properties(path) {
         Ok(properties) => properties,
         Err(error) => {
             shrimply_components_gtk::toast::show_confirmation_text_for_widget(row, &error);
@@ -63,12 +76,12 @@ fn popup(
     panel: &impl IsA<gtk::Popover>,
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
-    context: &InspectorContext,
+    context: &FileMenu,
 ) {
-    if let Some(previous) = context.media_properties.upgrade() {
+    if let Some(previous) = context.visible.upgrade() {
         previous.popdown();
     }
-    context.media_properties.set(Some(panel.as_ref()));
+    context.visible.set(Some(panel.as_ref()));
     panel.set_position(gtk::PositionType::Bottom);
     panel.set_pointing_to(Some(&point));
     panel.set_parent(row);
@@ -79,7 +92,7 @@ fn popup(
 fn menu<T: 'static>(
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
-    context: &InspectorContext,
+    context: &FileMenu,
     items: impl IntoIterator<Item = (String, T)>,
     activate: impl Fn(&gtk::Widget, &T) + 'static,
 ) {
@@ -93,7 +106,7 @@ fn menu<T: 'static>(
         let row = row.downgrade();
         let activate = activate.clone();
         action.connect_activate(move |_, _| {
-            if let Some(row) = row.upgrade() {
+            if let Some(row) = row.upgrade().filter(|row| row.root().is_some()) {
                 activate(&row, &item);
             }
         });
@@ -109,7 +122,7 @@ fn menu<T: 'static>(
 fn rename(
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
-    context: &InspectorContext,
+    context: &FileMenu,
     properties: MediaFileProperties,
 ) {
     let panel = gtk::Popover::new();
@@ -118,7 +131,7 @@ fn rename(
     let entry = SingleLineTextInput::builder(&properties.path).build();
     entry.set_placeholder_text(Some(tr!("File path").as_ref()));
     entry.set_width_chars(28);
-    let save = gtk::Button::with_label(tr!(MediaFileAction::Rename.label()).as_ref());
+    let save = gtk::Button::with_label(tr!("Rename").as_ref());
     controls.append(&entry);
     controls.append(&save);
     content.append(&controls);
@@ -131,7 +144,7 @@ fn rename(
     content.append(&error);
     let commit = Rc::new({
         let panel = panel.downgrade();
-        let controller = context.inspector_core.clone();
+        let controller = context.controller.clone();
         let refresh = context.refresh.clone();
         let token = properties.rename_token;
         move |entry: &gtk::Entry| match controller.rename_media_file(&token, &entry.text()) {
@@ -171,12 +184,12 @@ fn rename(
 fn replace_source(
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
-    context: &InspectorContext,
+    context: &FileMenu,
     properties: MediaFileProperties,
 ) {
-    let controller = context.inspector_core.clone();
+    let controller = context.controller.clone();
     let refresh = context.refresh.clone();
-    let anchor = context.category_bar.downgrade();
+    let anchor = context.error_anchor.clone();
     let finish = move |result: Result<(), String>| match result {
         Ok(()) => refresh(),
         Err(error) => {
@@ -200,7 +213,7 @@ fn replace_source(
         }
         return;
     }
-    let title = MediaFileAction::ReplaceSource.label();
+    let title = "Replace Source";
     let dialog = gtk::FileDialog::builder()
         .title(tr!(title).as_ref())
         .build();

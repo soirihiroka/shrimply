@@ -15,20 +15,6 @@ use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
 };
 
-fn indexed_media_project(project: &Project) -> Result<Cow<'_, Project>, String> {
-    if project
-        .timeline_assets()
-        .iter()
-        .any(|asset| asset.project_path().is_none())
-    {
-        let mut indexed = project.clone();
-        indexed.index_assets()?;
-        Ok(Cow::Owned(indexed))
-    } else {
-        Ok(Cow::Borrowed(project))
-    }
-}
-
 pub(crate) fn media_bin(project: &Project) -> InspectorSection {
     use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
 
@@ -40,7 +26,7 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
             .action(InspectorControlAction::CreateEbiBinFile)
             .action_style(ActionButtonStyle::Flat),
     ];
-    let project = indexed_media_project(project).unwrap_or(Cow::Borrowed(project));
+    let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
     let mut paths = project
         .asset_files
         .keys()
@@ -192,7 +178,7 @@ impl BinImports {
 impl crate::InspectorController {
     pub fn media_file_properties(&self, path: &str) -> Result<MediaFileProperties, String> {
         let project = self.project.borrow();
-        let project = indexed_media_project(&project)?;
+        let project = project.indexed_assets()?;
         let identity = media_file_identity(&project, path)?;
         let rename_token =
             serde_json::to_string(&(project::active_project_path(), path, &identity))
@@ -275,7 +261,7 @@ impl crate::InspectorController {
         }
         let project = {
             let project = self.project.borrow();
-            indexed_media_project(&project)?.into_owned()
+            project.indexed_assets()?.into_owned()
         };
         verify_media_file(&project, &path, &identity)?;
         if path == new_path {

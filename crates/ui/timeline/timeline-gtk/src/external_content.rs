@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use shrimply_components_gtk::ui::I18nAlertDialogExt;
+use shrimply_components_gtk::{drag_drop::ProjectFileDrag, ui::I18nAlertDialogExt};
 
 use super::TimelineRuntime;
 use super::interaction::show_error_dialog;
@@ -12,6 +12,7 @@ use super::interaction::show_error_dialog;
 pub(super) enum Content {
     Text(String),
     Files(Vec<PathBuf>),
+    ProjectFile(String),
     Image(glib::Bytes),
     Texture(gdk::Texture),
     Url(String),
@@ -22,6 +23,7 @@ impl Content {
         match self {
             Self::Text(_) => "text",
             Self::Files(_) => "file",
+            Self::ProjectFile(_) => "project file",
             Self::Image(_) | Self::Texture(_) => "image",
             Self::Url(_) => "URL",
         }
@@ -54,6 +56,9 @@ pub(super) fn insert(
     let content = match content {
         Content::Text(text) => {
             Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
+        }
+        Content::ProjectFile(payload) => {
+            Ok(shrimply_timeline_nori::external_content::ExternalDrop::ProjectFile(payload))
         }
         Content::Image(bytes) => stage_clipboard_image(&bytes),
         Content::Texture(texture) => stage_clipboard_image(&texture.save_to_png_bytes()),
@@ -191,6 +196,12 @@ pub(super) fn from_value(value: &glib::Value) -> Option<Content> {
                 .get::<gio::File>()
                 .ok()
                 .and_then(|file| content_from_files([file]))
+        })
+        .or_else(|| {
+            value
+                .get::<ProjectFileDrag>()
+                .ok()
+                .map(|payload| Content::ProjectFile(payload.0))
         })
         .or_else(|| value.get::<gdk::Texture>().ok().map(Content::Texture))
         .or_else(|| {

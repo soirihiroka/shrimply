@@ -807,7 +807,10 @@ impl CanvasView {
                 DropPayload::Mask(mask) => mask
                     .parse()
                     .is_ok_and(|modifier_id| scene.mask_drop_target(modifier_id, point)),
-                DropPayload::Image | DropPayload::ImageUrl(_) | DropPayload::ProjectFile(_) => {
+                DropPayload::ProjectFile(payload) => {
+                    scene.update_project_file_preview(&payload, point)
+                }
+                DropPayload::Image | DropPayload::ImageUrl(_) => {
                     scene.clear_drop_preview();
                     scene.external_drop_target(point)
                 }
@@ -816,7 +819,6 @@ impl CanvasView {
         if accepted {
             NSDragOperation::Copy
         } else {
-            self.clear_drop_preview();
             NSDragOperation::None
         }
     }

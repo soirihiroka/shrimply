@@ -74,7 +74,7 @@ impl Imports {
 
     pub fn poll(&mut self, session: &EditorSession) -> Result<(), String> {
         loop {
-            let completion = self.queue.poll(&mut session.project.borrow_mut());
+            let completion = self.queue.poll(&mut session.project.borrow_mut(), None);
             let Some(completion) = completion else {
                 return Ok(());
             };
