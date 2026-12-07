@@ -1465,6 +1465,8 @@ fn settings_row<'a>(
     let title = NSString::from_str(title);
     let subtitle = NSString::from_str(subtitle);
     let mut parts: Vec<&AnyObject> = vec![title.as_ref(), subtitle.as_ref()];
-    parts.extend(accessories);
+    for accessory in accessories {
+        parts.push(accessory);
+    }
     NSArray::from_slice(&parts)
 }
