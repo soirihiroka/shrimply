@@ -531,11 +531,7 @@ impl ProjectClient {
         }
     }
 
-    pub(super) fn sync(
-        &self,
-        id: Uuid,
-        request: &SyncRequest,
-    ) -> Result<SyncResponse, RequestError> {
+    pub fn sync(&self, id: Uuid, request: &SyncRequest) -> Result<SyncResponse, RequestError> {
         let request = self.request(project_value(id, request)?)?;
         let reply = call(self.rpc(false).sync(request))?;
         let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
@@ -690,16 +686,62 @@ impl ProjectClient {
         MediaReader::new(self.clone(), self.base.as_str(), id, blob, cache)
     }
 
-    pub(super) fn keep_uploaded(
+    pub(super) fn blob_metadata(&self, id: Uuid, digest: &str) -> Result<Vec<u8>, RequestError> {
+        let request = self.request(blob_id(id, digest)?)?;
+        call(self.rpc(false).blob_metadata(request)).map(|metadata| metadata.msgpack)
+    }
+
+    pub(super) fn resolve_http_asset(
         &self,
         id: Uuid,
-        blob: &MediaBlob,
-        source: &Path,
-        cache: &MediaCache,
-    ) -> io::Result<()> {
-        cache.keep_uploaded(self.base.as_str(), id, blob, source)
+        url: &str,
+        lease: &str,
+    ) -> Result<rpc::HttpAsset, RequestError> {
+        let request = self.request(rpc::HttpAssetRequest {
+            project: id.to_string(),
+            url: url.to_owned(),
+            lease: lease.to_owned(),
+        })?;
+        call(self.rpc(false).resolve_http_asset(request))
+    }
+
+    pub(super) fn finish_http_asset(
+        &self,
+        id: Uuid,
+        url: &str,
+        lease: &str,
+        digest: Option<String>,
+    ) -> Result<rpc::HttpAsset, RequestError> {
+        let request = self.request(rpc::HttpAssetCapture {
+            project: id.to_string(),
+            url: url.to_owned(),
+            lease: lease.to_owned(),
+            digest,
+        })?;
+        call(self.rpc(false).finish_http_asset(request))
+    }
+
+    pub(super) fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
+        let request = self.request(rpc::ProjectId {
+            project: id.to_string(),
+        })?;
+        call(self.rpc(false).list_http_assets(request)).map(|response| response.assets)
     }
     pub fn upload_file(&self, id: Uuid, path: &Path) -> Result<MediaBlob, RequestError> {
+        self.upload_named_file(
+            id,
+            path,
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+        )
+    }
+
+    pub(super) fn upload_named_file(
+        &self,
+        id: Uuid,
+        path: &Path,
+        filename: Option<String>,
+    ) -> Result<MediaBlob, RequestError> {
         let mut file = File::open(path).map_err(RequestError::Media)?;
         let mut hash = Writer::default();
         let length = io::copy(&mut file, &mut hash).map_err(RequestError::Media)?;
@@ -707,7 +749,7 @@ impl ProjectClient {
             digest: hash.finish(),
             length,
         };
-        self.upload_blob(id, path, &blob)?;
+        self.upload_blob(id, path, &blob, filename)?;
         Ok(blob)
     }
 
@@ -716,6 +758,7 @@ impl ProjectClient {
         id: Uuid,
         path: &Path,
         blob: &MediaBlob,
+        filename: Option<String>,
     ) -> Result<(), RequestError> {
         use rpc::blob_upload::Packet;
 
@@ -738,6 +781,7 @@ impl ProjectClient {
                     offset,
                     length,
                     total: blob.length,
+                    original_filename: filename.clone(),
                 })),
             };
             let read_error = Arc::new(Mutex::new(None));
@@ -808,6 +852,7 @@ impl ProjectClient {
             offset,
             length: length as u64,
             total: blob.length,
+            original_filename: None,
         })?;
         let mut client = self.rpc(true);
         let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;

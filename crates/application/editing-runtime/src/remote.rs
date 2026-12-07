@@ -1,14 +1,10 @@
-use std::{
-    path::Path,
-    sync::{Mutex, mpsc},
-    time::Instant,
-};
+use std::{path::Path, sync::mpsc, time::Instant};
 
 use shrimply_editing_api::protocol::SessionMesh;
 use shrimply_project_protocol::{LiveRecordingRequest, MeshHostDevices};
 use shrimply_project_service::{
     MediaCache, Presence, ProjectClient, RequestError, ServerVersion, SharedWorkspace,
-    WorkspaceUpdate,
+    SyncRequest as ServerSyncRequest, SyncResponse,
 };
 
 use super::*;
@@ -35,7 +31,8 @@ pub(super) struct Session {
     participants: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
     pub(super) mesh: SessionMesh,
-    revision: Option<u64>,
+    revision: u64,
+    publishing: bool,
     last_error: Option<String>,
     pub(super) server_version: Option<ServerVersion>,
     pub(super) connected: bool,
@@ -43,34 +40,24 @@ pub(super) struct Session {
 
 struct SyncWorker {
     send: async_channel::Sender<SyncRequest>,
-    receive: async_channel::Receiver<(Option<ServerVersion>, Result<WorkspaceUpdate, String>)>,
+    receive: async_channel::Receiver<SyncResult>,
     inventory: mpsc::SyncSender<(Instant, MeshHostDevices)>,
 }
 
+type SyncResult = (
+    Option<ServerVersion>,
+    Option<String>,
+    Result<SyncResponse, String>,
+);
+
 struct SyncRequest {
+    revision: u64,
     presence: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
 }
 
 impl SyncWorker {
-    fn start(
-        workspace: SharedWorkspace,
-        uploads: SharedWorkspace,
-        client: ProjectClient,
-        cache: MediaCache,
-    ) -> Self {
-        let (wake_upload, upload_events) = async_channel::bounded(1);
-        let upload_error = Arc::new(Mutex::new(None));
-        let upload_error_thread = upload_error.clone();
-        let upload_client = client.clone();
-        thread::spawn(move || {
-            while upload_events.recv_blocking().is_ok() {
-                let result = uploads.upload_pending(&upload_client, &cache);
-                *upload_error_thread
-                    .lock()
-                    .expect("upload status lock poisoned") = result.err();
-            }
-        });
+    fn start(workspace: SharedWorkspace, client: ProjectClient, cache: MediaCache) -> Self {
         let (send, incoming) = async_channel::bounded(1);
         let (outgoing, receive) = async_channel::bounded(1);
         let project_id = workspace.link().project_id;
@@ -103,10 +90,10 @@ impl SyncWorker {
             }
         });
         thread::spawn(move || {
-            let mut workspace = workspace;
             let mut next_version_probe = Instant::now();
             let mut pending_recordings = Vec::new();
             while let Ok(SyncRequest {
+                revision,
                 presence,
                 recording_requests,
             }) = incoming.recv_blocking()
@@ -117,35 +104,38 @@ impl SyncWorker {
                         .into_iter()
                         .map(|request| (deadline, request)),
                 );
-                if workspace.has_pending_uploads().unwrap_or_default() {
-                    let _ = wake_upload.try_send(());
-                }
-                let mut result = workspace.synchronize(&client, presence).map(|mut update| {
-                    if update.conflict.is_none() {
-                        update.conflict = upload_error
-                            .lock()
-                            .expect("upload status lock poisoned")
-                            .clone();
-                    }
-                    update
-                });
-                let rejected = result.as_ref().is_ok_and(|update| update.rejected_edits);
-                let can_start =
-                    result.is_ok() && matches!(workspace.has_pending_edits(), Ok(false));
+                let mut warning = None;
+                let mut result = client
+                    .sync(
+                        project_id,
+                        &ServerSyncRequest {
+                            revision,
+                            presence: None,
+                            participants: presence,
+                        },
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut update| {
+                        if let Some(version) = &mut update.version {
+                            workspace.bind_media(
+                                Arc::make_mut(&mut version.project),
+                                &client,
+                                &cache,
+                            )?;
+                        }
+                        Ok(update)
+                    });
                 pending_recordings.retain(|(until, request)| {
                     let response = if !matches!(request, LiveRecordingRequest::Finish(_))
                         && Instant::now() >= *until
                     {
-                        if let Ok(update) = &mut result {
-                            update.conflict.get_or_insert_with(|| {
-                                "Recording request expired while synchronizing the project.".into()
-                            });
-                        }
+                        warning.get_or_insert_with(|| {
+                            "Recording request expired while synchronizing the project.".into()
+                        });
                         return false;
                     } else {
                         match request {
-                            LiveRecordingRequest::Start(_) if rejected => return false,
-                            LiveRecordingRequest::Start(_) if !can_start => return true,
+                            LiveRecordingRequest::Start(_) if result.is_err() => return true,
                             LiveRecordingRequest::Start(recording) => client
                                 .start_coordinated_recording(project_id, recording)
                                 .map(|_| ()),
@@ -164,9 +154,7 @@ impl SyncWorker {
                         | Err(error @ RequestError::Rpc(_))
                             if matches!(request, LiveRecordingRequest::Start(_)) =>
                         {
-                            if let Ok(update) = &mut result {
-                                update.conflict.get_or_insert_with(|| error.to_string());
-                            }
+                            warning.get_or_insert_with(|| error.to_string());
                             false
                         }
                         Err(RequestError::Rejected { .. }) => false,
@@ -185,7 +173,7 @@ impl SyncWorker {
                     version = client.version().ok();
                     next_version_probe = Instant::now() + VERSION_PROBE_INTERVAL;
                 }
-                if outgoing.send_blocking((version, result)).is_err() {
+                if outgoing.send_blocking((version, warning, result)).is_err() {
                     break;
                 }
             }
@@ -198,80 +186,130 @@ impl SyncWorker {
     }
 }
 
+pub(super) struct OpenProject {
+    workspace: SharedWorkspace,
+    client: ProjectClient,
+    cache: MediaCache,
+    revision: u64,
+}
+
+impl OpenProject {
+    pub(super) fn open(path: &Path) -> Result<Option<(Self, Project)>, String> {
+        let Some(workspace) = SharedWorkspace::open(path)? else {
+            return Ok(None);
+        };
+        let client = ProjectClient::new(&workspace.link().server)?;
+        let cache = workspace.media_cache()?;
+        let version = workspace.get(&client)?;
+        let mut project = Arc::unwrap_or_clone(version.project);
+        workspace.bind_media(&mut project, &client, &cache)?;
+        shrimply_project_document::project::restore_editor_view(path, &mut project);
+        Ok(Some((
+            Self {
+                workspace,
+                client,
+                cache,
+                revision: version.revision,
+            },
+            project,
+        )))
+    }
+}
+
 impl Session {
     pub(super) fn open(
-        project_path: &Path,
+        opened: OpenProject,
         project: Rc<RefCell<Project>>,
         player: SharedPlayerState,
         selection: SharedSelectionState,
-    ) -> Result<Option<Rc<RefCell<Self>>>, String> {
-        let Some(workspace) = SharedWorkspace::open(project_path)? else {
-            return Ok(None);
-        };
-        let media_cache = workspace.media_cache()?;
-        let media_client = ProjectClient::new(&workspace.link().server)?;
-        let connection = || {
-            SharedWorkspace::open(project_path)?
-                .ok_or_else(|| "shared project workspace was removed".to_string())
-        };
-        let worker = SyncWorker::start(
-            connection()?,
-            connection()?,
-            media_client.clone(),
-            media_cache.clone(),
-        );
-        let name = peers::local_name();
-        let revision = Some(workspace.confirmed_revision()?);
-        let session = Self {
+    ) -> Rc<RefCell<Self>> {
+        let OpenProject {
+            workspace,
+            client,
+            cache,
+            revision,
+        } = opened;
+        let worker = SyncWorker::start(workspace.clone(), client.clone(), cache.clone());
+        Rc::new(RefCell::new(Self {
             workspace,
             worker,
-            media_client,
-            media_cache,
+            media_client: client,
+            media_cache: cache,
             project,
             player,
             selection,
             id: Uuid::new_v4(),
-            name,
+            name: peers::local_name(),
             pending: false,
             next_sync: Instant::now(),
             participants: Vec::new(),
             recording_requests: Vec::new(),
             mesh: SessionMesh::default(),
             revision,
+            publishing: false,
             last_error: None,
             server_version: None,
-            connected: false,
-        };
-        session.adopt_draft()?;
-        Ok(Some(Rc::new(RefCell::new(session))))
-    }
-
-    pub(super) fn upload_directory(&self) -> PathBuf {
-        self.workspace.upload_directory().to_path_buf()
+            connected: true,
+        }))
     }
 
     pub(super) fn waveform_source(&self) -> (ProjectClient, Uuid) {
         (self.media_client.clone(), self.workspace.link().project_id)
     }
 
-    pub(super) fn queue(
-        &self,
-        before: &Project,
-        after: &Project,
+    pub(super) async fn publish(
+        session: &Rc<RefCell<Self>>,
+        before: Project,
+        after: Project,
         label: &str,
-        media: &[shrimply_project_service::MediaBlob],
-        receipt: Option<(Uuid, &MediaRewrites)>,
-    ) -> Result<(), String> {
-        self.workspace.queue(before, after, label, media, receipt)
-    }
-
-    pub(super) fn attached_receipt(&self, id: Uuid) -> Result<Option<MediaRewrites>, String> {
-        self.workspace.attached_receipt(id)
-    }
-
-    pub(super) fn bind_media(&self, project: &mut Project) -> Result<(), String> {
-        self.workspace
-            .bind_media(project, &self.media_client, &self.media_cache)
+        operation: Uuid,
+        canceled: Arc<AtomicBool>,
+    ) -> Result<(Project, MediaRewrites), String> {
+        let (workspace, client, cache, revision) = {
+            let mut session = session.borrow_mut();
+            session.publishing = true;
+            (
+                session.workspace.clone(),
+                session.media_client.clone(),
+                session.media_cache.clone(),
+                session.revision,
+            )
+        };
+        let (sender, receiver) = async_channel::bounded(1);
+        let label = label.to_owned();
+        thread::spawn(move || {
+            let head = shrimply_project_service::ProjectVersion {
+                revision,
+                project: Arc::new(before),
+            };
+            let result = workspace
+                .publish(&client, head, after, &label, operation, &canceled)
+                .and_then(|(version, rewrites)| {
+                    let mut project = Arc::unwrap_or_clone(version.project);
+                    workspace.bind_media(&mut project, &client, &cache)?;
+                    Ok((version.revision, project, rewrites))
+                });
+            let _ = sender.send_blocking(result);
+        });
+        let result = receiver
+            .recv()
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        let mut session = session.borrow_mut();
+        session.publishing = false;
+        match result {
+            Ok((revision, mut project, rewrites)) => {
+                session.revision = revision;
+                session.last_error = None;
+                project.copy_view_state_from(&session.project.borrow());
+                Ok((project, rewrites))
+            }
+            Err(error) => {
+                session.last_error = Some(error.clone());
+                Err(error)
+            }
+        }
     }
 
     pub(super) fn set_inventory(&mut self, inventory: MeshHostDevices) {
@@ -311,21 +349,26 @@ impl Session {
 
     pub(super) fn poll(&mut self, mut local: Vec<Presence>) {
         if self.pending {
-            let (version, result) = match self.worker.receive.try_recv() {
+            let (version, warning, result) = match self.worker.receive.try_recv() {
                 Ok(result) => result,
                 Err(async_channel::TryRecvError::Empty) => return,
-                Err(async_channel::TryRecvError::Closed) => {
-                    (None, Err("project synchronization worker stopped".into()))
-                }
+                Err(async_channel::TryRecvError::Closed) => (
+                    None,
+                    None,
+                    Err("project synchronization worker stopped".into()),
+                ),
             };
             self.pending = false;
             if version.is_some() {
                 self.server_version = version;
             }
             let result = result.and_then(|update| {
-                if self.revision != Some(update.revision) || update.draft_changed {
-                    self.adopt_draft()?;
-                    self.revision = Some(update.revision);
+                if !self.publishing
+                    && let Some(version) = update.version
+                    && version.revision > self.revision
+                {
+                    self.adopt(Arc::unwrap_or_clone(version.project))?;
+                    self.revision = version.revision;
                 }
                 self.participants = update
                     .participants
@@ -338,7 +381,7 @@ impl Session {
                     recordings: update.live_recordings,
                     live_playback: update.live_playback,
                 };
-                Ok(update.conflict)
+                Ok(warning)
             });
             self.connected = result.is_ok();
             if !self.connected {
@@ -381,6 +424,7 @@ impl Session {
             ));
         }
         match self.worker.send.try_send(SyncRequest {
+            revision: self.revision,
             presence: local,
             recording_requests: std::mem::take(&mut self.recording_requests),
         }) {
@@ -395,9 +439,7 @@ impl Session {
         }
     }
 
-    fn adopt_draft(&self) -> Result<(), String> {
-        let mut draft = self.workspace.draft()?;
-        self.bind_media(&mut draft)?;
+    fn adopt(&self, mut draft: Project) -> Result<(), String> {
         let current = self.project.borrow();
         draft.copy_view_state_from(&current);
         if content_revision(&draft)? == content_revision(&current)? {

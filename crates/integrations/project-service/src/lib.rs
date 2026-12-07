@@ -2,6 +2,7 @@ mod cache;
 pub mod catalog;
 mod client;
 pub mod discovery;
+mod http;
 pub mod live;
 mod workspace;
 
@@ -15,15 +16,13 @@ pub use shrimply_project_protocol::{
 };
 pub use shrimply_rpc::project::{RevisionInfo, RevisionList};
 pub use shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan};
-pub use workspace::{ProjectLink, SharedWorkspace, WorkspaceUpdate, prepare_uploads};
+pub use workspace::{ProjectLink, SharedWorkspace, project_argument};
 
-use serde::{Deserialize, Serialize};
-use shrimply_project_document::project::{Project, ProjectChanges};
-use uuid::Uuid;
+use shrimply_project_document::project::Project;
 
 pub type ProjectVersion = protocol::ProjectVersion<Project>;
-type SyncRequest = protocol::SyncRequest<Presence>;
-type SyncResponse = protocol::SyncResponse<Project, Presence>;
+pub type SyncRequest = protocol::SyncRequest<Presence>;
+pub type SyncResponse = protocol::SyncResponse<Project, Presence>;
 
 pub fn update_server(
     preferences: &shrimply_preferences_core::SharedPreferences,
@@ -45,10 +44,8 @@ pub fn update_server(
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-struct ChangeRequest {
-    operation_id: Uuid,
-    changes: ProjectChanges,
-    #[serde(default)]
-    label: String,
+pub fn staging_directory() -> Result<tempfile::TempDir, String> {
+    let root = shrimply_path_core::cache_directory()?.join("shared-media-staging");
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    tempfile::tempdir_in(root).map_err(|error| error.to_string())
 }

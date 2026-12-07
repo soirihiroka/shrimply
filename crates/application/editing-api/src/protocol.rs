@@ -231,8 +231,8 @@ pub struct ProjectLoginRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectProjectRequest {
-    /// Existing project path or local workspace destination when joining a shared project.
-    pub project_path: String,
+    /// Local project path or a shared project target.
+    pub project_path: Option<String>,
     /// Project server URL when joining a shared project.
     pub server: Option<String>,
     /// Shared project UUID when joining a project server.
@@ -242,8 +242,8 @@ pub struct ConnectProjectRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateProjectRequest {
-    /// Absolute path for the new project or shared project's local workspace.
-    pub project_path: String,
+    /// Destination for a local project.
+    pub project_path: Option<String>,
     /// Optional project server URL. Projects created without this use local storage.
     pub server: Option<String>,
     /// Defaults to "Untitled Project".

@@ -165,7 +165,7 @@ internal fun ProjectApp(
     }
     suspend fun openRequest(request: JSONObject) {
         try {
-            if (request.optString("op") == "open_remote" || request.optBoolean("remote_workspace")) {
+            if (request.optString("op") == "open_remote") {
                 projectServerAccess()
             }
             val response = timeline.request(request)
@@ -184,9 +184,9 @@ internal fun ProjectApp(
         files.flush(path)
         timeline.request("close")
     }
-    suspend fun requestOpen(path: String, reconciled: Boolean = false, remote: Boolean = false) {
+    suspend fun requestOpen(path: String, reconciled: Boolean = false) {
         closeProject()
-        openRequest(files.openRequest(path, reconciled).put("remote_workspace", remote))
+        openRequest(files.openRequest(path, reconciled))
     }
     fun open(path: String) = action { requestOpen(path) }
 
@@ -358,10 +358,9 @@ internal fun ProjectApp(
                 } },
                 { entry -> action {
                     if (!entry.isNull("path")) {
-                        requestOpen(entry.getString("path"), remote = !entry.isNull("remote"))
+                        requestOpen(entry.getString("path"))
                     } else {
-                        openRequest(JSONObject().put("op", "open_remote")
-                            .put("directory", files.projectDirectory().absolutePath).put("project", entry))
+                        openRequest(JSONObject().put("op", "open_remote").put("project", entry))
                     }
                 } })
         } else {
@@ -477,9 +476,11 @@ internal fun ProjectApp(
             action {
                 if (projectServer.isNotEmpty()) projectServerAccess()
                 closeProject()
-                timeline.request("create", "directory" to files.projectDirectory().absolutePath,
-                    "name" to name, "canvas_width" to canvasWidth, "canvas_height" to canvasHeight,
-                    "fps" to fps, "tags" to tags, "server" to projectServer)
+                val request = JSONObject().put("op", "create")
+                    .put("name", name).put("canvas_width", canvasWidth).put("canvas_height", canvasHeight)
+                    .put("fps", fps).put("tags", tags).put("server", projectServer)
+                if (projectServer.isEmpty()) request.put("directory", files.projectDirectory().absolutePath)
+                timeline.request(request)
                 create = false
             }
         }) { Text(tr("Create")) } },
@@ -816,7 +817,9 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(Modifier.size(toolSize), contentAlignment = Alignment.Center) {
-                            val saveError = if (status.isNull("save_error")) "" else status.optString("save_error")
+                            val saveError = syncError.orEmpty().ifEmpty {
+                                if (status.isNull("save_error")) "" else status.optString("save_error")
+                            }
                             when {
                                 saveError.isNotEmpty() -> ActionIcon("dialog-error-symbolic", "Save Failed",
                                     targetSize = toolSize) { onError(saveError) }
@@ -849,11 +852,6 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                             ProjectMenuItems(menu, dismiss, activateProjectMenu)
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text(tr("Export")) }, enabled = enabled, onClick = { dismiss(); export() })
-                            if (!syncError.isNullOrEmpty()) {
-                                HorizontalDivider()
-                                Text(syncError, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall)
-                            }
                         }
                     }
                 } })

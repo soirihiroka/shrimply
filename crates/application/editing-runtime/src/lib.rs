@@ -188,18 +188,21 @@ fn start_session(
     player_state: SharedPlayerState,
     selection_state: SharedSelectionState,
     preferences: SharedPreferences,
+    remote: Option<remote::OpenProject>,
 ) -> Result<Server, String> {
     let context = glib::MainContext::new();
     let path = shrimply_project_document::project::active_project_path();
     if let Err(error) = shrimply_project_service::catalog::register(&path, &project.borrow()) {
         tracing::warn!(%error, "Could not register project");
     }
-    let remote = remote::Session::open(
-        &path,
-        project.clone(),
-        player_state.clone(),
-        selection_state.clone(),
-    )?;
+    let remote = remote.map(|opened| {
+        remote::Session::open(
+            opened,
+            project.clone(),
+            player_state.clone(),
+            selection_state.clone(),
+        )
+    });
     let owner = shrimply_project_document::project::current_project_lock_owner()?;
     let socket_path = shrimply_editing_api::bridge::socket_path(&owner)?;
     let runtime = shrimply_rpc::client_runtime().map_err(|error| error.to_string())?;
@@ -831,7 +834,12 @@ async fn apply_edit(
     )
     .await;
     match result {
-        Ok((candidate, _)) => prepared.project = candidate,
+        Ok((candidate, _)) => {
+            prepared.project = candidate;
+            if remote.is_some() {
+                prepared.discard_promoted();
+            }
+        }
         Err(error) => {
             prepared.discard_promoted();
             return Err(error);
@@ -852,14 +860,9 @@ async fn apply_attached_changes(
     selection: &SharedSelectionState,
     remote: Option<&Rc<RefCell<remote::Session>>>,
     request: shrimply_editing_api::protocol::ApplyChanges,
-    canceled: &AtomicBool,
+    canceled: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
     let before = live.borrow().clone();
-    if let Some(remote) = remote
-        && let Some(rewrites) = remote.borrow().attached_receipt(request.id)?
-    {
-        return serde_json::to_value(rewrites).map_err(|error| error.to_string());
-    }
     let candidate = if request.replay {
         request.changes.confirm(&before)
     } else {
@@ -894,59 +897,35 @@ async fn commit_candidate(
     original: &str,
     label: &str,
     operation_id: Option<Uuid>,
-    canceled: &AtomicBool,
+    canceled: &Arc<AtomicBool>,
 ) -> Result<(Project, MediaRewrites), String> {
     candidate.index_assets()?;
-    let (media, rewrites) = if let Some(remote) = remote
-        && candidate
-            .assets()
-            .iter()
-            .any(|asset| shrimply_project_service::blob_digest(asset.path()).is_none())
-    {
-        let upload_directory = remote.borrow().upload_directory();
-        let (sender, receiver) = async_channel::bounded(1);
-        thread::spawn(move || {
-            let result =
-                shrimply_project_service::prepare_uploads(&upload_directory, &mut candidate)
-                    .map(|media| (candidate, media));
-            let _ = sender.send_blocking(result);
-        });
-        let (next, media) = receiver.recv().await.map_err(|error| error.to_string())??;
-        candidate = next;
-        media
-    } else {
-        (Vec::new(), MediaRewrites::new())
-    };
     if canceled.load(Ordering::Acquire) {
         return Err("project edit was canceled before commit".into());
     }
-    if content_revision(&live.borrow())? != original {
+    let before = live.borrow().clone();
+    if content_revision(&before)? != original {
         return Err("revision conflict: project changed while preparing the edit".into());
     }
-
     if let Some(remote) = remote {
-        let remote = remote.borrow();
-        remote.queue(
-            &live.borrow(),
-            &candidate,
+        let published = remote::Session::publish(
+            remote,
+            before,
+            candidate,
             label,
-            &media,
-            operation_id.map(|id| (id, &rewrites)),
-        )?;
-        if let Err(error) = remote.bind_media(&mut candidate) {
-            tracing::warn!(%error, "Shared edit is queued, but media could not be opened");
-        }
-        if let Err(error) =
-            shrimply_project_document::project::commit_edit_checked(&candidate, label)
-        {
-            tracing::warn!(%error, "Shared edit remains in the local recovery queue");
-        }
-    } else if operation_id.is_some() && !cfg!(target_os = "android") {
+            operation_id.unwrap_or_else(Uuid::new_v4),
+            canceled.clone(),
+        )
+        .await?;
+        shrimply_project_document::project::commit_edit_checked(&published.0, label)?;
+        return Ok(published);
+    }
+    if operation_id.is_some() && !cfg!(target_os = "android") {
         shrimply_project_document::project::commit_edit_checked(&candidate, label)?;
     } else {
         shrimply_project_document::project::commit_edit_saved(&candidate, label)?;
     }
-    Ok((candidate, rewrites))
+    Ok((candidate, MediaRewrites::new()))
 }
 
 fn replace_live_project(
@@ -1010,9 +989,20 @@ fn serve_until(
     ready: impl FnOnce(),
 ) -> Result<(), String> {
     ffmpeg_next::init().map_err(|error| error.to_string())?;
-    let prepared = shrimply_project_document::project::prepare_project(path)
-        .map_err(|error| format!("could not acquire project: {error:?}"))?;
-    let project = shrimply_project_document::project::activate_project(prepared);
+    use shrimply_project_document::project as document;
+    let (remote, project) = if let Some((remote, project)) = remote::OpenProject::open(path)? {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        document::acquire_project_lock(path)
+            .map_err(|error| format!("Could not acquire remote project session: {error:?}"))?;
+        document::activate_remote_project(path, &project);
+        (Some(remote), project)
+    } else {
+        let prepared = document::prepare_project(path)
+            .map_err(|error| format!("could not acquire project: {error:?}"))?;
+        (None, document::activate_project(prepared))
+    };
     let result = (|| {
         let preferences = preferences::open_with_defaults();
         let preference = preferences::snapshot(&preferences);
@@ -1027,6 +1017,7 @@ fn serve_until(
             player,
             selection_state::new(),
             preferences,
+            remote,
         )?;
         ready();
         while !stop.load(Ordering::Acquire) && !server.stop.load(Ordering::Acquire) {

@@ -17,6 +17,7 @@ serde = { workspace = true, features = ["derive"] }
 serde-value.workspace = true
 serde_json.workspace = true
 shrimply-audio-engine = { path = "../../media/audio/audio-engine", default-features = false }
+shrimply-media-info.workspace = true
 shrimply-project-document.workspace = true
 shrimply-project-protocol.workspace = true
 shrimply-project-types.workspace = true
@@ -26,4 +27,5 @@ tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] 
 tokio-util = { workspace = true, features = ["io", "rt"] }
 tonic.workspace = true
 tower.workspace = true
-uuid = { workspace = true, features = ["serde"] }
+url.workspace = true
+uuid = { workspace = true, features = ["serde", "v4"] }

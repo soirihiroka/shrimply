@@ -16,10 +16,15 @@ pub enum AssetOrigin {
 
 impl Project {
     pub fn project_sources(&self) -> super::ProjectSources {
+        let mut assets = self.asset_files.clone();
+        if !self.captured_http_assets.is_empty() {
+            Arc::make_mut(&mut assets).extend(self.captured_http_assets.clone());
+        }
         super::ProjectSources {
             text: self.text_files.snapshot(),
-            assets: self.asset_files.clone(),
+            assets,
             asset_revision: self.asset_source_revision,
+            http: self.project_http_assets.clone(),
         }
     }
     /// Register legacy paths and bind each timeline reference to this project's backing.
