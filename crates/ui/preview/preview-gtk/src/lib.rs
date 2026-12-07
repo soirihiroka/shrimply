@@ -230,6 +230,7 @@ fn player(
     loading_status.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
     loading_status.set_halign(gtk::Align::Center);
     loading_status.set_valign(gtk::Align::Start);
+    loading_status.set_vexpand(false);
     loading_status.set_can_target(false);
     loading_indicator.widget().set_vexpand(true);
     loading_status.append(loading_indicator.widget());
