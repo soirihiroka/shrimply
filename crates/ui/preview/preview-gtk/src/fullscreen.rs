@@ -14,9 +14,17 @@ box.preview-fullscreen-controls button {
     border-radius: 999px;
 }
 
-button.preview-control-chip {
-    padding: 4px 4px;
+.preview-control-chip {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 4px;
+    border-width: 0;
+    border-radius: 8px;
     font-weight: 700;
+}
+
+.preview-rail-label {
+    font-size: 11px;
 }
 
 ";

@@ -155,14 +155,18 @@ impl Editor {
                     if let Some(action) = &prompt.action {
                         alert.addButtonWithTitle(&NSString::from_str(action.label()));
                     }
-                    let choice = match alert.runModal() {
-                        NSAlertSecondButtonReturn if can_open_anyway => VersionChoice::Force,
-                        NSAlertSecondButtonReturn | NSAlertThirdButtonReturn
-                            if prompt.action.is_some() =>
-                        {
-                            VersionChoice::Match
-                        }
-                        _ => VersionChoice::Close,
+                    let match_response = if can_open_anyway {
+                        NSAlertThirdButtonReturn
+                    } else {
+                        NSAlertSecondButtonReturn
+                    };
+                    let response = alert.runModal();
+                    let choice = if can_open_anyway && response == NSAlertSecondButtonReturn {
+                        VersionChoice::Force
+                    } else if response == match_response && prompt.action.is_some() {
+                        VersionChoice::Match
+                    } else {
+                        VersionChoice::Close
                     };
                     self.ivars()
                         .project_loader

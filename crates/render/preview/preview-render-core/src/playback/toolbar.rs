@@ -6,7 +6,10 @@ use shrimply_preview_provider_nori::playback::{
     LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
 };
 
-pub const READY_ICON: &str = "check-plain-symbolic";
+pub const SIDE_CONTROL_SIZE: i32 = 32;
+pub const SIDE_CONTROL_ICON_SIZE: i32 = 16;
+pub const SIDE_CONTROL_SPINNER_SIZE: i32 = 16;
+pub const READY_ICON: &str = "preview-ready-symbolic";
 pub const GUIDE_ICON: &str = "ruler-angled-symbolic";
 pub const PLAY_ICON: &str = "media-playback-start-symbolic";
 pub const PAUSE_ICON: &str = "media-playback-pause-symbolic";

@@ -23,7 +23,7 @@ pub(super) fn new(
     selection: SharedSelectionState,
     surface: PreviewController,
 ) -> gtk::Box {
-    let tools = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, rail::SPACING);
     let rail = Rc::new(Rail {
         tools: tools.downgrade(),
         project,
@@ -119,14 +119,14 @@ fn refresh(rail: &Rc<Rail>) {
         }
         for control in &model.buttons {
             if control.separator {
-                tools.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                tools.append(&rail::divider());
             }
-            let button = preview_toolbar_toggle();
+            let button = rail::toggle();
             let color = control.color.map(|color| {
                 let color = Rc::new(Cell::new(color));
                 let swatch = gtk::DrawingArea::new();
-                swatch.set_content_width(PREVIEW_TOOLBAR_ICON_SIZE - 6);
-                swatch.set_content_height(PREVIEW_TOOLBAR_ICON_SIZE - 6);
+                swatch.set_content_width(preview_toolbar::SIDE_CONTROL_ICON_SIZE);
+                swatch.set_content_height(preview_toolbar::SIDE_CONTROL_ICON_SIZE);
                 let value = color.clone();
                 swatch.set_draw_func(move |_, context, width, height| {
                     let [red, green, blue, alpha] = value.get();
@@ -144,7 +144,7 @@ fn refresh(rail: &Rc<Rail>) {
                 color
             });
             if let Some(icon) = control.icon {
-                button.set_child(Some(&gtk::Image::from_icon_name(icon)));
+                button.set_child(Some(&rail::icon(icon)));
             }
             if control.action == Action::Size {
                 size_popover(rail, &button);

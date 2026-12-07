@@ -10,11 +10,8 @@ pub(crate) fn button(
     preview: &PreviewController,
     preferences: &preferences_store::SharedPreferences,
 ) -> (gtk::ToggleButton, ActivityIndicator) {
-    let button = crate::preview_toolbar_toggle();
-    let indicator = ActivityIndicator::new(
-        toolbar::TEXT_SELECTION_ICON,
-        crate::PREVIEW_ACTIVITY_ICON_SIZE,
-    );
+    let button = crate::rail::toggle();
+    let indicator = crate::rail::activity(toolbar::TEXT_SELECTION_ICON);
     button.set_child(Some(indicator.widget()));
     button.update_property(&[gtk::accessible::Property::Label(
         tr!(toolbar::TEXT_SELECTION_LABEL).as_ref(),

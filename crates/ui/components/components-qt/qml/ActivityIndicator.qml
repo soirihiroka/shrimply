@@ -8,14 +8,16 @@ Item {
     property url iconSource
     required property color foreground
     property bool busy: false
+    property int iconSize: 16
+    property int spinnerSize: 16
 
-    implicitWidth: 16
-    implicitHeight: 16
+    implicitWidth: Math.max(iconSize, spinnerSize)
+    implicitHeight: implicitWidth
 
     ColorImage {
         anchors.centerIn: parent
-        width: indicator.implicitWidth
-        height: indicator.implicitHeight
+        width: indicator.iconSize
+        height: indicator.iconSize
         visible: !indicator.busy
         source: indicator.iconSource
         color: indicator.foreground
@@ -25,8 +27,8 @@ Item {
 
     BusyIndicator {
         anchors.centerIn: parent
-        width: indicator.implicitWidth
-        height: indicator.implicitHeight
+        width: indicator.spinnerSize
+        height: indicator.spinnerSize
         padding: 0
         clip: true
         palette.accent: indicator.foreground
