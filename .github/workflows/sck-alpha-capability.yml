@@ -1,0 +1,13 @@
+name: ScreenCaptureKit alpha capability probe
+on:
+  push:
+    branches: [codex/hevc-apple-capability]
+permissions:
+  contents: read
+jobs:
+  capability:
+    runs-on: macos-15
+    steps:
+      - name: Query ScreenCaptureKit
+        run: |
+          swift -e 'import AVFoundation; import ScreenCaptureKit; let out = SCRecordingOutputConfiguration(); print("ScreenCaptureKit codecs:", out.availableVideoCodecTypes.map(\.rawValue)); print("ScreenCaptureKit containers:", out.availableOutputFileTypes.map(\.rawValue)); print("native alpha:", out.availableVideoCodecTypes.contains(.hevcWithAlpha) && out.availableOutputFileTypes.contains(.mov))'
