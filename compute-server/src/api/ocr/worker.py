@@ -91,17 +91,17 @@ def refine_bounds(
         ink = 1 - ink
         border = 1 - border
     # Isolated compression specks cannot define a line's outer bounds.
-    ink &= cv2.filter2D(ink, -1, INK_NEIGHBORHOOD) > 1
+    foreground = np.logical_and(ink, cv2.filter2D(ink, -1, INK_NEIGHBORHOOD) > 1)
     # A character generally fits within the crop's height. Keep extra ink
     # near the ends only within half that distance from the CTC estimate.
     margin = height / 2
-    ink[:, :max(0, int(tokens[0].start * width - margin))] = 0
-    ink[:, min(width, int(np.ceil(tokens[-1].end * width + margin))):] = 0
-    if border.mean() >= ink.mean() / 2:
+    foreground[:, :max(0, int(tokens[0].start * width - margin))] = False
+    foreground[:, min(width, int(np.ceil(tokens[-1].end * width + margin))):] = False
+    if border.mean() >= foreground.mean() / 2:
         return quad, tokens
-    columns = ink.sum(axis=0, dtype=np.int32)
+    columns = foreground.sum(axis=0, dtype=np.int32)
     xs = np.flatnonzero(columns)
-    ys = np.flatnonzero(ink.any(axis=1))
+    ys = np.flatnonzero(foreground.any(axis=1))
     left, right = int(xs[0]), int(xs[-1]) + 1
     # Rank boundaries by their adjacent ink, then by their distance from
     # the CTC estimate. Neighboring centers keep the search bands ordered.
