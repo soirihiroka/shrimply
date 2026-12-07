@@ -23,6 +23,7 @@ Item {
     function closeFileMenus() {
         fileRowMenu?.close()
         replacementMenu?.close()
+        replacementDialog?.close()
         fileDetails?.close()
     }
 
@@ -2399,44 +2400,56 @@ Item {
                         id: mediaFileControl
                         ItemDelegate {
                             id: mediaFile
-                            readonly property bool insertable: controlLoader.kind === InspectorBackend.Action
                             readonly property string source: root.refreshed(backend.controlTooltip(0, 0, controlLoader.index))
+                            readonly property string mediaIcon: root.refreshed(backend.controlPrefixIcon(0, 0, controlLoader.index))
                             readonly property string dragPayload: root.refreshed(
                                 backend.controlDragPayload(0, 0, controlLoader.index))
-                            Drag.active: fileDrag.active
+                            property string activeDragPayload: ""
+
+                            function select(modifiers) {
+                                if (mediaIcon.length > 0)
+                                    backend.mediaBinSelect(controlLoader.index, fileSearch.text,
+                                        !!(modifiers & Qt.ShiftModifier), !!(modifiers & (Qt.ControlModifier | Qt.MetaModifier)))
+                            }
+
+                            Drag.active: fileDrag.active && activeDragPayload.length > 0
                             Drag.dragType: Drag.Automatic
                             Drag.supportedActions: Qt.CopyAction
-                            Drag.mimeData: ({ "application/x-shrimply-project-file": dragPayload })
+                            Drag.mimeData: ({ "application/x-shrimply-project-file": activeDragPayload })
                             DragHandler {
                                 id: fileDrag
                                 enabled: mediaFile.dragPayload.length > 0
                                 target: null
+                                onActiveChanged: mediaFile.activeDragPayload = active
+                                    ? backend.mediaBinDragPayload(controlLoader.index, fileSearch.text) : ""
                             }
                             MouseArea {
                                 anchors.fill: parent
-                                enabled: mediaFile.source.length > 0
-                                acceptedButtons: Qt.RightButton
+                                enabled: mediaFile.mediaIcon.length > 0
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(mouse) {
-                                    fileRowMenu.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                    if (mouse.button === Qt.RightButton) {
+                                        fileRowMenu.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                    } else {
+                                        mediaFile.forceActiveFocus(Qt.MouseFocusReason)
+                                        mediaFile.select(mouse.modifiers)
+                                    }
                                 }
                             }
                             readonly property var access: root.refreshed(backend.mediaBinAccess(controlLoader.index))
-                            highlighted: insertable && hovered
+                            highlighted: root.refreshed(backend.mediaBinSelected(controlLoader.index))
+                            Accessible.selectable: mediaIcon.length > 0
+                            Accessible.selected: highlighted
                             ToolTip.visible: hovered && source.length > 0
                             ToolTip.text: source
-                            onClicked: {
-                                if (insertable)
-                                    backend.triggerControlAction(controlLoader.categoryIndex,
-                                        controlLoader.itemIndex, controlLoader.index)
-                            }
+                            onClicked: select(Qt.NoModifier)
                             contentItem: RowLayout {
                                 spacing: 8
                                 Image {
-                                    readonly property string name: root.refreshed(backend.controlPrefixIcon(0, 0, controlLoader.index))
-                                    visible: name.length > 0
+                                    visible: mediaFile.mediaIcon.length > 0
                                     Layout.preferredWidth: 16
                                     Layout.preferredHeight: 16
-                                    source: root.iconUrl(name)
+                                    source: root.iconUrl(mediaFile.mediaIcon)
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -2447,7 +2460,7 @@ Item {
                                         elide: Text.ElideMiddle
                                     }
                                     Label {
-                                        visible: !mediaFile.insertable && text.length > 0
+                                        visible: text.length > 0
                                         text: controlLoader.value
                                         Layout.fillWidth: true
                                     }

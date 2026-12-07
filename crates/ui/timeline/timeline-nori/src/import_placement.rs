@@ -20,6 +20,16 @@ pub struct ImportPreview {
     pub collision_mode: items::DragCollisionMode,
 }
 
+pub(crate) fn import_range(project: &Project, start: Time, duration: Time) -> (Time, Time) {
+    let step = project.frame_step();
+    let start = start.max(Time::ZERO).snapped(step);
+    let end = start
+        .saturating_add(duration)
+        .snapped(step)
+        .max(start.saturating_add(step));
+    (start, end)
+}
+
 pub fn preview(
     project: &Project,
     duration: Time,
@@ -29,12 +39,7 @@ pub fn preview(
     target: items::NewItemTarget,
     collision_mode: items::DragCollisionMode,
 ) -> ImportPreview {
-    let step = project.frame_step();
-    let start = start.max(Time::ZERO).snapped(step);
-    let end = start
-        .saturating_add(duration)
-        .snapped(step)
-        .max(start.saturating_add(step));
+    let (start, end) = import_range(project, start, duration);
     let collision_mode = match target {
         items::NewItemTarget::Automatic => items::DragCollisionMode::NewTrack,
         items::NewItemTarget::AtY(_) => collision_mode,

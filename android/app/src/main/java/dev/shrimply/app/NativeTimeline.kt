@@ -7,6 +7,7 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.view.Surface
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.DpOffset
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
@@ -41,6 +42,7 @@ internal object NativeTimeline {
     external fun resize(handle: Long, role: Int, width: Int, height: Int)
     external fun active(handle: Long, active: Boolean)
     external fun input(handle: Long, role: Int, batch: FloatArray): Boolean
+    external fun dragOver(handle: Long, payload: String, x: Float, y: Float, files: Boolean)
     external fun destroy(handle: Long)
 
     fun exportDocument(context: Context, destination: String, mime: String, filename: String): ExportDocument {
@@ -127,6 +129,10 @@ internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: Pr
     fun input(batch: FloatArray, role: Int = 0): Boolean {
         val current = handle.get()
         return current != 0L && NativeTimeline.input(current, role, batch)
+    }
+    fun dragOver(payload: String, position: Offset, files: Boolean = false) {
+        val current = handle.get()
+        if (current != 0L) NativeTimeline.dragOver(current, payload, position.x, position.y, files)
     }
     override fun close() {
         if (!closed.compareAndSet(false, true)) return

@@ -75,6 +75,10 @@ pub struct Viewport {
 
 #[derive(Default)]
 pub struct Queue {
+    pub external_drag: Option<(
+        Option<shrimply_timeline_nori::external_content::ExternalDrop>,
+        panko::Vec2,
+    )>,
     pub events: Vec<Input>,
     pub at: Option<Instant>,
     pub overflow: bool,

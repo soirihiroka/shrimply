@@ -1,9 +1,11 @@
 #include "gpu_surface.h"
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QClipboard>
 #include <QColor>
 #include <QCursor>
+#include <QDragEnterEvent>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -11,6 +13,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QImageWriter>
+#include <QMimeData>
 #include <QQuickItemGrabResult>
 #include <QMouseEvent>
 #include <QTouchEvent>
@@ -107,8 +110,8 @@ extern "C" std::size_t shrimply_qt_timeline_track_add_menu_icon(std::size_t inde
                                                                   std::uint8_t *output,
                                                                   std::size_t capacity);
 extern "C" bool shrimply_qt_timeline_activate_track_add_menu_item(std::size_t index);
-extern "C" bool shrimply_qt_timeline_drop_project_file(const std::uint8_t *payload,
-                                                         std::size_t length, float x, float y);
+extern "C" std::uint8_t shrimply_qt_timeline_external_drop(std::uint8_t kind,
+    const std::uint8_t *payload, std::size_t length, float x, float y, bool commit);
 extern "C" std::uint8_t shrimply_qt_timeline_import_track_file(const std::uint8_t *path,
                                                                  std::size_t length);
 extern "C" bool shrimply_qt_timeline_confirm_track_remux(bool remux);
@@ -193,6 +196,60 @@ enum class TrackFileImportResult : std::uint8_t {
     Started,
     ConfirmRemux,
 };
+
+enum class DragContentKind : std::uint8_t { Unsupported, ProjectFiles, LocalFiles, Text, Image };
+
+struct DragContent {
+    DragContentKind kind = DragContentKind::Unsupported;
+    QByteArray payload;
+
+    std::uint8_t route(QPointF position, bool commit = false) const {
+        return shrimply_qt_timeline_external_drop(static_cast<std::uint8_t>(kind),
+            reinterpret_cast<const std::uint8_t *>(payload.constData()),
+            static_cast<std::size_t>(payload.size()), static_cast<float>(position.x()),
+            static_cast<float>(position.y()), commit);
+    }
+};
+
+DragContent drag_content(const QDropEvent &event, bool commit) {
+    if (!event.mimeData() || !event.possibleActions().testFlag(Qt::CopyAction)) {
+        return {};
+    }
+    const auto &mime = *event.mimeData();
+    const auto projectMime = QStringLiteral("application/x-shrimply-project-file");
+    if (mime.hasFormat(projectMime)) {
+        return {DragContentKind::ProjectFiles, mime.data(projectMime)};
+    }
+    const auto urls = mime.urls();
+    QByteArray paths;
+    for (const auto &url : urls) {
+        if (url.isLocalFile()) {
+            if (!paths.isEmpty()) paths.append('\0');
+            paths.append(url.toLocalFile().toUtf8());
+        }
+    }
+    if (!paths.isEmpty()) {
+        return {DragContentKind::LocalFiles, std::move(paths)};
+    }
+    if (mime.hasImage()) {
+        QByteArray png;
+        if (commit) {
+            QBuffer buffer(&png);
+            if (!buffer.open(QIODevice::WriteOnly)
+                || !qvariant_cast<QImage>(mime.imageData()).save(&buffer, "PNG")) {
+                return {};
+            }
+        }
+        return {DragContentKind::Image, std::move(png)};
+    }
+    if (!urls.isEmpty()) {
+        return {DragContentKind::Text, urls.first().toEncoded()};
+    }
+    if (mime.hasText()) {
+        return {DragContentKind::Text, mime.text().toUtf8()};
+    }
+    return {};
+}
 
 QOpenGLFramebufferObject *make_fbo(const QSize &size) {
     QOpenGLFramebufferObjectFormat format;
@@ -543,6 +600,7 @@ void register_gpu_surfaces() {
 
 TimelineSurface::TimelineSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     setMirrorVertically(true);
+    setFlag(ItemAcceptsDrops);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
     setAcceptHoverEvents(true);
     setAcceptTouchEvents(true);
@@ -632,28 +690,63 @@ void TimelineSurface::importTrackFile(const QUrl &url) {
         emit contextActionFailed(context_action_error());
         return;
     }
-    const auto result = static_cast<TrackFileImportResult>(
-        shrimply_qt_timeline_import_track_file(
-            reinterpret_cast<const std::uint8_t *>(path.constData()),
-            static_cast<std::size_t>(path.size())));
-    if (result == TrackFileImportResult::Error) {
-        emit contextActionFailed(context_action_error());
-    } else if (result == TrackFileImportResult::ConfirmRemux) {
-        emit trackRemuxRequested();
-    }
+    handleFileImportResult(shrimply_qt_timeline_import_track_file(
+        reinterpret_cast<const std::uint8_t *>(path.constData()),
+        static_cast<std::size_t>(path.size())));
     update();
 }
 
-bool TimelineSurface::dropProjectFile(const QString &payload, qreal x, qreal y) {
-    const QByteArray data = payload.toUtf8();
-    const bool accepted = shrimply_qt_timeline_drop_project_file(
-        reinterpret_cast<const std::uint8_t *>(data.constData()),
-        static_cast<std::size_t>(data.size()), static_cast<float>(x), static_cast<float>(y));
-    if (!accepted) {
+bool TimelineSurface::handleFileImportResult(std::uint8_t rawResult) {
+    const auto result = static_cast<TrackFileImportResult>(rawResult);
+    if (result == TrackFileImportResult::Error) {
         emit contextActionFailed(context_action_error());
+        return false;
+    } else if (result == TrackFileImportResult::ConfirmRemux) {
+        emit trackRemuxRequested();
     }
+    return true;
+}
+
+void TimelineSurface::previewDrop(QDropEvent *event, bool entering) {
+    const auto content = drag_content(*event, false);
+    const bool allowed = content.route(event->position()) != 0;
+    // Qt stops delivering events to items that reject drag enter until the cursor leaves.
+    const bool accepted = allowed || (entering && content.kind != DragContentKind::Unsupported);
+    if (accepted) {
+        event->setDropAction(Qt::CopyAction);
+    }
+    event->setAccepted(accepted);
     update();
-    return accepted;
+}
+
+void TimelineSurface::dragEnterEvent(QDragEnterEvent *event) {
+    previewDrop(event, true);
+}
+
+void TimelineSurface::dragMoveEvent(QDragMoveEvent *event) {
+    previewDrop(event, false);
+}
+
+void TimelineSurface::dragLeaveEvent(QDragLeaveEvent *event) {
+    DragContent{}.route({});
+    event->accept();
+    update();
+}
+
+void TimelineSurface::dropEvent(QDropEvent *event) {
+    const auto content = drag_content(*event, true);
+    const auto point = event->position();
+    bool accepted = false;
+    if (content.kind == DragContentKind::Unsupported) {
+        content.route(point);
+    } else {
+        accepted = handleFileImportResult(content.route(point, true));
+    }
+    if (accepted) {
+        event->setDropAction(Qt::CopyAction);
+    }
+    event->setAccepted(accepted);
+    update();
 }
 
 void TimelineSurface::confirmTrackRemux(bool remux) {
