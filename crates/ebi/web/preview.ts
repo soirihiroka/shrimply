@@ -72,6 +72,7 @@ export function mountPreview(
   refreshRate: Promise<number>,
   signal: AbortSignal,
 ) {
+  const previewBox = panel.querySelector<HTMLElement>(".ebi-preview")!;
   const canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
@@ -85,6 +86,7 @@ export function mountPreview(
   const activeSignal = session.signal;
 
   panel.removeAttribute("data-inactive");
+  panel.removeAttribute("data-controls-visible");
   playback.setAttribute("aria-label", "Pause");
   playback.title = "Pause";
   icon.setAttribute("d", pauseIcon);
@@ -111,8 +113,27 @@ export function mountPreview(
   let onScreen = false;
   let preparing = false;
   let disposed: Promise<void> | undefined;
+  let hoveringPreview = false;
+  let hoveringPlaybar = false;
+  let scrubbing = false;
+  let hideTimer = 0;
   let frameRate = defaultFrameRate;
   void refreshRate.then((rate) => { frameRate = rate; });
+
+  function hideControls() {
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+    panel.removeAttribute("data-controls-visible");
+  }
+
+  function showControls() {
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+    panel.setAttribute("data-controls-visible", "");
+    if (!paused && !hoveringPlaybar && !scrubbing) {
+      hideTimer = window.setTimeout(hideControls, 3000);
+    }
+  }
 
   function setPosition(time: number) {
     timeline.valueAsNumber = time / 1000;
@@ -126,6 +147,7 @@ export function mountPreview(
     playback.title = action;
     icon.setAttribute("d", paused ? playIcon : pauseIcon);
     nextFrameAt = undefined;
+    if (hoveringPreview) showControls();
     schedule();
   }
 
@@ -293,6 +315,43 @@ export function mountPreview(
     schedule();
   }, { signal: activeSignal });
 
+  previewBox.addEventListener("pointerenter", () => {
+    hoveringPreview = true;
+    showControls();
+  }, { signal: activeSignal });
+  previewBox.addEventListener("pointermove", () => {
+    hoveringPreview = true;
+    showControls();
+  }, { signal: activeSignal });
+  previewBox.addEventListener("pointerleave", () => {
+    hoveringPreview = false;
+    hoveringPlaybar = false;
+    if (!scrubbing) hideControls();
+  }, { signal: activeSignal });
+  playbar.addEventListener("pointerenter", () => {
+    hoveringPlaybar = true;
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+    panel.setAttribute("data-controls-visible", "");
+  }, { signal: activeSignal });
+  playbar.addEventListener("pointerleave", () => {
+    hoveringPlaybar = false;
+    if (hoveringPreview) showControls();
+  }, { signal: activeSignal });
+  timeline.addEventListener("pointerdown", () => {
+    scrubbing = true;
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+  }, { signal: activeSignal });
+  const endScrub = () => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    if (hoveringPreview) showControls();
+    else hideControls();
+  };
+  window.addEventListener("pointerup", endScrub, { signal: activeSignal });
+  window.addEventListener("pointercancel", endScrub, { signal: activeSignal });
+
   function dispose(showInactive = true): Promise<void> {
     if (disposed) return disposed;
     signal.removeEventListener("abort", onOuterAbort);
@@ -301,6 +360,7 @@ export function mountPreview(
     visibility.disconnect();
     cancelAnimationFrame(frame);
     frame = 0;
+    hideControls();
     if (showInactive) {
       panel.removeAttribute("data-loading");
       panel.removeAttribute("data-preview-ready");
