@@ -487,12 +487,13 @@ define_class!(
 
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: &NSObject) {
-            let owner = Weak::new(self);
+            let window = self.ivars().window.get().expect("window created");
+            let launcher = Weak::new(self);
             self.ivars()
                 .preferences
                 .get_or_init(|| shrimply_editor_appkit::SettingsWindow::new(self.mtm(), None))
-                .present_from_launcher(move || {
-                    if let Some(delegate) = owner.load() {
+                .present_from_launcher(window, move || {
+                    if let Some(delegate) = launcher.load() {
                         delegate.reload_projects();
                     }
                 });

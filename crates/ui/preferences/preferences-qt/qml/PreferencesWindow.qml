@@ -252,7 +252,7 @@ DesktopWindow {
                 Label {
                     visible: root.wide && text.length > 0
                     text: root.page?.label || ""
-                    font.pixelSize: 28
+                    font.pixelSize: 20
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -275,7 +275,8 @@ DesktopWindow {
                             Label {
                                 id: title
                                 Layout.fillWidth: true
-                                text: section.modelData.label || ""
+                                text: root.wide && section.modelData.label === root.page?.label
+                                    ? "" : section.modelData.label || ""
                                 font.weight: Font.DemiBold
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WordWrap
@@ -287,13 +288,25 @@ DesktopWindow {
                                 onClicked: root.activateSetting(heading.action)
                             }
                         }
-                        Repeater {
-                            model: section.inlineActions.length
-                                ? section.controls.filter(control => control.widget !== "button")
-                                : section.controls
-                            SettingRow {
-                                required property int index
-                                actions: index === 0 ? section.inlineActions : []
+                        Control {
+                            Layout.fillWidth: true
+                            visible: rows.count > 0
+                            background: Rectangle {
+                                color: root.palette.base
+                                border.color: root.palette.mid
+                                radius: 8
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 0
+                                Repeater {
+                                    id: rows
+                                    model: section.inlineActions.length
+                                        ? section.controls.filter(control => control.widget !== "button")
+                                        : section.controls
+                                    SettingRow {
+                                        actions: index === 0 ? section.inlineActions : []
+                                    }
+                                }
                             }
                         }
                     }
@@ -302,9 +315,10 @@ DesktopWindow {
         }
     }
 
-    component SettingRow: Frame {
+    component SettingRow: Control {
         id: row
         required property var modelData
+        required property int index
         property var actions: []
         readonly property string kind: modelData.widget
         Layout.fillWidth: true
@@ -314,6 +328,15 @@ DesktopWindow {
         topPadding: 10
         bottomPadding: 10
         enabled: modelData.enabled !== false
+        background: Item {
+            Rectangle {
+                visible: row.index > 0
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: row.palette.mid
+            }
+        }
 
         contentItem: RowLayout {
             spacing: 12
