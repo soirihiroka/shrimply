@@ -19,6 +19,7 @@ pub enum ExternalText {
 
 pub enum ExternalDrop {
     Files(Vec<PathBuf>),
+    ProjectFile(String),
     Text(String),
     ImageUrl(String),
     Mask(String),
@@ -54,10 +55,12 @@ pub struct ExternalImportEvent {
 }
 
 pub(crate) struct PendingDownload {
-    receiver: mpsc::Receiver<Result<OwnedFile, String>>,
+    receiver: mpsc::Receiver<Result<(OwnedFile, String), String>>,
     placement: crate::import_queue::Placement,
     batch: crate::import_queue::BatchId,
 }
+
+pub use shrimply_editing_api::imports::dragged_bin_file;
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
@@ -86,9 +89,11 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn download_image(url: &str) -> Result<OwnedFile, String> {
+fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
+    let source = shrimply_asset::remote::public_source_url(url)?;
     let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    store_clipboard_image(&response.bytes).map(OwnedFile::new)
+    let file = OwnedFile::new(store_clipboard_image(&response.bytes)?);
+    Ok((file, source))
 }
 
 pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
@@ -216,6 +221,74 @@ impl crate::scene::Scene {
         }
     }
 
+    pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
+        if text == crate::TIMELINE_CLIPBOARD_MARKER {
+            return self.paste_context_clipboard();
+        }
+        let content = match classify_external_text(text) {
+            ExternalText::Text(text) => ExternalDrop::Text(text),
+            ExternalText::ImageUrl(url) => ExternalDrop::ImageUrl(url),
+        };
+        self.perform_external_drop(content, None).map(drop)
+    }
+
+    pub fn drop_project_file(&mut self, path: &str, point: Vec2) -> Result<(), String> {
+        use shrimply_editing_api::{
+            imports::{BinFilePlacement, insert_bin_file},
+            protocol::CollisionBehavior,
+        };
+        if !self.external_drop_target(point) {
+            return Err("Files cannot be inserted at this timeline position".into());
+        }
+        let placement = self.external_placement(Some(point));
+        let project = self.project.borrow().clone();
+        let target = match placement.target {
+            crate::items::NewItemTarget::AtY(y) => {
+                crate::math::track_row_at_y(y).and_then(|index| {
+                    crate::items::track_rows(&project)
+                        .get(index)
+                        .map(|row| row.address.clone())
+                })
+            }
+            crate::items::NewItemTarget::Automatic => None,
+        };
+        let collision = match placement.collision {
+            crate::DragCollisionMode::Overwrite => CollisionBehavior::Overwrite,
+            crate::DragCollisionMode::Block => CollisionBehavior::Reject,
+            crate::DragCollisionMode::NewTrack => CollisionBehavior::NewTrack,
+        };
+        let frame = placement.start.as_frame(project.fps);
+        let project = insert_bin_file(
+            project,
+            path,
+            BinFilePlacement {
+                frame,
+                scope: crate::project::SequenceScopeId::root(),
+                target,
+                collision,
+            },
+            self.default_visual_duration,
+        )?
+        .commit("Insert project file")?;
+        let duration = project.duration();
+        self.project.replace(project);
+        self.clear_drop_preview();
+        player_state::refresh_project(
+            &self.player,
+            player_state::ProjectChange {
+                duration: Some(duration),
+                video: true,
+                audio: true,
+                audio_beats: true,
+                audio_waveforms: true,
+                captions: true,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
     pub fn enqueue_external_files(
         &mut self,
         paths: Vec<PathBuf>,
@@ -275,6 +348,9 @@ impl crate::scene::Scene {
                 } else {
                     ExternalDropAction::Importing(started.batch)
                 });
+            }
+            ExternalDrop::ProjectFile(path) => {
+                self.drop_project_file(&path, point.ok_or("Missing timeline drop position")?)?;
             }
             ExternalDrop::Text(text) => {
                 if !self.insert_external_text(text, point) {
@@ -340,7 +416,7 @@ impl crate::scene::Scene {
                         .external_downloads
                         .pop_front()
                         .expect("external download exists");
-                    match result.and_then(|file| {
+                    match result.and_then(|(file, url)| {
                         self.external_owned_files.insert(pending.batch, vec![file]);
                         let path = self.external_owned_files[&pending.batch][0]
                             .path()
@@ -351,6 +427,7 @@ impl crate::scene::Scene {
                             &self.project.borrow(),
                             pending.placement,
                             self.default_visual_duration,
+                            shrimply_project_document::project::AssetOrigin::Internet { url },
                         )
                     }) {
                         Ok(_) => changed = true,

@@ -10,6 +10,7 @@ mod info;
 mod layered;
 #[cfg(debug_assertions)]
 mod layout_debug;
+mod media_drop;
 mod tag_rows;
 mod tts;
 
@@ -348,6 +349,139 @@ impl State {
         }
     }
 
+    fn media_bin(
+        &self,
+        actions: &[shrimply_inspector_core::InspectorControl],
+        files: &[shrimply_inspector_core::InspectorControl],
+        context: &control::Context,
+        mtm: MainThreadMarker,
+    ) -> Retained<NSView> {
+        use objc2::MainThreadOnly;
+        use objc2_app_kit::{NSButton, NSMenu, NSTextAlignment, NSTextField};
+        use objc2_foundation::{NSPoint, NSString, ns_string};
+        use shrimply_components_appkit::{
+            ActionButton, SingleLineTextInput, attach_menu, column_append, row_stack,
+        };
+        use shrimply_i18n::text;
+
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
+        menu.setAutoenablesItems(false);
+        for action in actions {
+            let model = shrimply_inspector_ffi::control::action(action);
+            let label = NSString::from_str(&text(model.label));
+            let item =
+                unsafe { menu.addItemWithTitle_action_keyEquivalent(&label, None, ns_string!("")) };
+            item.setEnabled(model.enabled);
+            let context = context.clone();
+            let action = action.clone();
+            attach_menu(&item, move || context.activate(&action, mtm), mtm);
+        }
+
+        let drop = media_drop::MediaDrop::new(context.clone(), mtm);
+        let toolbar = row_stack(6.0, mtm);
+        let column = column_stack(4.0, mtm);
+        column.setDetachesHiddenViews(true);
+        let rows: Vec<_> = files
+            .iter()
+            .map(|file| {
+                let row = if file.kind == shrimply_inspector_core::ControlKind::Action {
+                    let row = control::view(file, context, mtm);
+                    if let Some(button) = row.downcast_ref::<NSButton>() {
+                        button.setAlignment(NSTextAlignment::Left);
+                        button.setBordered(false);
+                    }
+                    row
+                } else {
+                    let row = row_stack(6.0, mtm);
+                    if !file.prefix_icon.is_empty() {
+                        row.addArrangedSubview(&objc2_app_kit::NSImageView::imageViewWithImage(
+                            &shrimply_components_appkit::symbol(&file.prefix_icon, ""),
+                            mtm,
+                        ));
+                    }
+                    row.addArrangedSubview(&NSTextField::labelWithString(
+                        &NSString::from_str(&file.label),
+                        mtm,
+                    ));
+                    if !file.value.is_empty() {
+                        row.addArrangedSubview(&NSTextField::labelWithString(
+                            &NSString::from_str(&text(&file.value)),
+                            mtm,
+                        ));
+                    }
+                    Retained::into_super(row)
+                };
+                if !file.tooltip.is_empty() {
+                    row.setToolTip(Some(&NSString::from_str(&file.tooltip)));
+                }
+                if !file.drag_payload.is_empty() {
+                    drop.attach_source(&row, file.drag_payload.clone(), mtm);
+                }
+                unsafe { row.setMenu(Some(&menu)) };
+                column_append_intrinsic(&column, &row);
+                (file.path.clone(), row)
+            })
+            .collect();
+        let list = self.list.clone();
+        let query = list.borrow().media_query.clone();
+        let filter = move |query: String| {
+            for (path, row) in &rows {
+                row.setHidden(!shrimply_inspector_ffi::media_bin_matches(path, &query));
+            }
+            list.borrow_mut().media_query = query;
+        };
+        filter(query.clone());
+        let search = SingleLineTextInput::new(
+            &query,
+            Some(&text("Search files")),
+            None,
+            filter,
+            |_| {},
+            mtm,
+        );
+        toolbar.addArrangedSubview(search.view());
+        let add = ActionButton::symbol(
+            "plus-symbolic",
+            &text("Add to Media Bin"),
+            {
+                let menu = menu.clone();
+                let toolbar = Weak::new(&*toolbar);
+                move || {
+                    if let Some(toolbar) = toolbar.load() {
+                        menu.popUpMenuPositioningItem_atLocation_inView(
+                            None,
+                            NSPoint::new(toolbar.bounds().size.width, 0.0),
+                            Some(&toolbar),
+                        );
+                    }
+                }
+            },
+            mtm,
+        );
+        toolbar.addArrangedSubview(add.view());
+        let scroll = ScrollingColumn::new(&column, mtm);
+        unsafe {
+            column.setMenu(Some(&menu));
+            scroll.view().setMenu(Some(&menu));
+        }
+        self.visible_scroll.replace(Some(scroll.clone()));
+        let panel = column_stack(8.0, mtm);
+        column_append_intrinsic(&panel, &toolbar);
+        column_append(&panel, scroll.view());
+        let inset = inset(
+            &panel,
+            NSEdgeInsets {
+                top: CONTENT_INSET,
+                left: CONTENT_INSET,
+                bottom: CONTENT_INSET,
+                right: CONTENT_INSET,
+            },
+            mtm,
+        );
+        column_append(&drop, &inset);
+        drop.into_super().into_super()
+    }
+
     fn document_view(
         self: &Rc<Self>,
         document: &InspectorDocument,
@@ -375,6 +509,9 @@ impl State {
             force_rebuild: self.force_rebuild.clone(),
             polls: self.polls.clone(),
         };
+        if let Some((actions, files)) = document.media_bin() {
+            return self.media_bin(actions, files, &context, mtm);
+        }
         let mut tabs = Vec::with_capacity(document.categories.len());
         let mut scrolls = Vec::with_capacity(document.categories.len());
         for category in &document.categories {

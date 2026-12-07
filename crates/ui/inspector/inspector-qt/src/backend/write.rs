@@ -80,6 +80,24 @@ impl qobject::InspectorBackend {
         self.as_mut().finish(result);
     }
 
+    pub fn drop_media_bin_files(mut self: Pin<&mut Self>, urls: &QStringList) -> bool {
+        let result = urls
+            .iter()
+            .map(|url| {
+                QUrl::from(url)
+                    .to_local_file()
+                    .map(|path| std::path::PathBuf::from(path.to_string()))
+                    .ok_or_else(|| "Only local files can be added to the Media Bin".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|paths| {
+                crate::with_controller(|controller| controller.add_bin_files(&paths))
+            });
+        let accepted = result.is_ok();
+        self.as_mut().finish(result);
+        accepted
+    }
+
     pub fn trigger_control_action(
         mut self: Pin<&mut Self>,
         category: i32,

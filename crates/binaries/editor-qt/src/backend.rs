@@ -42,6 +42,9 @@ pub mod qobject {
         #[qproperty(QString, loading_text, cxx_name = "loadingText")]
         #[qproperty(QString, project_title, cxx_name = "projectTitle")]
         #[qproperty(QString, project_name, cxx_name = "projectName")]
+        #[qproperty(bool, project_saving, cxx_name = "projectSaving")]
+        #[qproperty(QString, project_save_error, cxx_name = "projectSaveError")]
+        #[qproperty(bool, performance_inspector, cxx_name = "performanceInspector")]
         #[qproperty(bool, playing)]
         #[qproperty(bool, preview_controls_visible, cxx_name = "previewControlsVisible")]
         #[qproperty(bool, inspector_visible, cxx_name = "inspectorVisible")]
@@ -290,6 +293,9 @@ pub struct EditorBackendRust {
     ready: bool,
     loading_text: QString,
     project_title: QString,
+    project_saving: bool,
+    project_save_error: QString,
+    performance_inspector: bool,
     project_name: QString,
     playing: bool,
     preview_controls_visible: bool,
@@ -334,6 +340,9 @@ impl Default for EditorBackendRust {
                 "Loading project…"
             }),
             project_title: QString::from("Shrimply"),
+            project_saving: false,
+            project_save_error: QString::default(),
+            performance_inspector: false,
             project_name: QString::from("Shrimply"),
             playing: false,
             preview_controls_visible: true,
@@ -469,14 +478,10 @@ impl qobject::EditorBackend {
         if let Some(title) = session_update.title {
             self.as_mut()
                 .set_project_title(QString::from(title.text.as_str()));
-            let name = self
-                .rust()
-                .session
-                .as_deref()
-                .map(|session| QString::from(session.project.borrow().name.as_str()));
-            if let Some(name) = name {
-                self.as_mut().set_project_name(name);
-            }
+            self.as_mut().set_project_name(QString::from(title.name));
+            self.as_mut().set_project_saving(title.saving);
+            self.as_mut()
+                .set_project_save_error(QString::from(title.save_error.unwrap_or_default()));
         }
         let event = self
             .as_mut()
@@ -1106,6 +1111,7 @@ impl qobject::EditorBackend {
         };
         let snapshot = player_state::snapshot(&session.player_state);
         let playing = snapshot.playing;
+        let performance_inspector = session.performance_inspector_active();
         let preferences = shrimply_editor_state::preferences::snapshot(&session.preferences);
         let preview_controls_visible = preferences.preview_controls_visible;
         let layout = preferences.editor_layout;
@@ -1125,6 +1131,8 @@ impl qobject::EditorBackend {
             .fold(0, |mask, (index, tool)| {
                 mask | (u32::from(tool.active(tools)) << index)
             });
+        self.as_mut()
+            .set_performance_inspector(performance_inspector);
         self.as_mut().set_playing(playing);
         self.as_mut()
             .set_preview_controls_visible(preview_controls_visible);

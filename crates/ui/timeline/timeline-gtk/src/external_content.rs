@@ -12,6 +12,7 @@ use super::interaction::show_error_dialog;
 pub(super) enum Content {
     Text(String),
     Files(Vec<PathBuf>),
+    ProjectFile(String),
     Image(glib::Bytes),
     Texture(gdk::Texture),
     Url(String),
@@ -22,6 +23,7 @@ impl Content {
         match self {
             Self::Text(_) => "text",
             Self::Files(_) => "file",
+            Self::ProjectFile(_) => "project file",
             Self::Image(_) | Self::Texture(_) => "image",
             Self::Url(_) => "URL",
         }
@@ -59,6 +61,9 @@ pub(super) fn insert(
         Content::Texture(texture) => stage_clipboard_image(&texture.save_to_png_bytes()),
         Content::Files(paths) => stage_clipboard_paths(paths, origin)
             .map(shrimply_timeline_nori::external_content::ExternalDrop::Files),
+        Content::ProjectFile(path) => {
+            Ok(shrimply_timeline_nori::external_content::ExternalDrop::ProjectFile(path))
+        }
         Content::Url(url) => {
             Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
         }
@@ -224,6 +229,9 @@ fn content_from_files(files: impl IntoIterator<Item = gio::File>) -> Option<Cont
 }
 
 pub(super) fn content_from_text(text: String) -> Content {
+    if let Some(path) = shrimply_timeline_nori::external_content::dragged_bin_file(&text) {
+        return Content::ProjectFile(path);
+    }
     let paths = uri_paths(&text);
     if !paths.is_empty() {
         return Content::Files(paths);

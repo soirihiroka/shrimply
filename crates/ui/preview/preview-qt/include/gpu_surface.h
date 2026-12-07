@@ -33,6 +33,7 @@ public:
     Q_INVOKABLE void activateContextMenuItem(int index);
     Q_INVOKABLE void activateTrackAddMenuItem(int index);
     Q_INVOKABLE void importTrackFile(const QUrl &url);
+    Q_INVOKABLE bool dropProjectFile(const QString &payload, qreal x, qreal y);
     Q_INVOKABLE void confirmTrackRemux(bool remux);
     Q_INVOKABLE void confirmSourceDeletion(bool remove);
     Q_INVOKABLE void setContextMenuControl(int index, qreal value);

@@ -8,12 +8,16 @@ use crate::{
 
 pub(crate) fn media_bin(project: &Project) -> InspectorSection {
     use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
+    use shrimply_project_document::project::AssetOrigin;
     use std::path::Path;
 
     let mut controls = vec![
-        InspectorControl::new(ControlKind::Action, "", "Add to Media Bin")
+        InspectorControl::new(ControlKind::Action, "", "Import File…")
             .action(InspectorControlAction::AddBinFile)
-            .action_style(ActionButtonStyle::Primary),
+            .action_style(ActionButtonStyle::Flat),
+        InspectorControl::new(ControlKind::Action, "", "New Ebi File")
+            .action(InspectorControlAction::CreateEbiBinFile)
+            .action_style(ActionButtonStyle::Flat),
     ];
     let mut indexed;
     let project = if project
@@ -46,26 +50,52 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
             }
             _ => false,
         };
-        let available = project
-            .asset_files
-            .get(path)
-            .is_none_or(|asset| asset.has_bound_reader() || asset.path().is_file());
-        controls.push(if insertable && available {
+        let asset = project.asset_files.get(path);
+        let available =
+            asset.is_none_or(|asset| asset.has_bound_reader() || asset.path().is_file());
+        let insertable = insertable && available;
+        let (icon, origin) = match project.asset_origin(path) {
+            AssetOrigin::Recording => (
+                "mic-1-symbolic",
+                shrimply_i18n::text("Recording").into_owned(),
+            ),
+            AssetOrigin::Internet { url } => ("cloud-symbolic", url.clone()),
+            AssetOrigin::Imported => (
+                match kind {
+                    Some(FileKind::Audio) => "sound-symbolic",
+                    Some(FileKind::RemuxToMp4 | FileKind::Visual(VisualMediaKind::Video)) => {
+                        "video-clip-symbolic"
+                    }
+                    Some(FileKind::Visual(VisualMediaKind::Ebi | VisualMediaKind::Manim)) => {
+                        "code-symbolic"
+                    }
+                    Some(FileKind::Visual(_)) => "image-symbolic",
+                    Some(FileKind::Vtt) => "closed-captioning-symbolic",
+                    None => "text-x-generic-symbolic",
+                },
+                shrimply_i18n::text(if asset.is_some() {
+                    "Imported file"
+                } else {
+                    "Embedded text"
+                })
+                .into_owned(),
+            ),
+        };
+        let mut control = if insertable {
             InspectorControl::new(ControlKind::Action, path, path)
                 .action(InspectorControlAction::InsertBinFile)
                 .action_style(ActionButtonStyle::Flat)
-                .tooltip("Insert at playhead")
+                .drag_payload(shrimply_editing_api::imports::bin_drag_payload(path))
         } else {
             InspectorControl::new(ControlKind::ReadOnly, path, path)
-                .value(if available {
-                    "Project file"
-                } else {
-                    "Unavailable"
-                })
+                .value(if available { "" } else { "Unavailable" })
                 .read_only()
-        });
+        };
+        control.prefix_icon = icon.into();
+        control.tooltip = origin;
+        controls.push(control);
     }
-    if controls.len() == 1 {
+    if controls.len() == 2 {
         controls
             .push(InspectorControl::new(ControlKind::ReadOnly, "", "No project files").read_only());
     }
@@ -74,14 +104,25 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
 
 impl crate::InspectorController {
     pub(crate) fn add_bin_file(&self, path: &std::path::Path) -> Result<(), String> {
-        let candidate = self.project.borrow().clone();
-        let prepared = shrimply_editing_api::imports::add_bin_file(
-            candidate,
-            path,
+        self.add_bin_files(&[path])
+    }
+
+    pub fn add_bin_files(&self, paths: &[impl AsRef<std::path::Path>]) -> Result<(), String> {
+        if self.target() != crate::InspectorTarget::MediaBin {
+            return Err("Open the Media Bin before dropping files".into());
+        }
+        let prepared = shrimply_editing_api::imports::add_bin_files(
+            self.project.borrow().clone(),
+            paths,
             &shrimply_project_document::project::active_project_path(),
             self.bin_default_duration(),
         )?;
         self.commit_bin_edit(prepared, "Add to Media Bin", false)
+    }
+
+    pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {
+        let prepared = shrimply_editing_api::imports::new_bin_ebi(self.project.borrow().clone())?;
+        self.commit_bin_edit(prepared, "New Ebi File", false)
     }
 
     pub(crate) fn insert_bin_file(&self, path: &str) -> Result<(), String> {
@@ -91,8 +132,12 @@ impl crate::InspectorController {
         let prepared = shrimply_editing_api::imports::insert_bin_file(
             candidate,
             path,
-            frame,
-            shrimply_timeline_edit::selection_state::active_scope(&self.selection_state),
+            shrimply_editing_api::imports::BinFilePlacement {
+                frame,
+                scope: shrimply_timeline_edit::selection_state::active_scope(&self.selection_state),
+                target: None,
+                collision: Default::default(),
+            },
             self.bin_default_duration(),
         )?;
         self.commit_bin_edit(prepared, "Insert project file", true)
@@ -109,24 +154,17 @@ impl crate::InspectorController {
 
     fn commit_bin_edit(
         &self,
-        mut edit: shrimply_editing_api::imports::PreparedEdit,
+        edit: shrimply_editing_api::imports::PreparedEdit,
         label: &str,
         timeline: bool,
     ) -> Result<(), String> {
-        edit.promote()?;
-        if let Err(error) =
-            shrimply_project_document::project::commit_edit_checked(&edit.project, label)
-        {
-            edit.discard_promoted();
-            return Err(error);
-        }
-        let duration = timeline.then(|| edit.project.duration());
+        let project = edit.commit(label)?;
+        let duration = timeline.then(|| project.duration());
         let video = timeline
-            || edit
-                .project
+            || project
                 .video_items()
                 .any(|clip| clip.project_text_path().is_some());
-        self.project.replace(edit.project);
+        self.project.replace(project);
         shrimply_editor_state::player_state::refresh_project(
             &self.player_state,
             shrimply_editor_state::player_state::ProjectChange {
@@ -228,7 +266,10 @@ pub struct SettingsPresentation {
 }
 
 impl crate::InspectorController {
-    pub fn project_settings_presentation(&self) -> SettingsPresentation {
+    fn with_settings_draft<T>(
+        &self,
+        update: impl FnOnce(&mut shrimply_components_core::project_settings::ProjectSettings) -> T,
+    ) -> T {
         let project = self.project.borrow();
         let original = (project.canvas_size, project.fps);
         let mut state = self.project_settings.borrow_mut();
@@ -242,28 +283,30 @@ impl crate::InspectorController {
                 original.0, original.1,
             );
         }
-        let (canvas, fps) = draft
-            .settings()
-            .expect("project settings include frame rate");
-        settings_presentation(canvas, fps, draft.changed())
+        update(draft)
     }
 
-    pub fn stage_project_frame_rate(&self, value: panko_core::Fraction) -> Result<(), String> {
-        self.project_settings_presentation();
-        self.project_settings
-            .borrow_mut()
-            .as_mut()
-            .expect("initialized settings draft")
-            .stage_frame_rate(value)
+    pub fn project_settings_presentation(&self) -> SettingsPresentation {
+        self.with_settings_draft(|draft| {
+            let (canvas, fps) = draft
+                .settings()
+                .expect("project settings include frame rate");
+            settings_presentation(canvas, fps, draft.changed())
+        })
     }
 
-    pub fn stage_project_dimensions(&self, width: u32, height: u32) -> Result<(), String> {
-        self.project_settings_presentation();
-        self.project_settings
-            .borrow_mut()
-            .as_mut()
-            .expect("initialized settings draft")
-            .stage_dimensions(width, height)
+    pub fn stage_project_frame_rate(&self, value: panko_core::Fraction) -> Result<bool, String> {
+        self.with_settings_draft(|draft| {
+            draft.stage_frame_rate(value)?;
+            Ok(draft.changed())
+        })
+    }
+
+    pub fn stage_project_dimensions(&self, width: u32, height: u32) -> Result<bool, String> {
+        self.with_settings_draft(|draft| {
+            draft.stage_dimensions(width, height)?;
+            Ok(draft.changed())
+        })
     }
 
     pub fn discard_project_settings(&self) {
@@ -271,14 +314,11 @@ impl crate::InspectorController {
     }
 
     pub fn apply_staged_project_settings(&self) -> Result<(), String> {
-        self.project_settings_presentation();
-        let (canvas, fps) = self
-            .project_settings
-            .borrow()
-            .as_ref()
-            .expect("initialized settings draft")
-            .settings()
-            .expect("project settings include frame rate");
+        let (canvas, fps) = self.with_settings_draft(|draft| {
+            draft
+                .settings()
+                .expect("project settings include frame rate")
+        });
         self.apply_project_settings(canvas, fps)?;
         self.discard_project_settings();
         Ok(())

@@ -37,7 +37,7 @@ fn control_key(control: &InspectorControl, index: usize) -> String {
 }
 
 pub fn snapshot(document: &InspectorDocument) -> Value {
-    let categories: Vec<_> = document.categories.iter().filter_map(|category| {
+    let mut categories: Vec<_> = document.categories.iter().filter_map(|category| {
         let items: Vec<_> = category.items.iter().enumerate().filter_map(|(index, item)| {
             let (key, title, section, header) = match item {
                 InspectorListItem::Item(item) => (item.presentation.key.clone(), item.presentation.title.as_str(), &item.section, Some(item.as_ref())),
@@ -60,7 +60,28 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
         }).collect();
         (!items.is_empty()).then(||json!({"key":category.key,"label":text(category.label),"icon":category.icon.symbolic_name(),"items":items}))
     }).collect();
-    json!({"target":format!("{:?}",document.target),"title":text(&document.title),"categories":categories})
+    let mut snapshot =
+        json!({"target":format!("{:?}",document.target),"title":text(&document.title)});
+    if let Some((actions, files)) = document.media_bin() {
+        let controls = categories[0]["items"][0]["controls"]
+            .as_array_mut()
+            .expect("media bin controls");
+        let actions: Vec<_> = controls.drain(..actions.len()).collect();
+        for (model, control) in controls.iter_mut().zip(files) {
+            model["media_path"] = json!(control.path);
+            model["media_icon"] = json!(control.prefix_icon);
+            model["media_source"] = json!(control.tooltip);
+            model["media_drag"] = json!(control.drag_payload);
+        }
+        snapshot["media_bin"] = json!({
+            "search_label": text("Search files"),
+            "add_label": text("Add to Media Bin"),
+            "actions": actions,
+            "paths": files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+        });
+    }
+    snapshot["categories"] = json!(categories);
+    snapshot
 }
 
 /// Bind advertised requests to the project that produced this inspector.
@@ -191,6 +212,14 @@ pub(super) fn resolve_control<'a>(
     let control = read_control(document, request)?;
     if !control.sensitive {
         return Err("inspector control is unavailable".into());
+    }
+    if request["op"] == "inspector_numeric" && request["field"] == "resolution" {
+        return control
+            .project_settings
+            .as_ref()
+            .filter(|_| control.sensitive && control.editable)
+            .map(|settings| &settings.resolution)
+            .ok_or_else(|| "Project resolution is unavailable".into());
     }
     Ok(control)
 }
@@ -402,31 +431,16 @@ fn apply_control(
             if control.kind != ControlKind::ProjectSettings {
                 return Err("control is not project settings".into());
             }
-            match request["field"].as_str() {
-                Some("frame_rate") => controller.stage_project_frame_rate(
-                    request["value"]
-                        .as_str()
-                        .ok_or("frame rate is required")?
-                        .parse()
-                        .map_err(|_| "invalid project frame rate")?,
-                )?,
-                Some("resolution") => {
-                    let dimensions = request["values"]
-                        .as_array()
-                        .ok_or("Resolution requires two dimensions")?;
-                    let [width, height] = dimensions.as_slice() else {
-                        return Err("Resolution requires two dimensions".into());
-                    };
-                    let dimension = |value: &Value| {
-                        value
-                            .as_str()
-                            .and_then(|value| value.trim().parse::<u32>().ok())
-                            .ok_or("Invalid project dimension")
-                    };
-                    controller.stage_project_dimensions(dimension(width)?, dimension(height)?)?;
-                }
-                _ => return Err("unknown project settings field".into()),
+            if request["field"] != "frame_rate" {
+                return Err("unknown project settings field".into());
             }
+            controller.stage_project_frame_rate(
+                request["value"]
+                    .as_str()
+                    .ok_or("frame rate is required")?
+                    .parse()
+                    .map_err(|_| "invalid project frame rate")?,
+            )?;
             return Ok(());
         }
         "settings_discard" | "settings_apply" => {
