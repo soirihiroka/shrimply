@@ -1,8 +1,6 @@
 use std::error::Error;
 use std::fmt;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::io::BufRead;
 
 use panko::Color;
 use panko::Vec3;
@@ -123,13 +121,6 @@ struct FaceVertex {
 struct Triangle {
     vertices: [FaceVertex; 3],
     area_normal: Vec3,
-}
-
-pub fn load_obj(path: impl AsRef<Path>) -> Result<ObjMesh, ObjError> {
-    let path = path.as_ref();
-    let file = File::open(path)
-        .map_err(|error| ObjError::file(format!("failed to open {}: {error}", path.display())))?;
-    parse_obj(BufReader::new(file))
 }
 
 pub fn parse_obj(reader: impl BufRead) -> Result<ObjMesh, ObjError> {

@@ -45,14 +45,7 @@ impl Project {
             .filter(|item| item.has_recorded_live_media())
             .map(|item| &item.file)
             .chain(
-                self.audio_tracks
-                    .iter()
-                    .chain(
-                        self.folded_sequences
-                            .iter()
-                            .flat_map(|sequence| &sequence.audio_tracks),
-                    )
-                    .flat_map(|track| &track.items)
+                self.audio_items()
                     .filter(|item| item.has_recorded_live_media())
                     .map(|item| &item.file),
             );
@@ -105,6 +98,57 @@ impl Project {
             return Err(format!("project path {path:?} is already in use"));
         }
         Arc::make_mut(&mut self.asset_files).insert(path, asset);
+        Ok(())
+    }
+
+    pub fn rename_project_file(&mut self, from: &str, to: &str) -> Result<(), String> {
+        validate_text_path(to)?;
+        let text = self.text_files.get(from);
+        if text.is_none() && !self.asset_files.contains_key(from) {
+            return Err(format!("Project file {from:?} no longer exists"));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if self
+            .asset_files
+            .keys()
+            .map(String::as_str)
+            .chain(self.text_files.iter().map(|(path, _)| path))
+            .any(|path| path != from && paths_overlap(path, to))
+        {
+            return Err(format!("Project path {to:?} is already in use"));
+        }
+        if let Some(text) = text {
+            return self.move_text_file(from, to.to_owned(), &super::text_digest(text));
+        }
+        let files = Arc::make_mut(&mut self.asset_files);
+        let asset = files.remove(from).expect("located project file");
+        files.insert(to.to_owned(), asset);
+        let origins = Arc::make_mut(&mut self.asset_origins);
+        if let Some(origin) = origins.remove(from) {
+            origins.insert(to.to_owned(), origin);
+        }
+        self.visit_timeline_assets_mut(|asset| {
+            if asset.project_path() == Some(from) {
+                *asset = asset.clone().with_project_path(to);
+            }
+        });
+        Ok(())
+    }
+
+    pub fn replace_asset_backing(
+        &mut self,
+        path: &str,
+        asset: Asset,
+        origin: AssetOrigin,
+    ) -> Result<(), String> {
+        let backing = Arc::make_mut(&mut self.asset_files)
+            .get_mut(path)
+            .ok_or_else(|| format!("Project asset {path:?} no longer exists"))?;
+        *backing = asset;
+        Arc::make_mut(&mut self.asset_origins).insert(path.to_owned(), origin);
+        self.bind_project_files();
         Ok(())
     }
 

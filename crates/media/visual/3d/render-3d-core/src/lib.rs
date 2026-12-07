@@ -545,21 +545,7 @@ pub struct PreparedFrame {
 impl ObjRenderSession {
     pub fn load(asset: &Asset) -> Result<Self, Render3dError> {
         let identity = asset.snapshot().map_err(Render3dError::message)?;
-        let mesh = if identity
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-        {
-            shrimply_scene_3d::load_glb(identity.path()).map_err(|error| {
-                Render3dError::message(format!("parse {}: {error}", identity.path().display()))
-            })?
-        } else {
-            shrimply_scene_3d::load_obj(identity.path()).map_err(|error| {
-                Render3dError::message(format!("parse {}: {error}", identity.path().display()))
-            })?
-        };
-        identity.verify_current().map_err(Render3dError::message)?;
+        let mesh = shrimply_scene_3d::load_model(&identity).map_err(Render3dError::message)?;
         let materials = mesh
             .materials
             .iter()

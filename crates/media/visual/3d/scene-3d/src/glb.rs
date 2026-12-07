@@ -1,4 +1,4 @@
-use std::{error::Error, fmt, path::Path};
+use std::{error::Error, fmt};
 
 use gltf::{
     image::{Data as ImageData, Format},
@@ -9,6 +9,7 @@ use gltf::{
 use panko::Color;
 use panko::{Mat3, Mat4, Vec2, Vec3};
 use rayon::prelude::*;
+use shrimply_asset::AssetSnapshot;
 
 use crate::obj::{MeshMaterial, ObjMesh, TextureAtlas, TextureMapping};
 
@@ -25,10 +26,13 @@ impl fmt::Display for GlbError {
 
 impl Error for GlbError {}
 
-pub fn load_glb(path: impl AsRef<Path>) -> Result<ObjMesh, GlbError> {
-    let path = path.as_ref();
-    let (document, buffers, images) = gltf::import(path)
-        .map_err(|error| GlbError(format!("failed to import {}: {error}", path.display())))?;
+pub(super) fn load_glb(asset: &AssetSnapshot) -> Result<ObjMesh, GlbError> {
+    let (document, buffers, images) = if asset.asset().has_bound_reader() {
+        gltf::import_slice(asset.read().map_err(GlbError)?)
+    } else {
+        gltf::import(asset.path())
+    }
+    .map_err(|error| GlbError(error.to_string()))?;
     let (texture_atlas, atlas_regions) = pack_images(&images)?;
     let mut mesh = ObjMesh {
         positions: Vec::new(),

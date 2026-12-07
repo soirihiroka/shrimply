@@ -54,8 +54,6 @@ pub(in crate::control) fn action_control(
     target: &InspectorTarget,
     control: &InspectorControl,
 ) -> gtk::Button {
-    let action = control.action.expect("action control requires an action");
-    let file = action.file_selection();
     let model = shared::action(control);
     let button = gtk::Button::with_label(tr!(model.label).as_ref());
     button.set_sensitive(model.enabled);
@@ -71,57 +69,8 @@ pub(in crate::control) fn action_control(
             button.add_css_class("destructive-action");
         }
     }
-    let controller = context.inspector_core.clone();
-    let activation_target = target.clone();
-    let refresh = context.refresh.clone();
-    let error_anchor = context.category_bar.downgrade();
-    let preferences = context.preferences.clone();
-    let activation = control.clone();
-    button.connect_clicked(move |button| {
-        if let Some(selection) = file {
-            let filter = gtk::FileFilter::new();
-            for extension in selection.extensions {
-                filter.add_pattern(&format!("*.{extension}"));
-            }
-            let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
-            filters.append(&filter);
-            let mut dialog = gtk::FileDialog::builder().title(tr!(selection.title).as_ref());
-            if !selection.extensions.is_empty() {
-                dialog = dialog.filters(&filters).default_filter(&filter);
-            }
-            let dialog = dialog.build();
-            let controller = controller.clone();
-            let target = activation_target.clone();
-            let refresh = refresh.clone();
-            let error_anchor = error_anchor.clone();
-            shrimply_components_gtk::file_picker::open(
-                selection.title,
-                &dialog,
-                button.root().and_downcast::<gtk::Window>().as_ref(),
-                move |result| {
-                    if let Some(path) = result.ok().and_then(|file| file.path()) {
-                        if let Err(error) = controller.set_control_file(&target, action, &path)
-                            && let Some(anchor) = error_anchor.upgrade()
-                        {
-                            shrimply_components_gtk::toast::show_confirmation_text_for_widget(
-                                &anchor, &error,
-                            );
-                        }
-                        refresh();
-                    }
-                },
-            );
-        } else {
-            let server_url =
-                shrimply_editor_state::preferences::snapshot(&preferences).compute_server_url;
-            if let Err(error) =
-                controller.activate_control(&activation_target, &activation, &server_url)
-            {
-                shrimply_components_gtk::toast::show_confirmation_text_for_widget(button, &error);
-            }
-            refresh();
-        }
-    });
+    let activate = action_handler(context, target, control);
+    button.connect_clicked(move |button| activate(button.upcast_ref()));
     if let Some(icon) = model.icon {
         if model.icon_only {
             button.set_icon_name(icon);
@@ -144,6 +93,66 @@ pub(in crate::control) fn action_control(
         button.set_tooltip_text(Some(tr!(model.tooltip).as_ref()));
     }
     button
+}
+
+pub(super) fn action_handler(
+    context: &InspectorContext,
+    target: &InspectorTarget,
+    control: &InspectorControl,
+) -> impl Fn(&gtk::Widget) + use<> {
+    let action = control.action.expect("action control requires an action");
+    let file = action.file_selection();
+    let controller = context.inspector_core.clone();
+    let activation_target = target.clone();
+    let refresh = context.refresh.clone();
+    let error_anchor = context.category_bar.downgrade();
+    let preferences = context.preferences.clone();
+    let activation = control.clone();
+    move |anchor| {
+        if let Some(selection) = file {
+            let filter = gtk::FileFilter::new();
+            for extension in selection.extensions {
+                filter.add_pattern(&format!("*.{extension}"));
+            }
+            let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let mut dialog = gtk::FileDialog::builder().title(tr!(selection.title).as_ref());
+            if !selection.extensions.is_empty() {
+                dialog = dialog.filters(&filters).default_filter(&filter);
+            }
+            let dialog = dialog.build();
+            let controller = controller.clone();
+            let target = activation_target.clone();
+            let refresh = refresh.clone();
+            let error_anchor = error_anchor.clone();
+            shrimply_components_gtk::file_picker::open(
+                selection.title,
+                &dialog,
+                anchor.root().and_downcast::<gtk::Window>().as_ref(),
+                move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        if let Err(error) = controller.set_control_file(&target, action, &path)
+                            && let Some(anchor) = error_anchor.upgrade()
+                        {
+                            shrimply_components_gtk::toast::show_confirmation_text_for_widget(
+                                &anchor, &error,
+                            );
+                        }
+                        refresh();
+                    }
+                },
+            );
+        } else {
+            let server_url =
+                shrimply_editor_state::preferences::snapshot(&preferences).compute_server_url;
+            if let Err(error) =
+                controller.activate_control(&activation_target, &activation, &server_url)
+            {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(anchor, &error);
+            }
+            refresh();
+        }
+    }
 }
 
 pub(super) fn boolean(
