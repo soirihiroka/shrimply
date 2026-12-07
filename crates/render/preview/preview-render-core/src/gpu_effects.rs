@@ -737,6 +737,10 @@ fn apply_color_grading(
         .set(
             "settings.output_gamut",
             &(effect.output_gamut as u32).to_ne_bytes(),
+        )?
+        .set(
+            "settings.lut_before_grade",
+            &u32::from(effect.lut_before_grade).to_ne_bytes(),
         )?;
     for (field, [red, green, blue]) in [
         ("settings.lift", effect.lift),

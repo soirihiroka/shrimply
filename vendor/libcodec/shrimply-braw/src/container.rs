@@ -54,6 +54,16 @@ pub struct ClipMetadata {
     pub embedded_lut: Option<CubeLut>,
 }
 
+impl ClipMetadata {
+    /// Whether the clip requests its embedded LUT during RAW development.
+    pub fn apply_embedded_lut(&self) -> bool {
+        !self
+            .post_3dlut_mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("disabled"))
+    }
+}
+
 /// Per-frame metadata parsed from an optional leading `bmdf` atom.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameMetadata {
@@ -672,7 +682,14 @@ fn parse_meta_box(meta: &[u8], out: &mut ClipMetadata) {
             }
             "post_3dlut_mode" => out.post_3dlut_mode = decode_meta_string(dtype, val),
             "post_3dlut_embedded_size" => raw_lut_size = decode_meta_u32(dtype, val),
-            "post_3dlut_embedded_title" => raw_lut_title = decode_meta_string(dtype, val),
+            "post_3dlut_embedded_name" => {
+                if let Some(name) = decode_meta_string(dtype, val) {
+                    raw_lut_title = Some(name);
+                }
+            }
+            "post_3dlut_embedded_title" if raw_lut_title.is_none() => {
+                raw_lut_title = decode_meta_string(dtype, val);
+            }
             "post_3dlut_embedded_data" if dtype == 22 || dtype == 0 => {
                 raw_lut_data = Some(val);
             }
@@ -687,19 +704,10 @@ fn parse_meta_box(meta: &[u8], out: &mut ClipMetadata) {
         }
     }
 
-    let lut_disabled = out
-        .post_3dlut_mode
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("disabled"));
-    if !lut_disabled {
-        if let (Some(size), Some(raw)) = (raw_lut_size, raw_lut_data)
-            && let Ok(lut) = CubeLut::from_b_fastest_f32(size, raw_lut_title, raw)
-        {
-            out.embedded_lut = Some(lut);
-        } else if let Some(lut) = text_lut {
-            out.embedded_lut = Some(lut);
-        }
-    }
+    out.embedded_lut = raw_lut_size
+        .zip(raw_lut_data)
+        .and_then(|(size, raw)| CubeLut::from_b_fastest_f32(size, raw_lut_title, raw).ok())
+        .or(text_lut);
 }
 
 fn decode_meta_u32_pair(dtype: u32, val: &[u8]) -> Option<[u32; 2]> {

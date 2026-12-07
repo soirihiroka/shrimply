@@ -10,6 +10,7 @@ text-mesh = ["shrimply-scene-3d-modifiers/text-mesh"]
 
 [dependencies]
 hashbrown.workspace = true
+ika-compositing.workspace = true
 panko.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -110,93 +110,363 @@ float srgb_to_linear_channel(float v) {
   return v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
 }
 
-float decode_grading_transfer(float x, ColorGradingTransfer transfer) {
+// The camera coefficients follow the OpenColorIO ACES studio transforms.
+// Values are full-range normalized code values.
+float grading_transfer(float x, ColorGradingTransfer transfer, bool encode) {
   float v = max(x, 0.0f);
-  if (transfer == ColorGradingTransfer::RedLog3G10)
-    return (x < 0.0f ? x / 15.1927f : (pow(10.0f, x / 0.224282f) - 1.0f) / 155.975327f) - 0.01f;
-  if (transfer == ColorGradingTransfer::Rec709)
+  switch (transfer) {
+  case ColorGradingTransfer::Linear:
+    return x;
+  case ColorGradingTransfer::Rec709:
+    if (encode)
+      return v < 0.018f ? 4.5f * v : 1.099f * pow(v, 0.45f) - 0.099f;
     return v < 0.081f ? v / 4.5f : pow((v + 0.099f) / 1.099f, 1.0f / 0.45f);
-  if (transfer == ColorGradingTransfer::Linear)
-    return v;
-  if (transfer == ColorGradingTransfer::BmdFilmGen5) {
-    const float A = 0.08692876f;
-    const float B = 0.0054940724f;
-    const float C = 0.5300133f;
-    const float D = 8.283606f;
-    const float E = 0.09246575f;
-    const float log_cut = D * 0.005f + E;
-    return v < log_cut ? max((v - E) / D, 0.0f) : max(exp((v - C) / A) - B, 0.0f);
+  case ColorGradingTransfer::Gamma22:
+    return encode ? pow(v, 1.0f / 2.2f) : pow(v, 2.2f);
+  case ColorGradingTransfer::Gamma24:
+    return encode ? pow(v, 1.0f / 2.4f) : pow(v, 2.4f);
+  case ColorGradingTransfer::RedLog3G10: {
+    const float slope = 15.1927f;
+    const float a = 0.224282f;
+    const float b = 155.975327f;
+    const float offset = 0.01f;
+    if (encode) {
+      float shifted = x + offset;
+      return shifted < 0.0f ? shifted * slope : a * log10(1.0f + b * shifted);
+    }
+    return (x < 0.0f ? x / slope : (pow(10.0f, x / a) - 1.0f) / b) - offset;
   }
-  if (transfer == ColorGradingTransfer::BmdFilmGen4) {
-    const float A = 0.156944f;
-    const float B = 0.029400f;
-    const float C = 0.626999f;
-    const float lin_cut = 0.005f;
-    const float slope = A / (lin_cut + B);
-    const float log_cut = A * log(lin_cut + B) + C;
-    return v < log_cut ? max(lin_cut + (v - log_cut) / slope, 0.0f)
-                       : max(exp((v - C) / A) - B, 0.0f);
+  case ColorGradingTransfer::BmdFilmGen5: {
+    const float a = 0.08692876f;
+    const float b = 0.0054940724f;
+    const float c = 0.5300133f;
+    const float slope = 8.283606f;
+    const float offset = 0.09246575f;
+    const float cut = 0.005f;
+    if (encode)
+      return x < cut ? slope * x + offset : a * log(x + b) + c;
+    return x < slope * cut + offset ? (x - offset) / slope : exp((x - c) / a) - b;
   }
-  if (transfer == ColorGradingTransfer::BmdExtendedVideo) {
-    float xp = 0.40f * v / max(1.10745f - v, 1e-4f);
-    return pow(max(xp, 0.0f), 1.0f / 0.85f);
+  case ColorGradingTransfer::BmdFilmGen4: {
+    const float a = 0.156944f;
+    const float b = 0.029400f;
+    const float c = 0.626999f;
+    const float cut = 0.005f;
+    const float slope = a / (cut + b);
+    const float log_cut = a * log(cut + b) + c;
+    if (encode)
+      return x < cut ? log_cut + slope * (x - cut) : a * log(x + b) + c;
+    return x < log_cut ? cut + (x - log_cut) / slope : exp((x - c) / a) - b;
   }
-  if (transfer == ColorGradingTransfer::AcesCct) {
-    const float cut = 0.15525114f;
-    return v <= cut ? max((v - 0.07290553f) / 10.540238f, 0.0f)
-                    : pow(2.0f, v * 17.52f - 9.72f);
+  case ColorGradingTransfer::BmdExtendedVideo: {
+    const float headroom = 1.10745f;
+    const float shoulder = 0.40f;
+    const float gamma = 0.85f;
+    if (encode) {
+      float powered = pow(v, gamma);
+      return headroom * powered / (powered + shoulder);
+    }
+    return pow(shoulder * v / max(headroom - v, 1e-4f), 1.0f / gamma);
   }
-  return srgb_to_linear_channel(v);
+  case ColorGradingTransfer::AcesCct: {
+    const float cut = 0.0078125f;
+    const float slope = 10.54023774f;
+    const float offset = 0.0729055342f;
+    if (encode)
+      return x <= cut ? slope * x + offset : (log2(x) + 9.72f) / 17.52f;
+    return x <= slope * cut + offset ? (x - offset) / slope : exp2(x * 17.52f - 9.72f);
+  }
+  case ColorGradingTransfer::ArriLogC3: {
+    const float cut = 0.010591f;
+    const float a = 5.555556f;
+    const float b = 0.052272f;
+    const float c = 0.247190f;
+    const float d = 0.385537f;
+    const float slope = 5.367655f;
+    const float offset = 0.092809f;
+    if (encode)
+      return x <= cut ? slope * x + offset : c * log10(a * x + b) + d;
+    return x <= slope * cut + offset ? (x - offset) / slope : (pow(10.0f, (x - d) / c) - b) / a;
+  }
+  case ColorGradingTransfer::ArriLogC4: {
+    const float a = (262144.0f - 16.0f) / 117.45f;
+    const float b = (1023.0f - 95.0f) / 1023.0f;
+    const float c = 95.0f / 1023.0f;
+    const float toe = exp2(6.0f - 14.0f * c / b);
+    const float cut = (toe - 64.0f) / a;
+    const float span = 14.0f * log(2.0f) * toe / (a * b);
+    if (encode)
+      return x < cut ? (x - cut) / span : (log2(a * x + 64.0f) - 6.0f) * b / 14.0f + c;
+    return x < 0.0f ? x * span + cut : (exp2(14.0f * (x - c) / b + 6.0f) - 64.0f) / a;
+  }
+  case ColorGradingTransfer::SonySLog3: {
+    const float cut = 0.01125f;
+    const float black = 95.0f / 1023.0f;
+    const float log_cut = 171.2102946929f / 1023.0f;
+    const float gray = 420.0f / 1023.0f;
+    const float slope = (log_cut - black) / cut;
+    const float a = 261.5f / 1023.0f;
+    if (encode)
+      return x < cut ? black + slope * x : gray + a * log10((x + 0.01f) / 0.19f);
+    return x < log_cut ? (x - black) / slope : 0.19f * pow(10.0f, (x - gray) / a) - 0.01f;
+  }
+  case ColorGradingTransfer::PanasonicVLog: {
+    const float cut = 0.01f;
+    const float a = 0.241514f;
+    const float b = 0.00873f;
+    const float c = 0.598206f;
+    const float slope = 5.6f;
+    const float offset = 0.125f;
+    if (encode)
+      return x < cut ? slope * x + offset : a * log10(x + b) + c;
+    return x < slope * cut + offset ? (x - offset) / slope : pow(10.0f, (x - c) / a) - b;
+  }
+  case ColorGradingTransfer::CanonLog2: {
+    const float scale = 87.099375f / 0.9f;
+    const float a = 0.24136077f;
+    const float offset = 0.092864125f;
+    if (encode)
+      return offset + sign(x) * a * log10(1.0f + scale * abs(x));
+    return sign(x - offset) * (pow(10.0f, abs(x - offset) / a) - 1.0f) / scale;
+  }
+  case ColorGradingTransfer::CanonLog3: {
+    const float scale = 14.98325f / 0.9f;
+    const float a = 0.36726845f;
+    const float negative_offset = 0.12783901f;
+    const float positive_offset = 0.12240537f;
+    const float slope = 1.9754798f;
+    const float offset = 0.12512219f;
+    const float cut = 0.014f * 0.9f;
+    if (encode) {
+      if (x < -cut)
+        return negative_offset - a * log10(1.0f - scale * x);
+      if (x > cut)
+        return positive_offset + a * log10(1.0f + scale * x);
+      return slope * x + offset;
+    }
+    if (x < offset - slope * cut)
+      return (1.0f - pow(10.0f, (negative_offset - x) / a)) / scale;
+    if (x > offset + slope * cut)
+      return (pow(10.0f, (x - positive_offset) / a) - 1.0f) / scale;
+    return (x - offset) / slope;
+  }
+  case ColorGradingTransfer::AppleLog: {
+    const float black = -0.05641088f;
+    const float cut = 0.01f;
+    const float a = 47.28711236f;
+    const float b = 0.00964052f;
+    const float c = 0.08550479f;
+    const float d = 0.69336945f;
+    if (encode) {
+      float toe = max(x - black, 0.0f);
+      return x < cut ? a * toe * toe : c * log2(x + b) + d;
+    }
+    const float log_cut = a * (cut - black) * (cut - black);
+    return v < log_cut ? sqrt(v / a) + black : exp2((v - d) / c) - b;
+  }
+  case ColorGradingTransfer::DavinciIntermediate: {
+    const float slope = 10.44426855f;
+    const float cut = 0.00262409f;
+    const float a = 0.0075f;
+    const float b = 7.0f;
+    const float c = 0.07329248f;
+    if (encode)
+      return x <= cut ? x * slope : (log2(x + a) + b) * c;
+    return x <= cut * slope ? x / slope : exp2(x / c - b) - a;
+  }
+  case ColorGradingTransfer::Pq: {
+    const float m1 = 2610.0f / 16384.0f;
+    const float m2 = 2523.0f / 32.0f;
+    const float c1 = 3424.0f / 4096.0f;
+    const float c2 = 2413.0f / 128.0f;
+    const float c3 = 2392.0f / 128.0f;
+    // Linear 1.0 represents 100 cd/m². ST 2084 tops out at 10,000 cd/m².
+    const float peak = 100.0f;
+    if (encode) {
+      float p = pow(min(v / peak, 1.0f), m1);
+      return pow((c1 + c2 * p) / (1.0f + c3 * p), m2);
+    }
+    float p = pow(min(v, 1.0f), 1.0f / m2);
+    return peak * pow(max(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1);
+  }
+  case ColorGradingTransfer::Hlg: {
+    const float a = 0.17883277f;
+    const float b = 0.28466892f;
+    const float c = 0.55991073f;
+    if (encode)
+      return v <= 1.0f / 12.0f ? sqrt(3.0f * v) : a * log(12.0f * v - b) + c;
+    return v <= 0.5f ? v * v / 3.0f : (exp((v - c) / a) + b) / 12.0f;
+  }
+  default:
+    return encode ? linear_channel_to_srgb(v) : srgb_to_linear_channel(v);
+  }
 }
 
-float encode_grading_transfer(float x, ColorGradingTransfer transfer) {
-  float v = max(x, 0.0f);
-  if (transfer == ColorGradingTransfer::RedLog3G10) {
-    float shifted = x + 0.01f;
-    return shifted < 0.0f ? shifted * 15.1927f : 0.224282f * log10(1.0f + 155.975327f * shifted);
+// D65-adapted RGB/XYZ matrices derived from published primaries (Bradford for other white points).
+// Camera primaries match the OpenColorIO ACES studio config, with Blackmagic matching the BRAW decoder.
+float3x3 grading_xyz_matrix(ColorGradingGamut gamut, bool inverse) {
+  switch (gamut) {
+  case ColorGradingGamut::Rec2020:
+    if (inverse)
+      return float3x3(
+        1.716651188f, -0.355670784f, -0.253366281f,
+        -0.666684352f, 1.616481237f, 0.015768546f,
+        0.017639857f, -0.042770613f, 0.942103121f);
+    return float3x3(
+        0.636958048f, 0.144616904f, 0.168880975f,
+        0.262700212f, 0.677998072f, 0.059301716f,
+        0.000000000f, 0.028072693f, 1.060985058f);
+  case ColorGradingGamut::RedWideGamutRgb:
+    if (inverse)
+      return float3x3(
+        1.412806480f, -0.177523201f, -0.151770732f,
+        -0.486203277f, 1.290696427f, 0.157400615f,
+        -0.037139011f, 0.286376000f, 0.687679779f);
+    return float3x3(
+        0.735275246f, 0.068609411f, 0.146571271f,
+        0.286694099f, 0.842979134f, -0.129673234f,
+        -0.079680857f, -0.347343217f, 1.516081825f);
+  case ColorGradingGamut::BmdWideGamutGen5:
+    if (inverse)
+      return float3x3(
+        1.866398828f, -0.518411815f, -0.234623016f,
+        -0.600355297f, 1.378177543f, 0.176697431f,
+        0.002443543f, 0.086415509f, 0.836743515f);
+    return float3x3(
+        0.606525608f, 0.220403697f, 0.123526623f,
+        0.267987410f, 0.832715756f, -0.100703166f,
+        -0.029447901f, -0.086643184f, 1.205148835f);
+  case ColorGradingGamut::P3D65:
+    if (inverse)
+      return float3x3(
+        2.493496912f, -0.931383618f, -0.402710784f,
+        -0.829488970f, 1.762664060f, 0.023624686f,
+        0.035845830f, -0.076172389f, 0.956884524f);
+    return float3x3(
+        0.486570949f, 0.265667693f, 0.198217285f,
+        0.228974564f, 0.691738522f, 0.079286914f,
+        -0.000000000f, 0.045113382f, 1.043944369f);
+  case ColorGradingGamut::AcesAp0:
+    if (inverse)
+      return float3x3(
+        1.063495491f, 0.006408910f, -0.015806787f,
+        -0.492074128f, 1.368223407f, 0.091337088f,
+        -0.002816462f, 0.004644171f, 0.916418575f);
+    return float3x3(
+        0.938279849f, -0.004451446f, 0.016627524f,
+        0.337368891f, 0.729521567f, -0.066890457f,
+        0.001173951f, -0.003710706f, 1.091594506f);
+  case ColorGradingGamut::AcesAp1:
+    if (inverse)
+      return float3x3(
+        1.660585326f, -0.315295561f, -0.241509328f,
+        -0.659926063f, 1.608391470f, 0.017298595f,
+        0.009002569f, -0.003566876f, 0.913643313f);
+    return float3x3(
+        0.652237542f, 0.128236136f, 0.169982249f,
+        0.267672180f, 0.674339989f, 0.057987831f,
+        -0.005381816f, 0.001369060f, 1.093070506f);
+  case ColorGradingGamut::ArriWideGamut3:
+    if (inverse)
+      return float3x3(
+        1.789065551f, -0.482533864f, -0.200075793f,
+        -0.639848660f, 1.396399957f, 0.194432292f,
+        -0.041531546f, 0.082335374f, 0.878868480f);
+    return float3x3(
+        0.638007619f, 0.214703856f, 0.097744451f,
+        0.291953779f, 0.823841042f, -0.115794821f,
+        0.002798279f, -0.067034236f, 1.153293707f);
+  case ColorGradingGamut::ArriWideGamut4:
+    if (inverse)
+      return float3x3(
+        1.509215472f, -0.250597345f, -0.168811475f,
+        -0.491545452f, 1.361245546f, 0.097282942f,
+        0.000000000f, 0.000000000f, 0.918224951f);
+    return float3x3(
+        0.704858320f, 0.129760295f, 0.115837311f,
+        0.254524176f, 0.781477733f, -0.036001909f,
+        0.000000000f, 0.000000000f, 1.089057751f);
+  case ColorGradingGamut::SonySGamut3:
+    if (inverse)
+      return float3x3(
+        1.507399899f, -0.245822137f, -0.171611681f,
+        -0.518151727f, 1.355391241f, 0.125878668f,
+        0.015511698f, -0.007872771f, 0.911916366f);
+    return float3x3(
+        0.706482713f, 0.128801050f, 0.115172164f,
+        0.270979671f, 0.786606411f, -0.057586082f,
+        -0.009677845f, 0.004600037f, 1.094135559f);
+  case ColorGradingGamut::SonySGamut3Cine:
+    if (inverse)
+      return float3x3(
+        1.846778969f, -0.525986123f, -0.210545211f,
+        -0.444153263f, 1.259442903f, 0.149399973f,
+        0.040855421f, 0.015640889f, 0.868207249f);
+    return float3x3(
+        0.599083921f, 0.248925516f, 0.102446490f,
+        0.215075820f, 0.885068502f, -0.100144322f,
+        -0.032065850f, -0.027658391f, 1.148781991f);
+  case ColorGradingGamut::PanasonicVGamut:
+    if (inverse)
+      return float3x3(
+        1.589011774f, -0.313204484f, -0.180964852f,
+        -0.534052910f, 1.396011433f, 0.102457671f,
+        0.011179449f, 0.003194128f, 0.905535356f);
+    return float3x3(
+        0.679644470f, 0.152211412f, 0.118600045f,
+        0.260685550f, 0.774894463f, -0.035580013f,
+        -0.009310198f, -0.004612467f, 1.102980416f);
+  case ColorGradingGamut::CanonCinemaGamut:
+    if (inverse)
+      return float3x3(
+        1.489818275f, -0.260895902f, -0.142426522f,
+        -0.458166574f, 1.261627783f, 0.159623632f,
+        -0.070349668f, 0.221557667f, 0.776181604f);
+    return float3x3(
+        0.716049647f, 0.129683478f, 0.104722803f,
+        0.261261358f, 0.869642146f, -0.130903503f,
+        -0.009676347f, -0.236481636f, 1.335215733f);
+  case ColorGradingGamut::DavinciWideGamut:
+    if (inverse)
+      return float3x3(
+        1.516672042f, -0.281478048f, -0.146963633f,
+        -0.464917101f, 1.251423776f, 0.174884609f,
+        0.064849047f, 0.109139344f, 0.761414622f);
+    return float3x3(
+        0.700622392f, 0.148774815f, 0.101058720f,
+        0.274118511f, 0.873631896f, -0.147750407f,
+        -0.098962913f, -0.137895325f, 1.325915989f);
+  case ColorGradingGamut::AppleWideGamut:
+    if (inverse)
+      return float3x3(
+        1.726843548f, -0.475385976f, -0.152336007f,
+        -0.570496229f, 1.386472841f, 0.143021507f,
+        0.017715188f, 0.032715348f, 0.872724284f);
+    return float3x3(
+        0.651491480f, 0.221553113f, 0.077411334f,
+        0.270481290f, 0.816037259f, -0.086518549f,
+        -0.023363832f, -0.035087597f, 1.147509180f);
+  default:
+    if (inverse)
+      return float3x3(
+        3.240969942f, -1.537383178f, -0.498610760f,
+        -0.969243636f, 1.875967502f, 0.041555057f,
+        0.055630080f, -0.203976959f, 1.056971514f);
+    return float3x3(
+        0.412390799f, 0.357584339f, 0.180480788f,
+        0.212639006f, 0.715168679f, 0.072192315f,
+        0.019330819f, 0.119194780f, 0.950532152f);
   }
-  if (transfer == ColorGradingTransfer::Rec709)
-    return v < 0.018f ? 4.5f * v : 1.099f * pow(v, 0.45f) - 0.099f;
-  if (transfer == ColorGradingTransfer::Linear)
-    return clamp(v, 0.0f, 1.0f);
-  if (transfer == ColorGradingTransfer::BmdFilmGen5) {
-    const float A = 0.08692876f;
-    const float B = 0.0054940724f;
-    const float C = 0.5300133f;
-    const float D = 8.283606f;
-    const float E = 0.09246575f;
-    return clamp(v < 0.005f ? D * v + E : A * log(max(v + B, 1e-7f)) + C, 0.0f, 1.0f);
-  }
-  if (transfer == ColorGradingTransfer::BmdFilmGen4) {
-    const float A = 0.156944f;
-    const float B = 0.029400f;
-    const float C = 0.626999f;
-    const float lin_cut = 0.005f;
-    if (v < lin_cut) {
-      const float slope = A / (lin_cut + B);
-      const float log_cut = A * log(lin_cut + B) + C;
-      return clamp(log_cut + slope * (v - lin_cut), 0.0f, 1.0f);
-    }
-    return clamp(A * log(max(v + B, 1e-7f)) + C, 0.0f, 1.0f);
-  }
-  if (transfer == ColorGradingTransfer::BmdExtendedVideo) {
-    float xp = pow(max(v, 0.0f), 0.85f);
-    return clamp((1.10745f * xp) / (xp + 0.40f), 0.0f, 1.0f);
-  }
-  if (transfer == ColorGradingTransfer::AcesCct) {
-    return clamp(v <= 0.0078125f ? 10.540238f * v + 0.07290553f
-                                 : (log2(max(v, 1e-7f)) + 9.72f) / 17.52f,
-                 0.0f, 1.0f);
-  }
-  return linear_channel_to_srgb(clamp(v, 0.0f, 1.0f));
 }
 
 float grading_luma(float3 rgb, ColorGradingGamut gamut) {
-  if (gamut == ColorGradingGamut::Rec2020)
-    return dot(rgb, float3(0.2627f, 0.6780f, 0.0593f));
-  if (gamut == ColorGradingGamut::RedWideGamutRgb)
-    return dot(rgb, float3(0.286694f, 0.842979f, -0.129673f));
-  return dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+  return dot(rgb, grading_xyz_matrix(gamut, false)[1]);
+}
+
+float3 grading_gamut(float3 rgb, ColorGradingGamut input, ColorGradingGamut output) {
+  if (input == output)
+    return rgb;
+  return mul(grading_xyz_matrix(output, true), mul(grading_xyz_matrix(input, false), rgb));
 }
 
 float3 highlight_recovery_linear(float3 rgb, float strength, ColorGradingGamut gamut) {
@@ -225,39 +495,16 @@ float3 highlight_recovery_linear(float3 rgb, float strength, ColorGradingGamut g
 
 float3 grading_decode(Color value, ColorGradingSettings s) {
   return float3(
-      decode_grading_transfer(value.r, s.input_transfer),
-      decode_grading_transfer(value.g, s.input_transfer),
-      decode_grading_transfer(value.b, s.input_transfer));
+      grading_transfer(value.r, s.input_transfer, false),
+      grading_transfer(value.g, s.input_transfer, false),
+      grading_transfer(value.b, s.input_transfer, false));
 }
 
 float3 grading_encode(float3 lin, ColorGradingSettings s) {
   return float3(
-      encode_grading_transfer(lin.x, s.output_transfer),
-      encode_grading_transfer(lin.y, s.output_transfer),
-      encode_grading_transfer(lin.z, s.output_transfer));
-}
-
-// D65 gamut matrices from the REDWideGamutRGB and Log3G10 white paper, Rev C.
-float3 grading_gamut(float3 rgb, ColorGradingGamut input, ColorGradingGamut output) {
-  if (input == output)
-    return rgb;
-  if (input == ColorGradingGamut::Rec709)
-    rgb = float3(dot(rgb, float3(0.541973f, 0.360148f, 0.097891f)),
-                 dot(rgb, float3(0.076993f, 0.767969f, 0.155019f)),
-                 dot(rgb, float3(0.058875f, 0.273495f, 0.667533f)));
-  else if (input == ColorGradingGamut::Rec2020)
-    rgb = float3(dot(rgb, float3(0.853263f, 0.079695f, 0.067042f)),
-                 dot(rgb, float3(0.029375f, 0.809195f, 0.161430f)),
-                 dot(rgb, float3(0.051575f, 0.208097f, 0.740329f)));
-  if (output == ColorGradingGamut::Rec709)
-    return float3(dot(rgb, float3(1.981880f, -0.900388f, -0.081540f)),
-                  dot(rgb, float3(-0.178143f, 1.500467f, -0.322325f)),
-                  dot(rgb, float3(-0.101811f, -0.535343f, 1.637304f)));
-  if (output == ColorGradingGamut::Rec2020)
-    return float3(dot(rgb, float3(1.180431f, -0.094040f, -0.086391f)),
-                  dot(rgb, float3(-0.028017f, 1.311442f, -0.283425f)),
-                  dot(rgb, float3(-0.074360f, -0.362078f, 1.436437f)));
-  return rgb;
+      grading_transfer(lin.x, s.output_transfer, true),
+      grading_transfer(lin.y, s.output_transfer, true),
+      grading_transfer(lin.z, s.output_transfer, true));
 }
 
 float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
@@ -278,7 +525,9 @@ float3 color_grade_pre_lut(Color value, ColorGradingSettings s) {
   // Pivot contrast, highlights, and shadows tone shaping.
   float pivot = clamp(s.midpoint, 0.05f, 0.95f);
   float contrast = clamp(s.contrast, 0.0f, 2.0f);
-  rgb = clamp((rgb - pivot) * contrast + pivot, 0.0f, 1.0f);
+  rgb = (rgb - pivot) * contrast + pivot;
+  if (s.lut_size == 0u || s.lut_before_grade != 0u)
+    rgb = saturate(rgb);
 
   float hi_amt = clamp(s.highlights, -1.0f, 1.0f);
   if (abs(hi_amt) > 1e-4f) {
@@ -328,6 +577,20 @@ Color color_grade_finish(Color source, float3 graded, ColorGradingSettings s) {
   }
   graded = saturate(graded);
   return color(graded.r, graded.g, graded.b, source.a);
+}
+
+float3 color_grade_lut_input(Color source, ColorGradingSettings settings) {
+  return settings.lut_before_grade != 0u
+      ? float3(source.r, source.g, source.b)
+      : color_grade_pre_lut(source, settings);
+}
+
+Color color_grade_lut_finish(Color source, float3 rgb, ColorGradingSettings settings) {
+  if (settings.lut_before_grade != 0u) {
+    source = color(rgb.r, rgb.g, rgb.b, source.a);
+    rgb = color_grade_pre_lut(source, settings);
+  }
+  return color_grade_finish(source, rgb, settings);
 }
 
 float3 normalize_lut_domain(float3 rgb, ColorGradingSettings s) {

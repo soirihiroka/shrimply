@@ -48,12 +48,36 @@ enum ColorGradingTransfer : uint {
   AcesCct = 5,
   RedLog3G10 = 6,
   Rec709 = 7,
+  Gamma22 = 8,
+  Gamma24 = 9,
+  ArriLogC3 = 10,
+  ArriLogC4 = 11,
+  SonySLog3 = 12,
+  PanasonicVLog = 13,
+  CanonLog2 = 14,
+  CanonLog3 = 15,
+  AppleLog = 16,
+  DavinciIntermediate = 17,
+  Pq = 18,
+  Hlg = 19,
 };
 
 enum ColorGradingGamut : uint {
   Rec709 = 0,
   Rec2020 = 1,
   RedWideGamutRgb = 2,
+  BmdWideGamutGen5 = 3,
+  P3D65 = 4,
+  AcesAp0 = 5,
+  AcesAp1 = 6,
+  ArriWideGamut3 = 7,
+  ArriWideGamut4 = 8,
+  SonySGamut3 = 9,
+  SonySGamut3Cine = 10,
+  PanasonicVGamut = 11,
+  CanonCinemaGamut = 12,
+  DavinciWideGamut = 13,
+  AppleWideGamut = 14,
 };
 
 struct ColorGradingSettings {
@@ -91,6 +115,7 @@ struct ColorGradingSettings {
   float luma_max;
   ColorGradingGamut input_gamut;
   ColorGradingGamut output_gamut;
+  uint lut_before_grade;
 };
 
 enum LayerBlendMode : EnumStorage {

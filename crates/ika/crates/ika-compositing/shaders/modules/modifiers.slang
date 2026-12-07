@@ -380,7 +380,7 @@ void grade_pixel(uint *input, uint *out, uint width, uint height,
     return;
   uint i = id.y * width + id.x;
   Color src = color_from_rgba(input[i]);
-  float3 rgb = color_grade_pre_lut(src, settings);
+  float3 rgb = color_grade_lut_input(src, settings);
 
   if (settings.lut_size >= 2u && settings.lut_intensity > 0.0001f &&
       !buffer_is_null(lut_data)) {
@@ -403,7 +403,7 @@ void grade_pixel(uint *input, uint *out, uint width, uint height,
     rgb = lerp(rgb, lut_rgb, clamp(settings.lut_intensity, 0.0f, 1.0f));
   }
 
-  out[i] = color_to_rgba(color_grade_finish(src, rgb, settings));
+  out[i] = color_to_rgba(color_grade_lut_finish(src, rgb, settings));
 }
 
 [shader("compute")][numthreads(16, 16, 1)] void color_grading(

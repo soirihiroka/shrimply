@@ -461,6 +461,10 @@ impl ColorGradingPipeline {
             (GRADING_PARAMS_LUMA_MAX_OFFSET, spec.luma_max.to_bits()),
             (GRADING_PARAMS_INPUT_GAMUT_OFFSET, spec.input_gamut as u32),
             (GRADING_PARAMS_OUTPUT_GAMUT_OFFSET, spec.output_gamut as u32),
+            (
+                GRADING_PARAMS_LUT_BEFORE_GRADE_OFFSET,
+                u32::from(spec.lut_before_grade),
+            ),
         ] {
             put_word(&mut parameters, offset, value);
         }

@@ -86,7 +86,7 @@ float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
 float4 apply_color_grading(float4 position : SV_Position) : SV_Target {
   Color src = straight_color(int2(position.xy));
   ColorGradingSettings s = grading_params;
-  float3 rgb = color_grade_pre_lut(src, s);
+  float3 rgb = color_grade_lut_input(src, s);
   if (s.lut_size >= 2u && s.lut_intensity > 0.0001f) {
     float3 u = normalize_lut_domain(rgb, s);
     float3 lut_rgb;
@@ -109,7 +109,7 @@ float4 apply_color_grading(float4 position : SV_Position) : SV_Target {
     }
     rgb = lerp(rgb, lut_rgb, clamp(s.lut_intensity, 0.0f, 1.0f));
   }
-  Color graded = color_premultiply(color_grade_finish(src, rgb, s));
+  Color graded = color_premultiply(color_grade_lut_finish(src, rgb, s));
   return float4(graded.r, graded.g, graded.b, graded.a);
 }
 

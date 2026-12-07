@@ -10286,6 +10286,7 @@ name = "shrimply-visual-modifiers"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
+ "ika-compositing",
  "panko",
  "panko-geometry",
  "serde",
