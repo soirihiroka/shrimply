@@ -71,9 +71,8 @@ pub struct ActivityIndicator {
 
 impl ActivityIndicator {
     pub fn new(name: &str, label: &str, size: f64, mtm: MainThreadMarker) -> Self {
-        let view: Retained<ActivityIndicatorView> = unsafe {
-            msg_send![super(ActivityIndicatorView::alloc(mtm)), initWithFrame: NSRect::ZERO]
-        };
+        let view: Retained<ActivityIndicatorView> =
+            unsafe { msg_send![ActivityIndicatorView::alloc(mtm), initWithFrame: NSRect::ZERO] };
         let icon = NSImageView::imageViewWithImage(&crate::symbol(name, label), mtm);
         view.widthAnchor()
             .constraintEqualToConstant(size)

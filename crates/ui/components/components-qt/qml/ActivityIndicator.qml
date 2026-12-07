@@ -5,8 +5,8 @@ import QtQuick.Controls.impl
 Item {
     id: indicator
 
-    required property url iconSource
-    required property color iconColor
+    property url iconSource
+    required property color foreground
     property bool busy: false
 
     implicitWidth: 16
@@ -18,7 +18,7 @@ Item {
         height: indicator.implicitHeight
         visible: !indicator.busy
         source: indicator.iconSource
-        color: indicator.iconColor
+        color: indicator.foreground
         sourceSize.width: width
         sourceSize.height: height
     }
@@ -29,9 +29,9 @@ Item {
         height: indicator.implicitHeight
         padding: 0
         clip: true
-        palette.accent: indicator.iconColor
-        palette.text: indicator.iconColor
-        palette.dark: indicator.iconColor
+        palette.accent: indicator.foreground
+        palette.text: indicator.foreground
+        palette.dark: indicator.foreground
         visible: running
         running: indicator.busy
     }

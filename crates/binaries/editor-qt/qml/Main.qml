@@ -452,7 +452,7 @@ DesktopWindow {
                                     ActivityIndicator {
                                         anchors.centerIn: parent
                                         iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
-                                        iconColor: palette.windowText
+                                        foreground: previewToolbar.palette.windowText
                                         busy: backend.previewLoading
                                     }
                                 }
@@ -490,17 +490,25 @@ DesktopWindow {
                                 }
                                 ToolButton {
                                     id: ocrToggle
+                                    readonly property bool recognizing: previewLoader.item?.recognizingText ?? false
                                     visible: previewLoader.item ? previewLoader.item.textSelectionAvailable : false
-                                    text: backend.translate(previewLoader.item && previewLoader.item.recognizingText
-                                        ? "Recognizing preview text…" : "Text Selection")
+                                    text: backend.translate(recognizing ? "Recognizing preview text…" : "Text Selection")
+                                    icon.source: "qrc:/shrimply/icons/scanner-symbolic.svg"
                                     display: AbstractButton.IconOnly
                                     checkable: true
                                     Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
                                     onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
-                                    contentItem: ActivityIndicator {
-                                        iconSource: "qrc:/shrimply/icons/scanner-symbolic.svg"
-                                        iconColor: ocrToggle.checked ? ocrToggle.palette.highlightedText : ocrToggle.palette.buttonText
-                                        busy: previewLoader.item ? previewLoader.item.recognizingText : false
+                                    Binding {
+                                        target: ocrToggle.contentItem
+                                        property: "opacity"
+                                        value: 0
+                                        when: ocrToggle.recognizing
+                                    }
+                                    ActivityIndicator {
+                                        anchors.centerIn: ocrToggle.contentItem
+                                        foreground: ocrToggle.contentItem?.color ?? ocrToggle.palette.buttonText
+                                        busy: ocrToggle.recognizing
+                                        visible: busy
                                     }
                                 }
                                 ToolSeparator {}
