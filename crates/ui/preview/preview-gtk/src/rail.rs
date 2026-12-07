@@ -1,15 +1,20 @@
 use gtk::prelude::*;
 use shrimply_components_gtk::ui::ActivityIndicator;
-use shrimply_preview_render_core::playback::toolbar::{
-    SIDE_CONTROL_ICON_SIZE, SIDE_CONTROL_SIZE, SIDE_CONTROL_SPINNER_SIZE,
-};
+use shrimply_preview_render_core::playback::toolbar::SideRail;
 
-pub(super) const WIDTH: i32 = 44;
-pub(super) const SPACING: i32 = 6;
-pub(super) const END_PADDING: i32 = 2;
+pub(super) const LAYOUT: SideRail = SideRail::GTK;
+
+pub(super) fn css() -> String {
+    format!(
+        "\n.preview-control-chip {{ min-width: {content}px; min-height: {content}px; padding: {padding}px; border-width: 0; border-radius: {radius}px; font-weight: 700; }}\n.preview-rail-label {{ font-size: 11px; }}\n",
+        content = LAYOUT.content_size(),
+        padding = LAYOUT.content_padding,
+        radius = LAYOUT.radius,
+    )
+}
 
 pub(super) fn slot(widget: &impl IsA<gtk::Widget>) {
-    widget.set_size_request(SIDE_CONTROL_SIZE, SIDE_CONTROL_SIZE);
+    widget.set_size_request(LAYOUT.slot_size, LAYOUT.slot_size);
     widget.set_halign(gtk::Align::Center);
     widget.set_valign(gtk::Align::Center);
     widget.set_vexpand(false);
@@ -37,19 +42,19 @@ pub(super) fn label(text: &str, max_chars: i32) -> gtk::Label {
 
 pub(super) fn icon(name: &str) -> gtk::Image {
     let icon = gtk::Image::from_icon_name(name);
-    icon.set_pixel_size(SIDE_CONTROL_ICON_SIZE);
+    icon.set_pixel_size(LAYOUT.icon_size);
     icon.set_halign(gtk::Align::Center);
     icon.set_valign(gtk::Align::Center);
     icon
 }
 
 pub(super) fn activity(name: &str) -> ActivityIndicator {
-    ActivityIndicator::with_sizes(name, SIDE_CONTROL_ICON_SIZE, SIDE_CONTROL_SPINNER_SIZE)
+    ActivityIndicator::with_sizes(name, LAYOUT.icon_size, LAYOUT.spinner_size)
 }
 
 pub(super) fn divider() -> gtk::Separator {
     let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
-    divider.set_width_request(SIDE_CONTROL_SIZE);
+    divider.set_width_request(LAYOUT.slot_size);
     divider.set_halign(gtk::Align::Center);
     divider
 }

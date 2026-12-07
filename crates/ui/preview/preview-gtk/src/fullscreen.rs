@@ -14,19 +14,6 @@ box.preview-fullscreen-controls button {
     border-radius: 999px;
 }
 
-.preview-control-chip {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 4px;
-    border-width: 0;
-    border-radius: 8px;
-    font-weight: 700;
-}
-
-.preview-rail-label {
-    font-size: 11px;
-}
-
 ";
 
 struct PreviewFullscreenRestore {
@@ -404,7 +391,7 @@ pub(super) fn install_css() {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CONTROLS_CSS);
+    provider.load_from_string(&format!("{CONTROLS_CSS}{}", rail::css()));
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,

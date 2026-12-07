@@ -11,7 +11,9 @@ mod paint_toolbar;
 mod preview_surface;
 mod rail;
 mod transport;
-use shrimply_preview_render_core::playback::toolbar::{self as preview_toolbar, ContextAction};
+use shrimply_preview_render_core::playback::toolbar::{
+    self as preview_toolbar, ContextAction, RailSlot,
+};
 use shrimply_preview_runtime::PreviewMedia;
 pub use shrimply_preview_runtime::{
     playback_speed_label, playback_time_label, rendered_frame_rate_label,
@@ -167,10 +169,11 @@ fn player(
     );
     playbar_controls.set_valign(gtk::Align::Start);
     playbar_controls.set_vexpand(false);
-    let left_bar = gtk::Box::new(gtk::Orientation::Vertical, rail::SPACING);
-    left_bar.set_width_request(rail::WIDTH);
-    left_bar.set_margin_top(rail::END_PADDING);
-    left_bar.set_margin_bottom(rail::END_PADDING);
+    let layout = rail::LAYOUT;
+    let left_bar = gtk::Box::new(gtk::Orientation::Vertical, layout.spacing);
+    left_bar.set_width_request(layout.width);
+    left_bar.set_margin_top(layout.padding);
+    left_bar.set_margin_bottom(layout.padding);
     left_bar.set_halign(gtk::Align::Fill);
     left_bar.set_hexpand(true);
     left_bar.set_valign(gtk::Align::Fill);
@@ -182,13 +185,19 @@ fn player(
         .update_property(&[gtk::accessible::Property::Label(
             tr!("Preview ready").as_ref(),
         )]);
-    left_bar.append(loading_indicator.widget());
-    left_bar.append(&frame_rate_button);
-    left_bar.append(&playback_speed_label);
-    left_bar.append(&rail::divider());
-    left_bar.append(&guide_button);
     let (ocr_button, ocr_indicator) = preview_surface::ocr::button(&video_surface, &preferences);
-    left_bar.append(&ocr_button);
+    let divider = rail::divider();
+    for slot in layout.slots {
+        let view: &gtk::Widget = match slot {
+            RailSlot::Status => loading_indicator.widget().upcast_ref(),
+            RailSlot::FrameRate => frame_rate_button.upcast_ref(),
+            RailSlot::Speed => playback_speed_label.upcast_ref(),
+            RailSlot::Divider => divider.upcast_ref(),
+            RailSlot::Guides => guide_button.upcast_ref(),
+            RailSlot::TextSelection => ocr_button.upcast_ref(),
+        };
+        left_bar.append(view);
+    }
     let paint_tools = paint_toolbar::new(
         project.clone(),
         player_state.clone(),
@@ -204,8 +213,8 @@ fn player(
     let rail_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .min_content_width(rail::WIDTH)
-        .max_content_width(rail::WIDTH)
+        .min_content_width(layout.width)
+        .max_content_width(layout.width)
         .propagate_natural_width(true)
         .propagate_natural_height(false)
         .vexpand(true)

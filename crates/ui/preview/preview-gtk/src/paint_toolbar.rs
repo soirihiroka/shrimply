@@ -23,7 +23,7 @@ pub(super) fn new(
     selection: SharedSelectionState,
     surface: PreviewController,
 ) -> gtk::Box {
-    let tools = gtk::Box::new(gtk::Orientation::Vertical, rail::SPACING);
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, rail::LAYOUT.spacing);
     let rail = Rc::new(Rail {
         tools: tools.downgrade(),
         project,
@@ -125,8 +125,8 @@ fn refresh(rail: &Rc<Rail>) {
             let color = control.color.map(|color| {
                 let color = Rc::new(Cell::new(color));
                 let swatch = gtk::DrawingArea::new();
-                swatch.set_content_width(preview_toolbar::SIDE_CONTROL_ICON_SIZE);
-                swatch.set_content_height(preview_toolbar::SIDE_CONTROL_ICON_SIZE);
+                swatch.set_content_width(rail::LAYOUT.icon_size);
+                swatch.set_content_height(rail::LAYOUT.icon_size);
                 let value = color.clone();
                 swatch.set_draw_func(move |_, context, width, height| {
                     let [red, green, blue, alpha] = value.get();

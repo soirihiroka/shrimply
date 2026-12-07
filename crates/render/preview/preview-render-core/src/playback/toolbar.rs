@@ -6,9 +6,82 @@ use shrimply_preview_provider_nori::playback::{
     LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
 };
 
-pub const SIDE_CONTROL_SIZE: i32 = 32;
-pub const SIDE_CONTROL_ICON_SIZE: i32 = 16;
-pub const SIDE_CONTROL_SPINNER_SIZE: i32 = 16;
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RailSlot {
+    Status,
+    FrameRate,
+    Speed,
+    Divider,
+    Guides,
+    TextSelection,
+}
+
+/// Shared preview rail structure and logical sizes. Profiles retain each
+/// host's existing control footprint, including Android's touch targets.
+#[derive(Clone, Copy, serde::Serialize)]
+pub struct SideRail {
+    pub width: i32,
+    pub slot_size: i32,
+    pub compact_slot_size: i32,
+    pub padding: i32,
+    pub spacing: i32,
+    pub content_padding: i32,
+    pub radius: i32,
+    pub icon_size: i32,
+    pub spinner_size: i32,
+    pub slots: [RailSlot; 6],
+}
+
+impl SideRail {
+    pub const GTK: Self = Self {
+        width: 44,
+        slot_size: 32,
+        compact_slot_size: 32,
+        padding: 2,
+        spacing: 6,
+        content_padding: 4,
+        radius: 8,
+        icon_size: 16,
+        spinner_size: 16,
+        slots: [
+            RailSlot::Status,
+            RailSlot::FrameRate,
+            RailSlot::Speed,
+            RailSlot::Divider,
+            RailSlot::Guides,
+            RailSlot::TextSelection,
+        ],
+    };
+    pub const QT: Self = Self {
+        padding: 4,
+        spacing: 5,
+        content_padding: 0,
+        ..Self::GTK
+    };
+    pub const APPKIT: Self = Self {
+        slot_size: 28,
+        compact_slot_size: 28,
+        padding: 6,
+        content_padding: 0,
+        radius: 7,
+        ..Self::GTK
+    };
+    pub const ANDROID: Self = Self {
+        width: 48,
+        slot_size: 48,
+        compact_slot_size: 40,
+        padding: 4,
+        spacing: 0,
+        content_padding: 0,
+        ..Self::GTK
+    };
+
+    pub const fn content_size(self) -> i32 {
+        self.slot_size - 2 * self.content_padding
+    }
+}
+
 pub const READY_ICON: &str = "preview-ready-symbolic";
 pub const GUIDE_ICON: &str = "ruler-angled-symbolic";
 pub const PLAY_ICON: &str = "media-playback-start-symbolic";

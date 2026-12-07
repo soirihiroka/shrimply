@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,7 +36,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.DpOffset
 import org.json.JSONObject
@@ -46,29 +46,42 @@ import kotlin.math.roundToInt
 
 internal val ColorScheme.previewBackground: Color get() = surfaceContainerLowest
 
-private val previewRailIconSize = 16.dp
-private val previewRailPadding = 4.dp
+private class PreviewRail(model: JSONObject, compact: Boolean) {
+    val slots = model.getJSONArray("slots")
+    val size = model.getInt(if (compact) "compact_slot_size" else "slot_size").dp
+    val padding = model.getInt("padding").dp
+    val spacing = model.getInt("spacing").dp
+    val contentPadding = model.getInt("content_padding").dp
+    val shape = RoundedCornerShape(model.getInt("radius").dp)
+    val iconSize = model.getInt("icon_size").dp
+    val spinnerSize = model.getInt("spinner_size").dp
+}
 
 @Composable
-private fun PreviewRailReadout(size: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Surface(modifier.size(size), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+private fun PreviewRailContent(rail: PreviewRail, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(rail.contentPadding), contentAlignment = Alignment.Center) { content() }
+}
+
+@Composable
+private fun PreviewRailReadout(rail: PreviewRail, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(modifier.size(rail.size), shape = rail.shape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        PreviewRailContent(rail, content)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PreviewRailToggle(
-    size: Dp, checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier,
+    rail: PreviewRail, checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, content: @Composable () -> Unit,
 ) {
     IconToggleButton(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
-        modifier = modifier.size(size), shape = MaterialTheme.shapes.small,
+        modifier = modifier.size(rail.size), shape = rail.shape,
         colors = IconButtonDefaults.iconToggleButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ), content = content)
+        )) { PreviewRailContent(rail, content) }
 }
 
 /** Native widgets bind Rust's preview presentation and opaque commands. */
@@ -77,68 +90,66 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
     val snapshot by timeline.snapshot
     val controls = snapshot.optJSONObject("preview_controls") ?: return
     if (!controls.getBoolean("visible")) return
-    val guide = controls.getJSONObject("guide")
-    val performanceLabel = tr("Performance")
-    val size = if (compact) 40.dp else 48.dp
+    val rail = PreviewRail(controls.getJSONObject("rail"), compact)
     val scope = rememberCoroutineScope()
     var failure by remember { mutableStateOf<String?>(null) }
-    Surface(modifier.width(size), color = MaterialTheme.colorScheme.previewBackground) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = previewRailPadding), horizontalAlignment = Alignment.CenterHorizontally) {
-            PreviewRailReadout(size) {
-                val loading = controls.getBoolean("loading") || pendingOperation != null
-                ActivityIndicator(
-                    controls.getString("status_icon"),
-                    pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status"),
-                    busy = loading,
-                    iconSize = previewRailIconSize,
-                )
-            }
-            PreviewRailToggle(size, checked = controls.getBoolean("performance_active"),
-                modifier = Modifier.semantics { contentDescription = performanceLabel }, onCheckedChange = {
-                scope.launch {
-                    try { timeline.request("toggle_performance_inspector") }
-                    catch (error: Exception) { failure = error.message }
-                }
-            }) {
-                Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp, maxLines = 1, softWrap = false)
-            }
-            PreviewRailReadout(size, Modifier.semantics { contentDescription = controls.getString("speed_label") }) {
-                Text(controls.getString("speed"), fontSize = 11.sp)
-            }
-            HorizontalDivider()
-            PreviewRailToggle(size, checked = guide.getBoolean("active"), enabled = guide.getBoolean("enabled"), onCheckedChange = {
-                val command = guide.getJSONObject("command")
-                scope.launch {
-                    try {
-                        timeline.request(command)
-                    } catch (error: Exception) { failure = error.message }
-                }
-            }) {
-                Icon(iconVector(guide.getString("icon")), guide.getString("label"), Modifier.size(previewRailIconSize))
-            }
-            controls.optJSONObject("text_selection")?.let { text ->
-                PreviewRailToggle(size, checked = text.getBoolean("active"), onCheckedChange = {
-                    scope.launch {
-                        try { timeline.request(text.getJSONObject("command")) }
-                        catch (error: Exception) { failure = error.message }
+    fun send(command: JSONObject) {
+        scope.launch {
+            try { timeline.request(command) } catch (error: Exception) { failure = error.message }
+        }
+    }
+    Surface(modifier.width(rail.size), color = MaterialTheme.colorScheme.previewBackground) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = rail.padding),
+            verticalArrangement = Arrangement.spacedBy(rail.spacing), horizontalAlignment = Alignment.CenterHorizontally) {
+            for (index in 0 until rail.slots.length()) {
+                val slot = rail.slots.getString(index)
+                key(slot) {
+                    when (slot) {
+                        "status" -> PreviewRailReadout(rail) {
+                            val loading = controls.getBoolean("loading") || pendingOperation != null
+                            ActivityIndicator(
+                                controls.getString("status_icon"),
+                                pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status"),
+                                busy = loading, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
+                            )
+                        }
+                        "frame_rate" -> {
+                            val label = tr("Performance")
+                            PreviewRailToggle(rail, checked = controls.getBoolean("performance_active"),
+                                modifier = Modifier.semantics { contentDescription = label },
+                                onCheckedChange = { send(JSONObject().put("op", "toggle_performance_inspector")) }) {
+                                Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        "speed" -> PreviewRailReadout(rail, Modifier.semantics { contentDescription = controls.getString("speed_label") }) {
+                            Text(controls.getString("speed"), fontSize = 11.sp)
+                        }
+                        "divider" -> HorizontalDivider()
+                        "guides" -> {
+                            val guide = controls.getJSONObject("guide")
+                            PreviewRailToggle(rail, checked = guide.getBoolean("active"), enabled = guide.getBoolean("enabled"),
+                                onCheckedChange = { send(guide.getJSONObject("command")) }) {
+                                Icon(iconVector(guide.getString("icon")), guide.getString("label"), Modifier.size(rail.iconSize))
+                            }
+                        }
+                        "text_selection" -> controls.optJSONObject("text_selection")?.let { text ->
+                            PreviewRailToggle(rail, checked = text.getBoolean("active"),
+                                onCheckedChange = { send(text.getJSONObject("command")) }) {
+                                val recognizing = text.getBoolean("recognizing")
+                                ActivityIndicator(
+                                    text.getString("icon"),
+                                    text.getString(if (recognizing) "recognizing_label" else "label"),
+                                    busy = recognizing, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
+                                )
+                            }
+                        }
+                        else -> error("Unknown preview rail slot: $slot")
                     }
-                }) {
-                    val recognizing = text.getBoolean("recognizing")
-                    ActivityIndicator(
-                        text.getString("icon"),
-                        text.getString(if (recognizing) "recognizing_label" else "label"),
-                        busy = recognizing,
-                        iconSize = previewRailIconSize,
-                    )
                 }
             }
             controls.optJSONObject("paint")?.let { paint ->
-                PreviewPaintControls(paint, size, controls.getString("close_label")) { command ->
-                    scope.launch {
-                        try { timeline.request(command) } catch (error: Exception) { failure = error.message }
-                    }
-                }
+                PreviewPaintControls(paint, rail, controls.getString("close_label"), ::send)
             }
         }
     }
@@ -152,13 +163,13 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
 /** Paint controls carry Rust labels, values and commands; native code only renders them. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PreviewPaintControls(paint: JSONObject, size: Dp, closeLabel: String, send: (JSONObject) -> Unit) {
+private fun PreviewPaintControls(paint: JSONObject, rail: PreviewRail, closeLabel: String, send: (JSONObject) -> Unit) {
     val buttons = paint.getJSONArray("buttons")
     for (index in 0 until buttons.length()) {
         val control = buttons.getJSONObject(index)
         if (control.getBoolean("separator")) HorizontalDivider()
         val anchor: @Composable (open: () -> Unit) -> Unit = { open ->
-            PreviewRailToggle(size, checked = control.getBoolean("active"),
+            PreviewRailToggle(rail, checked = control.getBoolean("active"),
                 onCheckedChange = { if (control.isNull("editor")) send(control.getJSONObject("command")) else open() }) {
                 when {
                     !control.isNull("color") -> {
@@ -167,7 +178,7 @@ private fun PreviewPaintControls(paint: JSONObject, size: Dp, closeLabel: String
                             rgba.getDouble(2).toFloat(), rgba.getDouble(3).toFloat()), CircleShape)
                             .semantics { contentDescription = control.getString("label") })
                     }
-                    !control.isNull("icon") -> Icon(iconVector(control.getString("icon")), control.getString("label"), Modifier.size(previewRailIconSize))
+                    !control.isNull("icon") -> Icon(iconVector(control.getString("icon")), control.getString("label"), Modifier.size(rail.iconSize))
                     else -> Text(control.getString("text"), fontSize = 11.sp,
                         modifier = Modifier.semantics { contentDescription = control.getString("label") })
                 }

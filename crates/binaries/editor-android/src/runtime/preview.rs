@@ -29,6 +29,7 @@ impl Runtime {
         let text: Option<toolbar::TextSelection> = None;
         json!({
             "visible": preferences.preview_controls_visible,
+            "rail": toolbar::SideRail::ANDROID,
             "loading": model.loading,
             "loading_status": model.loading_status,
             "status": model.status,

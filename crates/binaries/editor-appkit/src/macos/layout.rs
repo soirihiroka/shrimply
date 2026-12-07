@@ -15,14 +15,10 @@ use shrimply_components_appkit::{
     ActivityIndicator, EffectRole, EffectView, ScrollingColumn, sized_symbol,
 };
 use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
-use shrimply_preview_render_core::playback::toolbar;
+use shrimply_preview_render_core::playback::toolbar::{self, RailSlot, SideRail};
 
-const PREVIEW_TOOL_ICON_SIZE: f64 = toolbar::SIDE_CONTROL_ICON_SIZE as f64;
-const PREVIEW_TOOL_SPINNER_SIZE: f64 = toolbar::SIDE_CONTROL_SPINNER_SIZE as f64;
-const PREVIEW_TOOL_SIZE: f64 = BUTTON_SIZE;
-const PREVIEW_RAIL_WIDTH: f64 = TOOLBAR_WIDTH;
+const PREVIEW_RAIL: SideRail = SideRail::APPKIT;
 const PREVIEW_FPS_MAX_FONT_SIZE: f64 = 10.0;
-const SOLID_SELECTION_CORNER_RADIUS: f64 = 7.0;
 
 pub const WINDOW_SIZE: NSSize = NSSize::new(1280.0, 800.0);
 pub const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(
@@ -96,26 +92,24 @@ fn square(view: &NSView, size: f64) {
 
 fn append_preview_tool(rail: &NSStackView, view: &NSView) {
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
-    square(view, PREVIEW_TOOL_SIZE);
+    square(view, f64::from(PREVIEW_RAIL.slot_size));
     rail.addArrangedSubview(view);
 }
 
-fn preview_toggle(
-    rail: &NSStackView,
-    icon: Option<&str>,
-    label: &str,
-    mtm: MainThreadMarker,
-) -> Retained<NSButton> {
+fn preview_toggle(icon: Option<&str>, label: &str, mtm: MainThreadMarker) -> Retained<NSButton> {
     let button = NSButton::new(mtm);
     button.setImagePosition(NSCellImagePosition::ImageOnly);
     button.setImageScaling(NSImageScaling::ScaleNone);
     if let Some(icon) = icon {
-        button.setImage(Some(&sized_symbol(icon, label, PREVIEW_TOOL_ICON_SIZE)));
+        button.setImage(Some(&sized_symbol(
+            icon,
+            label,
+            f64::from(PREVIEW_RAIL.icon_size),
+        )));
     }
     button.setToolTip(Some(&NSString::from_str(label)));
     button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     set_toggle_selected(&button, false, ToggleStyle::Solid);
-    append_preview_tool(rail, &button);
     button
 }
 
@@ -135,7 +129,7 @@ pub fn set_toggle_selected(button: &NSButton, selected: bool, style: ToggleStyle
         ToggleStyle::Solid => (
             accent.clone(),
             NSColor::whiteColor(),
-            SOLID_SELECTION_CORNER_RADIUS,
+            f64::from(PREVIEW_RAIL.radius),
         ),
         ToggleStyle::Grouped => (NSColor::clearColor(), accent, 0.0),
     };
@@ -233,25 +227,27 @@ pub fn build(editor: &Editor) -> Layout {
     let preview_controls = stack(true, mtm);
     let preview_tools_hidden = !shrimply_editor_state::preferences::snapshot(&session.preferences)
         .preview_controls_visible;
-    preview_controls.setSpacing(GAP);
+    let padding = f64::from(PREVIEW_RAIL.padding);
+    preview_controls.setSpacing(f64::from(PREVIEW_RAIL.spacing));
     preview_controls.setAlignment(NSLayoutAttribute::CenterX);
     preview_controls.setEdgeInsets(NSEdgeInsets {
-        top: GAP,
-        left: GAP,
-        bottom: GAP,
-        right: GAP,
+        top: padding,
+        left: padding,
+        bottom: padding,
+        right: padding,
     });
     let loading_status = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+    let icon_size = f64::from(PREVIEW_RAIL.icon_size);
+    let spinner_size = f64::from(PREVIEW_RAIL.spinner_size);
     let loading_indicator = ActivityIndicator::new(
         toolbar::READY_ICON,
         "Preview ready",
-        PREVIEW_TOOL_ICON_SIZE,
-        PREVIEW_TOOL_SPINNER_SIZE,
+        icon_size,
+        spinner_size,
         mtm,
     );
     loading_indicator.set_tint(Some(&NSColor::secondaryLabelColor()));
     loading_indicator.mount(&loading_status);
-    append_preview_tool(&preview_controls, &loading_status);
     let frame_rate = unsafe {
         NSButton::buttonWithTitle_target_action(
             &NSString::from_str("--"),
@@ -267,44 +263,55 @@ pub fn build(editor: &Editor) -> Layout {
     )));
     frame_rate.setToolTip(Some(&NSString::from_str("Performance")));
     set_toggle_selected(&frame_rate, false, ToggleStyle::Solid);
-    append_preview_tool(&preview_controls, &frame_rate);
     let speed = NSTextField::labelWithString(&NSString::from_str("x1"), mtm);
     speed.setTextColor(Some(&NSColor::secondaryLabelColor()));
     speed.setAlignment(NSTextAlignment::Center);
     speed.setToolTip(Some(&NSString::from_str("Playback speed")));
     let speed_slot = shrimply_components_appkit::row_stack(0.0, mtm);
     speed_slot.addArrangedSubview(&speed);
-    append_preview_tool(&preview_controls, &speed_slot);
     let divider = NSBox::new(mtm);
     divider.setBoxType(NSBoxType::Separator);
     divider.setTranslatesAutoresizingMaskIntoConstraints(false);
     for constraint in [
         divider
             .widthAnchor()
-            .constraintEqualToConstant(PREVIEW_TOOL_SIZE),
+            .constraintEqualToConstant(f64::from(PREVIEW_RAIL.slot_size)),
         divider.heightAnchor().constraintEqualToConstant(1.0),
     ] {
         constraint.setActive(true);
     }
-    preview_controls.addArrangedSubview(&divider);
-    let guides = preview_toggle(&preview_controls, Some(toolbar::GUIDE_ICON), "Guides", mtm);
+    let guides = preview_toggle(Some(toolbar::GUIDE_ICON), "Guides", mtm);
     let text_selection_label = shrimply_i18n::text(toolbar::TEXT_SELECTION_LABEL);
-    let text_selection = preview_toggle(&preview_controls, None, &text_selection_label, mtm);
+    let text_selection = preview_toggle(None, &text_selection_label, mtm);
     text_selection.setHidden(true);
     let text_indicator = ActivityIndicator::new(
         toolbar::TEXT_SELECTION_ICON,
         &text_selection_label,
-        PREVIEW_TOOL_ICON_SIZE,
-        PREVIEW_TOOL_SPINNER_SIZE,
+        icon_size,
+        spinner_size,
         mtm,
     );
     text_indicator.mount(&text_selection);
+    for slot in PREVIEW_RAIL.slots {
+        let view: &NSView = match slot {
+            RailSlot::Status => &loading_status,
+            RailSlot::FrameRate => &frame_rate,
+            RailSlot::Speed => &speed_slot,
+            RailSlot::Divider => {
+                preview_controls.addArrangedSubview(&divider);
+                continue;
+            }
+            RailSlot::Guides => &guides,
+            RailSlot::TextSelection => &text_selection,
+        };
+        append_preview_tool(&preview_controls, view);
+    }
     let preview_tools = Retained::from(ScrollingColumn::new(&preview_controls, mtm).view());
     preview_tools.setScrollerStyle(NSScrollerStyle::Overlay);
     preview_tools.setDrawsBackground(false);
     preview_tools
         .widthAnchor()
-        .constraintEqualToConstant(PREVIEW_RAIL_WIDTH)
+        .constraintEqualToConstant(f64::from(PREVIEW_RAIL.width))
         .setActive(true);
     let viewer = stack(false, mtm);
     viewer.addArrangedSubview(&preview_tools);
@@ -360,7 +367,8 @@ pub fn build(editor: &Editor) -> Layout {
             "Next drawing onion skin",
         ),
     ]) {
-        let button = preview_toggle(&preview_controls, Some(icon), label, mtm);
+        let button = preview_toggle(Some(icon), label, mtm);
+        append_preview_tool(&preview_controls, &button);
         button.setTag(tool as isize);
         unsafe {
             button.setTarget(Some(&*preview_canvas));
