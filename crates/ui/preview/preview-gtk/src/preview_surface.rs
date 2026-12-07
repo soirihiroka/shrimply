@@ -257,9 +257,16 @@ impl PreviewController {
         );
         let preference_area = area.clone();
         let preference_state = state.clone();
+        let compute_url = RefCell::new(preference.compute_server_url);
         preferences_store::connect(&preferences, move |preference| {
             let mut state = preference_state.borrow_mut();
             state.ebi_inspector.dismiss();
+            if *compute_url.borrow() != preference.compute_server_url {
+                compute_url
+                    .borrow_mut()
+                    .clone_from(&preference.compute_server_url);
+                state.surface.reset_text();
+            }
             state.zoom_pan_enabled = preference.preview_zoom_pan_enabled;
             if !state.zoom_pan_enabled {
                 preference_area.set_cursor_from_name(None);
@@ -291,8 +298,7 @@ impl PreviewController {
 
     pub(crate) fn can_inspect_ebi(&self) -> bool {
         let project = self.project.borrow();
-        !self.state.borrow().surface.text_selection_enabled()
-            && !player_state::snapshot(&self.player_state).playing
+        !player_state::snapshot(&self.player_state).playing
             && selection_state::focused_video_address(&self.selection_state, &project)
                 .and_then(|address| project.video_item(&address))
                 .is_some_and(|item| {
@@ -671,16 +677,15 @@ fn attach_input(preview: &PreviewController) {
                 preview_focus: &preview_focus,
                 state: &state,
             };
-            let split_active = !state.borrow().surface.text_selection_enabled()
-                && caption_split_at_pointer(
-                    &area,
-                    &project,
-                    &player_state,
-                    &selection_state,
-                    &state,
-                    position,
-                )
-                .is_some();
+            let split_active = caption_split_at_pointer(
+                &area,
+                &project,
+                &player_state,
+                &selection_state,
+                &state,
+                position,
+            )
+            .is_some();
             if split_active {
                 if state.borrow().caption_split_hover != Some(position) {
                     state.borrow_mut().caption_split_hover = Some(position);
@@ -770,7 +775,6 @@ fn attach_input(preview: &PreviewController) {
                 state: &state,
             };
             if button == 1
-                && !state.borrow().surface.text_selection_enabled()
                 && split_caption_at_pointer(
                     &area,
                     &project,
@@ -785,7 +789,7 @@ fn attach_input(preview: &PreviewController) {
             let response = dispatch_pointer(dispatch, PointerEvent::Begin(input));
             if button == 1
                 && input.modifiers == Modifiers::NONE
-                && !state.borrow().surface.text_selection_enabled()
+                && !state.borrow().surface.selecting_text()
                 && !player_state::snapshot(&player_state).playing
             {
                 let project = project.borrow();
@@ -900,7 +904,13 @@ fn attach_input(preview: &PreviewController) {
             }) {
                 sequence_moved.set(true);
             }
-            let was_guide = state.borrow().surface.guides_active();
+            let (was_guide, was_text) = {
+                let state = state.borrow();
+                (
+                    state.surface.guides_active(),
+                    state.surface.selecting_text(),
+                )
+            };
             if !was_guide && sequence_moved.get() && !samples.is_empty() {
                 if samples.last().copied() != Some(input.sample) {
                     samples.push(input.sample);
@@ -925,7 +935,7 @@ fn attach_input(preview: &PreviewController) {
             };
             dispatch_pointer(dispatch, PointerEvent::End(provider_input));
             if !was_guide
-                && !state.borrow().surface.text_selection_enabled()
+                && !was_text
                 && sequence_button.get() == 1
                 && !sequence_moved.get()
                 && input.modifiers == Modifiers::NONE

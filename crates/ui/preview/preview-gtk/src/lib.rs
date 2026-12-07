@@ -259,7 +259,7 @@ fn player(
     left_bar.append(&playback_speed_label);
     left_bar.append(&left_bar_divider);
     left_bar.append(&guide_button);
-    let ocr_button = preview_surface::ocr::button(&video_surface);
+    let ocr_button = preview_surface::ocr::button(&video_surface, &preferences);
     left_bar.append(&ocr_button);
     let paint_tools = paint_toolbar::new(
         project.clone(),

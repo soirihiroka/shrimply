@@ -41,6 +41,7 @@ const KEY_PREVIEW_VIDEO_RECORDING: &str = "preview_video_recording";
 const KEY_PREVIEW_ZOOM_PAN_ENABLED: &str = "preview_zoom_pan_enabled";
 const KEY_PREVIEW_GUIDES_VISIBLE: &str = "preview_guides_visible";
 const KEY_PREVIEW_CONTROLS_VISIBLE: &str = "preview_controls_visible";
+const KEY_PREVIEW_OCR_ENABLED: &str = "preview_ocr_enabled";
 const KEY_TEMPORAL_DECODER_POOL_SIZE: &str = "temporal_decoder_pool_size";
 const KEY_ACCELERATION_DEVICE: &str = "acceleration_device";
 const KEY_GPU_HOST_MEMORY_GIB: &str = "gpu_host_memory_gib";
@@ -154,6 +155,7 @@ pub struct PreferencesSnapshot {
     pub preview_zoom_pan_enabled: bool,
     pub preview_guides_visible: bool,
     pub preview_controls_visible: bool,
+    pub preview_ocr_enabled: bool,
     pub temporal_decoder_pool_size: u32,
     pub gpu_host_memory_gib: Fraction,
     pub acceleration_device: String,
@@ -193,6 +195,7 @@ pub struct PreferencesStore {
     preview_zoom_pan_enabled: bool,
     preview_guides_visible: bool,
     preview_controls_visible: bool,
+    preview_ocr_enabled: bool,
     temporal_decoder_pool_size: u32,
     gpu_host_memory_gib: Fraction,
     acceleration_device: String,
@@ -372,21 +375,16 @@ impl PreferencesStore {
                     ))
                     .expect("validated preview downsample method preference")
                 });
-        let preview_video_recording = conn.as_ref().is_none_or(|conn| {
-            read_string_or_default(conn, KEY_PREVIEW_VIDEO_RECORDING, "true", |value| {
-                matches!(value, "true" | "false")
-            }) == "true"
-        });
-        let preview_zoom_pan_enabled = conn.as_ref().is_none_or(|conn| {
-            read_string_or_default(conn, KEY_PREVIEW_ZOOM_PAN_ENABLED, "true", |value| {
-                matches!(value, "true" | "false")
-            }) == "true"
-        });
-        let preview_controls_visible = conn.as_ref().is_none_or(|conn| {
-            read_string_or_default(conn, KEY_PREVIEW_CONTROLS_VISIBLE, "true", |value| {
-                matches!(value, "true" | "false")
-            }) == "true"
-        });
+        let default_on = |key| {
+            conn.as_ref().is_none_or(|conn| {
+                read_string_or_default(conn, key, "true", |value| matches!(value, "true" | "false"))
+                    == "true"
+            })
+        };
+        let preview_video_recording = default_on(KEY_PREVIEW_VIDEO_RECORDING);
+        let preview_zoom_pan_enabled = default_on(KEY_PREVIEW_ZOOM_PAN_ENABLED);
+        let preview_controls_visible = default_on(KEY_PREVIEW_CONTROLS_VISIBLE);
+        let preview_ocr_enabled = default_on(KEY_PREVIEW_OCR_ENABLED);
         let preview_guides_visible = conn.as_ref().is_some_and(|conn| {
             read_string_or_default(
                 conn,
@@ -460,6 +458,7 @@ impl PreferencesStore {
             preview_zoom_pan_enabled,
             preview_guides_visible,
             preview_controls_visible,
+            preview_ocr_enabled,
             temporal_decoder_pool_size,
             gpu_host_memory_gib,
             acceleration_device,
@@ -678,6 +677,12 @@ pub fn set_preview_guides_visible(store: &SharedPreferences, visible: bool) {
 pub fn set_preview_controls_visible(store: &SharedPreferences, visible: bool) {
     set_boolean(store, KEY_PREVIEW_CONTROLS_VISIBLE, visible, |state| {
         &mut state.preview_controls_visible
+    });
+}
+
+pub fn set_preview_ocr_enabled(store: &SharedPreferences, enabled: bool) {
+    set_boolean(store, KEY_PREVIEW_OCR_ENABLED, enabled, |state| {
+        &mut state.preview_ocr_enabled
     });
 }
 
@@ -1141,6 +1146,7 @@ fn snapshot_from_state(state: &PreferencesStore) -> PreferencesSnapshot {
         preview_zoom_pan_enabled: state.preview_zoom_pan_enabled,
         preview_guides_visible: state.preview_guides_visible,
         preview_controls_visible: state.preview_controls_visible,
+        preview_ocr_enabled: state.preview_ocr_enabled,
         temporal_decoder_pool_size: state.temporal_decoder_pool_size,
         gpu_host_memory_gib: state.gpu_host_memory_gib,
         acceleration_device: state.acceleration_device.clone(),

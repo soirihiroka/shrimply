@@ -388,7 +388,6 @@ impl Surface {
         clock: Clock,
         configuration: Configuration,
     ) -> Result<bool, String> {
-        let selected = selected.filter(|_| !self.text.enabled);
         self.synchronize_history();
         if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
@@ -439,7 +438,6 @@ impl Surface {
         clock: Clock,
         configuration: Configuration,
     ) -> Result<PreviewResponse, String> {
-        let selected = selected.filter(|_| !self.text.enabled);
         self.synchronize_history();
         if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
@@ -517,11 +515,6 @@ impl Surface {
         }
         if matches!(event, PointerEvent::Leave) {
             response.merge(self.pointer_leave(project));
-            return Ok(response);
-        }
-        if let Some(text) = self.text_pointer(clock, layout, event) {
-            self.apply_cursor(text.cursor);
-            response.merge(text);
             return Ok(response);
         }
         let was_guide_cursor = self.guides.cursor() != GuideCursor::Default;
@@ -609,7 +602,35 @@ impl Surface {
         {
             return Ok(response);
         }
-        let mut provider = self.core.pointer(project, &self.expressions, event);
+        // Give a visible editor control first refusal without starting a drag.
+        let provider_hover = match event {
+            PointerEvent::Hover(input) | PointerEvent::Begin(input)
+                if self.core.provider.is_some()
+                    && self.core.sequence == PointerSequence::Idle
+                    && self.text.selection(clock).is_some() =>
+            {
+                Some(
+                    self.core
+                        .pointer(project, &self.expressions, PointerEvent::Hover(input)),
+                )
+            }
+            _ => None,
+        };
+        if !provider_hover.is_some_and(|hover| hover.handled)
+            && let Some(text) = self.text_pointer(clock, layout, event)
+        {
+            if let Some(hover) = provider_hover {
+                response.merge(hover);
+            }
+            self.apply_cursor(text.cursor);
+            response.merge(text);
+            return Ok(response);
+        }
+        let mut provider = if let (PointerEvent::Hover(_), Some(hover)) = (event, provider_hover) {
+            hover
+        } else {
+            self.core.pointer(project, &self.expressions, event)
+        };
         let clear_cursor = was_guide_cursor || self.text.enabled && self.cursor == Cursor::Text;
         if clear_cursor && provider.cursor == CursorUpdate::Keep {
             provider.cursor = CursorUpdate::Clear;
@@ -633,7 +654,7 @@ impl Surface {
         event: KeyboardEvent,
     ) -> Result<PreviewResponse, String> {
         let mut response = self.ensure(project, selected, clock, configuration)?;
-        if event.key == Key::Escape && self.clear_text_selection(clock) {
+        if event.key == Key::Escape && self.selecting_text() && self.clear_text_selection(clock) {
             response.merge(PreviewResponse::handled().redraw());
             return Ok(response);
         }
@@ -656,6 +677,9 @@ impl Surface {
         }
         self.apply_cursor(keyboard.cursor);
         response.merge(keyboard);
+        if event.key == Key::Escape && !keyboard.handled && self.clear_text_selection(clock) {
+            response.merge(PreviewResponse::handled().redraw());
+        }
         Ok(response)
     }
 

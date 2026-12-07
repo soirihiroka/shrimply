@@ -4,49 +4,66 @@ use shrimply_preview_interaction_nori::ocr::Status;
 
 const TOOLTIP: &str = "Select text from settled frames using the configured compute server";
 
-pub(crate) fn button(preview: &PreviewController) -> gtk::ToggleButton {
+pub(crate) fn button(
+    preview: &PreviewController,
+    preferences: &preferences_store::SharedPreferences,
+) -> gtk::ToggleButton {
     let button = crate::preview_toolbar_toggle();
     button.set_child(Some(&gtk::Image::from_icon_name("scanner-symbolic")));
     button.update_property(&[gtk::accessible::Property::Label(
         tr!("Text selection").as_ref(),
     )]);
-    button.set_tooltip_text(Some(tr!(TOOLTIP).as_ref()));
+    button.set_visible(false);
+    button.set_active(preferences_store::snapshot(preferences).preview_ocr_enabled);
     let weak = preview.weak();
+    let store = preferences.clone();
     button.connect_toggled(move |button| {
-        let Some(preview) = weak() else { return };
-        let enabled = button.is_active();
-        {
-            let mut state = preview.state.borrow_mut();
-            state.surface.set_text_selection(enabled);
-            state.ebi_inspector.dismiss();
+        preferences_store::set_preview_ocr_enabled(&store, button.is_active());
+        let saved = preferences_store::snapshot(&store).preview_ocr_enabled;
+        if button.is_active() != saved {
+            button.set_active(saved);
+        } else if let Some(preview) = weak() {
+            preview.update_text_button(button);
         }
-        let text = if enabled {
-            tr!("Waiting for a settled frame…")
-        } else {
-            tr!(TOOLTIP)
-        };
-        button.set_tooltip_text(Some(text.as_ref()));
-        cancel_provider(preview.widget(), &preview.project, &preview.state, true);
-        preview.area.set_cursor_from_name(None);
-        preview.area.queue_render();
+    });
+    let synced_button = button.downgrade();
+    preferences_store::connect(preferences, move |snapshot| {
+        if let Some(button) = synced_button.upgrade()
+            && button.is_active() != snapshot.preview_ocr_enabled
+        {
+            button.set_active(snapshot.preview_ocr_enabled);
+        }
     });
     button
 }
 
 impl PreviewController {
     pub(crate) fn update_text_button(&self, button: &gtk::ToggleButton) {
-        if button.is_active() {
-            let state = self.state.borrow();
-            let text = match state.surface.text_status() {
+        let available = self.state.borrow().media.text_selection_available();
+        button.set_visible(available);
+        let enabled = available && button.is_active();
+        if self.state.borrow().surface.text_selection_enabled() != enabled {
+            let mut state = self.state.borrow_mut();
+            state.surface.set_text_selection(enabled);
+            if state.surface.cursor() == shrimply_preview_provider_nori::Cursor::Text {
+                self.area.set_cursor_from_name(None);
+            }
+            self.area.queue_render();
+        }
+        let state = self.state.borrow();
+        let text = if enabled {
+            match state.surface.text_status() {
                 Status::Waiting => tr!("Waiting for a settled frame…"),
                 Status::Recognizing => tr!("Recognizing preview text…"),
                 Status::Empty => tr!("No text recognized in this frame"),
                 Status::Ready => tr!("Drag to select text. Right-click for options."),
                 Status::Error(error) => error.into(),
-            };
-            if button.tooltip_text().as_deref() != Some(text.as_ref()) {
-                button.set_tooltip_text(Some(text.as_ref()));
             }
+        } else {
+            tr!(TOOLTIP)
+        };
+        if button.tooltip_text().as_deref() != Some(text.as_ref()) {
+            button.set_tooltip_text(Some(text.as_ref()));
         }
     }
 

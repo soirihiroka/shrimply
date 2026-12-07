@@ -14,7 +14,7 @@ use shrimply_preview_interaction_nori::{ocr, surface::Clock};
 use shrimply_preview_provider_nori::playback::playback_lagging;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
 use shrimply_project_document::project::{Project, Time, scaled_time_delta};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -24,6 +24,7 @@ use std::{
 
 use shrimply_preview_provider_nori::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
+const OCR_SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 type SettledRender = (Instant, u64, Time, CompositeAccuracy);
 type TextCapture<F> = fn(&F) -> ocr::Capture;
 
@@ -81,7 +82,59 @@ struct State<F> {
     stopped: Cell<bool>,
     visible: Cell<bool>,
     text_capture: Cell<Option<TextCapture<F>>>,
-    compute_server: RefCell<String>,
+    compute_server: RefCell<OcrServer>,
+}
+
+#[derive(Default)]
+struct OcrServer {
+    url: String,
+    available: bool,
+    next_check: Option<Instant>,
+    pending: Option<Receiver<bool>>,
+}
+
+impl OcrServer {
+    fn set_url(&mut self, url: &str) {
+        if self.url != url {
+            *self = Self {
+                url: url.to_owned(),
+                ..Self::default()
+            };
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Some(pending) = &self.pending {
+            self.available = match pending.try_recv() {
+                Ok(available) => available,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => false,
+            };
+            self.pending = None;
+        }
+        let now = Instant::now();
+        if self.url.is_empty() || self.next_check.is_some_and(|next| next > now) {
+            return;
+        }
+        self.next_check = Some(now + OCR_SERVER_CHECK_INTERVAL);
+        let url = self.url.clone();
+        let (send, reply) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("preview-ocr-status".into())
+            .spawn(move || {
+                let available =
+                    preferences_store::compute_server_status(&url).is_ok_and(|status| {
+                        status
+                            .capabilities
+                            .iter()
+                            .any(|service| service.starts_with("ocr:"))
+                    });
+                let _ = send.send(available);
+            }) {
+            Ok(_) => self.pending = Some(reply),
+            Err(error) => tracing::warn!(%error, "Could not check preview OCR availability"),
+        }
+    }
 }
 
 impl<F> Clone for PreviewMedia<F> {
@@ -141,7 +194,10 @@ impl<F: 'static> PreviewMedia<F> {
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
                 text_capture: Cell::new(None),
-                compute_server: RefCell::new(preference.compute_server_url.clone()),
+                compute_server: RefCell::new(OcrServer {
+                    url: preference.compute_server_url.clone(),
+                    ..OcrServer::default()
+                }),
             }),
         };
         let configured_resources = Cell::new(resource_config);
@@ -157,7 +213,7 @@ impl<F: 'static> PreviewMedia<F> {
             media
                 .compute_server
                 .borrow_mut()
-                .clone_from(&snapshot.compute_server_url);
+                .set_url(&snapshot.compute_server_url);
             let config = RenderResourceConfig {
                 maximum_temporal_decoders: snapshot.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: snapshot.gpu_host_memory_gib,
@@ -192,6 +248,10 @@ impl<F: 'static> PreviewMedia<F> {
 
     pub fn set_text_capture(&self, capture: TextCapture<F>) {
         self.inner.text_capture.set(Some(capture));
+    }
+
+    pub fn text_selection_available(&self) -> bool {
+        self.inner.compute_server.borrow().available
     }
 
     pub fn accepts_revision(&self, revision: u64) -> bool {
@@ -418,14 +478,19 @@ impl<F: 'static> PreviewMedia<F> {
         self.flush_live_base(&mut with_surface);
         let player = player_state::snapshot(&self.inner.player_state);
         if self.inner.text_capture.get().is_some() {
+            let mut server = self.inner.compute_server.borrow_mut();
+            server.poll();
             with_surface(&mut |surface| {
                 surface.poll_text(
                     Clock {
                         revision: player.revision,
                         position: player.position,
-                        moving: player.playing || player.scrubbing || !self.inner.visible.get(),
+                        moving: player.playing
+                            || player.scrubbing
+                            || !self.inner.visible.get()
+                            || !server.available,
                     },
-                    &self.inner.compute_server.borrow(),
+                    &server.url,
                 );
             });
         }
