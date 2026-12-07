@@ -8,8 +8,8 @@ use std::ops::Range;
 fn number_bytes(hex: &str, offset: usize) -> Option<[u8; 8]> {
     let hex = hex.as_bytes().get(offset..offset + 16)?;
     let mut bytes = [0; 8];
-    for (index, pair) in hex.chunks_exact(2).enumerate() {
-        bytes[index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    for (byte, pair) in bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(bytes)
 }
