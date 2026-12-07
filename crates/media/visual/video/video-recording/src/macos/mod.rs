@@ -1,3 +1,4 @@
+mod alpha;
 mod camera;
 mod screen;
 
@@ -43,6 +44,7 @@ pub fn local_video_devices(_: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescript
 
 struct OutputState {
     preview: ItemCapture,
+    alpha: Option<Mutex<alpha::Capture>>,
     events: mpsc::Sender<LiveSessionEvent>,
     size: Mutex<Option<[u32; 2]>>,
     path: Mutex<Option<PathBuf>>,
@@ -74,7 +76,12 @@ define_class!(
             kind: SCStreamOutputType,
         ) {
             if kind == SCStreamOutputType::Screen {
-                self.publish(sample);
+                let pixel = if self.ivars().alpha.is_some() {
+                    PixelFormat::Bgra
+                } else {
+                    PixelFormat::Bgrx
+                };
+                self.publish(sample, pixel);
             }
         }
     }
@@ -113,7 +120,7 @@ define_class!(
             sample: &CMSampleBuffer,
             _: &AVCaptureConnection,
         ) {
-            self.publish(sample);
+            self.publish(sample, PixelFormat::Bgrx);
         }
     }
 
@@ -154,6 +161,9 @@ impl CaptureOutput {
         let (events, receiver) = mpsc::channel();
         let output = Self::alloc().set_ivars(OutputState {
             preview: config.preview(),
+            alpha: config
+                .capture_alpha
+                .then(|| Mutex::new(alpha::Capture::default())),
             events,
             size: Mutex::new(None),
             path: Mutex::new(None),
@@ -191,12 +201,23 @@ impl CaptureOutput {
         self.event(LiveSessionEvent::Recorded(finished));
     }
 
-    fn publish(&self, sample: &CMSampleBuffer) {
+    fn publish(&self, sample: &CMSampleBuffer, pixel: PixelFormat) {
         let Some(buffer) = (unsafe { sample.image_buffer() }) else {
             return;
         };
         if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
             return;
+        }
+        if pixel == PixelFormat::Bgra
+            && let Some(alpha) = &self.ivars().alpha
+        {
+            let result = alpha
+                .lock()
+                .expect("screen alpha capture")
+                .push(buffer.clone());
+            if let Err(error) = result {
+                self.finished(Err(error));
+            }
         }
         let width = CVPixelBufferGetWidth(&buffer);
         let height = CVPixelBufferGetHeight(&buffer);
@@ -221,7 +242,7 @@ impl CaptureOutput {
             let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
             self.ivars()
                 .preview
-                .publish(width, height, stride_i32, PixelFormat::Bgrx, bytes);
+                .publish(width, height, stride_i32, pixel, bytes);
             let mut size = self.ivars().size.lock().expect("capture size");
             if *size != Some([width, height]) {
                 *size = Some([width, height]);

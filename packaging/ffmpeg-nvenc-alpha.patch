@@ -1,0 +1,152 @@
+--- a/libavcodec/nvenc.h
++++ b/libavcodec/nvenc.h
+@@ -263,6 +263,7 @@
+     int intra_refresh;
+     int single_slice_intra_refresh;
+     int constrained_encoding;
++    int alpha_bitrate_ratio;
+     int udu_sei;
+     int timing_info;
+     int highbitdepth;
+--- a/libavcodec/nvenc_hevc.c
++++ b/libavcodec/nvenc_hevc.c
+@@ -26,6 +26,8 @@
+ #define OFFSET(x) offsetof(NvencContext, x)
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ static const AVOption options[] = {
++    { "alpha_bitrate_ratio", "Enable straight HEVC alpha with the given color-to-alpha bitrate ratio",
++      OFFSET(alpha_bitrate_ratio), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, INT_MAX, VE },
+     { "preset",       "Set the encoding preset",            OFFSET(preset),       AV_OPT_TYPE_INT,   { .i64 = PRESET_P4 },     PRESET_SLOW, PRESET_P7,             VE, .unit = "preset" },
+     { "slow",         "hq 2 passes",                        0,                    AV_OPT_TYPE_CONST, { .i64 = PRESET_SLOW },                0, 0, VE, .unit = "preset" },
+     { "medium",       "hq 1 pass",                          0,                    AV_OPT_TYPE_CONST, { .i64 = PRESET_MEDIUM },              0, 0, VE, .unit = "preset" },
+--- a/libavcodec/nvenc.c
++++ b/libavcodec/nvenc.c
+@@ -24,6 +24,7 @@
+ 
+ #include "nvenc.h"
+ #include "hevc/sei.h"
++#include "startcode.h"
+ #if CONFIG_AV1_NVENC_ENCODER
+ #include "av1.h"
+ #endif
+@@ -620,6 +621,12 @@
+     }
+ #endif
+ 
++    if (ctx->alpha_bitrate_ratio &&
++        nvenc_check_cap(avctx, NV_ENC_CAPS_SUPPORT_ALPHA_LAYER_ENCODING) <= 0) {
++        av_log(avctx, AV_LOG_WARNING, "HEVC alpha layer encoding is not supported by the device\n");
++        return AVERROR(ENOSYS);
++    }
++
+     ctx->support_dyn_bitrate = nvenc_check_cap(avctx, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE);
+ 
+ #ifdef NVENC_HAVE_MVHEVC
+@@ -801,7 +808,7 @@
+ 
+         if (!dl_fn->nvenc_device_count) {
+             av_log(avctx, AV_LOG_FATAL, "No capable devices found\n");
+-            return AVERROR_EXTERNAL;
++            return ctx->alpha_bitrate_ratio ? AVERROR(ENOSYS) : AVERROR_EXTERNAL;
+         }
+ 
+         av_log(avctx, AV_LOG_FATAL, "Requested GPU %d, but only %d GPUs are available!\n", ctx->device, nb_devices);
+@@ -1393,6 +1400,16 @@
+                                                                        avctx->nb_decoded_side_data,
+                                                                        AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+ #endif
++
++    if (ctx->alpha_bitrate_ratio) {
++        if (ctx->data_pix_fmt != AV_PIX_FMT_BGRA && ctx->data_pix_fmt != AV_PIX_FMT_RGBA) {
++            av_log(avctx, AV_LOG_ERROR, "HEVC alpha encoding requires BGRA or RGBA input\n");
++            return AVERROR(EINVAL);
++        }
++        hevc->enableAlphaLayerEncoding = 1;
++        cc->rcParams.alphaLayerBitrateRatio = ctx->alpha_bitrate_ratio;
++        avctx->alpha_mode = AVALPHA_MODE_STRAIGHT;
++    }
+ 
+     if (ctx->constrained_encoding)
+         hevc->enableConstrainedEncoding = 1;
+@@ -1998,6 +2015,12 @@
+     return res;
+ }
+ 
++// Base-layer alpha information SEI: straight 8-bit alpha, transparent 0, opaque 255.
++static const uint8_t nvenc_hevc_alpha_sei[] = {
++    0, 0, 0, 1, HEVC_NAL_SEI_PREFIX << 1, 1, SEI_TYPE_ALPHA_CHANNEL_INFO, 4,
++    0x00, 0x00, 0x7f, 0x90, 0x80,
++};
++
+ static av_cold int nvenc_setup_extradata(AVCodecContext *avctx)
+ {
+     NvencContext *ctx = avctx->priv_data;
+@@ -2020,14 +2043,16 @@
+         return nvenc_print_error(avctx, nv_status, "GetSequenceParams failed");
+     }
+ 
+-    avctx->extradata_size = outSize;
+-    avctx->extradata = av_mallocz(outSize + AV_INPUT_BUFFER_PADDING_SIZE);
++    avctx->extradata_size = outSize + (ctx->alpha_bitrate_ratio ? sizeof(nvenc_hevc_alpha_sei) : 0);
++    avctx->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
+ 
+     if (!avctx->extradata) {
+         return AVERROR(ENOMEM);
+     }
+ 
+     memcpy(avctx->extradata, tmpHeader, outSize);
++    if (ctx->alpha_bitrate_ratio)
++        memcpy(avctx->extradata + outSize, nvenc_hevc_alpha_sei, sizeof(nvenc_hevc_alpha_sei));
+ 
+     return 0;
+ }
+@@ -2645,6 +2670,18 @@
+     }
+ 
+     memcpy(pkt->data, lock_params.bitstreamBufferPtr, lock_params.bitstreamSizeInBytes);
++
++    if (ctx->alpha_bitrate_ratio) {
++        // NVENC can signal unspecified alpha in the access unit. Keep it consistent with hvcC.
++        const uint8_t *p = pkt->data, *end = p + pkt->size;
++        uint32_t state = UINT32_MAX;
++        while (p < end) {
++            p = avpriv_find_start_code(p, end, &state);
++            if (end - p >= 7 && state == (0x100 | (HEVC_NAL_SEI_PREFIX << 1)) &&
++                p[0] == 1 && p[1] == SEI_TYPE_ALPHA_CHANNEL_INFO && p[2] == 4)
++                pkt->data[p - pkt->data + 3] &= ~0x70;
++        }
++    }
+ 
+     nv_status = p_nvenc->nvEncUnlockBitstream(ctx->nvencoder, tmpoutsurf->output_surface);
+     if (nv_status != NV_ENC_SUCCESS) {
+--- a/libavformat/movenc.c
++++ b/libavformat/movenc.c
+@@ -6368,7 +6368,7 @@
+     MOVMuxContext *mov = s->priv_data;
+     int64_t pos = avio_tell(pb);
+     int has_h264 = 0, has_av1 = 0, has_video = 0, has_dolby = 0, has_id3 = 0;
+-    int has_iamf = 0;
++    int has_iamf = 0, has_hevc_alpha = 0;
+ 
+ #if CONFIG_IAMFENC
+     for (int i = 0; i < s->nb_stream_groups; i++) {
+@@ -6389,6 +6389,10 @@
+             has_video = 1;
+         if (st->codecpar->codec_id == AV_CODEC_ID_H264)
+             has_h264 = 1;
++        if (st->codecpar->codec_id == AV_CODEC_ID_HEVC &&
++            (st->codecpar->alpha_mode == AVALPHA_MODE_STRAIGHT ||
++             st->codecpar->alpha_mode == AVALPHA_MODE_PREMULTIPLIED))
++            has_hevc_alpha = 1;
+         if (st->codecpar->codec_id == AV_CODEC_ID_AV1)
+             has_av1 = 1;
+         if (st->codecpar->codec_id == AV_CODEC_ID_AC3 ||
+@@ -6499,6 +6503,8 @@
+ 
+     if (has_id3)
+         ffio_wfourcc(pb, "aid3");
++    if (has_hevc_alpha && (mov->mode == MODE_MOV || mov->mode == MODE_MP4))
++        ffio_wfourcc(pb, "muxa");
+ 
+     return update_size(pb, pos);
+ }

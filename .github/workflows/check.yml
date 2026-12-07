@@ -115,7 +115,7 @@ jobs:
         if: matrix.platform != 'macos'
         uses: ./.github/actions/release-cache
         env:
-          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key || steps.android.outputs.native-cache-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix')) }}
+          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key || steps.android.outputs.native-cache-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix', 'packaging/ffmpeg-nvenc-alpha.patch')) }}
           CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
         with:
           scope: ${{ matrix.platform }}-check-target-${{ runner.arch }}
