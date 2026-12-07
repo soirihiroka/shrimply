@@ -978,6 +978,22 @@ pub(crate) mod qobject {
         #[cxx_name = "toggleControlGraphPlayback"]
         fn toggle_control_graph_playback(self: Pin<&mut InspectorBackend>);
         #[qinvokable]
+        #[cxx_name = "mediaBinActions"]
+        fn media_bin_actions(self: &InspectorBackend) -> QStringList;
+
+        #[qinvokable]
+        #[cxx_name = "mediaBinMatches"]
+        fn media_bin_matches(self: &InspectorBackend, row: i32, query: QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "mediaBinIcon"]
+        fn media_bin_icon(self: &InspectorBackend, row: i32) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "mediaBinSource"]
+        fn media_bin_source(self: &InspectorBackend, row: i32) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "triggerControlAction"]
         fn trigger_control_action(
             self: Pin<&mut InspectorBackend>,

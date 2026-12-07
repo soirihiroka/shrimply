@@ -185,20 +185,8 @@ fn player(
     frame_rate_label.set_halign(gtk::Align::Center);
     frame_rate_label.add_css_class("monospace");
     frame_rate_label.add_css_class("preview-frame-rate-label");
-    let frame_rate_button = gtk::Button::new();
+    let frame_rate_button = preview_toolbar_toggle();
     frame_rate_button.set_action_name(Some("win.performance"));
-    frame_rate_button.add_css_class("preview-control-chip");
-    frame_rate_button.add_css_class("flat");
-    frame_rate_button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
-    frame_rate_button.set_halign(gtk::Align::Center);
-    frame_rate_button.set_valign(gtk::Align::Start);
-    frame_rate_button.set_hexpand(false);
-    frame_rate_button.set_vexpand(false);
-    frame_rate_button.set_margin_start(4);
-    frame_rate_button.set_margin_end(4);
-    frame_rate_button.set_margin_top(2);
-    frame_rate_button.set_margin_bottom(2);
-    frame_rate_button.set_tooltip_i18n("Frame rate");
     frame_rate_button.set_child(Some(&frame_rate_label));
 
     let playbar_controls = transport::controls(

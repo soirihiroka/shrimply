@@ -57,8 +57,8 @@ pub fn action(control: &InspectorControl) -> ActionPresentation<'_> {
         label,
         tooltip: tooltip(control).unwrap_or(label),
         icon: (!control.prefix_icon.is_empty()).then_some(control.prefix_icon.as_str()),
-        icon_only: !file
-            && (label.is_empty() || control.action_style == ActionButtonStyle::Default),
+        icon_only: label.is_empty()
+            || (!file && control.action_style == ActionButtonStyle::Default),
         enabled: control.sensitive && control.action_sensitive,
     }
 }

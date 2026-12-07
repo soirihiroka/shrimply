@@ -61,7 +61,9 @@ pub enum VersionChoice {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorTitle {
+    pub name: String,
     pub text: String,
+    pub saving: bool,
     pub save_error: Option<String>,
 }
 
@@ -97,6 +99,10 @@ pub struct EditorSession {
 impl EditorSession {
     pub fn rename_project(&self, name: &str) -> Result<(), String> {
         self.project.borrow_mut().rename(name)
+    }
+
+    pub fn performance_inspector_active(&self) -> bool {
+        selection_state::performance_inspector(&self.selection_state)
     }
 
     pub fn toggle_performance_inspector(&self) -> bool {
@@ -424,7 +430,14 @@ fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTit
         project::CommitStatus::Idle => project_name.to_string(),
     };
     EditorTitle {
+        name: project_name.to_owned(),
         text,
+        saving: matches!(
+            status,
+            project::CommitStatus::SavePending
+                | project::CommitStatus::Saving
+                | project::CommitStatus::InProgress(_)
+        ),
         save_error: match status {
             project::CommitStatus::SaveFailed(error) => Some(error.clone()),
             _ => None,

@@ -19,9 +19,22 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 const WATCH_EVENT_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 const WATCH_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How the project acquired this media, independent of its format and backing.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetOrigin {
+    #[default]
+    Imported,
+    Recording,
+    Internet {
+        url: String,
+    },
+}
+
 #[derive(Clone)]
 pub struct Asset {
     path: PathBuf,
+    origin: AssetOrigin,
     project_path: Option<Arc<str>>,
     unresolved: bool,
     entry: Arc<OnceLock<Arc<Entry>>>,
@@ -123,6 +136,7 @@ impl Asset {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            origin: AssetOrigin::Imported,
             project_path: None,
             unresolved: false,
             entry: Arc::new(OnceLock::new()),
@@ -147,6 +161,19 @@ impl Asset {
         &self.path
     }
 
+    pub fn origin(&self) -> &AssetOrigin {
+        &self.origin
+    }
+
+    pub fn with_origin(mut self, origin: AssetOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    pub fn with_storage_path(&self, path: impl Into<PathBuf>) -> Self {
+        Self::new(path).with_origin(self.origin.clone())
+    }
+
     pub fn project_path(&self) -> Option<&str> {
         self.project_path.as_deref()
     }
@@ -162,7 +189,7 @@ impl Asset {
 
     pub fn resolve_against(&self, directory: &Path) -> Self {
         if !self.unresolved && self.reader.is_none() && self.path.is_relative() {
-            let mut resolved = Self::new(directory.join(&self.path));
+            let mut resolved = self.with_storage_path(directory.join(&self.path));
             resolved.project_path.clone_from(&self.project_path);
             resolved
         } else {
@@ -812,7 +839,12 @@ impl Serialize for Asset {
     {
         match self.project_path() {
             Some(project_path) => AssetReference { project_path }.serialize(serializer),
-            None => self.path.serialize(serializer),
+            None if self.origin == AssetOrigin::Imported => self.path.serialize(serializer),
+            None => AssetBacking {
+                path: &self.path,
+                origin: &self.origin,
+            }
+            .serialize(serializer),
         }
     }
 }
@@ -826,6 +858,7 @@ impl<'de> Deserialize<'de> for Asset {
         #[serde(untagged)]
         enum StoredAsset {
             Reference { project_path: String },
+            Backing { path: PathBuf, origin: AssetOrigin },
             Path(PathBuf),
         }
         Ok(match StoredAsset::deserialize(deserializer)? {
@@ -835,6 +868,7 @@ impl<'de> Deserialize<'de> for Asset {
                 asset.unresolved = true;
                 asset
             }
+            StoredAsset::Backing { path, origin } => Self::new(path).with_origin(origin),
             StoredAsset::Path(path) => Self::new(path),
         })
     }
@@ -843,4 +877,10 @@ impl<'de> Deserialize<'de> for Asset {
 #[derive(Serialize)]
 struct AssetReference<'a> {
     project_path: &'a str,
+}
+
+#[derive(Serialize)]
+struct AssetBacking<'a> {
+    path: &'a Path,
+    origin: &'a AssetOrigin,
 }

@@ -250,7 +250,7 @@ pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
                 }
                 file.sync_all().map_err(|error| error.to_string())?;
             }
-            *asset = shrimply_asset::Asset::new(destination);
+            *asset = asset.with_storage_path(destination);
             Ok(())
         })();
     });
@@ -289,7 +289,7 @@ pub fn activate(path: &Path, project: &Project) {
             for project in [&mut canonical_before, &mut canonical_after] {
                 project.visit_assets_mut(|asset| {
                     if let Some(reference) = canonical_media.get(asset.path()) {
-                        *asset = reference.clone().into();
+                        *asset = asset.with_storage_path(reference);
                     }
                 });
             }

@@ -5,6 +5,7 @@ use crate::{
     items::NewItemTarget,
     project::{self, Asset, AssetSnapshot, CanvasSize, Project, Time},
 };
+use shrimply_asset::AssetOrigin;
 use shrimply_resource_pipeline::{CancelToken, Event, Subscription, TryNext};
 use shrimply_timeline_edit::{TrackKey, TrackKind, selection_state};
 use std::{
@@ -95,6 +96,7 @@ struct Inspection {
 
 struct PendingBatch {
     batch: BatchId,
+    origin: AssetOrigin,
     target: Target,
     start: Time,
     collision: DragCollisionMode,
@@ -266,6 +268,7 @@ impl ImportQueue {
             project,
             placement,
             default_duration,
+            AssetOrigin::Imported,
         )
     }
 
@@ -286,9 +289,10 @@ impl ImportQueue {
         project: &Project,
         placement: Placement,
         default_duration: Time,
+        origin: AssetOrigin,
     ) -> Result<ImportStart, String> {
         let destination = destination(project, placement)?;
-        self.enqueue_captured(batch, paths, project, destination, default_duration)
+        self.enqueue_captured(batch, paths, project, destination, default_duration, origin)
     }
 
     pub fn enqueue_destination(
@@ -299,7 +303,14 @@ impl ImportQueue {
         default_duration: Time,
     ) -> Result<ImportStart, String> {
         let batch = self.reserve_batch();
-        self.enqueue_captured(batch, paths, project, destination, default_duration)
+        self.enqueue_captured(
+            batch,
+            paths,
+            project,
+            destination,
+            default_duration,
+            AssetOrigin::Imported,
+        )
     }
 
     fn enqueue_captured(
@@ -309,10 +320,12 @@ impl ImportQueue {
         project: &Project,
         destination: Destination,
         default_duration: Time,
+        origin: AssetOrigin,
     ) -> Result<ImportStart, String> {
         crate::external_content::validate_dropped_files(&paths)?;
         let pending = PendingBatch {
             batch,
+            origin,
             target: destination.target,
             start: destination.start,
             collision: destination.collision,
@@ -357,6 +370,7 @@ impl ImportQueue {
         let batch = self.reserve_batch();
         let pending = PendingBatch {
             batch,
+            origin: AssetOrigin::Imported,
             target: Target::Tracks(tracks),
             start,
             collision: DragCollisionMode::NewTrack,
@@ -460,6 +474,7 @@ impl ImportQueue {
         let prepared = self.pending.front_mut()?.phase.poll()?;
         let PendingBatch {
             batch,
+            origin,
             target,
             mut start,
             collision,
@@ -510,6 +525,10 @@ impl ImportQueue {
                     candidate = assets.project.clone();
                     ebi_imports.push(assets);
                     Arc::new(registered)
+                } else if origin != AssetOrigin::Imported {
+                    let mut sourced = (*info).clone();
+                    sourced.source = sourced.source.with_origin(origin.clone());
+                    Arc::new(sourced)
                 } else {
                     info
                 };

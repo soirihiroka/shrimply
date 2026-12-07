@@ -443,6 +443,26 @@ enum ImportSource {
     Registered(Box<native::MediaInfo>),
 }
 
+pub fn new_bin_ebi(project: Project) -> Result<PreparedEdit, String> {
+    let mut edit = PreparedEdit::new(project);
+    let project = &mut edit.project;
+    if project.text_files.get("ebi").is_some() || project.asset_files.contains_key("ebi") {
+        return Err("The project path ebi is already a file".into());
+    }
+    let path = (1..)
+        .map(|index| {
+            if index == 1 {
+                "ebi/untitled.ebi".to_owned()
+            } else {
+                format!("ebi/untitled-{index}.ebi")
+            }
+        })
+        .find(|path| !project.project_path_conflicts(path))
+        .expect("an unused Ebi path is available");
+    project.text_files.write(path, "wait(1s)\n".into(), None)?;
+    Ok(edit)
+}
+
 pub fn add_bin_file(
     project: Project,
     source: &Path,

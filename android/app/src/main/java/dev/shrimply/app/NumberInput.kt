@@ -89,13 +89,15 @@ internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, 
 /** Native fields render Rust values and forward raw input; Rust owns all math. */
 @Composable
 internal fun NumberInput(timeline: TimelineSession, control: JSONObject, active: Boolean,
-    trailing: (@Composable () -> Unit)?, send: (JSONObject) -> Unit) {
+    trailing: (@Composable () -> Unit)?, send: (JSONObject) -> Unit,
+    request: (suspend (JSONObject) -> JSONObject)? = null) {
     val enabled = active && control.getBoolean("editable")
     val owner = control.getJSONObject("command").toString()
     val events = remember(timeline.identity, owner) { Channel<JSONObject>(Channel.UNLIMITED) }
     val command = remember(timeline.identity, owner) { control.getJSONObject("command") }
     var response by remember(owner) { mutableStateOf<JSONObject?>(null) }
     var failure by remember(owner) { mutableStateOf<String?>(null) }
+    val sendRequest by rememberUpdatedState(request)
     val captured by rememberUpdatedState(response?.optBoolean("capture") == true)
     val density = LocalDensity.current.density
     val context = LocalContext.current
@@ -122,7 +124,7 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, active:
     suspend fun execute(event: JSONObject): JSONObject {
         val payload = JSONObject(command.toString())
         event.keys().forEach { payload.put(it, event.get(it)) }
-        return timeline.request(payload)
+        return sendRequest?.invoke(payload) ?: timeline.request(payload)
     }
     suspend fun receive(event: JSONObject) {
         try { response = execute(event); failure = null }

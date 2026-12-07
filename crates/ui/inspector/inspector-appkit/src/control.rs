@@ -46,6 +46,21 @@ impl Context {
         );
     }
 
+    pub(super) fn activate(&self, control: &InspectorControl, mtm: MainThreadMarker) {
+        self.end_editing();
+        if let Some(action) = control.action
+            && let Some(selection) = action.file_selection()
+        {
+            super::files::select(self, action, selection, mtm);
+        } else {
+            self.refresh(self.controller.activate_control(
+                &self.target,
+                control,
+                &self.server_url.borrow(),
+            ));
+        }
+    }
+
     pub(super) fn finish(&self, result: Result<(), String>) {
         if let Err(error) = result {
             show_error(&error);
@@ -293,21 +308,7 @@ fn editor_view(
             let edited = control.clone();
             let context = context.clone();
             let model = action(control);
-            let on_action = move || {
-                context.end_editing();
-                if let Some(action) = edited.action
-                    && let Some(selection) = action.file_selection()
-                {
-                    super::files::select(&context, action, selection, mtm);
-                    return;
-                }
-                let result = context.controller.activate_control(
-                    &context.target,
-                    &edited,
-                    &context.server_url.borrow(),
-                );
-                context.refresh(result);
-            };
+            let on_action = move || context.activate(&edited, mtm);
             let button: Retained<objc2_app_kit::NSButton> =
                 if let Some(analysis) = &control.analysis {
                     use shrimply_components_appkit::{ProgressButton, ProgressButtonState};
@@ -689,37 +690,36 @@ fn project_settings(
     if resolution.lock {
         picker = picker.enable_lock();
     }
-    let dimensions =
-        picker
-            .on_change({
-                let context = context.clone();
-                let actions = actions.clone();
-                move |values, _| {
-                    context.finish(context.controller.stage_project_dimensions(
-                        values[0].round() as u32,
-                        values[1].round() as u32,
-                    ));
-                    actions.setHidden(!context.controller.project_settings_presentation().dirty);
-                }
-            })
-            .build_with_handles(mtm);
-    let rate = &model.frame_rate;
-    let fps =
-        StringSelector::new(
-            &rate.value,
-            choices(rate).collect(),
+    let dimensions = picker
+        .on_change({
+            let context = context.clone();
+            let actions = actions.clone();
+            move |values, _| match context
+                .controller
+                .stage_project_dimensions(values[0].round() as u32, values[1].round() as u32)
             {
-                let context = context.clone();
-                let actions = actions.clone();
-                move |value| {
-                    context.finish(context.controller.stage_project_frame_rate(
-                        value.parse().expect("shared frame rate choice"),
-                    ));
-                    actions.setHidden(!context.controller.project_settings_presentation().dirty);
-                }
-            },
-            mtm,
-        );
+                Ok(dirty) => actions.setHidden(!dirty),
+                Err(error) => context.finish(Err(error)),
+            }
+        })
+        .build_with_handles(mtm);
+    let rate = &model.frame_rate;
+    let fps = StringSelector::new(
+        &rate.value,
+        choices(rate).collect(),
+        {
+            let context = context.clone();
+            let actions = actions.clone();
+            move |value| match context
+                .controller
+                .stage_project_frame_rate(value.parse().expect("shared frame rate choice"))
+            {
+                Ok(dirty) => actions.setHidden(!dirty),
+                Err(error) => context.finish(Err(error)),
+            }
+        },
+        mtm,
+    );
     actions.addArrangedSubview(&NSView::new(mtm));
     let discard = ActionButton::new(
         shrimply_i18n::text(shared::SETTINGS_DISCARD).as_ref(),

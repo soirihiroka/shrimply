@@ -692,7 +692,7 @@ pub fn prepare_uploads(
         match blob {
             Ok(blob) => {
                 let reference = blob.reference_path(&source);
-                *asset = reference.clone().into();
+                *asset = asset.with_storage_path(reference.clone());
                 rewrites.insert(source.clone(), reference);
                 uploads.insert(source, blob);
             }

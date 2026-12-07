@@ -24,9 +24,39 @@ pub(super) fn action(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
+    let button = action_control(context, target, &control);
+    let file = control.action.and_then(|action| action.file_selection());
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    button.set_hexpand(true);
+    row.append(&button);
+    if let Some(action) = control.secondary_action {
+        let mut secondary = control.clone();
+        secondary.action = Some(action);
+        if !control.action_icon.is_empty() {
+            row.append(&action_button(
+                context,
+                target,
+                secondary,
+                &control.action_icon,
+                &control.action_tooltip,
+            ));
+        }
+    }
+    if file.is_some() {
+        section.add_control_row(&control.label, &row);
+    } else {
+        section.add_wide_control(&row);
+    }
+}
+
+pub(in crate::control) fn action_control(
+    context: &InspectorContext,
+    target: &InspectorTarget,
+    control: &InspectorControl,
+) -> gtk::Button {
     let action = control.action.expect("action control requires an action");
     let file = action.file_selection();
-    let model = shared::action(&control);
+    let model = shared::action(control);
     let button = gtk::Button::with_label(tr!(model.label).as_ref());
     button.set_sensitive(model.enabled);
     match control.action_style {
@@ -97,34 +127,23 @@ pub(super) fn action(
             button.set_icon_name(icon);
         } else {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            content.set_halign(gtk::Align::Center);
+            content.set_halign(if *target == InspectorTarget::MediaBin {
+                gtk::Align::Start
+            } else {
+                gtk::Align::Center
+            });
             content.append(&gtk::Image::from_icon_name(icon));
-            content.append(&gtk::Label::new(Some(tr!(model.label).as_ref())));
+            let label = gtk::Label::new(Some(tr!(model.label).as_ref()));
+            if *target == InspectorTarget::MediaBin {
+                label.set_xalign(0.0);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            }
+            content.append(&label);
             button.set_child(Some(&content));
         }
         button.set_tooltip_text(Some(tr!(model.tooltip).as_ref()));
     }
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    button.set_hexpand(true);
-    row.append(&button);
-    if let Some(action) = control.secondary_action {
-        let mut secondary = control.clone();
-        secondary.action = Some(action);
-        if !control.action_icon.is_empty() {
-            row.append(&action_button(
-                context,
-                target,
-                secondary,
-                &control.action_icon,
-                &control.action_tooltip,
-            ));
-        }
-    }
-    if file.is_some() {
-        section.add_control_row(&control.label, &row);
-    } else {
-        section.add_wide_control(&row);
-    }
+    button
 }
 
 pub(super) fn boolean(

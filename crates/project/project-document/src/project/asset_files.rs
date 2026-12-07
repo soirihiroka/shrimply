@@ -28,6 +28,35 @@ impl Project {
                 entry.insert(register(&mut files, &self.text_files, asset.clone())?);
             }
         }
+        // Recover provenance for projects saved before recordings carried a source type.
+        let recorded = self
+            .video_items()
+            .filter(|item| item.has_recorded_live_media())
+            .map(|item| &item.file)
+            .chain(
+                self.audio_tracks
+                    .iter()
+                    .chain(
+                        self.folded_sequences
+                            .iter()
+                            .flat_map(|sequence| &sequence.audio_tracks),
+                    )
+                    .flat_map(|track| &track.items)
+                    .filter(|item| item.has_recorded_live_media())
+                    .map(|item| &item.file),
+            );
+        for asset in recorded {
+            if let Some(path) = asset
+                .project_path()
+                .or_else(|| paths.get(asset.path()).map(String::as_str))
+                && let Some(backing) = files.get_mut(path)
+                && backing.origin() == &shrimply_asset::AssetOrigin::Imported
+            {
+                *backing = backing
+                    .clone()
+                    .with_origin(shrimply_asset::AssetOrigin::Recording);
+            }
+        }
         self.asset_files = files;
         self.bind_assets(&paths);
         Ok(())

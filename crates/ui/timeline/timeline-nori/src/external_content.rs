@@ -54,6 +54,7 @@ pub struct ExternalImportEvent {
 }
 
 pub(crate) struct PendingDownload {
+    url: String,
     receiver: mpsc::Receiver<Result<OwnedFile, String>>,
     placement: crate::import_queue::Placement,
     batch: crate::import_queue::BatchId,
@@ -320,10 +321,12 @@ impl crate::scene::Scene {
         let placement = self.external_placement(point);
         let batch = self.external_imports.reserve_batch();
         let (sender, receiver) = mpsc::channel();
+        let source_url = url.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(download_image(&url));
+            let _ = sender.send(download_image(&source_url));
         });
         self.external_downloads.push_back(PendingDownload {
+            url,
             receiver,
             placement,
             batch,
@@ -351,6 +354,7 @@ impl crate::scene::Scene {
                             &self.project.borrow(),
                             pending.placement,
                             self.default_visual_duration,
+                            shrimply_asset::AssetOrigin::Internet { url: pending.url },
                         )
                     }) {
                         Ok(_) => changed = true,

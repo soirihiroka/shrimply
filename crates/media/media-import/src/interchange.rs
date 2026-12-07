@@ -100,7 +100,7 @@ pub fn save_interchange_project(
     }
     project.visit_assets_mut(|asset| {
         if let Some(output) = outputs.get(asset.path()) {
-            *asset = Asset::new(output.path());
+            *asset = asset.with_storage_path(output.path());
         }
     });
     check_cancellation(&cancellation)?;

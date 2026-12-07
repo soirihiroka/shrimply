@@ -5,6 +5,7 @@ use crate::InspectorTarget;
 
 #[derive(Default)]
 pub struct InspectorListState {
+    pub media_query: String,
     project: Option<TargetListState>,
     items: HashMap<ItemAddress, TargetListState>,
     tracks: HashMap<TrackAddress, TargetListState>,

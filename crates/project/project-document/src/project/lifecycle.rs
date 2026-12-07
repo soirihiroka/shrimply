@@ -452,7 +452,7 @@ impl Project {
             if let Ok(relative) = asset.path().strip_prefix(directory)
                 && !relative.as_os_str().is_empty()
             {
-                *asset = Asset::new(relative);
+                *asset = asset.with_storage_path(relative);
             }
         });
     }

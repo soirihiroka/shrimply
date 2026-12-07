@@ -205,6 +205,16 @@ impl CanvasView {
                 Some(_) => unreachable!(),
                 None => {}
             }
+            if let Some(button) = &preview.frame_rate_label {
+                let selected = self.ivars().session.performance_inspector_active();
+                if (button.state() == objc2_app_kit::NSControlStateValueOn) != selected {
+                    super::super::layout::set_toggle_selected(
+                        button,
+                        selected,
+                        super::super::layout::ToggleStyle::Solid,
+                    );
+                }
+            }
             if update.toolbar_changed {
                 preview.sync_loading(media.toolbar());
                 let text = media.text_selection_toolbar();

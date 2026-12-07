@@ -6,6 +6,96 @@ mod expression;
 pub(crate) mod layered;
 mod value;
 
+pub(super) fn media_bin(
+    actions: &[InspectorControl],
+    files: &[InspectorControl],
+    context: &InspectorContext,
+) -> gtk::Widget {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    content.set_vexpand(true);
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    toolbar.set_margin_start(12);
+    toolbar.set_margin_end(12);
+    toolbar.set_margin_top(4);
+    toolbar.set_margin_bottom(4);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(tr!("Search files").as_ref())
+        .hexpand(true)
+        .build();
+    search.set_text(&context.list_state.borrow().media_query);
+    toolbar.append(&search);
+    let menu = gtk::Popover::new();
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    for action in actions {
+        let button = value::action_control(context, &context.list_target, action);
+        let popover = menu.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
+        options.append(&button);
+    }
+    menu.set_child(Some(&options));
+    let add = gtk::MenuButton::builder()
+        .icon_name("plus-symbolic")
+        .tooltip_text(tr!("Add to Media Bin").as_ref())
+        .has_frame(false)
+        .popover(&menu)
+        .build();
+    toolbar.append(&add);
+    context.category_bar.append(&toolbar);
+    context.category_bar.set_visible(true);
+    let right_click = gtk::GestureClick::new();
+    right_click.set_button(gtk::gdk::BUTTON_SECONDARY);
+    let weak_menu = menu.downgrade();
+    right_click.connect_pressed(move |_, _, _, _| {
+        if let Some(menu) = weak_menu.upgrade() {
+            menu.popup();
+        }
+    });
+    content.add_controller(right_click);
+    let rows = files
+        .iter()
+        .map(|file| {
+            let row: gtk::Widget = if file.kind == ControlKind::Action {
+                let button = value::action_control(context, &context.list_target, file);
+                button.upcast()
+            } else {
+                let row = super::info::property_row(&file.label, &file.value);
+                if !file.prefix_icon.is_empty() {
+                    row.add_prefix(&gtk::Image::from_icon_name(&file.prefix_icon));
+                }
+                row.upcast()
+            };
+            if !file.tooltip.is_empty() {
+                row.set_tooltip_text(Some(&file.tooltip));
+            }
+            content.append(&row);
+            (file.path.clone(), row)
+        })
+        .collect::<Vec<_>>();
+    let empty = gtk::Label::builder()
+        .label(tr!("No matching files").as_ref())
+        .xalign(0.0)
+        .build();
+    content.append(&empty);
+    let list = context.list_state.clone();
+    let filter = move |query: &str| {
+        list.borrow_mut().media_query = query.to_owned();
+        let mut has_results = false;
+        for (path, row) in &rows {
+            let visible = shrimply_inspector_ffi::media_bin_matches(path, query);
+            row.set_visible(visible);
+            has_results |= visible;
+        }
+        empty.set_visible(!has_results);
+    };
+    filter(&search.text());
+    search.connect_search_changed(move |entry| filter(&entry.text()));
+    content.upcast()
+}
+
 pub(super) fn section(
     model: &shrimply_inspector_core::InspectorSection,
     context: &InspectorContext,

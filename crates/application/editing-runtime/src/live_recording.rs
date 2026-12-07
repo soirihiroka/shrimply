@@ -1431,7 +1431,8 @@ impl LiveRecordingCoordinator {
                 let applied = match completed.phase {
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(mut media)))) => {
                         project.video_item_mut(&completed.address).map(|item| {
-                            item.file = Asset::from(media.path());
+                            item.file = Asset::from(media.path())
+                                .with_origin(shrimply_asset::AssetOrigin::Recording);
                             item.source_duration = media.duration;
                             item.source_width = media.width;
                             item.source_height = media.height;
@@ -1451,7 +1452,8 @@ impl LiveRecordingCoordinator {
                     }
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Audio(media)))) => {
                         project.audio_item_mut(&completed.address).map(|item| {
-                            item.file = Asset::from(media.path.as_path());
+                            item.file = Asset::from(media.path.as_path())
+                                .with_origin(shrimply_asset::AssetOrigin::Recording);
                             item.source_duration = media.duration;
                             item.time_offset = completed.source_offset;
                             item.mark_live_recorded(media.recorded_telemetry, features);
