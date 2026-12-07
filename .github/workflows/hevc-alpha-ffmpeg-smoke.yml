@@ -1,0 +1,30 @@
+name: NVENC alpha FFmpeg smoke build
+on:
+  push:
+    branches: [codex/hevc-alpha-ffmpeg-smoke]
+permissions:
+  contents: read
+jobs:
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build the pinned FFmpeg alpha patch
+        run: |
+          cd external/ffmpeg
+          git apply ../../packaging/ffmpeg-nvenc-alpha.patch
+          git clone --quiet --depth 1 --branch n12.2.72.0 https://github.com/FFmpeg/nv-codec-headers.git "$RUNNER_TEMP/nv-codec-headers"
+          make -C "$RUNNER_TEMP/nv-codec-headers" PREFIX="$RUNNER_TEMP/nv-codec" install
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/nv-codec/lib/pkgconfig"
+          ./configure --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-network --disable-x86asm \
+            --disable-ffplay --disable-ffprobe --enable-ffmpeg --enable-ffnvcodec --enable-nvenc \
+            --enable-encoder=hevc_nvenc --enable-decoder=rawvideo --enable-demuxer=rawvideo \
+            --enable-muxer=mov --enable-filter=scale,format,null --enable-protocol=file
+          make -j"$(nproc)" ffmpeg
+          ./ffmpeg -hide_banner -h encoder=hevc_nvenc | grep alpha_bitrate_ratio
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-native-alpha-smoke
+          path: external/ffmpeg/ffmpeg
