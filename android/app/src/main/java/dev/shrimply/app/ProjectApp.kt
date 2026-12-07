@@ -18,9 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,10 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
@@ -707,16 +700,14 @@ private fun ProjectTitle(name: String, enabled: Boolean, modifier: Modifier, ren
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (editing) {
-            BasicTextField(
-                value = draft, onValueChange = { draft = it }, textStyle = style, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { finish(true) }),
-                modifier = Modifier.focusRequester(request).onFocusChanged {
-                    if (it.isFocused) focused = true else if (focused) finish(true)
-                }.onPreviewKeyEvent {
-                    if (it.key == Key.Escape) { finish(false); true } else false
-                }.background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
-            )
+            InspectorInput(Modifier.fillMaxWidth(), enabled, focused = focused) {
+                TextInput(draft, { draft = it }, enabled, tr("Project Name"),
+                    modifier = Modifier.weight(1f).focusRequester(request).onFocusChanged {
+                        if (it.isFocused) focused = true else if (focused) finish(true)
+                    },
+                    style = style, onSubmit = { finish(true) }, onEscape = { finish(false) },
+                )
+            }
             LaunchedEffect(Unit) { request.requestFocus() }
         } else {
             Text(name, modifier = Modifier.clickable(enabled = enabled) { draft = name; editing = true },
@@ -737,11 +728,12 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     val projectScope = rememberCoroutineScope()
     var settingsDocument by remember(project.getString("path")) { mutableStateOf<JSONObject?>(null) }
     var settingsOpen by remember(project.getString("path")) { mutableStateOf(false) }
+    suspend fun requestSettings(request: JSONObject): JSONObject =
+        timeline.request(request.put("op", "project_settings_dialog").put("project_path", project.getString("path")))
     fun settingsRequest(request: JSONObject = JSONObject()) {
-        request.put("op", "project_settings_dialog").put("project_path", project.getString("path"))
         projectScope.launch {
             try {
-                val document = timeline.request(request)
+                val document = requestSettings(request)
                 if (settingsOpen && !request.optBoolean("close")) settingsDocument = document
             } catch (error: Exception) { onError(error.message.orEmpty()) }
         }
@@ -793,7 +785,12 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                     val payload = JSONObject()
                     fields.forEach { (key, value) -> payload.put(key, value) }
                     settingsRequest(JSONObject().put("command", payload))
-                }, Modifier.fillMaxWidth().heightIn(max = 480.dp), {})
+                }, Modifier.fillMaxWidth().heightIn(max = 480.dp), numericRequest = { payload ->
+                    val response = requestSettings(JSONObject().put("numeric", payload))
+                    response.optJSONObject("document")?.let { if (settingsOpen) settingsDocument = it }
+                    if (response.has("numeric_error")) error(response.getString("numeric_error"))
+                    response.getJSONObject("number_response")
+                }) {}
             },
             confirmButton = { TextButton(onClick = close) { Text(tr("Done")) } },
         )
@@ -818,10 +815,18 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
             if (!fullscreen) WindowCaptionHeader(caption,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (timeline.snapshot.value.optBoolean("has_collaborators")) {
-                            Icon(iconVector("system-users-symbolic"), tr("Collaborators are editing this project"), Modifier.size(16.dp))
+                        Box(Modifier.size(toolSize), contentAlignment = Alignment.Center) {
+                            val saveError = if (status.isNull("save_error")) "" else status.optString("save_error")
+                            when {
+                                saveError.isNotEmpty() -> ActionIcon("dialog-error-symbolic", "Save Failed",
+                                    targetSize = toolSize) { onError(saveError) }
+                                status.optString("save_state") in listOf("pending", "saving") ->
+                                    ActivityIndicator("document-save-symbolic", tr("Saving"), busy = true)
+                                timeline.snapshot.value.optBoolean("has_collaborators") ->
+                                    Icon(iconVector("system-users-symbolic"), tr("Collaborators are editing this project"), Modifier.size(16.dp))
+                            }
                         }
-                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f, fill = false)) { name ->
+                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f)) { name ->
                             command("rename_project", arrayOf("name" to name, "project_path" to project.getString("path")))
                         }
                         ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = toolSize) {
@@ -839,12 +844,13 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                     }
                 } },
                 right = { modifier, targetSize -> Row(modifier) {
-                    ActionIcon("share-symbolic", "Export", enabled, targetSize = targetSize, action = export)
                     status.optJSONObject("project_menu")?.let { menu ->
                         AdaptiveMenuButton(enabled, Modifier.size(targetSize), icon = {
                             Icon(iconVector(menu.getString("icon")), menu.getString("label"), Modifier.size(16.dp))
                         }) { dismiss ->
                             ProjectMenuItems(menu, dismiss, activateProjectMenu)
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(tr("Export")) }, enabled = enabled, onClick = { dismiss(); export() })
                             if (!syncError.isNullOrEmpty()) {
                                 HorizontalDivider()
                                 Text(syncError, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error,
@@ -884,13 +890,19 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                         }
                     },
                     inspector = {
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        val inspector = timeline.snapshot.value.optJSONObject("inspector")
+                        val surface = Modifier.fillMaxSize().let {
+                            if (inspector?.has("media_bin") == true)
+                                it.fileDropTarget(timeline, files, project.getString("path"), false, onError, mediaBin = true)
+                            else it
+                        }
+                        Surface(surface, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                             inspectorState.SaveableStateProvider("inspector") {
                                 val timelineInset = if (timelineOpen) timelineSize + dividerSize else 0.dp
                                 val inspectorIme = ComposeInsets.ime.exclude(ComposeInsets(bottom = timelineInset))
-                                Inspector(timeline, timeline.snapshot.value.optJSONObject("inspector"), enabled,
+                                Inspector(timeline, inspector, enabled,
                                     { arguments -> command("inspector", arrayOf("project_path" to project.getString("path"), *arguments)) },
-                                    Modifier.fillMaxSize().windowInsetsPadding(inspectorIme), selectFile)
+                                    Modifier.fillMaxSize().windowInsetsPadding(inspectorIme), selectFile = selectFile)
                             }
                         }
                     },

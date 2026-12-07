@@ -251,6 +251,41 @@ impl qobject::InspectorBackend {
         crate::keyframe_snapping().1
     }
 
+    pub fn media_bin_actions(&self) -> QStringList {
+        self.rust()
+            .document
+            .as_ref()
+            .filter(|document| document.target == crate::InspectorTarget::MediaBin)
+            .and_then(|document| shrimply_inspector_ffi::media_bin_controls(&document.categories))
+            .into_iter()
+            .flat_map(|(actions, _)| actions)
+            .map(|control| shrimply_i18n_qt::text(&control.label))
+            .collect()
+    }
+
+    pub fn media_bin_access(&self, row: i32) -> QMap<QMapPair_QString_QVariant> {
+        let Some(access) = self
+            .control(0, 0, row)
+            .and_then(|control| control.media_access)
+        else {
+            return QMap::default();
+        };
+        let (icon, label) = access.presentation();
+        [
+            ("icon", QString::from(icon)),
+            ("label", shrimply_i18n_qt::text(label)),
+        ]
+        .into_iter()
+        .map(|(key, value)| (QString::from(key), QVariant::from(&value)))
+        .collect()
+    }
+
+    pub fn media_bin_matches(&self, row: i32, query: QString) -> bool {
+        self.control(0, 0, row).is_some_and(|control| {
+            shrimply_inspector_ffi::media_bin_matches(&control.path, &query.to_string())
+        })
+    }
+
     pub fn category_keys(&self) -> QStringList {
         let Some(document) = self.document() else {
             return QStringList::default();

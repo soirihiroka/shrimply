@@ -205,8 +205,12 @@ impl InspectorController {
             _ => {}
         }
         let action = control.action.ok_or("control has no action")?;
-        if action == crate::InspectorControlAction::InsertBinFile {
-            return self.insert_bin_file(&control.path);
+        match action {
+            crate::InspectorControlAction::CreateEbiBinFile => return self.create_ebi_bin_file(),
+            crate::InspectorControlAction::InsertBinFile => {
+                return self.insert_bin_file(&control.path);
+            }
+            _ => {}
         }
         if let Some(result) = self.activate_live_action(target, action) {
             return result;

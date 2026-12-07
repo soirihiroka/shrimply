@@ -79,6 +79,7 @@ const MIDDLE_MOUSE_BUTTON: isize = 2;
 const MASK_PASTEBOARD_TYPE: &str = "com.shrimply.mask-modifier";
 
 enum DropPayload {
+    ProjectFile(String),
     Files(Vec<Retained<NSURL>>),
     Mask(String),
     Image,
@@ -726,6 +727,13 @@ impl CanvasView {
     }
 
     fn drop_payload(pasteboard: &NSPasteboard) -> Option<DropPayload> {
+        if let Some(text) = pasteboard.stringForType(&NSString::from_str(
+            shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME,
+        )) && let Some(path) =
+            shrimply_timeline_nori::external_content::dragged_bin_file(&text.to_string())
+        {
+            return Some(DropPayload::ProjectFile(path));
+        }
         let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
         if let Some(mask) = pasteboard.stringForType(&mask_type) {
             return Some(DropPayload::Mask(mask.to_string()));
@@ -800,7 +808,7 @@ impl CanvasView {
                 DropPayload::Mask(mask) => mask
                     .parse()
                     .is_ok_and(|modifier_id| scene.mask_drop_target(modifier_id, point)),
-                DropPayload::Image | DropPayload::ImageUrl(_) => {
+                DropPayload::Image | DropPayload::ImageUrl(_) | DropPayload::ProjectFile(_) => {
                     scene.clear_drop_preview();
                     scene.external_drop_target(point)
                 }
@@ -843,6 +851,9 @@ impl CanvasView {
                             ])
                         })
                         .ok_or_else(|| "dragged image has no readable image data".to_string()),
+                    DropPayload::ProjectFile(path) => Ok(
+                        shrimply_timeline_nori::external_content::ExternalDrop::ProjectFile(path),
+                    ),
                     DropPayload::ImageUrl(url) => {
                         Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
                     }
@@ -1378,6 +1389,9 @@ pub fn new(
             &mask_type,
         ];
         types.extend(image_types.iter().map(|kind| &**kind));
+        let project_file_type =
+            NSString::from_str(shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME);
+        types.push(&project_file_type);
         view.registerForDraggedTypes(&NSArray::from_slice(&types));
     }
     view

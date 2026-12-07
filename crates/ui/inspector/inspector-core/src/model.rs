@@ -988,8 +988,10 @@ impl InspectorController {
         if !frame_rate_changed && !resolution_changed {
             return Ok(());
         }
-        project.set_video_settings(canvas_size, frame_rate)?;
-        shrimply_project_document::project::commit_edit(&project, "project-settings");
+        let mut candidate = project.clone();
+        candidate.set_video_settings(canvas_size, frame_rate)?;
+        shrimply_project_document::project::commit_edit_checked(&candidate, "project-settings")?;
+        *project = candidate;
         drop(project);
         player_state::refresh_project(
             &self.player_state,

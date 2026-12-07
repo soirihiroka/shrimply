@@ -68,6 +68,17 @@ impl PreparedEdit {
         }
     }
 
+    pub fn commit(mut self, label: &str) -> Result<Project, String> {
+        self.promote()?;
+        if let Err(error) =
+            shrimply_project_document::project::commit_edit_checked(&self.project, label)
+        {
+            self.discard_promoted();
+            return Err(error);
+        }
+        Ok(self.project)
+    }
+
     pub fn ensure_linked_sources_current(&self) -> Result<(), String> {
         for source in &self.linked_sources {
             source.verify_current()?;
@@ -443,18 +454,55 @@ enum ImportSource {
     Registered(Box<native::MediaInfo>),
 }
 
-pub fn add_bin_file(
+fn require_ebi_directory(project: &Project) -> Result<(), String> {
+    if project.text_files.get("ebi").is_some() || project.asset_files.contains_key("ebi") {
+        return Err("The project path ebi is already a file".into());
+    }
+    Ok(())
+}
+
+pub fn new_bin_ebi(project: Project) -> Result<PreparedEdit, String> {
+    let mut edit = PreparedEdit::new(project);
+    let project = &mut edit.project;
+    require_ebi_directory(project)?;
+    let path = (1..)
+        .map(|index| {
+            if index == 1 {
+                "ebi/untitled.ebi".to_owned()
+            } else {
+                format!("ebi/untitled-{index}.ebi")
+            }
+        })
+        .find(|path| !project.project_path_conflicts(path))
+        .expect("an unused Ebi path is available");
+    project.text_files.write(path, "wait(1s)\n".into(), None)?;
+    Ok(edit)
+}
+
+pub fn add_bin_files(
     project: Project,
-    source: &Path,
+    sources: &[impl AsRef<Path>],
     project_path: &Path,
     default_duration: Time,
 ) -> Result<PreparedEdit, String> {
+    if sources.is_empty() {
+        return Err("Drop at least one file".into());
+    }
     let mut prepared = PreparedEdit::new(project);
-    if native::file_kind(source) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi)) {
-        import_ebi(&mut prepared, source, None, project_path, default_duration)?;
-    } else {
-        let entry = bin_entry(source.to_str().ok_or("source path must be UTF-8")?);
-        let (sources, stages) = stage_sources(&[entry], false, None, project_path)?;
+    let mut regular = Vec::new();
+    for source in sources {
+        let source = source.as_ref();
+        if native::file_kind(source) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
+        {
+            import_ebi(&mut prepared, source, None, project_path, default_duration)?;
+        } else {
+            regular.push(bin_entry(
+                source.to_str().ok_or("source path must be UTF-8")?,
+            ));
+        }
+    }
+    if !regular.is_empty() {
+        let (sources, stages) = stage_sources(&regular, false, None, project_path)?;
         prepared.staged.extend(stages);
         for source in sources {
             prepared.project.register_asset(Asset::new(source.stored))?;
@@ -464,24 +512,50 @@ pub fn add_bin_file(
     Ok(prepared)
 }
 
+pub struct BinFilePlacement {
+    pub frame: u64,
+    pub scope: SequenceScopeId,
+    pub target: Option<ModelTrackAddress>,
+    pub collision: CollisionBehavior,
+}
+
+pub const PROJECT_FILE_DRAG_MIME: &str = "application/x-shrimply-project-file";
+
+pub fn bin_drag_payload(path: &str) -> String {
+    let project = shrimply_project_document::project::active_project_path();
+    serde_json::to_string(&(project, path)).unwrap_or_default()
+}
+
+pub fn dragged_bin_file(payload: &str) -> Option<String> {
+    let (project, path): (PathBuf, String) = serde_json::from_str(payload).ok()?;
+    (project == shrimply_project_document::project::active_project_path()).then_some(path)
+}
+
 pub fn insert_bin_file(
     project: Project,
     source: &str,
-    frame: u64,
-    scope: SequenceScopeId,
+    placement: BinFilePlacement,
     default_duration: Time,
 ) -> Result<PreparedEdit, String> {
+    let BinFilePlacement {
+        frame,
+        scope,
+        target,
+        collision,
+    } = placement;
     let mut prepared = PreparedEdit::new(project);
     prepared.project.index_assets()?;
+    let mut entry = bin_entry(source);
+    entry.targets.extend(target);
     apply_import(
         &mut prepared,
         &crate::protocol::InsertFilesRequest {
-            files: vec![bin_entry(source)],
+            files: vec![entry],
             frame: Some(frame),
             scope: None,
             link: false,
             copy_root: None,
-            collision: Default::default(),
+            collision,
         },
         frame,
         &ResolvedScope {
@@ -494,6 +568,22 @@ pub fn insert_bin_file(
     prepared.project.index_assets()?;
     prepared.project.validate()?;
     Ok(prepared)
+}
+
+pub fn inspect_bin_file(
+    project: &Project,
+    path: &str,
+    default_duration: Time,
+) -> Result<native::MediaInfo, String> {
+    if let Some(asset) = project.asset_files.get(path) {
+        native::inspect_asset(
+            asset.clone().with_project_path(path),
+            project.canvas_size,
+            default_duration,
+        )
+    } else {
+        native::inspect_project_ebi(project, path, default_duration)
+    }
 }
 
 fn bin_entry(source: &str) -> ImportEntry {
@@ -539,9 +629,7 @@ fn import_ebi(
                 .to_owned()
         });
     let project = &mut prepared.project;
-    if project.text_files.get("ebi").is_some() || project.asset_files.contains_key("ebi") {
-        return Err("The project path ebi is already a file".into());
-    }
+    require_ebi_directory(project)?;
     let (mut info, dependencies) =
         native::inspect_ebi_bundle(&source, &root, project.canvas_size, default_duration)?;
     let stem = source
@@ -677,19 +765,8 @@ fn apply_import(
             .files
             .iter()
             .map(|entry| {
-                let info = if let Some(asset) = prepared.project.asset_files.get(&entry.source) {
-                    native::inspect_asset(
-                        asset.clone().with_project_path(entry.source.as_str()),
-                        prepared.project.canvas_size,
-                        default_visual_duration,
-                    )
-                } else {
-                    native::inspect_project_ebi(
-                        &prepared.project,
-                        &entry.source,
-                        default_visual_duration,
-                    )
-                }?;
+                let info =
+                    inspect_bin_file(&prepared.project, &entry.source, default_visual_duration)?;
                 Ok(ImportSource::Registered(Box::new(info)))
             })
             .collect::<Result<Vec<_>, String>>()?
@@ -1537,7 +1614,10 @@ fn stage_sources(
                     .unwrap_or("import"),
             );
             let name = if staging.join(&name).exists() {
-                format!("{index}-{name}")
+                (index..)
+                    .map(|index| format!("{index}-{name}"))
+                    .find(|candidate| !staging.join(candidate).exists())
+                    .expect("staging has an unused file name")
             } else {
                 name
             };

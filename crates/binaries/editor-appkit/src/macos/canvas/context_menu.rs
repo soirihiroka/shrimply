@@ -260,33 +260,9 @@ impl CanvasView {
                     );
                 }
                 if let Some(text) = clipboard.stringForType(unsafe { NSPasteboardTypeString }) {
-                    let text = text.to_string();
-                    if text == TIMELINE_CLIPBOARD_MARKER {
-                        let mut content = self.ivars().content.borrow_mut();
-                        if let Content::Timeline(scene) = &mut *content {
-                            return scene.paste_context_clipboard();
-                        }
-                    } else {
-                        let content =
-                            match shrimply_timeline_nori::external_content::classify_external_text(
-                                text,
-                            ) {
-                                shrimply_timeline_nori::external_content::ExternalText::Text(
-                                    text,
-                                ) => {
-                                    shrimply_timeline_nori::external_content::ExternalDrop::Text(
-                                        text,
-                                    )
-                                }
-                                shrimply_timeline_nori::external_content::ExternalText::ImageUrl(
-                                    url,
-                                ) => {
-                                    shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(
-                                        url,
-                                    )
-                                }
-                            };
-                        return self.perform_external_drop(content, None);
+                    let mut content = self.ivars().content.borrow_mut();
+                    if let Content::Timeline(scene) = &mut *content {
+                        return scene.paste_context_text(text.to_string());
                     }
                 }
                 Err("The clipboard does not contain copied timeline items or media files".into())

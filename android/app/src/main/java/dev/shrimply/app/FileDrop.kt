@@ -23,6 +23,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal const val projectFileDragMime = "application/x-shrimply-project-file"
+
 /** Only URI leases, coordinates, and native presentation live here. Rust owns the import. */
 @Composable
 internal fun Modifier.fileDropTarget(
@@ -31,6 +33,7 @@ internal fun Modifier.fileDropTarget(
     projectPath: String?,
     atTimeline: Boolean,
     onError: (String) -> Unit,
+    mediaBin: Boolean = false,
 ): Modifier {
     val activity = checkNotNull(LocalActivity.current)
     val density = LocalDensity.current.density
@@ -52,25 +55,39 @@ internal fun Modifier.fileDropTarget(
             }
         }
     }
-    val target = remember(timeline, files, activity, density, atTimeline, projectPath) {
+    val target = remember(timeline, files, activity, density, atTimeline, projectPath, mediaBin) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val project = currentPath ?: return false
                 val androidEvent = event.toAndroidDragEvent()
                 val clip = androidEvent.clipData ?: return false
-                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
-                if (uris.isEmpty()) return false
                 val point = if (atTimeline) {
                     val local = coordinates[0]?.takeIf { it.isAttached } ?: return false
                     local.localPositionOf(local.findRootCoordinates(), Offset(androidEvent.x, androidEvent.y)) / density
                 } else null
+                if (androidEvent.clipDescription?.hasMimeType(projectFileDragMime) == true) {
+                    if (point == null || clip.itemCount != 1) return false
+                    val payload = clip.getItemAt(0).text?.toString() ?: return false
+                    scope.launch {
+                        try {
+                            timeline.request(JSONObject().put("op", "file_drop_project_file")
+                                .put("project_path", project).put("payload", payload)
+                                .put("point", JSONObject().put("x", point.x).put("y", point.y)))
+                        } catch (failure: Exception) {
+                            if (failure !is kotlinx.coroutines.CancellationException) report(failure.message.orEmpty())
+                        }
+                    }
+                    return true
+                }
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+                if (uris.isEmpty()) return false
                 val permission = activity.requestDragAndDropPermissions(androidEvent)
                 // Enter the lease before returning to Android, even if the target is disposed.
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     var id: String? = null
                     var handedOff = false
                     try {
-                        val begin = JSONObject().put("op", "file_drop_begin").put("project_path", project)
+                        val begin = JSONObject().put("op", "file_drop_begin").put("project_path", project).put("media_bin", mediaBin)
                         point?.let { begin.put("point", JSONObject().put("x", it.x).put("y", it.y)) }
                         val sessionId = withContext(NonCancellable) {
                             timeline.request(begin).getString("id").also { id = it }
@@ -119,7 +136,10 @@ internal fun Modifier.fileDropTarget(
         RemuxConfirmation(prompt, ::finish)
     }
     return onGloballyPositioned { coordinates[0] = it }
-        .dragAndDropTarget(shouldStartDragAndDrop = { currentPath != null }, target = target)
+            .dragAndDropTarget(shouldStartDragAndDrop = { event ->
+            currentPath != null && (atTimeline || event.toAndroidDragEvent().clipDescription
+                ?.hasMimeType(projectFileDragMime) != true)
+        }, target = target)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -4,8 +4,8 @@ use crate::{
     items::{self, ItemKey, TrackKind},
     metrics::RECORDING_DURATION_HEADROOM_SECONDS,
     project::{
-        self, AudioItem, Project, RepeatStrategy, Time, Transform, VideoItem, VideoItemContent,
-        VideoSampleMethod, default_playback_speed,
+        self, Asset, AssetOrigin, AudioItem, Project, RepeatStrategy, Time, Transform, VideoItem,
+        VideoItemContent, VideoSampleMethod, default_playback_speed,
     },
     scene::Scene,
 };
@@ -51,31 +51,34 @@ impl AudioRecording {
         player: &SharedPlayerState,
     ) -> Result<(), String> {
         let finished = self.recording.finish_recording()?;
+        let recording = shrimply_media_import::OwnedFile::new(finished.path);
         if finished.duration <= Time::ZERO {
             return Ok(());
         }
-        let mut project = project.borrow_mut();
+        let mut candidate = project.borrow().clone();
         let end = self
             .start
             .saturating_add(finished.duration)
-            .snapped(project.frame_step());
+            .snapped(candidate.frame_step());
         if end <= self.start {
-            let _ = std::fs::remove_file(&finished.path);
             return Err("The recording is shorter than one project frame".into());
         }
-        let Some(track) = project.audio_tracks.get_mut(self.key.track_index) else {
-            let _ = std::fs::remove_file(&finished.path);
+        if self.key.track_index >= candidate.audio_tracks.len() {
             return Err("Audio track no longer exists".into());
-        };
+        }
+        let asset = candidate
+            .register_asset_with_origin(Asset::new(recording.path()), AssetOrigin::Recording)?;
+        let track = &mut candidate.audio_tracks[self.key.track_index];
         let item = AudioItem::builder(self.start, end)
             .source_duration(finished.duration)
-            .file(finished.path)
+            .file(asset)
             .build();
         items::overwrite_items(&mut track.items, self.start, end);
         items::insert_sorted(&mut track.items, item);
-        crate::project::commit_edit(&project, "record-audio");
-        let duration = project.duration();
-        drop(project);
+        project::commit_edit_checked(&candidate, "record-audio")?;
+        let duration = candidate.duration();
+        project.replace(candidate);
+        recording.keep();
         player_state::refresh_project(
             player,
             ProjectChange {
@@ -422,6 +425,8 @@ impl Scene {
         if finished.rotation_degrees != 0 {
             transform.rotation_degrees = TimelineValue::new_const(finished.rotation_degrees as f32);
         }
+        let asset = candidate
+            .register_asset_with_origin(Asset::new(finished.path()), AssetOrigin::Recording)?;
         let item = VideoItem {
             id: uuid::Uuid::new_v4(),
             start: active.start,
@@ -463,7 +468,7 @@ impl Scene {
             group_id: None,
             render_canvas_size: None,
             track_id: 0,
-            file: finished.path().to_path_buf().into(),
+            file: asset,
         };
         let item_index = items::insert_sorted(&mut candidate.video_tracks[track_index].items, item);
         project::commit_edit_checked(&candidate, "record-video")?;
