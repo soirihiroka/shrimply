@@ -644,7 +644,7 @@ impl Surface {
         } else {
             self.core.pointer(project, &self.expressions, event)
         };
-        let clear_cursor = was_guide_cursor || self.text.enabled && self.cursor == Cursor::Text;
+        let clear_cursor = was_guide_cursor || self.cursor == Cursor::Text;
         if clear_cursor && provider.cursor == CursorUpdate::Keep {
             provider.cursor = CursorUpdate::Clear;
         }

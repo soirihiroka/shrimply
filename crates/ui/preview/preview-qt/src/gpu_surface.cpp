@@ -16,8 +16,10 @@
 #include <QTouchEvent>
 #include <QPointingDevice>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QFocusEvent>
 #include <QPointer>
+#include <QStyleHints>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QPalette>
@@ -160,13 +162,18 @@ extern "C" void shrimply_qt_preview_pointer_move(float width, float height, floa
 extern "C" std::uint8_t shrimply_qt_preview_pointer_cursor();
 extern "C" void shrimply_qt_preview_pointer_leave();
 extern "C" bool shrimply_qt_preview_pointer_press(float width, float height, float x, float y,
-                                                     bool control, bool shift, bool alt);
+                                                     bool control, bool shift, bool alt, std::uint32_t click_count);
 extern "C" void shrimply_qt_preview_pointer_release(float width, float height, float x, float y,
                                                        bool control, bool shift, bool alt);
 extern "C" void shrimply_qt_preview_pointer_cancel();
 enum PreviewNavigationPhase : std::uint8_t { PreviewPanBegin, PreviewPanEnd, PreviewZoom };
 constexpr float PreviewScrollPixelsPerStep = 120.0f;
 extern "C" bool shrimply_qt_preview_navigation(float width, float height, float x, float y, std::uint8_t phase, float steps);
+extern "C" std::uint8_t shrimply_qt_preview_text_state();
+extern "C" void shrimply_qt_preview_set_text_enabled(bool enabled);
+extern "C" bool shrimply_qt_preview_text_context(float width, float height, float x, float y);
+extern "C" std::size_t shrimply_qt_preview_selected_text(std::uint8_t *output, std::size_t capacity);
+extern "C" bool shrimply_qt_preview_create_text_selection();
 extern "C" bool shrimply_qt_preview_guides_visible();
 extern "C" void shrimply_qt_preview_set_guides_visible(bool visible);
 extern "C" bool shrimply_qt_preview_pen_tool_active();
@@ -367,7 +374,8 @@ public:
 
     void synchronize(QQuickFramebufferObject *item) override {
         scale_ = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0f;
-        fullscreen_ = static_cast<shrimply::PreviewSurface *>(item)->fullscreenPreview();
+        surface_ = static_cast<shrimply::PreviewSurface *>(item);
+        fullscreen_ = surface_->fullscreenPreview();
     }
 
     void render() override {
@@ -382,10 +390,17 @@ public:
             qFatal("Shrimply could not draw the preview");
         }
         QQuickOpenGLUtils::resetOpenGLState();
+        const auto text = shrimply_qt_preview_text_state();
+        if (surface_ && text != text_state_) {
+            text_state_ = text;
+            QMetaObject::invokeMethod(surface_.data(), &shrimply::PreviewSurface::textSelectionChanged, Qt::QueuedConnection);
+        }
         update();
     }
 
 private:
+    QPointer<shrimply::PreviewSurface> surface_;
+    std::uint8_t text_state_ = 0;
     float scale_ = 1.0f;
     bool fullscreen_ = false;
 };
@@ -908,6 +923,47 @@ QQuickFramebufferObject::Renderer *PreviewSurface::createRenderer() const {
     return new PreviewRenderer();
 }
 
+bool PreviewSurface::textSelectionAvailable() const {
+    return shrimply_qt_preview_text_state() & 1;
+}
+
+bool PreviewSurface::textSelectionEnabled() const {
+    return shrimply_qt_preview_text_state() & 2;
+}
+
+void PreviewSurface::setTextSelectionEnabled(bool enabled) {
+    shrimply_qt_preview_set_text_enabled(enabled);
+    update();
+}
+
+bool PreviewSurface::recognizingText() const {
+    return shrimply_qt_preview_text_state() & 4;
+}
+
+bool PreviewSurface::selectTextContext(float x, float y) {
+    return shrimply_qt_preview_text_context(width(), height(), x, y);
+}
+
+bool PreviewSurface::copySelectedText() {
+    const auto length = shrimply_qt_preview_selected_text(nullptr, 0);
+    if (!length) {
+        return false;
+    }
+    QByteArray text(static_cast<qsizetype>(length), Qt::Uninitialized);
+    if (shrimply_qt_preview_selected_text(reinterpret_cast<std::uint8_t *>(text.data()), length) != length) {
+        return false;
+    }
+    QGuiApplication::clipboard()->setText(QString::fromUtf8(text));
+    return true;
+}
+
+void PreviewSurface::createTextSelection() {
+    if (!shrimply_qt_preview_create_text_selection()) {
+        emit previewImageCaptureFailed(context_action_error());
+    }
+    update();
+}
+
 bool PreviewSurface::guidesVisible() const {
     return shrimply_qt_preview_guides_visible();
 }
@@ -1039,13 +1095,23 @@ void PreviewSurface::mousePressEvent(QMouseEvent *event) {
         update();
         return;
     }
+    const auto *hints = QGuiApplication::styleHints();
+    const auto distance = (event->position() - last_click_position_).manhattanLength();
+    if (event->timestamp() - last_click_time_ <= static_cast<std::uint64_t>(hints->mouseDoubleClickInterval()) &&
+        distance <= hints->mouseDoubleClickDistance()) {
+        click_count_ = click_count_ >= 3 ? 1 : click_count_ + 1;
+    } else {
+        click_count_ = 1;
+    }
+    last_click_time_ = event->timestamp();
+    last_click_position_ = event->position();
     const auto modifiers = event->modifiers();
     if (event->button() != Qt::LeftButton ||
         !shrimply_qt_preview_pointer_press(width(), height(), event->position().x(),
                                            event->position().y(),
                                            modifiers.testFlag(Qt::ControlModifier),
                                            modifiers.testFlag(Qt::ShiftModifier),
-                                           modifiers.testFlag(Qt::AltModifier))) {
+                                           modifiers.testFlag(Qt::AltModifier), click_count_)) {
         event->ignore();
         return;
     }
@@ -1054,6 +1120,10 @@ void PreviewSurface::mousePressEvent(QMouseEvent *event) {
     update_preview_cursor(this);
     event->accept();
     update();
+}
+
+void PreviewSurface::mouseDoubleClickEvent(QMouseEvent *event) {
+    mousePressEvent(event);
 }
 
 void PreviewSurface::mouseMoveEvent(QMouseEvent *event) {
@@ -1105,6 +1175,10 @@ void PreviewSurface::wheelEvent(QWheelEvent *event) {
 }
 
 void PreviewSurface::keyPressEvent(QKeyEvent *event) {
+    if (event->matches(QKeySequence::Copy) && copySelectedText()) {
+        event->accept();
+        return;
+    }
     if (!preview_keyboard(this, event, true)) QQuickFramebufferObject::keyPressEvent(event);
 }
 

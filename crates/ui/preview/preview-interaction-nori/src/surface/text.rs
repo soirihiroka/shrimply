@@ -2,10 +2,6 @@ use super::*;
 use crate::ocr::{Frame, Selection, Status};
 
 impl Surface {
-    pub fn text_selection_enabled(&self) -> bool {
-        self.text.enabled
-    }
-
     pub fn set_text_selection(&mut self, enabled: bool) {
         if self.text.enabled != enabled {
             self.text.enabled = enabled;
@@ -54,7 +50,15 @@ impl Surface {
         self.core.sequence == PointerSequence::Text
     }
 
-    pub(super) fn clear_text_selection(&mut self, clock: Clock) -> bool {
+    pub fn finish_text_press(&mut self) -> bool {
+        if !self.selecting_text() {
+            return false;
+        }
+        self.core.sequence = PointerSequence::Idle;
+        true
+    }
+
+    pub fn clear_text_selection(&mut self, clock: Clock) -> bool {
         self.suppress_text_press();
         let cleared = self.text.selection_mut(clock).is_some_and(Selection::clear);
         self.core.frame_pending |= cleared;
@@ -73,14 +77,15 @@ impl Surface {
         layout: Layout,
         event: PointerEvent<'_>,
     ) -> Option<PreviewResponse> {
-        let primary_mouse = |input: PointerInput| {
-            input.button == PointerButton::Primary && input.tool == PointerTool::Mouse
+        let text_input = |input: PointerInput| {
+            input.button == PointerButton::Primary
+                && matches!(input.tool, PointerTool::Mouse | PointerTool::Touch)
         };
         let selection = self.text.selection_mut(clock);
         if self.core.sequence == PointerSequence::Text {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
-                    if primary_mouse(input) =>
+                    if text_input(input) =>
                 {
                     if matches!(event, PointerEvent::End(_)) {
                         self.core.sequence = PointerSequence::Idle;
@@ -118,11 +123,17 @@ impl Surface {
                 })
             }
             PointerEvent::Begin(input)
-                if primary_mouse(input)
+                if text_input(input)
                     && (input.modifiers == Modifiers::NONE
                         || input.modifiers == Modifiers::SHIFT) =>
             {
                 let extend = input.modifiers == Modifiers::SHIFT;
+                if input.tool == PointerTool::Touch
+                    && selection.contains_selection(layout.viewport, input.sample.position)
+                {
+                    self.core.sequence = PointerSequence::Text;
+                    return Some(PreviewResponse::handled());
+                }
                 let had_selection = !extend && selection.clear();
                 self.core.frame_pending |= had_selection;
                 if inside_text_preview(layout, input.sample.position)

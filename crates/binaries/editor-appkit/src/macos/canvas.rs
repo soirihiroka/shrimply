@@ -34,6 +34,7 @@ pub enum Content {
 }
 
 pub struct CanvasState {
+    text_selection_preview: RefCell<Option<objc2::rc::Weak<CanvasView>>>,
     renderer: RefCell<CanvasRenderer>,
     surface_dirty: Rc<Cell<bool>>,
     content: RefCell<Content>,
@@ -199,6 +200,14 @@ define_class!(
             self.window().expect("canvas attached").makeFirstResponder(Some(self));
         }
 
+        #[unsafe(method(togglePreviewTextSelection:))]
+        fn toggle_preview_text_selection(&self, sender: &objc2_app_kit::NSButton) {
+            shrimply_editor_state::preferences::set_preview_ocr_enabled(
+                &self.ivars().session.preferences,
+                sender.state() == objc2_app_kit::NSControlStateValueOn,
+            );
+        }
+
         #[unsafe(method(togglePreviewGuides:))]
         fn toggle_preview_guides(&self, sender: &objc2_app_kit::NSButton) {
             self.cancel_preview_pointer();
@@ -262,6 +271,7 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
+            self.clear_linked_preview_text();
             if matches!(&*self.ivars().content.borrow(), Content::Preview(state) if !state.surface.is_idle()) {
                 return;
             }
@@ -300,6 +310,7 @@ define_class!(
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
+            self.clear_linked_preview_text();
             if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && matches!(&*self.ivars().content.borrow(), Content::Preview(_)) {
                 if !shrimply_editor_state::preferences::snapshot(&self.ivars().session.preferences).preview_zoom_pan_enabled { return; }
                 self.preview_pointer_event(PointerEvent::Begin(self.preview_input(event)));
@@ -357,6 +368,7 @@ define_class!(
 
         #[unsafe(method(touchesBeganWithEvent:))]
         fn touches_began(&self, event: &NSEvent) {
+            self.clear_linked_preview_text();
             self.forward_touch(event, objc2_app_kit::NSTouchPhase::Began, shrimply_components_nori::input::TouchPhase::Begin);
         }
 
@@ -390,6 +402,7 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            self.clear_linked_preview_text();
             let control = event.modifierFlags().contains(NSEventModifierFlags::Control);
             self.ivars().suppress_primary.set(control);
             if control {
@@ -1292,6 +1305,29 @@ fn closed_hand_software_cursor() -> shrimply_components_nori::cursor::SoftwareCu
     )
 }
 
+impl CanvasView {
+    pub(super) fn register_preview_text_clear(&self, preview: &CanvasView) {
+        *self.ivars().text_selection_preview.borrow_mut() = Some(objc2::rc::Weak::new(preview));
+    }
+
+    fn clear_linked_preview_text(&self) {
+        if let Some(preview) = self
+            .ivars()
+            .text_selection_preview
+            .borrow()
+            .as_ref()
+            .and_then(objc2::rc::Weak::load)
+        {
+            let clock = preview.preview_clock();
+            if let Content::Preview(state) = &mut *preview.ivars().content.borrow_mut()
+                && state.surface.clear_text_selection(clock)
+            {
+                preview.ivars().surface_dirty.set(true);
+            }
+        }
+    }
+}
+
 pub fn new(
     content: Content,
     session: Rc<EditorSession>,
@@ -1300,6 +1336,7 @@ pub fn new(
 ) -> Retained<CanvasView> {
     let renderer = CanvasRenderer::new().expect("create Ika Metal editor surface");
     let view = CanvasView::alloc(mtm).set_ivars(CanvasState {
+        text_selection_preview: RefCell::new(None),
         surface_dirty: Rc::new(Cell::new(true)),
         tools: RefCell::new(Vec::new()),
         timeline_chrome: RefCell::new(None),

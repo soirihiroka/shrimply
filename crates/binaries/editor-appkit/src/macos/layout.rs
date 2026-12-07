@@ -280,12 +280,42 @@ pub fn build(editor: &Editor) -> Layout {
     guides.setEnabled(true);
     guides.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     preview_tools.addArrangedSubview(&guides);
+    let text_selection = button(
+        shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_ICON,
+        shrimply_i18n::text(shrimply_preview_render_core::playback::toolbar::TEXT_SELECTION_LABEL)
+            .as_ref(),
+        mtm,
+    );
+    text_selection.setBordered(false);
+    text_selection.setEnabled(true);
+    text_selection.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+    text_selection.setHidden(true);
+    preview_tools.addArrangedSubview(&text_selection);
+    let text_spinner =
+        NSProgressIndicator::initWithFrame(NSProgressIndicator::alloc(mtm), NSRect::ZERO);
+    text_spinner.setStyle(objc2_app_kit::NSProgressIndicatorStyle::Spinning);
+    text_spinner.setIndeterminate(true);
+    text_spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
+    text_spinner.setHidden(true);
+    for constraint in [
+        text_spinner
+            .widthAnchor()
+            .constraintEqualToConstant(BUTTON_SIZE),
+        text_spinner
+            .heightAnchor()
+            .constraintEqualToConstant(BUTTON_SIZE),
+    ] {
+        constraint.setActive(true);
+    }
+    preview_tools.addArrangedSubview(&text_spinner);
     preview_tools.addArrangedSubview(&NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO));
     let viewer = stack(false, mtm);
     viewer.addArrangedSubview(&preview_tools);
     let preview_canvas = canvas::new(
         canvas::Content::Preview(Box::new(canvas::preview::State::new(
             guides.clone(),
+            text_selection.clone(),
+            text_spinner,
             loading_done,
             loading_spinner,
             frame_rate,
@@ -299,6 +329,8 @@ pub fn build(editor: &Editor) -> Layout {
     unsafe {
         guides.setTarget(Some(&*preview_canvas));
         guides.setAction(Some(sel!(togglePreviewGuides:)));
+        text_selection.setTarget(Some(&*preview_canvas));
+        text_selection.setAction(Some(sel!(togglePreviewTextSelection:)));
     }
     for (tool, icon, label) in [
         (canvas::PaintTool::Pen, "pencil.tip", "Pen (B)"),
@@ -525,6 +557,7 @@ pub fn build(editor: &Editor) -> Layout {
     top.setMinimumThickness(TOP_MIN_HEIGHT);
     let (timeline_view, timeline_canvas, meter_canvas) =
         timeline::build(session.clone(), editor.ivars().imports.clone(), mtm);
+    timeline_canvas.register_preview_text_clear(&preview_canvas);
     let timeline = split_item(&timeline_view, mtm);
     timeline.setMinimumThickness(TIMELINE_MIN_HEIGHT);
     timeline.setCanCollapse(true);

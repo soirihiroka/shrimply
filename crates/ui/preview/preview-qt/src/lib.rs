@@ -613,6 +613,12 @@ pub unsafe extern "C" fn shrimply_qt_timeline_touch(points: *const NativeTouchPo
     };
     SURFACES.with_borrow_mut(|surfaces| {
         if let Some(surfaces) = surfaces.as_mut() {
+            if changes
+                .iter()
+                .any(|change| change.phase == TouchPhase::Begin)
+            {
+                surfaces.preview.clear_text_selection();
+            }
             surfaces.timeline.touch(changes);
         }
     });
@@ -645,6 +651,7 @@ pub extern "C" fn shrimply_qt_timeline_pointer_press(
 ) {
     SURFACES.with_borrow_mut(|surfaces| {
         if let Some(surfaces) = surfaces.as_mut() {
+            surfaces.preview.clear_text_selection();
             surfaces
                 .timeline
                 .pointer_press(pointer_button(button), x, y, control, shift);
@@ -737,6 +744,7 @@ pub extern "C" fn shrimply_qt_timeline_prepare_context_menu(x: f32, y: f32) -> u
         let Some(surfaces) = surfaces.as_mut() else {
             return Vec::new();
         };
+        surfaces.preview.clear_text_selection();
         surfaces.timeline.prepare_context_menu(x, y);
         surfaces.timeline_menu =
             shrimply_timeline_qt::MenuModel::new(surfaces.timeline.context_menu());
@@ -1265,6 +1273,7 @@ pub extern "C" fn shrimply_qt_preview_pointer_press(
     control: bool,
     shift: bool,
     alt: bool,
+    click_count: u32,
 ) -> bool {
     SURFACES.with_borrow_mut(|surfaces| {
         surfaces.as_mut().is_some_and(|surfaces| {
@@ -1274,6 +1283,7 @@ pub extern "C" fn shrimply_qt_preview_pointer_press(
                 x,
                 y,
                 preview::pointer_modifiers(control, shift, alt),
+                click_count,
             )
         })
     })
@@ -1309,6 +1319,80 @@ pub extern "C" fn shrimply_qt_preview_pointer_cancel() {
             surfaces.preview.pointer_cancel();
         }
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_preview_text_state() -> u8 {
+    SURFACES.with_borrow(|surfaces| {
+        surfaces.as_ref().map_or(0, |surfaces| {
+            let state = surfaces.preview.text_selection_toolbar();
+            u8::from(state.available)
+                | (u8::from(state.enabled) << 1)
+                | (u8::from(state.recognizing) << 2)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_preview_set_text_enabled(enabled: bool) {
+    SURFACES.with_borrow(|surfaces| {
+        if let Some(surfaces) = surfaces {
+            surfaces.preview.set_text_selection_enabled(enabled);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_preview_text_context(
+    width: f32,
+    height: f32,
+    x: f32,
+    y: f32,
+) -> bool {
+    SURFACES.with_borrow_mut(|surfaces| {
+        surfaces.as_mut().is_some_and(|surfaces| {
+            surfaces
+                .preview
+                .select_text_context(panko::vec2(width, height), panko::vec2(x, y))
+        })
+    })
+}
+
+/// # Safety
+/// A non-null output must point to at least capacity writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shrimply_qt_preview_selected_text(
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    SURFACES.with_borrow(|surfaces| {
+        let Some(text) = surfaces
+            .as_ref()
+            .and_then(|surfaces| surfaces.preview.selected_text())
+        else {
+            return 0;
+        };
+        if !output.is_null() && capacity >= text.len() {
+            unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), output, text.len()) };
+        }
+        text.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_preview_create_text_selection() -> bool {
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces else {
+            return false;
+        };
+        match surfaces.preview.create_text_selection() {
+            Ok(()) => true,
+            Err(error) => {
+                surfaces.context_action_error = error;
+                false
+            }
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

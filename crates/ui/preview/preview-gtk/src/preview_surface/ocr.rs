@@ -1,6 +1,7 @@
 use super::*;
 use shrimply_components_gtk::tr;
 use shrimply_preview_interaction_nori::ocr::Status;
+use shrimply_preview_render_core::playback::toolbar;
 
 const TOOLTIP: &str = "Select text from settled frames using the configured compute server";
 
@@ -9,9 +10,17 @@ pub(crate) fn button(
     preferences: &preferences_store::SharedPreferences,
 ) -> gtk::ToggleButton {
     let button = crate::preview_toolbar_toggle();
-    button.set_child(Some(&gtk::Image::from_icon_name("scanner-symbolic")));
+    let face = gtk::Stack::new();
+    face.add_named(
+        &gtk::Image::from_icon_name(toolbar::TEXT_SELECTION_ICON),
+        Some("scanner"),
+    );
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(16, 16);
+    face.add_named(&spinner, Some("recognizing"));
+    button.set_child(Some(&face));
     button.update_property(&[gtk::accessible::Property::Label(
-        tr!("Text selection").as_ref(),
+        tr!(toolbar::TEXT_SELECTION_LABEL).as_ref(),
     )]);
     button.set_visible(false);
     button.set_active(preferences_store::snapshot(preferences).preview_ocr_enabled);
@@ -39,22 +48,34 @@ pub(crate) fn button(
 
 impl PreviewController {
     pub(crate) fn update_text_button(&self, button: &gtk::ToggleButton) {
-        let available = self.state.borrow().media.text_selection_available();
-        button.set_visible(available);
-        let enabled = available && button.is_active();
-        if self.state.borrow().surface.text_selection_enabled() != enabled {
-            let mut state = self.state.borrow_mut();
-            state.surface.set_text_selection(enabled);
-            if state.surface.cursor() == shrimply_preview_provider_nori::Cursor::Text {
-                self.area.set_cursor_from_name(None);
-            }
-            self.area.queue_render();
-        }
         let state = self.state.borrow();
+        let toolbar = state.media.text_selection_toolbar();
+        button.set_visible(toolbar.available);
+        let enabled = toolbar.available && button.is_active();
+        if !enabled && state.surface.cursor() == shrimply_preview_provider_nori::Cursor::Text {
+            self.area.set_cursor_from_name(None);
+        }
+        let face = button
+            .child()
+            .and_downcast::<gtk::Stack>()
+            .expect("text selection button stack");
+        let spinner = face
+            .child_by_name("recognizing")
+            .and_downcast::<gtk::Spinner>()
+            .expect("text selection spinner");
+        let recognizing = enabled && toolbar.recognizing;
+        if spinner.is_spinning() != recognizing {
+            spinner.set_spinning(recognizing);
+            face.set_visible_child_name(if recognizing {
+                "recognizing"
+            } else {
+                "scanner"
+            });
+        }
         let text = if enabled {
             match state.surface.text_status() {
                 Status::Waiting => tr!("Waiting for a settled frame…"),
-                Status::Recognizing => tr!("Recognizing preview text…"),
+                Status::Recognizing => tr!(toolbar::RECOGNIZING_TEXT_LABEL),
                 Status::Empty => tr!("No text recognized in this frame"),
                 Status::Ready => tr!("Drag to select text. Right-click for options."),
                 Status::Error(error) => error.into(),
@@ -77,42 +98,26 @@ impl PreviewController {
             .select_text_context(current_clock(&self.player_state), layout, point)
     }
 
+    pub(crate) fn clear_ocr_selection(&self) {
+        let clock = current_clock(&self.player_state);
+        if self.state.borrow_mut().surface.clear_text_selection(clock) {
+            self.area.queue_render();
+        }
+    }
+
     pub(crate) fn copy_ocr_selection(&self) -> bool {
         self.dispatch().copy_ocr_selection()
     }
 
-    pub(crate) fn create_ocr_highlights(&self, duration: Time) -> Result<(), String> {
-        let clock = current_clock(&self.player_state);
-        let mut project = self.project.borrow().clone();
-        let items = {
+    pub(crate) fn create_ocr_highlights(&self) -> Result<(), String> {
+        let (media, items) = {
             let state = self.state.borrow();
-            let Some(selection) = state.surface.recognized_text(clock) else {
-                return Err(tr!("Select text again on the current frame").into_owned());
-            };
-            selection.insert_highlights(
-                &mut project,
-                clock.position,
-                duration,
-                state.text_selection_color,
-            )?
+            (
+                state.media.clone(),
+                state.media.insert_text_highlights(&state.surface)?,
+            )
         };
-        crate::project::commit_edit_checked(&project, "create-ocr-highlights")?;
-        let focus = items.first().cloned();
-        *self.project.borrow_mut() = project;
-        selection_state::set_selected_item_addresses(
-            &self.selection_state,
-            &self.project.borrow(),
-            items,
-            focus,
-        );
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                inspector: true,
-                ..Default::default()
-            },
-        );
+        media.select_text_highlights(&self.selection_state, items);
         Ok(())
     }
 }

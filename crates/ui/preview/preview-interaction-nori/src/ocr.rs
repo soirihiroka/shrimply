@@ -354,13 +354,17 @@ impl Selection {
         false
     }
 
-    pub fn context_at(&mut self, viewport: PreviewViewport, point: Vec2) -> bool {
-        if self.quads(viewport.canvas_size).any(|quad| {
+    pub fn contains_selection(&self, viewport: PreviewViewport, point: Vec2) -> bool {
+        self.quads(viewport.canvas_size).any(|quad| {
             math::distance(
                 quad.map(|corner| viewport.canvas_point_to_screen(corner)),
                 point,
             ) <= HIT_SLOP_PX
-        }) {
+        })
+    }
+
+    pub fn context_at(&mut self, viewport: PreviewViewport, point: Vec2) -> bool {
+        if self.contains_selection(viewport, point) {
             return true;
         }
         let Some(anchor) = self.word_at(viewport, point, HIT_SLOP_PX) else {

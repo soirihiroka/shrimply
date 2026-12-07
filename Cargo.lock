@@ -9372,6 +9372,7 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-render-core",
  "shrimply-scene-3d",
+ "shrimply-timeline-edit",
  "shrimply-video-decoder",
  "shrimply-video-recording",
  "shrimply-visual-core",

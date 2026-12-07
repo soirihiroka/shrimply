@@ -35,6 +35,7 @@ shrimply-visual-modifiers = { workspace = true, default-features = true }
 panko-geometry = { workspace = true }
 panko = { workspace = true }
 shrimply-i18n = { workspace = true }
+shrimply-timeline-edit.workspace = true
 shrimply-layered-image-loader = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }

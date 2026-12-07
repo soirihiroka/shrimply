@@ -20,6 +20,13 @@ impl Runtime {
             .map_or_else(idle, |media| media.toolbar());
         #[cfg(not(target_os = "android"))]
         let model = idle();
+        #[cfg(target_os = "android")]
+        let text = self
+            .media
+            .as_ref()
+            .map(|media| media.text_selection_toolbar());
+        #[cfg(not(target_os = "android"))]
+        let text: Option<toolbar::TextSelection> = None;
         json!({
             "visible": preferences.preview_controls_visible,
             "loading": model.loading,
@@ -32,6 +39,15 @@ impl Runtime {
             "speed_label": model.speed_tooltip,
             "close_label": shrimply_i18n::text("Close"),
             "paint": self.preview_paint_controls(),
+            "text_selection": text.filter(|text| text.available).map(|text| json!({
+                "label":shrimply_i18n::text(toolbar::TEXT_SELECTION_LABEL),
+                "icon":toolbar::TEXT_SELECTION_ICON,
+                "recognizing":text.recognizing,
+                "recognizing_label":shrimply_i18n::text(toolbar::RECOGNIZING_TEXT_LABEL),
+                "active":text.enabled,
+                "has_selection":self.preview_selected_text().is_some(),
+                "command":{"op":"preview_text_selection","enabled":!text.enabled}
+            })),
             "guide": {"label":model.guides,"icon":"ruler-angled-symbolic",
                 "active":preferences.preview_guides_visible,"enabled":self.backend.project().is_some(),
                 "command":{"op":"preview_guides","visible":!preferences.preview_guides_visible}}
@@ -47,6 +63,34 @@ impl Runtime {
         }
         shrimply_preferences_core::set_preview_guides_visible(&self.backend.preferences, visible);
         Ok(self.preview_controls())
+    }
+
+    pub(super) fn preview_text_request(&self, request: &Value) -> Result<Value, String> {
+        let enabled = request["enabled"]
+            .as_bool()
+            .ok_or("Text selection requires a boolean")?;
+        shrimply_preferences_core::set_preview_ocr_enabled(&self.backend.preferences, enabled);
+        Ok(self.preview_controls())
+    }
+
+    fn preview_clock(&self) -> Clock {
+        let player = player::snapshot(&self.player);
+        Clock {
+            revision: player.revision,
+            position: player.position,
+            moving: player.playing || player.scrubbing,
+        }
+    }
+
+    pub(super) fn preview_selected_text(&self) -> Option<String> {
+        self.preview_interaction
+            .recognized_text(self.preview_clock())?
+            .text()
+    }
+
+    pub fn clear_preview_text(&mut self) -> bool {
+        let clock = self.preview_clock();
+        self.preview_interaction.clear_text_selection(clock)
     }
 
     fn preview_paint_controls(&self) -> Value {
@@ -227,12 +271,7 @@ impl Runtime {
             .timeline
             .as_ref()
             .and_then(|scene| scene.focused_video_address());
-        let player = player::snapshot(&self.player);
-        let clock = Clock {
-            revision: player.revision,
-            position: player.position,
-            moving: player.playing || player.scrubbing,
-        };
+        let clock = self.preview_clock();
         let configuration = self.preview_configuration(size);
         self.preview_size = size;
         let output = {
@@ -363,6 +402,7 @@ pub(super) struct Menu {
     serial: u64,
     point: panko::Vec2,
     touch: bool,
+    text: bool,
 }
 
 impl Runtime {
@@ -370,18 +410,29 @@ impl Runtime {
         let Some(menu) = &self.preview_context else {
             return Value::Null;
         };
-        let items = shrimply_preview_render_core::playback::toolbar::context_menu(&self.backend.preferences,cfg!(target_os = "android")).into_iter().map(|item| {
+        let items = if menu.text {
+            [
+                (shrimply_preview_render_core::playback::toolbar::COPY_TEXT_LABEL, "copy-text"),
+                (shrimply_preview_render_core::playback::toolbar::CREATE_SELECTION_LABEL, "create-selection"),
+            ].into_iter().map(|(label, action)| {
+                json!({"label":shrimply_i18n::text(label),"checked":null,"enabled":true,"command":{"op":"preview_context_action","project_path":self.backend.path(),"serial":menu.serial,"action":action}})
+            }).collect::<Vec<_>>()
+        } else {
+            shrimply_preview_render_core::playback::toolbar::context_menu(&self.backend.preferences,cfg!(target_os = "android")).into_iter().map(|item| {
             #[cfg(target_os = "android")]
             let enabled = item.checked.is_some() || self.preview_image_available();
             #[cfg(not(target_os = "android"))]
             let enabled = true;
             json!({"label":item.label,"checked":item.checked,"enabled":enabled,"command":{"op":"preview_context_action","project_path":self.backend.path(),"serial":menu.serial,"action":item.action.id()}})
-        }).collect::<Vec<_>>();
+        }).collect::<Vec<_>>()
+        };
         json!({"serial":menu.serial,"bottom_sheet":shrimply_components_core::layout::menu_uses_bottom_sheet(if menu.touch {"touch"} else {"pointer"}),"x":menu.point.x,"y":menu.point.y,"items":items,"dismiss":{"op":"preview_context_dismiss","project_path":self.backend.path(),"serial":menu.serial}})
     }
 
     pub fn show_preview_context(&mut self, point: panko::Vec2, touch: bool) {
-        if let Err(error) = self.cancel_preview_edit() {
+        if !self.preview_interaction.finish_text_press()
+            && let Err(error) = self.cancel_preview_edit()
+        {
             self.error = Some(error);
             return;
         }
@@ -390,10 +441,20 @@ impl Runtime {
             .context_serial
             .checked_add(1)
             .expect("preview context serial overflow");
+        let configuration = self.preview_configuration(self.preview_size);
+        let clock = self.preview_clock();
+        let text = self.backend.shared_project().is_some_and(|project| {
+            let layout = self
+                .preview_interaction
+                .layout(&project.borrow(), configuration);
+            self.preview_interaction
+                .select_text_context(clock, layout, point)
+        });
         self.preview_context = Some(Menu {
             serial: self.context_serial,
             point,
             touch,
+            text,
         });
     }
 
@@ -404,6 +465,14 @@ impl Runtime {
             .ok_or("Preview menu is closed")?;
         if request["serial"].as_u64() != Some(menu.serial) {
             return Err("Preview menu changed; open it again".into());
+        }
+        if request["op"] == "preview_context_action" && menu.text {
+            self.preview_context = None;
+            return match request["action"].as_str() {
+                Some("copy-text") => Ok(json!({"clipboard_text":self.preview_selected_text()})),
+                Some("create-selection") => self.create_preview_selection(),
+                _ => Err("Preview text action is unavailable".into()),
+            };
         }
         if request["op"] == "preview_context_action" {
             let action = shrimply_preview_render_core::playback::toolbar::context_menu(
@@ -423,6 +492,20 @@ impl Runtime {
         }
         self.preview_context = None;
         Ok(self.preview_controls())
+    }
+
+    fn create_preview_selection(&mut self) -> Result<Value, String> {
+        #[cfg(target_os = "android")]
+        {
+            let media = self.media.as_ref().ok_or("Preview is unavailable")?;
+            let items = media.insert_text_highlights(&self.preview_interaction)?;
+            media.select_text_highlights(&self.backend.selection, items);
+            self.inspector_stamp = None;
+            self.timeline_changed()?;
+            Ok(self.preview_controls())
+        }
+        #[cfg(not(target_os = "android"))]
+        Err("Preview text selection requires the native host".into())
     }
 
     pub fn preview_touch(
@@ -466,6 +549,6 @@ fn native_pointer(position: panko::Vec2, flags: u32) -> PointerInput {
             PointerButton::Primary
         },
         modifiers: crate::input::preview_modifiers(flags),
-        click_count: 1,
+        click_count: (flags >> 8).max(1),
     }
 }

@@ -7,6 +7,18 @@ use shrimply_preview_provider_nori::playback::{
 };
 
 pub const READY_ICON: &str = "check-plain-symbolic";
+pub const TEXT_SELECTION_ICON: &str = "scanner-symbolic";
+pub const TEXT_SELECTION_LABEL: &str = "Text Selection";
+pub const COPY_TEXT_LABEL: &str = "Copy";
+pub const CREATE_SELECTION_LABEL: &str = "Create Selection";
+pub const RECOGNIZING_TEXT_LABEL: &str = "Recognizing preview text…";
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub struct TextSelection {
+    pub available: bool,
+    pub enabled: bool,
+    pub recognizing: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Toolbar {

@@ -13,7 +13,9 @@ use shrimply_preview_interaction_nori::surface::Surface;
 use shrimply_preview_interaction_nori::{ocr, surface::Clock};
 use shrimply_preview_provider_nori::playback::playback_lagging;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
-use shrimply_project_document::project::{Project, Time, scaled_time_delta};
+use shrimply_project_document::project::{
+    ItemAddress, Project, Time, commit_edit_checked, scaled_time_delta,
+};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{
     cell::{Cell, RefCell},
@@ -26,7 +28,11 @@ use shrimply_preview_provider_nori::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 const OCR_SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 type SettledRender = (Instant, u64, Time, CompositeAccuracy);
-type TextCapture<F> = fn(&F) -> ocr::Capture;
+pub type TextCapture = ocr::Capture;
+
+pub trait PreviewFrameCapture {
+    fn text_capture(&self) -> TextCapture;
+}
 
 /// Apply a preview interaction response to player state and interaction
 /// history without holding the caller's surface borrow across player callbacks.
@@ -81,7 +87,9 @@ struct State<F> {
     generation_completed: Cell<bool>,
     stopped: Cell<bool>,
     visible: Cell<bool>,
-    text_capture: Cell<Option<TextCapture<F>>>,
+    preferences: preferences_store::SharedPreferences,
+    text_selection_enabled: Cell<bool>,
+    text_toolbar: Cell<toolbar::TextSelection>,
     compute_server: RefCell<OcrServer>,
 }
 
@@ -153,7 +161,7 @@ impl<F> Drop for State<F> {
     }
 }
 
-impl<F: 'static> PreviewMedia<F> {
+impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
     pub fn new(
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
@@ -193,7 +201,9 @@ impl<F: 'static> PreviewMedia<F> {
                 generation_completed: Cell::new(false),
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
-                text_capture: Cell::new(None),
+                preferences: preferences.clone(),
+                text_selection_enabled: Cell::new(preference.preview_ocr_enabled),
+                text_toolbar: Cell::new(toolbar::TextSelection::default()),
                 compute_server: RefCell::new(OcrServer {
                     url: preference.compute_server_url.clone(),
                     ..OcrServer::default()
@@ -210,6 +220,9 @@ impl<F: 'static> PreviewMedia<F> {
                 return;
             };
             shrimply_audio_engine::pneuma::set_server_url(&snapshot.compute_server_url);
+            media
+                .text_selection_enabled
+                .set(snapshot.preview_ocr_enabled);
             media
                 .compute_server
                 .borrow_mut()
@@ -246,12 +259,54 @@ impl<F: 'static> PreviewMedia<F> {
         self.inner.video_tx.clone()
     }
 
-    pub fn set_text_capture(&self, capture: TextCapture<F>) {
-        self.inner.text_capture.set(Some(capture));
+    pub fn text_selection_toolbar(&self) -> toolbar::TextSelection {
+        self.inner.text_toolbar.get()
     }
 
-    pub fn text_selection_available(&self) -> bool {
-        self.inner.compute_server.borrow().available
+    pub fn insert_text_highlights(&self, surface: &Surface) -> Result<Vec<ItemAddress>, String> {
+        let player = player_state::snapshot(&self.inner.player_state);
+        let selection = surface
+            .recognized_text(Clock {
+                position: player.position,
+                revision: player.revision,
+                moving: player.playing || player.scrubbing,
+            })
+            .ok_or_else(|| {
+                shrimply_i18n::text("Select text again on the current frame").into_owned()
+            })?;
+        let settings = preferences_store::snapshot(&self.inner.preferences);
+        let mut project = self.inner.project.borrow().clone();
+        let items = selection.insert_highlights(
+            &mut project,
+            player.position,
+            settings.default_visual_duration,
+            settings.text_selection_color,
+        )?;
+        commit_edit_checked(&project, "create-ocr-highlights")?;
+        *self.inner.project.borrow_mut() = project;
+        Ok(items)
+    }
+
+    pub fn select_text_highlights(
+        &self,
+        selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
+        items: Vec<ItemAddress>,
+    ) {
+        let focus = items.first().cloned();
+        shrimply_timeline_edit::selection_state::set_selected_item_addresses(
+            selection,
+            &self.inner.project.borrow(),
+            items,
+            focus,
+        );
+        player_state::refresh_project(
+            &self.inner.player_state,
+            player_state::ProjectChange {
+                video: true,
+                inspector: true,
+                ..Default::default()
+            },
+        );
     }
 
     pub fn accepts_revision(&self, revision: u64) -> bool {
@@ -451,7 +506,7 @@ impl<F: 'static> PreviewMedia<F> {
                     }
                     _ => false,
                 };
-                if accepted && let Some(capture) = self.inner.text_capture.get() {
+                if accepted {
                     let frame = match event {
                         VideoEvent::Frame {
                             frame,
@@ -464,7 +519,7 @@ impl<F: 'static> PreviewMedia<F> {
                             position: *position,
                             revision: *revision,
                             latest_revision: self.inner.latest_revision.clone(),
-                            capture: capture(frame),
+                            capture: frame.text_capture(),
                         }),
                         _ => None,
                     };
@@ -477,10 +532,16 @@ impl<F: 'static> PreviewMedia<F> {
         }
         self.flush_live_base(&mut with_surface);
         let player = player_state::snapshot(&self.inner.player_state);
-        if self.inner.text_capture.get().is_some() {
+        let mut text = toolbar::TextSelection {
+            enabled: self.inner.text_selection_enabled.get(),
+            ..Default::default()
+        };
+        {
             let mut server = self.inner.compute_server.borrow_mut();
             server.poll();
+            text.available = server.available;
             with_surface(&mut |surface| {
+                surface.set_text_selection(text.available && text.enabled);
                 surface.poll_text(
                     Clock {
                         revision: player.revision,
@@ -492,8 +553,10 @@ impl<F: 'static> PreviewMedia<F> {
                     },
                     &server.url,
                 );
+                text.recognizing = matches!(surface.text_status(), ocr::Status::Recognizing);
             });
         }
+        let text_changed = self.inner.text_toolbar.replace(text) != text;
         let lagging = player.playing
             && playback_lagging(
                 true,
@@ -508,7 +571,8 @@ impl<F: 'static> PreviewMedia<F> {
             self.inner
                 .toolbar
                 .borrow_mut()
-                .update(render_loading, elapsed, lagging);
+                .update(render_loading, elapsed, lagging)
+                || text_changed;
         update
     }
 

@@ -63,6 +63,7 @@ impl ExportRenderer {
     }
 }
 
+#[derive(Clone)]
 pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
     pub(crate) texture: Retained<ProtocolObject<dyn MTLTexture>>,
@@ -73,6 +74,16 @@ pub struct Frame {
 // (including mipmap generation) have completed. Resources are immutable from
 // publication on; no command encoder or drawing context crosses threads.
 unsafe impl Send for Frame {}
+
+impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
+    fn text_capture(&self) -> shrimply_preview_render_core::playback::TextCapture {
+        let frame = Mutex::new(self.clone());
+        Arc::new(move || {
+            let frame = frame.lock().expect("Metal preview capture poisoned");
+            capture::rgba(&frame.buffer, frame.size)?.png()
+        })
+    }
+}
 
 /// UI-thread presentation cache for the latest completed Metal preview frame.
 #[derive(Default)]

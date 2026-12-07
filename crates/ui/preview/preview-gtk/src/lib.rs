@@ -114,10 +114,6 @@ fn player(
         preferences.clone(),
         shrimply_preview_runtime::spawn_worker,
     );
-    media.set_text_capture(|frame| {
-        let frame = frame.clone();
-        std::sync::Arc::new(move || frame.png())
-    });
     let video_surface = PreviewController::new(
         project.clone(),
         player_state.clone(),
@@ -402,6 +398,16 @@ fn player(
         stop_audio_player.stop();
     });
 
+    let clear_text = gio::SimpleAction::new("clear-text", None);
+    let weak = video_surface.weak();
+    clear_text.connect_activate(move |_, _| {
+        if let Some(preview) = weak() {
+            preview.clear_ocr_selection();
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&clear_text);
+    preview_area.insert_action_group("viewer", Some(&actions));
     Ok(preview_area)
 }
 
@@ -498,22 +504,22 @@ fn attach_preview_context_menu(
             .expect("preview context source and position");
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
-        if !touch && surface.select_ocr_context(vec2(x as f32, y as f32)) {
-            menu.append_i18n("Copy", "preview.copy-text");
+        if surface.select_ocr_context(vec2(x as f32, y as f32)) {
+            menu.append_i18n(preview_toolbar::COPY_TEXT_LABEL, "preview.copy-text");
             let copy_text = gio::SimpleAction::new("copy-text", None);
             let copy_surface = surface.clone();
             copy_text.connect_activate(move |_, _| {
                 copy_surface.copy_ocr_selection();
             });
             actions.add_action(&copy_text);
-            menu.append_i18n("Create Selection", "preview.create-selection");
+            menu.append_i18n(
+                preview_toolbar::CREATE_SELECTION_LABEL,
+                "preview.create-selection",
+            );
             let create = gio::SimpleAction::new("create-selection", None);
-            let create_preferences = preferences.clone();
             let create_surface = surface.clone();
             create.connect_activate(move |_, _| {
-                let duration =
-                    preferences_store::snapshot(&create_preferences).default_visual_duration;
-                if let Err(error) = create_surface.create_ocr_highlights(duration) {
+                if let Err(error) = create_surface.create_ocr_highlights() {
                     show_preview_error(
                         create_surface.widget(),
                         tr!("Could not create selection").as_ref(),

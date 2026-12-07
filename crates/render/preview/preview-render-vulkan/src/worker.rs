@@ -18,6 +18,13 @@ pub struct Frame {
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
 }
 
+impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
+    fn text_capture(&self) -> shrimply_preview_render_core::playback::TextCapture {
+        let frame = self.clone();
+        Arc::new(move || frame.png())
+    }
+}
+
 impl Frame {
     pub fn rgba_bytes(&self) -> Result<Vec<u8>, String> {
         ika_video_render::Renderer::new()?.readback(&self.rendered)

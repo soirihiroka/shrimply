@@ -409,6 +409,8 @@ impl Runtime {
                 self.preview_context_request(request)
             }
             "preview_guides" => self.preview_request(request),
+            "preview_text_selection" => self.preview_text_request(request),
+            "preview_copy_text" => Ok(json!({"clipboard_text":self.preview_selected_text()})),
             "preview_paint" => self.preview_paint_request(request),
             "inspector_visible" => {
                 self.inspector_visible = request["visible"]

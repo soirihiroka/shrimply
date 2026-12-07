@@ -156,6 +156,13 @@ impl CanvasView {
     }
 
     fn preview_key_event(&self, event: KeyboardEvent) -> bool {
+        if event.state == KeyState::Pressed
+            && event.key == Key::Character('c')
+            && event.modifiers == Modifiers::META
+            && self.copy_preview_text()
+        {
+            return true;
+        }
         if let Err(error) = self.prepare_preview() {
             self.show_error(&error);
             return true;
@@ -254,7 +261,11 @@ impl CanvasView {
                 other => PointerButton::Other(other as u32),
             },
             modifiers: modifiers(event.modifierFlags()),
-            click_count: 1,
+            click_count: if matches!(event.r#type(), NSEventType::LeftMouseDown) {
+                event.clickCount().max(1) as u32
+            } else {
+                1
+            },
         }
     }
 

@@ -2,6 +2,7 @@
 
 #include <QQuickFramebufferObject>
 #include <QPoint>
+#include <QPointF>
 #include <QImage>
 #include <QString>
 #include <cstdint>
@@ -79,6 +80,9 @@ private:
 class PreviewSurface : public QQuickFramebufferObject {
     Q_OBJECT
     Q_PROPERTY(bool guidesVisible READ guidesVisible WRITE setGuidesVisible NOTIFY guidesVisibleChanged)
+    Q_PROPERTY(bool textSelectionAvailable READ textSelectionAvailable NOTIFY textSelectionChanged)
+    Q_PROPERTY(bool textSelectionEnabled READ textSelectionEnabled WRITE setTextSelectionEnabled NOTIFY textSelectionChanged)
+    Q_PROPERTY(bool recognizingText READ recognizingText NOTIFY textSelectionChanged)
     Q_PROPERTY(bool fullscreenPreview READ fullscreenPreview WRITE setFullscreenPreview NOTIFY fullscreenPreviewChanged)
     Q_PROPERTY(bool penToolActive READ penToolActive NOTIFY paintToolChanged)
     Q_PROPERTY(bool fillToolActive READ fillToolActive NOTIFY paintToolChanged)
@@ -89,6 +93,13 @@ public:
     explicit PreviewSurface(QQuickItem *parent = nullptr);
     Renderer *createRenderer() const override;
     bool guidesVisible() const;
+    bool textSelectionAvailable() const;
+    bool textSelectionEnabled() const;
+    void setTextSelectionEnabled(bool enabled);
+    bool recognizingText() const;
+    Q_INVOKABLE bool selectTextContext(float x, float y);
+    Q_INVOKABLE bool copySelectedText();
+    Q_INVOKABLE void createTextSelection();
     void setGuidesVisible(bool visible);
     bool fullscreenPreview() const;
     void setFullscreenPreview(bool fullscreen);
@@ -106,6 +117,7 @@ public:
 
 signals:
     void guidesVisibleChanged();
+    void textSelectionChanged();
     void fullscreenPreviewChanged();
     void paintToolChanged();
     void previewImageSaveRequested();
@@ -115,6 +127,7 @@ protected:
     void hoverMoveEvent(QHoverEvent *event) override;
     void hoverLeaveEvent(QHoverEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseUngrabEvent() override;
@@ -126,6 +139,9 @@ protected:
 private:
     bool fullscreen_preview_ = false;
     QImage captured_image_;
+    std::uint32_t click_count_ = 0;
+    std::uint64_t last_click_time_ = 0;
+    QPointF last_click_position_;
 };
 
 class AudioMeterSurface : public QQuickFramebufferObject {

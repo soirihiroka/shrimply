@@ -74,6 +74,22 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
             }, modifier = Modifier.size(size)) {
                 Icon(iconVector("ruler-angled-symbolic"), guide.getString("label"), Modifier.size(16.dp))
             }
+            controls.optJSONObject("text_selection")?.let { text ->
+                IconToggleButton(checked = text.getBoolean("active"), onCheckedChange = {
+                    scope.launch {
+                        try { timeline.request(text.getJSONObject("command")) }
+                        catch (error: Exception) { failure = error.message }
+                    }
+                }, modifier = Modifier.size(size)) {
+                    if (text.getBoolean("recognizing")) {
+                        CircularProgressIndicator(Modifier.size(16.dp).semantics {
+                            contentDescription = text.getString("recognizing_label")
+                        }, strokeWidth = 2.dp)
+                    } else {
+                        Icon(iconVector(text.getString("icon")), text.getString("label"), Modifier.size(16.dp))
+                    }
+                }
+            }
             controls.optJSONObject("paint")?.let { paint ->
                 PreviewPaintControls(paint, size, controls.getString("close_label")) { command ->
                     scope.launch {
@@ -135,13 +151,16 @@ private fun PreviewPaintControls(paint: JSONObject, size: androidx.compose.ui.un
 @Composable
 internal fun PreviewContextMenu(timeline: TimelineSession) {
     val snapshot by timeline.snapshot
-    val menu = snapshot.optJSONObject("preview_context") ?: return
+    val menu = snapshot.optJSONObject("preview_context")
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var failure by remember { mutableStateOf<String?>(null) }
     val send: (JSONObject) -> Unit = { command -> scope.launch {
-        try { timeline.request(command) } catch (error: Exception) { failure = error.message }
+        try {
+            copyPreviewText(context, timeline.request(command))
+        } catch (error: Exception) { failure = error.message }
     } }
-    AdaptiveMenu(expanded = true, bottomSheet = menu.getBoolean("bottom_sheet"),
+    if (menu != null) AdaptiveMenu(expanded = true, bottomSheet = menu.getBoolean("bottom_sheet"),
         dismiss = { send(menu.getJSONObject("dismiss")) }, atPoint = true,
         offset = DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp)) {
         val items = menu.getJSONArray("items")
@@ -156,15 +175,26 @@ internal fun PreviewContextMenu(timeline: TimelineSession) {
         confirmButton = { TextButton(onClick = { failure = null }) { Text(snapshot.getJSONObject("preview_controls").getString("close_label")) } }) }
 }
 
+private fun copyPreviewText(context: android.content.Context, result: JSONObject) {
+    if (result.isNull("clipboard_text")) return
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", result.getString("clipboard_text")))
+}
+
 /** Raw contacts and buttons enter Rust's shared touch/guide handlers. */
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun Modifier.previewInput(timeline: TimelineSession): Modifier = composed {
     val density = LocalDensity.current.density
-    val viewConfiguration = android.view.ViewConfiguration.get(LocalContext.current)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val viewConfiguration = android.view.ViewConfiguration.get(context)
     val focus = remember { FocusRequester() }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var pressedButtons by remember { mutableIntStateOf(0) }
     var wasFocused by remember { mutableStateOf(false) }
+    var lastClickTime by remember { mutableStateOf(0L) }
+    var lastClickPosition by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var clickCount by remember { mutableIntStateOf(0) }
     DisposableEffect(timeline.identity) {
         onDispose { timeline.input(floatArrayOf(14f, 0f, 0f, 0f, 0f, 0f)) }
     }
@@ -172,6 +202,12 @@ internal fun Modifier.previewInput(timeline: TimelineSession): Modifier = compos
         val event = key.nativeKeyEvent
         if (event.isSystem || event.keyCode == KeyEvent.KEYCODE_TAB) return@onPreviewKeyEvent false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return@onPreviewKeyEvent false
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_C && event.isCtrlPressed &&
+            !event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed &&
+            timeline.snapshot.value.optJSONObject("preview_controls")?.optJSONObject("text_selection")?.optBoolean("has_selection") == true) {
+            scope.launch { copyPreviewText(context, timeline.request("preview_copy_text")) }
+            return@onPreviewKeyEvent true
+        }
         val flags = (if (event.isShiftPressed) 4 else 0) or (if (event.isCtrlPressed) 8 else 0) or
             (if (event.isAltPressed) 16 else 0) or (if (event.isMetaPressed) 32 else 0)
         timeline.input(floatArrayOf(42f, event.keyCode.toFloat(),
@@ -194,10 +230,19 @@ internal fun Modifier.previewInput(timeline: TimelineSession): Modifier = compos
         if (pointer) {
             if (action == MotionEvent.ACTION_DOWN) pressedButtons = event.buttonState
             val buttons = if (action == MotionEvent.ACTION_UP) pressedButtons else event.buttonState
+            if (!pen && action == MotionEvent.ACTION_DOWN) {
+                val position = androidx.compose.ui.geometry.Offset(event.x, event.y)
+                clickCount = if (event.eventTime - lastClickTime <= android.view.ViewConfiguration.getDoubleTapTimeout() &&
+                    (position - lastClickPosition).getDistance() <= viewConfiguration.scaledDoubleTapSlop
+                ) (clickCount + 1).coerceAtMost(3) else 1
+                lastClickTime = event.eventTime
+                lastClickPosition = position
+            }
             val flags = (if (pen) 1 else 0) or (if (buttons and MotionEvent.BUTTON_TERTIARY != 0) 2 else 0) or
                 (if (event.metaState and KeyEvent.META_SHIFT_MASK != 0) 4 else 0) or (if (event.metaState and KeyEvent.META_CTRL_MASK != 0) 8 else 0) or
                 (if (event.metaState and KeyEvent.META_ALT_MASK != 0) 16 else 0) or (if (event.metaState and KeyEvent.META_META_MASK != 0) 32 else 0) or
-                (if (touchpad) 64 else 0) or (if (tool == MotionEvent.TOOL_TYPE_ERASER) 128 else 0)
+                (if (touchpad) 64 else 0) or (if (tool == MotionEvent.TOOL_TYPE_ERASER) 128 else 0) or
+                (if (!pen && action == MotionEvent.ACTION_DOWN) clickCount shl 8 else 0)
             val kind = when (action) {
                 MotionEvent.ACTION_DOWN -> if (event.buttonState and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) 19f else 11f
                 MotionEvent.ACTION_MOVE -> 12f

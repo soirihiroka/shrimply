@@ -450,6 +450,16 @@ fn run_project(
                     _ => false,
                 };
                 if begins_edit
+                    && matches!(
+                        &event,
+                        Input::Scene(
+                            Event::Press { .. } | Event::ContextMenu { .. } | Event::Touch(_)
+                        )
+                    )
+                {
+                    changed |= runtime.clear_preview_text();
+                }
+                if begins_edit
                     && let Err(error) = runtime
                         .cancel_graph_edit()
                         .and_then(|()| runtime.leave_numeric())
@@ -822,6 +832,7 @@ fn run_project(
                 changed = true;
             }
         }
+        preview_dirty |= runtime.preview_interaction.take_frame_pending();
         if runtime.foreground && preview_dirty && preview_viewport.visible {
             let size = panko::vec2(
                 preview_viewport.width as f32 / preview_viewport.density,

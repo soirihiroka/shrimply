@@ -500,6 +500,24 @@ DesktopWindow {
                                     checked: previewLoader.item ? previewLoader.item.guidesVisible : false
                                     onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
                                 }
+                                ToolButton {
+                                    visible: previewLoader.item ? previewLoader.item.textSelectionAvailable : false
+                                    icon.source: previewLoader.item && previewLoader.item.recognizingText
+                                        ? "" : "qrc:/shrimply/icons/scanner-symbolic.svg"
+                                    text: backend.translate(previewLoader.item && previewLoader.item.recognizingText
+                                        ? "Recognizing preview text…" : "Text Selection")
+                                    display: AbstractButton.IconOnly
+                                    checkable: true
+                                    Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
+                                    onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
+                                    BusyIndicator {
+                                        anchors.centerIn: parent
+                                        width: 18
+                                        height: 18
+                                        visible: running
+                                        running: previewLoader.item ? previewLoader.item.recognizingText : false
+                                    }
+                                }
                                 ToolSeparator {}
                                 ToolButton {
                                     icon.source: "qrc:/shrimply/icons/document-edit-symbolic.svg"
@@ -774,12 +792,14 @@ DesktopWindow {
         pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
         id: previewContextMenu
         property var labels: []
+        property bool textSelection: false
 
         function show(touch) {
             if (!previewLoader.item) return
             previewLoader.item.cancelPointerInput()
             previewLoader.item.forceActiveFocus()
-            labels = backend.previewContextLabels()
+            textSelection = previewLoader.item.selectTextContext(previewContextAnchor.x, previewContextAnchor.y)
+            labels = textSelection ? [backend.translate("Copy"), backend.translate("Create Selection")] : backend.previewContextLabels()
             updateChecks()
             present(previewContextAnchor, backend.previewContextBottomSheet(touch))
         }
@@ -788,7 +808,7 @@ DesktopWindow {
             for (let index = 0; index < count; ++index) {
                 const item = itemAt(index)
                 if (item) {
-                    const state = backend.previewContextChecked(index)
+                    const state = textSelection ? -1 : backend.previewContextChecked(index)
                     item.checkable = state >= 0
                     item.checked = state === 1
                 }
@@ -801,9 +821,14 @@ DesktopWindow {
                 required property int index
                 required property string modelData
                 text: modelData
-                checkable: backend.previewContextChecked(index) >= 0
-                checked: backend.previewContextChecked(index) === 1
+                checkable: !previewContextMenu.textSelection && backend.previewContextChecked(index) >= 0
+                checked: checkable && backend.previewContextChecked(index) === 1
                 onTriggered: {
+                    if (previewContextMenu.textSelection && previewLoader.item) {
+                        if (index === 0) previewLoader.item.copySelectedText()
+                        else previewLoader.item.createTextSelection()
+                        return
+                    }
                     const request = backend.activatePreviewContext(index)
                     if (request > 0 && previewLoader.item)
                         previewLoader.item.captureContextImage(request === 2)

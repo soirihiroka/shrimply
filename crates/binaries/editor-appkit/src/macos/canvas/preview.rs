@@ -16,6 +16,8 @@ pub struct State {
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
+    text_selection: Retained<objc2_app_kit::NSButton>,
+    text_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
     pub guide_button: Option<Retained<objc2_app_kit::NSButton>>,
     pub loading_done: Option<Retained<objc2_app_kit::NSButton>>,
     pub loading_spinner: Option<Retained<objc2_app_kit::NSProgressIndicator>>,
@@ -29,6 +31,8 @@ pub struct State {
 impl State {
     pub fn new(
         guide_button: Retained<objc2_app_kit::NSButton>,
+        text_selection: Retained<objc2_app_kit::NSButton>,
+        text_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
         loading_done: Retained<objc2_app_kit::NSButton>,
         loading_spinner: Retained<objc2_app_kit::NSProgressIndicator>,
         frame_rate_label: Retained<objc2_app_kit::NSTextField>,
@@ -57,6 +61,8 @@ impl State {
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
+            text_selection,
+            text_spinner,
             guide_button: Some(guide_button),
             loading_done: Some(loading_done),
             loading_spinner: Some(loading_spinner),
@@ -223,6 +229,23 @@ impl CanvasView {
             }
             if update.toolbar_changed {
                 preview.sync_loading(media.toolbar());
+                let text = media.text_selection_toolbar();
+                preview.text_selection.setHidden(!text.available);
+                crate::macos::layout::set_toggle_selected(
+                    &preview.text_selection,
+                    text.enabled,
+                    crate::macos::layout::ToggleStyle::Solid,
+                );
+                if preview.text_spinner.isHidden() == text.recognizing {
+                    preview.text_spinner.setHidden(!text.recognizing);
+                    unsafe {
+                        if text.recognizing {
+                            preview.text_spinner.startAnimation(None);
+                        } else {
+                            preview.text_spinner.stopAnimation(None);
+                        }
+                    }
+                }
             }
         }
         if let Some(error) = update.errors.into_iter().next_back() {

@@ -190,6 +190,16 @@ fn build_ui(
         preferences.clone(),
         audio_player,
     );
+    let timeline_press = gtk::GestureClick::new();
+    timeline_press.set_button(0);
+    timeline_press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let preview = video_player.downgrade();
+    timeline_press.connect_pressed(move |_, _, _, _| {
+        if let Some(preview) = preview.upgrade() {
+            let _ = preview.activate_action("viewer.clear-text", None);
+        }
+    });
+    timeline.add_controller(timeline_press);
     let inspector = inspector::new(
         project.clone(),
         player_state.clone(),

@@ -241,6 +241,38 @@ impl ToolkitPreview {
         self.media.toolbar()
     }
 
+    pub fn text_selection_toolbar(&self) -> toolbar::TextSelection {
+        self.media.text_selection_toolbar()
+    }
+
+    pub fn set_text_selection_enabled(&self, enabled: bool) {
+        preferences_store::set_preview_ocr_enabled(&self.preferences, enabled);
+    }
+
+    pub fn select_text_context(&mut self, size: panko::Vec2, point: panko::Vec2) -> bool {
+        let clock = self.clock();
+        let preferences = preferences_store::snapshot(&self.preferences);
+        let configuration = self.configuration(&preferences, size);
+        let layout = self.surface.layout(&self.project.borrow(), configuration);
+        self.surface.select_text_context(clock, layout, point)
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.surface.recognized_text(self.clock())?.text()
+    }
+
+    pub fn clear_text_selection(&mut self) {
+        let clock = self.clock();
+        self.surface.clear_text_selection(clock);
+    }
+
+    pub fn create_text_selection(&self) -> Result<(), String> {
+        let items = self.media.insert_text_highlights(&self.surface)?;
+        self.media
+            .select_text_highlights(&self.selection_state, items);
+        Ok(())
+    }
+
     pub fn guides_visible(&self) -> bool {
         preferences_store::snapshot(&self.preferences).preview_guides_visible
     }
@@ -326,11 +358,15 @@ impl ToolkitPreview {
         x: f32,
         y: f32,
         modifiers: Modifiers,
+        click_count: u32,
     ) -> bool {
         let sample = pointer_sample(x, y);
         let response = self.dispatch_pointer(
             panko::vec2(width, height),
-            PointerEvent::Begin(pointer_input(sample, modifiers)),
+            PointerEvent::Begin(PointerInput {
+                click_count,
+                ..pointer_input(sample, modifiers)
+            }),
         );
         if !response.handled {
             self.pointer_cancel();
