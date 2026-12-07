@@ -1,4 +1,4 @@
-name: ScreenCaptureKit alpha capability probe
+name: AVFoundation alpha round trip
 on:
   push:
     branches: [codex/hevc-apple-capability]
@@ -6,8 +6,88 @@ permissions:
   contents: read
 jobs:
   capability:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - name: Query ScreenCaptureKit
+      - name: Encode and decode HEVC alpha
         run: |
-          swift -e 'import AVFoundation; import ScreenCaptureKit; let out = SCRecordingOutputConfiguration(); print("ScreenCaptureKit codecs:", out.availableVideoCodecTypes.map(\.rawValue)); print("ScreenCaptureKit containers:", out.availableOutputFileTypes.map(\.rawValue)); print("native alpha:", out.availableVideoCodecTypes.contains(.hevcWithAlpha) && out.availableOutputFileTypes.contains(.mov))'
+          cat > "$RUNNER_TEMP/alpha.swift" <<'SWIFT'
+          import AVFoundation
+          import CoreVideo
+          import Foundation
+
+          let url = URL(fileURLWithPath: CommandLine.arguments[1])
+          let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+          let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevcWithAlpha,
+            AVVideoWidthKey: 320, AVVideoHeightKey: 240,
+          ]
+          guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+            fatalError("HEVC alpha settings are unavailable")
+          }
+          let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+          input.expectsMediaDataInRealTime = true
+          let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+          writer.add(input)
+          guard writer.startWriting() else { fatalError(String(describing: writer.error)) }
+          writer.startSession(atSourceTime: .zero)
+          var buffer: CVPixelBuffer?
+          let result = CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+          guard result == kCVReturnSuccess, let pixel = buffer else { fatalError("Pixel buffer allocation failed") }
+          CVPixelBufferLockBaseAddress(pixel, [])
+          let base = CVPixelBufferGetBaseAddress(pixel)!.assumingMemoryBound(to: UInt8.self)
+          let stride = CVPixelBufferGetBytesPerRow(pixel)
+          for y in 0..<240 {
+            for x in 0..<320 {
+              let offset = y * stride + x*4
+              let alpha: UInt8 = x < 100 ? 0 : x < 200 ? 120 : 255
+              base[offset] = 0
+              base[offset+1] = 0
+              base[offset+2] = alpha
+              base[offset+3] = alpha
+            }
+          }
+          CVPixelBufferUnlockBaseAddress(pixel, [])
+          for index in 0..<3 {
+            for _ in 0..<100 where !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.01) }
+            guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(index), timescale: 30)) else {
+              fatalError(String(describing: writer.error))
+            }
+          }
+          writer.endSession(atSourceTime: CMTime(value: 3, timescale: 30))
+          input.markAsFinished()
+          let done = DispatchSemaphore(value: 0)
+          writer.finishWriting { done.signal() }
+          guard done.wait(timeout: .now() + 30) == .success, writer.status == .completed else {
+            fatalError(String(describing: writer.error))
+          }
+
+          let asset = AVURLAsset(url: url)
+          let tracks = try await asset.loadTracks(withMediaType: .video)
+          guard tracks.count == 1 else { fatalError("Expected one video track") }
+          let reader = try AVAssetReader(asset: asset)
+          let output = AVAssetReaderTrackOutput(track: tracks[0], outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+          ])
+          reader.add(output)
+          guard reader.startReading() else { fatalError(String(describing: reader.error)) }
+          var frames = 0
+          while let sample = output.copyNextSampleBuffer() {
+            let pixel = CMSampleBufferGetImageBuffer(sample)!
+            CVPixelBufferLockBaseAddress(pixel, .readOnly)
+            let base = CVPixelBufferGetBaseAddress(pixel)!.assumingMemoryBound(to: UInt8.self)
+            let alpha = [50,150,250].map { Int(base[$0*4+3]) }
+            CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+            print("Decoded alpha:", alpha)
+            guard zip(alpha, [0,120,255]).allSatisfy({ abs($0.0 - $0.1) <= 2 }) else {
+              fatalError("Expected the three original alpha levels")
+            }
+            frames += 1
+          }
+          precondition(frames == 3)
+          SWIFT
+          swift -swift-version 5 "$RUNNER_TEMP/alpha.swift" "$RUNNER_TEMP/native-alpha.mov"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apple-hevc-alpha-fixture
+          path: ${{ runner.temp }}/native-alpha.mov
