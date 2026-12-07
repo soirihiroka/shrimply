@@ -32,11 +32,20 @@ impl<T: Send + 'static> ImportPreparation<T> {
     pub fn start(
         prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_notifying(prepare, || {})
+    }
+
+    pub fn start_notifying(
+        prepare: impl FnOnce() -> Result<T, String> + Send + 'static,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("project-media-import".into())
             .spawn(move || {
-                let _ = sender.send(prepare());
+                if sender.send(prepare()).is_ok() {
+                    notify();
+                }
             })
             .map_err(|error| format!("Could not start media import: {error}"))?;
         Ok(Self(receiver))

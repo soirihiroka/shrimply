@@ -55,6 +55,7 @@ private class PreviewRail(model: JSONObject, compact: Boolean) {
     val shape = RoundedCornerShape(model.getInt("radius").dp)
     val iconSize = model.getInt("icon_size").dp
     val spinnerSize = model.getInt("spinner_size").dp
+    val fpsFontSize = model.getInt("fps_font_size").sp
 }
 
 @Composable
@@ -119,7 +120,7 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                                 modifier = Modifier.semantics { contentDescription = label },
                                 onCheckedChange = { send(JSONObject().put("op", "toggle_performance_inspector")) }) {
                                 Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp, maxLines = 1, softWrap = false)
+                                    fontSize = rail.fpsFontSize, maxLines = 1, softWrap = false)
                             }
                         }
                         "speed" -> PreviewRailReadout(rail, Modifier.semantics { contentDescription = controls.getString("speed_label") }) {

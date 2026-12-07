@@ -566,9 +566,6 @@ DesktopWindow {
                                 Column {
                                     id: previewToolColumn
 
-                                    readonly property int frameRatePixelSize: Qt.application.font.pixelSize > 0
-                                        ? Math.round(Qt.application.font.pixelSize * 0.75) : 10
-
                                     anchors.top: parent.top
                                     anchors.left: parent.left
                                     anchors.right: parent.right
@@ -681,7 +678,7 @@ DesktopWindow {
                                             HoverHandler { id: fpsHover }
                                             contentItem: PreviewRailText {
                                                 text: fpsButton.text
-                                                font.pixelSize: previewToolColumn.frameRatePixelSize
+                                                font.pixelSize: previewToolbar.rail.fps_font_size
                                                 fontSizeMode: Text.HorizontalFit
                                                 minimumPixelSize: 8
                                                 color: fpsButton.palette.buttonText
@@ -1004,10 +1001,22 @@ DesktopWindow {
                             DropArea {
                                 anchors.fill: parent
                                 readonly property string projectMime: "application/x-shrimply-project-file"
-                                onEntered: function(drag) { drag.accepted = drag.formats.includes(projectMime) }
+                                function updatePreview(drag, entering) {
+                                    if (!drag.formats.includes(projectMime)) {
+                                        drag.accepted = false
+                                        return
+                                    }
+                                    const valid = timelineSurface.projectFileDrag(drag.getDataAsString(projectMime), drag.x, drag.y, false)
+                                    drag.accepted = entering || valid
+                                }
+
+                                onEntered: function(drag) { updatePreview(drag, true) }
+                                onPositionChanged: function(drag) { updatePreview(drag, false) }
+                                onExited: timelineSurface.projectFileDrag("", 0, 0, false)
                                 onDropped: function(drop) {
+                                    drop.accepted = false
                                     if (drop.formats.includes(projectMime)
-                                            && timelineSurface.dropProjectFile(drop.getDataAsString(projectMime), drop.x, drop.y))
+                                            && timelineSurface.projectFileDrag(drop.getDataAsString(projectMime), drop.x, drop.y, true))
                                         drop.accept(Qt.CopyAction)
                                 }
                             }

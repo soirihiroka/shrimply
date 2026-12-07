@@ -121,10 +121,12 @@ pub(super) fn media_bin(
                     let drag = gtk::DragSource::builder()
                         .actions(gtk::gdk::DragAction::COPY)
                         .build();
-                    drag.set_content(Some(&gtk::gdk::ContentProvider::for_bytes(
-                        shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME,
-                        &gtk::glib::Bytes::from(file.drag_payload.as_bytes()),
-                    )));
+                    let payload = shrimply_components_gtk::drag_drop::ProjectFileDrag(
+                        file.drag_payload.clone(),
+                    );
+                    drag.set_content(Some(
+                        &payload.provider(shrimply_inspector_ffi::PROJECT_FILE_DRAG_MIME),
+                    ));
                     button.add_controller(drag);
                 }
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);

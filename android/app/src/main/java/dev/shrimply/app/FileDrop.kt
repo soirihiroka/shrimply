@@ -5,6 +5,7 @@ import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.view.DragEvent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -15,7 +16,9 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,6 +27,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal const val projectFileDragMime = "application/x-shrimply-project-file"
+
+private data class ProjectFileHover(val payload: String, val position: Offset) {
+    fun request(operation: String, project: String): JSONObject = JSONObject()
+        .put("op", operation).put("project_path", project).put("payload", payload)
+        .put("point", JSONObject().put("x", position.x).put("y", position.y))
+}
 
 /** Only URI leases, coordinates, and native presentation live here. Rust owns the import. */
 @Composable
@@ -55,26 +64,71 @@ internal fun Modifier.fileDropTarget(
             }
         }
     }
+    val hover = remember(timeline, projectPath) { MutableStateFlow<ProjectFileHover?>(null) }
+    if (atTimeline && projectPath != null) {
+        LaunchedEffect(hover) {
+            var previewSent = false
+            hover.collect { event ->
+                if (event !== hover.value || (event == null && !previewSent)) return@collect
+                try {
+                    val command = event?.request("file_drop_project_preview", projectPath)
+                        ?: JSONObject().put("op", "file_drop_project_preview").put("project_path", projectPath)
+                    previewSent = event != null
+                    timeline.request(command)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    report(failure.message.orEmpty())
+                }
+            }
+        }
+    }
     val target = remember(timeline, files, activity, density, atTimeline, projectPath, mediaBin) {
         object : DragAndDropTarget {
+            private var hovering = false
+
+            private fun timelinePoint(event: DragEvent): Offset? {
+                if (!atTimeline) return null
+                val local = coordinates[0]?.takeIf { it.isAttached } ?: return null
+                return local.localPositionOf(local.findRootCoordinates(), Offset(event.x, event.y)) / density
+            }
+
+            override fun onEntered(event: DragAndDropEvent) = onMoved(event)
+
+            override fun onMoved(event: DragAndDropEvent) {
+                val drag = event.toAndroidDragEvent()
+                if (drag.clipDescription?.hasMimeType(projectFileDragMime) != true) return
+                val payload = drag.localState as? String ?: return
+                val point = timelinePoint(drag) ?: return
+                hovering = true
+                hover.value = ProjectFileHover(payload, point)
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                if (hovering) hover.value = null
+                hovering = false
+            }
+
+            override fun onEnded(event: DragAndDropEvent) = onExited(event)
+
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val project = currentPath ?: return false
                 val androidEvent = event.toAndroidDragEvent()
                 val clip = androidEvent.clipData ?: return false
-                val point = if (atTimeline) {
-                    val local = coordinates[0]?.takeIf { it.isAttached } ?: return false
-                    local.localPositionOf(local.findRootCoordinates(), Offset(androidEvent.x, androidEvent.y)) / density
-                } else null
+                val point = timelinePoint(androidEvent)
+                if (atTimeline && point == null) return false
                 if (androidEvent.clipDescription?.hasMimeType(projectFileDragMime) == true) {
                     if (point == null || clip.itemCount != 1) return false
                     val payload = clip.getItemAt(0).text?.toString() ?: return false
-                    scope.launch {
+                    hovering = false
+                    hover.value = null
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
-                            timeline.request(JSONObject().put("op", "file_drop_project_file")
-                                .put("project_path", project).put("payload", payload)
-                                .put("point", JSONObject().put("x", point.x).put("y", point.y)))
+                            timeline.request(ProjectFileHover(payload, point).request("file_drop_project_file", project))
+                        } catch (failure: CancellationException) {
+                            throw failure
                         } catch (failure: Exception) {
-                            if (failure !is kotlinx.coroutines.CancellationException) report(failure.message.orEmpty())
+                            report(failure.message.orEmpty())
                         }
                     }
                     return true

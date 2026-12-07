@@ -74,11 +74,7 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
         NewItemTarget::Automatic => None,
         NewItemTarget::AtY(y) => {
             let rows = crate::items::track_rows(project);
-            let row = crate::math::track_row_at_y(y).and_then(|index| rows.get(index));
-            if row.is_some_and(|row| row.root_key.is_none()) {
-                return Err("Import into an expanded nested track is not supported yet. Drop onto a top-level track.".into());
-            }
-            row.map(|row| row.address.clone())
+            timeline_drop_row(&rows, y)?.map(|index| rows[index].address.clone())
         }
     };
     Ok(Destination {
@@ -86,6 +82,19 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
         start: placement.start,
         collision: placement.collision,
     })
+}
+
+pub(crate) fn timeline_drop_row(
+    rows: &[crate::items::TrackRow],
+    y: f64,
+) -> Result<Option<usize>, &'static str> {
+    let index = crate::math::track_row_at_y(y).filter(|&index| index < rows.len());
+    if index.is_some_and(|index| rows[index].root_key.is_none()) {
+        return Err(
+            "Import into an expanded nested track is not supported yet. Drop onto a top-level track.",
+        );
+    }
+    Ok(index)
 }
 
 struct Inspection {
@@ -124,12 +133,66 @@ enum Phase {
         project_path: PathBuf,
         path: String,
         default_duration: Time,
-        preparation: Option<ImportPreparation<(imports::BinFileStamp, import::MediaInfo)>>,
+        preparation: Option<ProjectFileInspection>,
     },
     Failed {
         sources: Vec<PathBuf>,
         error: String,
     },
+}
+
+pub(crate) struct InspectedProjectFile {
+    stamp: imports::BinFileStamp,
+    info: import::MediaInfo,
+}
+
+pub(crate) enum ProjectFileInspection {
+    Pending(ImportPreparation<InspectedProjectFile>),
+    Ready(Box<Result<InspectedProjectFile, String>>),
+}
+
+impl ProjectFileInspection {
+    pub(crate) fn start(
+        project: &Project,
+        path: &str,
+        duration: Time,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let project = project.clone();
+        let path = path.to_owned();
+        let prepare = move || {
+            let project = project.indexed_assets()?;
+            let stamp = imports::BinFileStamp::new(&project, path.clone());
+            imports::approve_bin_inspection(&project, &path)?;
+            let info = imports::inspect_bin_file(&project, &path, duration)?;
+            Ok(InspectedProjectFile { stamp, info })
+        };
+        match ImportPreparation::start_notifying(prepare, move || {
+            if let Some(wake) = wake {
+                wake();
+            }
+        }) {
+            Ok(job) => Self::Pending(job),
+            Err(error) => Self::Ready(Box::new(Err(error))),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> bool {
+        if let Self::Pending(job) = self
+            && let Some(result) = job.poll()
+        {
+            *self = Self::Ready(Box::new(result));
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn info(&self) -> Option<&import::MediaInfo> {
+        match self {
+            Self::Ready(result) => (**result).as_ref().ok().map(|file| &file.info),
+            _ => None,
+        }
+    }
 }
 
 struct RemuxJob {
@@ -269,6 +332,7 @@ impl ImportQueue {
         path: String,
         destination: Destination,
         default_duration: Time,
+        preparation: Option<ProjectFileInspection>,
     ) -> BatchId {
         let batch = self.reserve_batch();
         self.push(PendingBatch {
@@ -281,7 +345,7 @@ impl ImportQueue {
                 project_path,
                 path,
                 default_duration,
-                preparation: None,
+                preparation,
             },
         });
         batch
@@ -500,7 +564,11 @@ impl ImportQueue {
         Ok(())
     }
 
-    pub fn poll(&mut self, project: &mut Project) -> Option<Completion> {
+    pub fn poll(
+        &mut self,
+        project: &mut Project,
+        wake: Option<&Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<Completion> {
         if let Some(completion) = self.completed.pop_front() {
             return Some(completion);
         }
@@ -517,24 +585,17 @@ impl ImportQueue {
         {
             let result = if *project_path != project::active_project_path() {
                 Err("The project changed while the file drop was pending".into())
-            } else if let Some(preparation) = preparation {
-                preparation.poll()?
             } else {
-                let mut snapshot = project.clone();
-                let path = path.clone();
-                let duration = *default_duration;
-                match ImportPreparation::start(move || {
-                    snapshot.index_assets()?;
-                    let source = imports::BinFileStamp::new(&snapshot, path.clone());
-                    imports::approve_bin_inspection(&snapshot, &path)?;
-                    let info = imports::inspect_bin_file(&snapshot, &path, duration)?;
-                    Ok((source, info))
-                }) {
-                    Ok(job) => {
-                        *preparation = Some(job);
+                let inspection = preparation.get_or_insert_with(|| {
+                    ProjectFileInspection::start(project, path, *default_duration, wake.cloned())
+                });
+                inspection.poll();
+                match preparation.take()? {
+                    ProjectFileInspection::Ready(result) => *result,
+                    pending => {
+                        *preparation = Some(pending);
                         return None;
                     }
-                    Err(error) => Err(error),
                 }
             };
             let PendingBatch {
@@ -547,8 +608,8 @@ impl ImportQueue {
                 .pending
                 .pop_front()
                 .expect("finished project file inspection");
-            let result = result.and_then(|(source, info)| {
-                source.verify(project)?;
+            let result = result.and_then(|InspectedProjectFile { stamp, info }| {
+                stamp.verify(project)?;
                 let mut candidate = project.clone();
                 candidate.index_assets()?;
                 let result = apply_project_file(&mut candidate, &target, start, collision, &info)?;
@@ -773,5 +834,69 @@ fn apply_pending(
                 .max(start.saturating_add(step));
             Ok((imported, end))
         }
+    }
+}
+
+#[cfg(test)]
+mod media_bin_preview_fixture {
+    use super::*;
+
+    #[test]
+    fn blob_prores_preview_and_drop_use_the_same_exact_duration() {
+        let bytes: Arc<[u8]> = std::fs::read(std::env::var_os("SHRIMPLY_TEST_PRORES").unwrap())
+            .unwrap()
+            .into();
+        let mut asset = Asset::new("blobs/remote-fixture.mov");
+        asset.bind_reader(bytes.len() as u64, move || {
+            Ok(Box::new(std::io::Cursor::new(bytes.clone())))
+        });
+        let mut project = Project {
+            fps: panko_core::Fraction::from(24_u64),
+            ..Project::default()
+        };
+        let path = "media/renamed-clip";
+        project.insert_asset(path.into(), asset).unwrap();
+        let (send, receive) = mpsc::channel();
+        let mut inspection = ProjectFileInspection::start(
+            &project,
+            path,
+            Time::from_seconds(8),
+            Some(Arc::new(move || send.send(()).unwrap())),
+        );
+        receive
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        assert!(inspection.poll());
+        let expected = Time::from_fraction(15, 4);
+        let info = inspection.info().expect("inspected remote ProRes");
+        assert_eq!(info.source.project_path(), Some(path));
+        assert_eq!(info.duration, expected);
+        let start = Time::from_seconds(1);
+        let preview = import::preview(
+            &project,
+            info.duration,
+            info.video_streams,
+            info.audio_streams,
+            start,
+            NewItemTarget::Automatic,
+            DragCollisionMode::NewTrack,
+        );
+        assert_eq!(preview.end - preview.start, expected);
+        let ProjectFileInspection::Ready(result) = inspection else {
+            unreachable!("preview inspection is ready for drop");
+        };
+        let InspectedProjectFile { stamp, info } = result.unwrap();
+        stamp.verify(&project).unwrap();
+        apply_project_file(
+            &mut project,
+            &Target::Timeline(None),
+            start,
+            DragCollisionMode::NewTrack,
+            &info,
+        )
+        .unwrap();
+        let clip = project.video_items().next().unwrap();
+        assert_eq!(clip.start, preview.start);
+        assert_eq!(clip.end, preview.end);
     }
 }
