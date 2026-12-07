@@ -399,6 +399,10 @@ impl Selection {
         })
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.ranges().next().is_some()
+    }
+
     pub fn text(&self) -> Option<String> {
         let mut text = String::new();
         let mut previous_row = None;

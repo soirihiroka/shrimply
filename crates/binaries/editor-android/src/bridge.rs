@@ -422,6 +422,7 @@ fn run_project(
             changed = true;
         }
         let before = player::snapshot(&runtime.player);
+        let had_text_selection = runtime.preview_has_selected_text();
         let mut requests = None;
         let mut preview_input = false;
         if reset {
@@ -833,6 +834,7 @@ fn run_project(
             }
         }
         preview_dirty |= runtime.preview_interaction.take_frame_pending();
+        changed |= had_text_selection != runtime.preview_has_selected_text();
         if runtime.foreground && preview_dirty && preview_viewport.visible {
             let size = panko::vec2(
                 preview_viewport.width as f32 / preview_viewport.density,

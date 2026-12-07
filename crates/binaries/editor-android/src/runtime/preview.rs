@@ -45,7 +45,7 @@ impl Runtime {
                 "recognizing":text.recognizing,
                 "recognizing_label":shrimply_i18n::text(toolbar::RECOGNIZING_TEXT_LABEL),
                 "active":text.enabled,
-                "has_selection":self.preview_selected_text().is_some(),
+                "has_selection":self.preview_has_selected_text(),
                 "command":{"op":"preview_text_selection","enabled":!text.enabled}
             })),
             "guide": {"label":model.guides,"icon":"ruler-angled-symbolic",
@@ -80,6 +80,12 @@ impl Runtime {
             position: player.position,
             moving: player.playing || player.scrubbing,
         }
+    }
+
+    pub fn preview_has_selected_text(&self) -> bool {
+        self.preview_interaction
+            .recognized_text(self.preview_clock())
+            .is_some_and(|selection| selection.has_selection())
     }
 
     pub(super) fn preview_selected_text(&self) -> Option<String> {
