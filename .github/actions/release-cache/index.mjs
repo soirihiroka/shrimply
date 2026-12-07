@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync, createReadStream, createWriteStream, globSync, mkdirSync,
   mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
@@ -23,6 +23,10 @@ const releaseTag = 'ci-build-cache';
 const releaseName = 'CI build cache';
 const releases = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/releases`;
 const partSize = 1900 * 1024 * 1024;
+const uploadConnectionErrors = new Set([
+  'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+]);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const keyHash = hash(key);
 const prefixHash = prefix && hash(prefix);
@@ -42,15 +46,15 @@ async function request(url, options = {}) {
       },
     });
     if (response.ok || (method === 'DELETE' && response.status === 404)) return response;
-    const unavailable = method === 'GET' && response.status >= 500;
-    if (unavailable && attempt < 2) {
+    const unavailable = response.status === 408 || response.status >= 500;
+    if (method === 'GET' && unavailable && attempt < 2) {
       await response.body?.cancel().catch(() => {});
       await delay(1000 * (attempt + 1));
       continue;
     }
     const details = await response.json().catch(() => null);
     const message = details?.errors?.[0]?.message || details?.message;
-    throw Object.assign(new Error(`${method} ${new URL(url).pathname} returned HTTP ${response.status}${message ? ` (${message})` : ''}`), { unavailable });
+    throw Object.assign(new Error(`${method} ${new URL(url).pathname} returned HTTP ${response.status}${message ? ` (${message})` : ''}`), { status: response.status, unavailable });
   }
 }
 
@@ -92,10 +96,10 @@ async function getDraft(save) {
   }
 }
 
-async function listAssets(draft) {
+async function listAssets(draft, includeIncomplete = false) {
   const assets = [];
   for await (const entries of pages(`${releases}/${draft.id}/assets`)) {
-    assets.push(...entries.filter((entry) => entry.state === 'uploaded'));
+    assets.push(...(includeIncomplete ? entries : entries.filter((entry) => entry.state === 'uploaded')));
   }
   return assets;
 }
@@ -140,16 +144,33 @@ async function archiveParts(snapshot, assets) {
 async function upload(draft, file, name, label = '') {
   const url = new URL(draft.upload_url.split('{')[0]);
   url.search = new URLSearchParams({ name, label });
-  const response = await request(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(statSync(file).size),
-    },
-    body: createReadStream(file),
-    duplex: 'half',
-  });
-  return await response.json();
+  const size = statSync(file).size;
+  for (let attempt = 1; ; attempt += 1) {
+    const body = createReadStream(file);
+    try {
+      const response = await request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(size),
+        },
+        body,
+        duplex: 'half',
+      });
+      return await response.json();
+    } catch (error) {
+      body.destroy();
+      const unavailable = error.unavailable || uploadConnectionErrors.has(error.cause?.code);
+      if (!unavailable && error.status !== 422) throw error;
+      const asset = (await listAssets(draft, true)).find((entry) => entry.name === name);
+      if (asset?.state === 'uploaded' && asset.size === size && (asset.label ?? '') === label) return asset;
+      if (asset?.state === 'starter') await removeAsset(asset);
+      else if (!unavailable) throw error;
+      if (attempt === 3) throw Object.assign(error, { unavailable });
+      console.log(`Retrying ${name} upload after ${error.cause?.code ?? error.message}`);
+      await delay(1000 * attempt);
+    }
+  }
 }
 
 async function removeAsset(asset) {
@@ -211,7 +232,7 @@ async function save(draft, assets) {
   const archive = join(scratch, 'cache.tar.zst');
   await runArchive(['tar', ['-cf', '-', '--', ...paths]], ['zstd', ['-qT0', '-o', archive, '-']]);
   const size = statSync(archive).size;
-  const stem = `${scope}--${keyHash.slice(0, 24)}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`;
+  const stem = `${scope}--${keyHash.slice(0, 24)}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${randomUUID()}`;
   const uploaded = [];
   try {
     if (size < 2 * 1024 * 1024 * 1024) {
@@ -227,7 +248,9 @@ async function save(draft, assets) {
       await upload(draft, part, `${stem}.json`, label);
     }
   } catch (error) {
-    const saved = snapshots(await listAssets(draft)).some((entry) => entry.asset.name === `${stem}.json`);
+    if (!uploaded.length) throw error;
+    // Preserve the parts if GitHub committed the manifest before the upload failed.
+    const saved = (await listAssets(draft)).some((asset) => asset.name === `${stem}.json`);
     if (!saved) {
       await Promise.allSettled(uploaded.map(removeAsset));
       throw error;
@@ -270,7 +293,7 @@ async function main() {
     if (saving) await save(draft, assets);
     else if (draft) hit = await restore(assets);
   } catch (error) {
-    if (saving || !error.unavailable) throw error;
+    if (mode === 'save' || !error.unavailable) throw error;
     unavailable = true;
     console.log(`::warning::Release cache ${scope} is unavailable: ${error.message}`);
   } finally {
