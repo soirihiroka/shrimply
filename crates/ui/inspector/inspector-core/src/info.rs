@@ -54,7 +54,12 @@ pub fn media_info_presentation(
     let mut groups = Vec::new();
 
     let mut file = MediaInfoGroup::new("File");
-    if let Some(name) = &info.file.file_name {
+    if let Some(name) = info
+        .file
+        .display_name
+        .as_ref()
+        .or(info.file.file_name.as_ref())
+    {
         file.add("Name", name);
     }
     if let Some(extension) = &info.file.extension {

@@ -20,7 +20,7 @@ use shrimply_editor_state::live_state::{self, ActiveRecording, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClip, LiveClipPlacement, LiveDeviceRef,
-    Project, commit_edit,
+    Project, commit_edit_checked,
 };
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_project_protocol::{
@@ -1428,9 +1428,12 @@ impl LiveRecordingCoordinator {
                     )
                 });
                 let features = device.map_or(&[][..], |device| device.features.as_slice());
+                let mut candidate = project.clone();
+                let mut recorded_video = false;
+                let mut recorded_audio = false;
                 let applied = match completed.phase {
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(mut media)))) => {
-                        project.video_item_mut(&completed.address).map(|item| {
+                        candidate.video_item_mut(&completed.address).map(|item| {
                             item.file = Asset::from(media.path());
                             item.source_duration = media.duration;
                             item.source_width = media.width;
@@ -1446,16 +1449,16 @@ impl LiveRecordingCoordinator {
                                 features,
                             );
                             media.keep();
-                            video = true;
+                            recorded_video = true;
                         })
                     }
                     RecordingPhase::Finished(Ok(Some(RecordedMedia::Audio(media)))) => {
-                        project.audio_item_mut(&completed.address).map(|item| {
+                        candidate.audio_item_mut(&completed.address).map(|item| {
                             item.file = Asset::from(media.path.as_path());
                             item.source_duration = media.duration;
                             item.time_offset = completed.source_offset;
                             item.mark_live_recorded(media.recorded_telemetry, features);
-                            audio = true;
+                            recorded_audio = true;
                         })
                     }
                     RecordingPhase::Finished(Err(error)) => {
@@ -1466,7 +1469,14 @@ impl LiveRecordingCoordinator {
                     _ => unreachable!("completed recording must have an outcome"),
                 };
                 if applied.is_some() {
-                    commit_edit(&project, "record-live-clip");
+                    match commit_edit_checked(&candidate, "record-live-clip") {
+                        Ok(()) => {
+                            *project = candidate;
+                            video |= recorded_video;
+                            audio |= recorded_audio;
+                        }
+                        Err(error) => live_state::finish_with_error(error),
+                    }
                 }
                 if let Some(id) = completed.shared_id {
                     finish_shared_recording(id);

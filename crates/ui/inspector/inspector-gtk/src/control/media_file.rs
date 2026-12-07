@@ -71,7 +71,7 @@ fn popup(
     context.media_properties.set(Some(panel.as_ref()));
     panel.set_position(gtk::PositionType::Bottom);
     panel.set_pointing_to(Some(&point));
-    panel.set_parent(row);
+    panel.as_ref().set_parent(row);
     shrimply_components_gtk::ui::unparent_on_close(panel);
     panel.popup();
 }

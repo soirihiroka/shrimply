@@ -701,7 +701,12 @@ pub(super) async fn generate_tts(
     )
     .await;
     *live.borrow_mut() = match candidate {
-        Ok((candidate, _)) => candidate,
+        Ok((candidate, _)) => {
+            if remote.is_some() {
+                generated.speech.rollback();
+            }
+            candidate
+        }
         Err(error) => {
             generated.speech.rollback();
             return Err(error);
@@ -808,10 +813,7 @@ fn prepare_generated_tts(
     let speech = shrimply_tts::synthesize(&server_url, &cancellation, &speech_request, |_| {
         !cancellation.is_cancelled()
     })?;
-    let directory = project_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("media/tts");
+    let directory = shrimply_path_core::project_directory_for(&project_path).join("media/tts");
     fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
     let id = Uuid::new_v4();

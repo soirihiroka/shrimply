@@ -93,13 +93,19 @@ fn chunks(data: &[u8]) -> Vec<rpc::BlobUpload> {
         .collect()
 }
 
-fn upload_header(blob: rpc::BlobId, offset: usize, length: usize) -> rpc::BlobUpload {
+fn upload_header(
+    blob: rpc::BlobId,
+    offset: usize,
+    length: usize,
+    filename: &str,
+) -> rpc::BlobUpload {
     rpc::BlobUpload {
         packet: Some(rpc::blob_upload::Packet::Start(rpc::BlobRange {
             blob: Some(blob),
             offset: offset as u64,
             length: (length - offset) as u64,
             total: length as u64,
+            original_filename: Some(filename.into()),
         })),
     }
 }
@@ -382,8 +388,13 @@ async fn exercise() {
         digest: fingerprint::digest(&data),
     };
     let upload = |offset| {
-        stream::iter([upload_header(blob.clone(), offset, data.len())])
-            .chain(stream::iter(chunks(&data[offset..])))
+        stream::iter([upload_header(
+            blob.clone(),
+            offset,
+            data.len(),
+            "smoke_media.mp4",
+        )])
+        .chain(stream::iter(chunks(&data[offset..])))
     };
     let operation = Uuid::new_v4().to_string();
     let first = json!({"name": "Smoke", "caption": "Hello"});
@@ -415,9 +426,14 @@ async fn exercise() {
         Code::InvalidArgument,
     );
 
-    let partial = stream::iter([upload_header(blob.clone(), 0, data.len())])
-        .chain(stream::iter(chunks(&data[..UPLOAD_CHUNK_BYTES])))
-        .chain(stream::pending());
+    let partial = stream::iter([upload_header(
+        blob.clone(),
+        0,
+        data.len(),
+        "smoke_media.mp4",
+    )])
+    .chain(stream::iter(chunks(&data[..UPLOAD_CHUNK_BYTES])))
+    .chain(stream::pending());
     let mut interrupted = alice.clone();
     let request = authorized(&a, partial);
     let interrupted = tokio::spawn(async move { interrupted.upload_blob(request).await });
@@ -451,6 +467,7 @@ async fn exercise() {
         .unwrap()
         .into_inner();
     assert_eq!(blob_stat.digest, blob.digest);
+    assert_eq!(blob_stat.display_name, "smoke_media");
     assert_eq!(blob_stat.length, data.len() as u64);
     let mut range = bob
         .read_blob(authorized(
@@ -460,6 +477,7 @@ async fn exercise() {
                 offset: offset as u64,
                 length: length as u64,
                 total: blob_stat.length,
+                original_filename: None,
             },
         ))
         .await
@@ -591,8 +609,13 @@ async fn exercise() {
         project: project.clone(),
         digest: fingerprint::digest(&wav),
     };
-    let upload = stream::iter([upload_header(audio.clone(), 0, wav.len())])
-        .chain(stream::iter(chunks(&wav)));
+    let upload = stream::iter([upload_header(
+        audio.clone(),
+        0,
+        wav.len(),
+        "Source audio.wav",
+    )])
+    .chain(stream::iter(chunks(&wav)));
     assert!(
         alice
             .upload_blob(authorized(&a, upload))
@@ -601,6 +624,93 @@ async fn exercise() {
             .into_inner()
             .complete
     );
+    let metadata = alice
+        .blob_metadata(authorized(&a, audio.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let info: shrimply_media_info::FileInfo = decode(&metadata.msgpack).unwrap();
+    assert_eq!(info.file.display_name.as_deref(), Some("Source audio"));
+    assert_eq!(info.playback_duration(), Some(Time::from_seconds(1)));
+
+    let other_project = Uuid::new_v4().to_string();
+    bob.create(authorized(
+        &b,
+        rpc::CreateRequest {
+            project: other_project.clone(),
+            document: encode_json(&json!({"name": "Second project"})),
+        },
+    ))
+    .await
+    .unwrap();
+    let shared_audio = rpc::BlobId {
+        project: other_project.clone(),
+        digest: audio.digest.clone(),
+    };
+    assert_eq!(
+        bob.stat_blob(authorized(&b, shared_audio.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    let other_upload = stream::iter([upload_header(
+        shared_audio.clone(),
+        0,
+        wav.len(),
+        "Other name.wav",
+    )])
+    .chain(stream::iter(chunks(&wav)));
+    assert!(
+        bob.upload_blob(authorized(&b, other_upload))
+            .await
+            .unwrap()
+            .into_inner()
+            .complete
+    );
+    let shared = bob
+        .stat_blob(authorized(&b, shared_audio.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(shared.display_name, "Source audio");
+
+    let url = rpc::HttpAssetRequest {
+        project: other_project.clone(),
+        url: "https://example.invalid/audio.wav".into(),
+        lease: String::new(),
+    };
+    let lease = bob
+        .resolve_http_asset(authorized(&b, url.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .lease
+        .unwrap();
+    let busy = alice
+        .resolve_http_asset(authorized(&a, url.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(busy.blob.is_none() && busy.lease.is_none());
+    bob.finish_http_asset(authorized(
+        &b,
+        rpc::HttpAssetCapture {
+            project: other_project.clone(),
+            url: url.url.clone(),
+            lease,
+            digest: Some(audio.digest.clone()),
+        },
+    ))
+    .await
+    .unwrap();
+    let captured = alice
+        .resolve_http_asset(authorized(&a, url))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(captured.blob.unwrap().digest, audio.digest);
+
     let item = AudioItem::builder(Time::ZERO, Time::from_seconds(1))
         .source_duration(Time::from_seconds(1))
         .file(PathBuf::from(format!("blobs/{}.wav", audio.digest)))
@@ -684,6 +794,32 @@ async fn exercise() {
             .code(),
         Code::NotFound
     );
+    let mut remaining = bob
+        .read_blob(authorized(
+            &b,
+            rpc::BlobRange {
+                blob: Some(shared_audio),
+                offset: 0,
+                length: 4,
+                total: wav.len() as u64,
+                original_filename: None,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        remaining.message().await.unwrap().unwrap().data.as_ref(),
+        b"RIFF"
+    );
+    bob.delete(authorized(
+        &b,
+        rpc::ProjectId {
+            project: other_project,
+        },
+    ))
+    .await
+    .unwrap();
 }
 
 fn wav_fixture() -> Vec<u8> {

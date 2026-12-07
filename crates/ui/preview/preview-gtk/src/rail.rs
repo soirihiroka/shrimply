@@ -29,13 +29,12 @@ pub(super) fn toggle() -> gtk::ToggleButton {
 }
 
 pub(super) fn label(text: &str, max_chars: i32) -> gtk::Label {
-    let label = gtk::Label::builder()
+    gtk::Label::builder()
         .label(text)
         .max_width_chars(max_chars)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .xalign(0.5)
-        .build();
-    label
+        .build()
 }
 
 pub(super) fn icon(name: &str) -> gtk::Image {

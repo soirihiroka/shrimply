@@ -131,12 +131,8 @@ impl ProjectBackend {
                     if !old.project_server_urls.iter().any(|url| url == server) {
                         return Err("Choose a server from Project Servers".into());
                     }
-                    let project = project.into_document();
-                    let name = document::creation::filename_stem(&project.name);
-                    let directory = Path::new(string(request, "directory")?);
-                    let path =
-                        SharedWorkspace::managed_path_in(directory, &format!("{name}.shrimp"))?;
-                    SharedWorkspace::create(&path, server, &project)?;
+                    let (workspace, _) = SharedWorkspace::create(server, &project.into_document())?;
+                    let path = workspace.link().session_path();
                     self.open(&path, None)?;
                     return self.snapshot();
                 }
@@ -196,7 +192,7 @@ impl ProjectBackend {
                     Ok(forced) => forced,
                     Err(prompt) => return Ok(prompt),
                 };
-                let path = entry.open(Some(Path::new(string(request, "directory")?)))?;
+                let path = entry.destination()?;
                 self.open(&path, None)?;
                 self.forced_version = forced;
             }
@@ -487,9 +483,16 @@ impl ProjectBackend {
         if self.project.is_some() {
             return Err("close the current project before opening another project".into());
         }
-        let path = path
-            .canonicalize()
-            .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+        #[cfg(target_os = "android")]
+        let shared = SharedWorkspace::open(path)?.is_some();
+        #[cfg(not(target_os = "android"))]
+        let shared = false;
+        let path = if shared {
+            document::normalized_project_path(path)
+        } else {
+            path.canonicalize()
+                .map_err(|error| format!("could not open {}: {error}", path.display()))?
+        };
         let mirror_root = mirror_root
             .map(Path::canonicalize)
             .transpose()
@@ -512,12 +515,11 @@ impl ProjectBackend {
         }
         #[cfg(target_os = "android")]
         let project = {
-            let remote = SharedWorkspace::open(&path)?.is_some();
             let owner = embedded::Lease::open(&path)?;
             let project = attached::load(&path)?;
             attached::activate(&path, &project);
             self.owner = Some(owner);
-            self.remote = remote;
+            self.remote = shared;
             project
         };
         #[cfg(not(target_os = "android"))]
@@ -614,6 +616,10 @@ impl ProjectBackend {
 
     fn watch(&mut self) -> Result<(), String> {
         self.watcher = None;
+        #[cfg(target_os = "android")]
+        if self.remote {
+            return Ok(());
+        }
         if (self.active || self.mirror_root.is_some())
             && let Some(path) = &self.path
         {
@@ -648,6 +654,10 @@ impl ProjectBackend {
     }
 
     fn reload(&mut self) -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        if self.remote {
+            return Ok(false);
+        }
         let path = self.path.as_ref().ok_or("open a project first")?.clone();
         let current = document::checkpoint_fingerprint(&path)?;
         if self.fingerprint.as_ref() == Some(&current) {

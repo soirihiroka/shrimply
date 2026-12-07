@@ -9,13 +9,14 @@ futures-util.workspace = true
 http.workspace = true
 mdns-sd.workspace = true
 reqwest = { workspace = true, features = ["default", "blocking", "json"] }
-rusqlite.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde-value.workspace = true
 serde_json.workspace = true
+shrimply-asset.workspace = true
 shrimply-editing-api.workspace = true
+shrimply-media-info.workspace = true
 shrimply-path-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-project-document.workspace = true

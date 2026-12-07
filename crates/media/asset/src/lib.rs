@@ -26,6 +26,7 @@ pub struct Asset {
     unresolved: bool,
     entry: Arc<OnceLock<Arc<Entry>>>,
     reader: Option<Arc<ReaderSource>>,
+    metadata: Option<Arc<MetadataSource>>,
 }
 
 /// A read-only view for resource loaders. Text and media keep their own storage.
@@ -34,6 +35,50 @@ pub struct ProjectSources {
     pub text: Arc<BTreeMap<String, Arc<str>>>,
     pub assets: Arc<BTreeMap<String, Asset>>,
     pub asset_revision: u64,
+    pub http: Option<ProjectHttpAssets>,
+}
+
+type HttpResolver = dyn Fn(&str) -> Result<Asset, String> + Send + Sync;
+
+#[derive(Clone)]
+pub struct ProjectHttpAssets {
+    identity: Arc<str>,
+    resolve: Arc<HttpResolver>,
+}
+
+impl ProjectHttpAssets {
+    pub fn new(
+        identity: impl Into<Arc<str>>,
+        resolve: impl Fn(&str) -> Result<Asset, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            identity: identity.into(),
+            resolve: Arc::new(resolve),
+        }
+    }
+
+    pub fn resolve(&self, url: &str) -> Result<Asset, String> {
+        (self.resolve)(url)
+    }
+}
+
+impl fmt::Debug for ProjectHttpAssets {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.identity.fmt(formatter)
+    }
+}
+
+impl PartialEq for ProjectHttpAssets {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+
+impl Eq for ProjectHttpAssets {}
+
+struct MetadataSource {
+    load: Box<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>,
+    loaded: Mutex<Option<Arc<Vec<u8>>>>,
 }
 
 /// A random-access asset input, independent of the local filesystem.
@@ -127,6 +172,7 @@ impl Asset {
             unresolved: false,
             entry: Arc::new(OnceLock::new()),
             reader: None,
+            metadata: None,
         }
     }
 
@@ -141,6 +187,33 @@ impl Asset {
             length,
             open: Box::new(open),
         }));
+    }
+
+    pub fn bind_metadata(
+        &mut self,
+        load: impl Fn() -> Result<Vec<u8>, String> + Send + Sync + 'static,
+    ) {
+        self.metadata = Some(Arc::new(MetadataSource {
+            load: Box::new(load),
+            loaded: Mutex::new(None),
+        }));
+    }
+
+    pub fn bound_metadata(&self) -> Result<Option<Arc<Vec<u8>>>, String> {
+        let Some(source) = &self.metadata else {
+            return Ok(None);
+        };
+        let mut cached = source.loaded.lock().expect("asset metadata cache poisoned");
+        if let Some(metadata) = cached.as_ref() {
+            return Ok(Some(metadata.clone()));
+        }
+        let metadata = Arc::new((source.load)()?);
+        *cached = Some(metadata.clone());
+        Ok(Some(metadata))
+    }
+
+    pub fn has_bound_metadata(&self) -> bool {
+        self.metadata.is_some()
     }
 
     pub fn path(&self) -> &Path {
@@ -267,6 +340,14 @@ impl AssetSnapshot {
         &self.asset
     }
 
+    /// Identity of the bound reader for caches that must distinguish immutable sources at one path.
+    pub fn bound_reader_identity(&self) -> Option<usize> {
+        self.asset
+            .reader
+            .as_ref()
+            .map(|reader| Arc::as_ptr(reader) as usize)
+    }
+
     pub fn revision(&self) -> u64 {
         self.version.revision
     }
@@ -302,6 +383,20 @@ impl AssetSnapshot {
             Some(reader) => Ok(reader),
             None => Ok(Box::new(fs::File::open(self.path())?)),
         }
+    }
+
+    pub fn copy_verified(&self, destination: impl Write) -> Result<(u64, String), String> {
+        let source = self.open_reader().map_err(|error| error.to_string())?;
+        let (length, digest) = shrimply_resource_pipeline::fingerprint::copy(source, destination)
+            .map_err(|error| error.to_string())?;
+        self.verify_current()?;
+        if length != self.len() {
+            return Err(format!(
+                "{} changed while copying media",
+                self.path().display()
+            ));
+        }
+        Ok((length, digest))
     }
 
     pub fn read(&self) -> Result<Vec<u8>, String> {
