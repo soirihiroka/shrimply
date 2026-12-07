@@ -822,8 +822,6 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                                     targetSize = toolSize) { onError(saveError) }
                                 status.optString("save_state") in listOf("pending", "saving") ->
                                     ActivityIndicator("document-save-symbolic", tr("Saving"), busy = true)
-                                timeline.snapshot.value.optBoolean("has_collaborators") ->
-                                    Icon(iconVector("system-users-symbolic"), tr("Collaborators are editing this project"), Modifier.size(16.dp))
                             }
                         }
                         ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f)) { name ->

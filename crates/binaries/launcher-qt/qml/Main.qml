@@ -28,6 +28,7 @@ DesktopWindow {
     }
 
     Component.onCompleted: Qt.callLater(function() {
+        if (backend.openRequestedEditor()) return
         switch (backend.requestedProjectDialog()) {
         case "new-project": createDialog.open(); break
         case "open-project": backend.chooseProject(); break
@@ -38,6 +39,7 @@ DesktopWindow {
         target: backend
 
         function onShowError(heading, body) {
+            errorDialog.dump = ""
             errorDialog.title = heading
             errorBody.text = body
             errorDialog.open()
@@ -53,6 +55,15 @@ DesktopWindow {
 
         function onEditorFinished() {
             Qt.quit()
+        }
+
+        function onEditorStopped(message, dump) {
+            window.show()
+            window.requestActivate()
+            errorDialog.title = backend.text("Editor Stopped Unexpectedly")
+            errorBody.text = message
+            errorDialog.dump = dump
+            errorDialog.open()
         }
 
     }
@@ -300,6 +311,7 @@ DesktopWindow {
         Action {
             text: backend.text("Project Information")
             onTriggered: {
+                errorDialog.dump = ""
                 errorDialog.title = projectMenu.project.name
                 errorBody.text = projectMenu.project.details
                 errorDialog.open()
@@ -348,7 +360,22 @@ DesktopWindow {
         anchors.centerIn: parent
         width: Math.min(460, window.width - 48)
         modal: true
-        standardButtons: Dialog.Close
+        property url dump
+        onClosed: dump = ""
+
+        footer: DialogButtonBox {
+            standardButtons: DialogButtonBox.Close
+            Button {
+                text: backend.text("Show Dump")
+                visible: errorDialog.dump.toString().length > 0
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    if (!Qt.openUrlExternally(errorDialog.dump)) {
+                        errorBody.text = backend.text("Could not open the crash dump") + "\n" + errorDialog.dump
+                    }
+                }
+            }
+        }
 
         Label {
             id: errorBody

@@ -85,6 +85,45 @@ pub fn media_bin_matches(path: &str, query: &str) -> bool {
     path.is_empty() || shrimply_components_core::selector::matches_query(path, query)
 }
 
+#[derive(Clone, Copy)]
+pub enum MediaFileAction {
+    Rename,
+    ReplaceSource,
+    Properties,
+}
+
+impl MediaFileAction {
+    pub const ALL: [Self; 3] = [Self::Rename, Self::ReplaceSource, Self::Properties];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename…",
+            Self::ReplaceSource => "Replace Source…",
+            Self::Properties => "Properties",
+        }
+    }
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Rename => "rename",
+            Self::ReplaceSource => "replace_source",
+            Self::Properties => "properties",
+        }
+    }
+}
+
+pub fn media_file_actions() -> Value {
+    Value::Array(
+        MediaFileAction::ALL
+            .into_iter()
+            .map(|action| serde_json::json!({
+                "id": action.id(),
+                "label": shrimply_i18n::text(action.label()),
+            }))
+            .collect(),
+    )
+}
+
 pub fn media_file_properties(
     controller: &InspectorController,
     path: &str,

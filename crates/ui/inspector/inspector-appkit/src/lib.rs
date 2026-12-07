@@ -452,7 +452,7 @@ impl State {
                     row
                 };
                 if !file.path.is_empty() {
-                    drop.attach_properties(&row, file.path.clone(), mtm);
+                    drop.attach_file_menu(&row, file.path.clone(), mtm);
                 }
                 column_append_intrinsic(&column, &row);
                 (file.path.clone(), row)

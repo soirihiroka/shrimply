@@ -5,7 +5,7 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSApplication,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBezelStyle,
     NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSFont,
     NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
@@ -266,7 +266,9 @@ define_class!(
             self.reload_projects();
 
             app.activate();
-            if let Some(button) = initial_button {
+            if let Some(editor) = launcher::launch_requested_editor() {
+                self.start_editor(editor);
+            } else if let Some(button) = initial_button {
                 let click = block2::RcBlock::new(move || unsafe { button.performClick(None) });
                 unsafe {
                     objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&click)
@@ -582,8 +584,8 @@ impl Delegate {
         self.start_editor(launcher::launch_editor(path));
     }
 
-    fn start_editor(&self, result: Result<std::process::Child, String>) {
-        let mut child = match result {
+    fn start_editor(&self, result: Result<launcher::EditorProcess, String>) {
+        let child = match result {
             Ok(child) => child,
             Err(error) => {
                 self.show_error("Could not start editor", &error);
@@ -607,35 +609,30 @@ impl Delegate {
         assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
         std::thread::spawn(move || {
             let result = child.wait();
-            let completed = block2::RcBlock::new(move || match &result {
-                Ok(status)
-                    if status.code()
-                        == Some(i32::from(
-                            shrimply_cross_ui_core::launcher::EDITOR_OPEN_CANCELED_EXIT_CODE,
-                        )) =>
-                {
-                    let mtm =
-                        MainThreadMarker::new().expect("completion must run on the main thread");
-                    let app = NSApplication::sharedApplication(mtm);
-                    assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Regular));
-                    app.unhide(None);
-                    app.windowWithWindowNumber(window_number)
-                        .expect("launcher window must still exist")
-                        .makeKeyAndOrderFront(None);
-                    app.activate();
+            let completed = block2::RcBlock::new(move || {
+                let mtm = MainThreadMarker::new().expect("completion must run on the main thread");
+                let app = NSApplication::sharedApplication(mtm);
+                if matches!(result, Ok(launcher::EditorExit::Closed)) {
+                    app.terminate(None);
+                    return;
                 }
-                Ok(status) if status.success() => {
-                    let mtm =
-                        MainThreadMarker::new().expect("completion must run on the main thread");
-                    NSApplication::sharedApplication(mtm).terminate(None);
-                }
-                Ok(status) => {
-                    eprintln!("editor exited with {status}");
-                    std::process::exit(status.code().unwrap_or(1));
-                }
-                Err(error) => {
-                    eprintln!("could not wait for editor: {error}");
-                    std::process::exit(1);
+                assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Regular));
+                app.unhide(None);
+                app.windowWithWindowNumber(window_number)
+                    .expect("launcher window must still exist")
+                    .makeKeyAndOrderFront(None);
+                app.activate();
+                match &result {
+                    Ok(launcher::EditorExit::Stopped { message, dump }) => show_alert(
+                        mtm,
+                        &shrimply_i18n::text(launcher::EDITOR_STOPPED_HEADING),
+                        message,
+                        dump.as_deref(),
+                    ),
+                    Err(error) => {
+                        show_alert(mtm, "Could not wait for editor", &error.to_string(), None)
+                    }
+                    Ok(_) => (),
                 }
             });
             unsafe {
@@ -647,7 +644,7 @@ impl Delegate {
     fn open_remote(
         &self,
         heading: &'static str,
-        operation: impl FnOnce() -> Result<std::process::Child, String> + Send + 'static,
+        operation: impl FnOnce() -> Result<launcher::EditorProcess, String> + Send + 'static,
     ) {
         self.project_task(operation, move |delegate, result| match result {
             Ok(child) => delegate.start_editor(Ok(child)),
@@ -764,10 +761,7 @@ impl Delegate {
     }
 
     fn show_error(&self, heading: &str, body: &str) {
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(heading));
-        alert.setInformativeText(&NSString::from_str(body));
-        alert.runModal();
+        show_alert(self.mtm(), heading, body, None);
     }
 
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -779,6 +773,27 @@ impl Delegate {
             preferences: OnceCell::new(),
         });
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn show_alert(mtm: MainThreadMarker, heading: &str, body: &str, dump: Option<&Path>) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(heading));
+    alert.setInformativeText(&NSString::from_str(body));
+    let url = dump.and_then(NSURL::from_file_path);
+    if url.is_some() {
+        alert.addButtonWithTitle(&NSString::from_str(&shrimply_i18n::text(
+            launcher::SHOW_DUMP_LABEL,
+        )));
+        alert.addButtonWithTitle(&NSString::from_str(&shrimply_i18n::text("Close")));
+    }
+    if alert.runModal() == NSAlertFirstButtonReturn
+        && let Some(url) = url
+    {
+        let workspace = NSWorkspace::sharedWorkspace();
+        if !workspace.openURL(&url) {
+            workspace.activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        }
     }
 }
 

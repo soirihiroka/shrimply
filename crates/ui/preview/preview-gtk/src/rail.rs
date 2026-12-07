@@ -6,7 +6,7 @@ pub(super) const LAYOUT: SideRail = SideRail::GTK;
 
 pub(super) fn css() -> String {
     format!(
-        "\n.preview-control-chip {{ min-width: {content}px; min-height: {content}px; padding: {padding}px; border-width: 0; border-radius: {radius}px; font-weight: 700; }}\n.preview-rail-label {{ font-size: 11px; }}\n",
+        "\n.preview-control-chip {{ min-width: {content}px; min-height: {content}px; padding: {padding}px; border-width: 0; border-radius: {radius}px; font-weight: 700; }}\n.preview-frame-rate-label {{ font-size: 11px; }}\n",
         content = LAYOUT.content_size(),
         padding = LAYOUT.content_padding,
         radius = LAYOUT.radius,
@@ -35,8 +35,6 @@ pub(super) fn label(text: &str, max_chars: i32) -> gtk::Label {
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .xalign(0.5)
         .build();
-    label.add_css_class("monospace");
-    label.add_css_class("preview-rail-label");
     label
 }
 

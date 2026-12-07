@@ -82,7 +82,7 @@ impl SideRail {
     }
 }
 
-pub const READY_ICON: &str = "preview-ready-symbolic";
+pub const READY_ICON: &str = "check-plain-symbolic";
 pub const GUIDE_ICON: &str = "ruler-angled-symbolic";
 pub const PLAY_ICON: &str = "media-playback-start-symbolic";
 pub const PAUSE_ICON: &str = "media-playback-pause-symbolic";

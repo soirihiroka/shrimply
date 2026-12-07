@@ -20,6 +20,15 @@ Item {
     signal error(string body)
     signal confirmation(string body)
 
+    function closeFileMenus() {
+        fileRowMenu?.close()
+        replacementMenu?.close()
+        fileDetails?.close()
+    }
+
+    onVisibleChanged: if (!visible) closeFileMenus()
+    onMediaBinChanged: if (!mediaBin) closeFileMenus()
+
     function refreshed(value) {
         const revision = backend.revision
         return revision >= 0 ? value : value
@@ -41,17 +50,11 @@ Item {
         onOpenPath: function(url) { Qt.openUrlExternally(url) }
     }
 
-    Popup {
-        id: fileProperties
+    Menu {
+        id: fileRowMenu
         parent: Overlay.overlay
-        width: parent ? Math.min(320, parent.width - 2 * margins) : 320
-        margins: 8
-        padding: 12
-        focus: true
-        modal: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         property var file: null
-        property string failure: ""
+        property point rowPosition: Qt.point(0, 0)
 
         function showAt(row, anchor, point) {
             const selected = JSON.parse(backend.mediaFileProperties(row))
@@ -60,14 +63,107 @@ Item {
                 return
             }
             file = selected
-            const location = anchor.mapToItem(parent, point.x, point.y)
-            x = location.x
-            y = location.y
+            rowPosition = anchor.mapToItem(parent, point.x, point.y)
+            popup(parent, rowPosition.x, rowPosition.y)
+        }
+
+        function activate(action) {
+            const selected = file
+            const position = rowPosition
+            const parentItem = parent
+            close()
+            Qt.callLater(function() {
+                if (!root.visible || !root.mediaBin)
+                    return
+                switch (action.id) {
+                case "rename":
+                case "properties":
+                    fileDetails.showAt(action, selected, position)
+                    break
+                case "replace_source":
+                    if (selected.replacement_files === null) {
+                        replacementDialog.renameToken = selected.rename_token
+                        replacementDialog.title = action.label
+                        replacementDialog.open()
+                    } else {
+                        replacementMenu.file = selected
+                        replacementMenu.popup(parentItem, position.x, position.y)
+                    }
+                    break
+                }
+            })
+        }
+
+        Instantiator {
+            model: JSON.parse(backend.mediaFileActions())
+            delegate: MenuItem {
+                required property var modelData
+                text: modelData.label
+                onTriggered: fileRowMenu.activate(modelData)
+            }
+            onObjectAdded: function(index, object) { fileRowMenu.insertItem(index, object) }
+            onObjectRemoved: function(index, object) { fileRowMenu.removeItem(object) }
+        }
+    }
+
+    function replaceMediaSource(token, source, useBlob) {
+        const error = backend.replaceMediaFile(token, source, useBlob)
+        if (error.length !== 0)
+            root.error(error)
+    }
+
+    FileDialog {
+        id: replacementDialog
+        property string renameToken: ""
+        onAccepted: root.replaceMediaSource(renameToken, selectedFile.toString(), false)
+    }
+
+    Menu {
+        id: replacementMenu
+        property var file: null
+        readonly property var files: file?.replacement_files ?? []
+        MenuItem {
+            text: ComponentTranslations.text("No compatible project files")
+            visible: replacementMenu.files.length === 0
+            enabled: false
+        }
+        Instantiator {
+            model: replacementMenu.files
+            delegate: MenuItem {
+                required property string modelData
+                text: modelData
+                onTriggered: root.replaceMediaSource(replacementMenu.file.rename_token, modelData, true)
+            }
+            onObjectAdded: function(index, object) { replacementMenu.insertItem(index, object) }
+            onObjectRemoved: function(index, object) { replacementMenu.removeItem(object) }
+        }
+    }
+
+    Popup {
+        id: fileDetails
+        parent: Overlay.overlay
+        width: parent ? Math.min(320, parent.width - 2 * margins) : 320
+        margins: 8
+        padding: 12
+        focus: true
+        modal: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        property var file: null
+        property bool renaming: false
+        property string heading: ""
+        property string failure: ""
+
+        function showAt(action, selected, position) {
+            file = selected
+            renaming = action.id === "rename"
+            heading = action.label
+            x = position.x
+            y = position.y
             open()
         }
 
         function save() {
-            if (!file || filePath.text.length === 0)
+            if (!file || !renaming || filePath.text.length === 0)
                 return
             if (filePath.text !== file.path) {
                 failure = backend.renameMediaFile(file.rename_token, filePath.text)
@@ -77,19 +173,7 @@ Item {
             close()
         }
 
-        function replace(token, source, useBlob) {
-            const error = backend.replaceMediaFile(token, source, useBlob)
-            if (file?.rename_token !== token) {
-                if (error.length > 0)
-                    root.error(error)
-            } else if (error.length > 0) {
-                failure = error
-            } else {
-                close()
-            }
-        }
-
-        onOpened: {
+        onOpened: if (renaming) {
             filePath.forceActiveFocus()
             filePath.select(file.selection_start, file.selection_end)
         }
@@ -101,23 +185,27 @@ Item {
         contentItem: ColumnLayout {
             spacing: 6
             Label {
-                text: ComponentTranslations.text("Project Path")
+                text: fileDetails.heading
+                font.bold: true
             }
             SingleLineTextInput {
                 id: filePath
+                visible: fileDetails.renaming
                 Layout.fillWidth: true
-                value: fileProperties.file?.path ?? ""
+                value: fileDetails.file?.path ?? ""
                 Accessible.name: ComponentTranslations.text("Project Path")
-                onAccepted: fileProperties.save()
+                onAccepted: fileDetails.save()
             }
             Label {
                 Layout.fillWidth: true
-                visible: text.length > 0
-                text: fileProperties.failure
+                visible: fileDetails.renaming && text.length > 0
+                text: fileDetails.failure
                 wrapMode: Text.Wrap
             }
             Repeater {
-                model: fileProperties.file?.fields ?? []
+                model: fileDetails.renaming || !fileDetails.file ? []
+                    : [{ label: ComponentTranslations.text("Project Path"), value: fileDetails.file.path }]
+                        .concat(fileDetails.file.fields)
                 delegate: RowLayout {
                     id: metadata
                     required property var modelData
@@ -132,51 +220,11 @@ Item {
                     }
                 }
             }
-            RowLayout {
-                Layout.fillWidth: true
-                Button {
-                    id: replaceSource
-                    text: ComponentTranslations.text("Replace Source")
-                    onClicked: {
-                        if (fileProperties.file.replacement_files === null) {
-                            replacementDialog.renameToken = fileProperties.file.rename_token
-                            replacementDialog.open()
-                        } else {
-                            replacementMenu.popup(replaceSource, 0, replaceSource.height)
-                        }
-                    }
-                    FileDialog {
-                        id: replacementDialog
-                        property string renameToken: ""
-                        title: replaceSource.text
-                        onAccepted: fileProperties.replace(renameToken, selectedFile.toString(), false)
-                    }
-                    Menu {
-                        id: replacementMenu
-                        readonly property var files: fileProperties.file?.replacement_files ?? []
-                        MenuItem {
-                            text: ComponentTranslations.text("No compatible project files")
-                            visible: replacementMenu.files.length === 0
-                            enabled: false
-                        }
-                        Instantiator {
-                            model: replacementMenu.files
-                            delegate: MenuItem {
-                                required property string modelData
-                                text: modelData
-                                onTriggered: fileProperties.replace(fileProperties.file.rename_token, modelData, true)
-                            }
-                            onObjectAdded: function(index, object) { replacementMenu.insertItem(index, object) }
-                            onObjectRemoved: function(index, object) { replacementMenu.removeItem(object) }
-                        }
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                Button {
-                    text: ComponentTranslations.text("Save")
-                    enabled: filePath.text.length > 0
-                    onClicked: fileProperties.save()
-                }
+            Button {
+                Layout.alignment: Qt.AlignRight
+                text: ComponentTranslations.text(fileDetails.renaming ? "Save" : "Close")
+                enabled: !fileDetails.renaming || filePath.text.length > 0
+                onClicked: fileDetails.renaming ? fileDetails.save() : fileDetails.close()
             }
         }
     }
@@ -300,7 +348,7 @@ Item {
                 onTapped: function(eventPoint) {
                     const position = eventPoint.position
                     Qt.callLater(function() {
-                        if (!fileProperties.visible)
+                        if (!fileRowMenu.visible && !fileDetails.visible && !replacementMenu.visible)
                             fileActions.popup(inspectorScroll, position.x, position.y)
                     })
                 }
@@ -2369,7 +2417,7 @@ Item {
                                 enabled: mediaFile.source.length > 0
                                 acceptedButtons: Qt.RightButton
                                 onClicked: function(mouse) {
-                                    fileProperties.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
+                                    fileRowMenu.showAt(controlLoader.index, mediaFile, Qt.point(mouse.x, mouse.y))
                                 }
                             }
                             readonly property var access: root.refreshed(backend.mediaBinAccess(controlLoader.index))

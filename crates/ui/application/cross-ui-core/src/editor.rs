@@ -112,7 +112,6 @@ pub struct SessionUpdate {
     pub recording_error: Option<String>,
     pub version_notice: Option<String>,
     pub title: Option<EditorTitle>,
-    pub has_collaborators: bool,
 }
 
 pub struct EditorSession {
@@ -368,7 +367,6 @@ impl EditorSession {
             recording_error: shrimply_editor_state::live_state::take_recording_error(),
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
-            has_collaborators: !player_state::collaborators(&self.player_state).is_empty(),
         }
     }
 

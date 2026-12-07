@@ -8,7 +8,7 @@ fn main() -> ExitCode {
         return ExitCode::from(status);
     }
     let edit = match shrimply_cross_ui_core::launcher::project_path_argument() {
-        Ok(path) => path.is_some(),
+        Ok(path) => path.is_some() && shrimply_cross_ui_core::launcher::is_editor_child(),
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;

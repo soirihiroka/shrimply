@@ -156,6 +156,8 @@ fn player(
     playback_speed_label.add_css_class("dim-label");
     playback_speed_label.set_tooltip_i18n("Playback speed");
     let frame_rate_label = rail::label(tr!("--").as_ref(), 3);
+    frame_rate_label.add_css_class("monospace");
+    frame_rate_label.add_css_class("preview-frame-rate-label");
     let frame_rate_button = rail::toggle();
     frame_rate_button.set_action_name(Some("win.performance"));
     frame_rate_button.set_tooltip_i18n("Performance");

@@ -327,7 +327,6 @@ fn build_ui(
         if performance.state().as_ref() != Some(&performance_active) {
             performance.set_state(&performance_active);
         }
-        title.set_collaborators(update.has_collaborators);
         if let Some(error) = update.audio_playback_stopped {
             let dialog = adw::AlertDialog::new(Some("Audio playback stopped"), Some(&error));
             dialog.present(Some(&polling_window));
@@ -938,13 +937,6 @@ impl TitleStatus {
             "idle"
         });
     }
-
-    fn set_collaborators(&self, has_collaborators: bool) {
-        if let Some(indicator) = self.leading.child_by_name("idle") {
-            indicator.set_opacity(if has_collaborators { 1.0 } else { 0.0 });
-            indicator.set_can_target(has_collaborators);
-        }
-    }
 }
 
 fn header_bar(
@@ -1055,14 +1047,9 @@ fn header_bar(
         }
     });
 
-    let connection_indicator = gtk::Image::builder()
-        .icon_name("system-users-symbolic")
-        .pixel_size(16)
-        .tooltip_text(tr!("Collaborators are editing this project").as_ref())
-        .build();
     let leading = gtk::Stack::new();
     leading.set_width_request(34);
-    leading.add_named(&connection_indicator, Some("idle"));
+    leading.add_named(&gtk::Box::new(gtk::Orientation::Horizontal, 0), Some("idle"));
     let spinner = adw::Spinner::new();
     spinner.set_size_request(16, 16);
     spinner.set_halign(gtk::Align::Center);
@@ -1098,7 +1085,6 @@ fn header_bar(
         error,
     };
     status.update(&session.title());
-    status.set_collaborators(false);
     (
         adw::HeaderBar::builder().title_widget(&title_box).build(),
         status,

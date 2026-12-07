@@ -285,6 +285,10 @@ impl qobject::InspectorBackend {
         })
     }
 
+    pub fn media_file_actions(&self) -> QString {
+        QString::from(shrimply_inspector_ffi::media_file_actions().to_string())
+    }
+
     pub fn media_file_properties(&self, row: i32) -> QString {
         let result = self
             .control(0, 0, row)

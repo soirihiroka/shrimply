@@ -990,6 +990,10 @@ pub(crate) mod qobject {
         fn media_bin_access(self: &InspectorBackend, row: i32) -> QMap_QString_QVariant;
 
         #[qinvokable]
+        #[cxx_name = "mediaFileActions"]
+        fn media_file_actions(self: &InspectorBackend) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "mediaFileProperties"]
         fn media_file_properties(self: &InspectorBackend, row: i32) -> QString;
 

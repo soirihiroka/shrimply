@@ -1,6 +1,6 @@
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
-    rc::Retained,
+    rc::{Retained, Weak},
     runtime::{NSObjectProtocol, ProtocolObject},
     sel,
 };
@@ -8,8 +8,8 @@ use objc2_app_kit::{
     NSApplication, NSClickGestureRecognizer, NSDragOperation, NSDraggingContext,
     NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource,
     NSGestureRecognizer, NSGestureRecognizerState, NSPanGestureRecognizer, NSPasteboardItem,
-    NSPasteboardTypeFileURL, NSPopover, NSPopoverBehavior, NSResponder, NSStackView,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSPasteboardTypeFileURL, NSPopover, NSResponder, NSStackView, NSUserInterfaceLayoutOrientation,
+    NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString, NSURL};
 use std::{cell::RefCell, collections::HashMap};
@@ -92,22 +92,22 @@ define_class!(
             );
         }
 
-        #[unsafe(method(showMediaFileProperties:))]
-        fn show_properties(&self, gesture: &NSClickGestureRecognizer) {
+        #[unsafe(method(showMediaFileMenu:))]
+        fn show_file_menu(&self, gesture: &NSClickGestureRecognizer) {
             let Some(view) = gesture.view() else { return };
-            let gestures = self.ivars().gestures.borrow();
-            let Some(path) = gestures.get(&(std::ptr::from_ref(gesture.as_super()) as usize)) else { return };
+            let path = self.ivars().gestures.borrow()
+                .get(&(std::ptr::from_ref(gesture.as_super()) as usize)).cloned();
+            let Some(path) = path else { return };
             if let Some(previous) = self.ivars().properties.take() {
                 previous.close();
             }
             let position = gesture.locationInView(Some(&view));
-            let context = &self.ivars().context;
-            match super::file_properties::show(&view, position, path, context, self.mtm()) {
-                Ok(popover) => {
-                    self.ivars().properties.replace(Some(popover));
+            let owner = Weak::new(self);
+            super::file_properties::show_menu(&view, position, path, &self.ivars().context, move |popover| {
+                if let Some(owner) = owner.load() {
+                    owner.ivars().properties.replace(Some(popover));
                 }
-                Err(error) => context.finish(Err(error)),
-            }
+            }, self.mtm());
         }
     }
 );
@@ -118,9 +118,7 @@ impl MediaDrop {
             .properties
             .borrow()
             .as_ref()
-            .is_some_and(|panel| {
-                panel.isShown() || panel.behavior() == NSPopoverBehavior::ApplicationDefined
-            })
+            .is_some_and(|panel| panel.isShown())
     }
 
     pub(super) fn new(context: Context, mtm: MainThreadMarker) -> Retained<Self> {
@@ -147,12 +145,12 @@ impl MediaDrop {
         self.attach_gesture(view, &gesture, payload);
     }
 
-    pub(super) fn attach_properties(&self, view: &NSView, path: String, mtm: MainThreadMarker) {
+    pub(super) fn attach_file_menu(&self, view: &NSView, path: String, mtm: MainThreadMarker) {
         let gesture = unsafe {
             NSClickGestureRecognizer::initWithTarget_action(
                 NSClickGestureRecognizer::alloc(mtm),
                 Some(self),
-                Some(sel!(showMediaFileProperties:)),
+                Some(sel!(showMediaFileMenu:)),
             )
         };
         const SECONDARY_BUTTON: usize = 1 << 1;

@@ -84,6 +84,7 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
             "search_label": text("Search files"),
             "add_label": text("Add to Media Bin"),
             "actions": actions,
+            "file_actions": super::media_file_actions(),
             "paths": files.map(|file| &file.path).collect::<Vec<_>>(),
         });
     }

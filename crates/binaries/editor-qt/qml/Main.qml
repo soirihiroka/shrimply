@@ -566,7 +566,7 @@ DesktopWindow {
                                 Column {
                                     id: previewToolColumn
 
-                                    readonly property int statusTextPixelSize: Qt.application.font.pixelSize > 0
+                                    readonly property int frameRatePixelSize: Qt.application.font.pixelSize > 0
                                         ? Math.round(Qt.application.font.pixelSize * 0.75) : 10
 
                                     anchors.top: parent.top
@@ -582,11 +582,8 @@ DesktopWindow {
 
                                     component PreviewRailText: Label {
                                         font.family: backend.fixedFontFamily
-                                        font.pixelSize: previewToolColumn.statusTextPixelSize
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 8
                                     }
 
                                     component PreviewRailDivider: ToolSeparator {
@@ -684,6 +681,9 @@ DesktopWindow {
                                             HoverHandler { id: fpsHover }
                                             contentItem: PreviewRailText {
                                                 text: fpsButton.text
+                                                font.pixelSize: previewToolColumn.frameRatePixelSize
+                                                fontSizeMode: Text.HorizontalFit
+                                                minimumPixelSize: 8
                                                 color: fpsButton.palette.buttonText
                                             }
                                         }
