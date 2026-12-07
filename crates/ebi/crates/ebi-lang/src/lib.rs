@@ -430,7 +430,7 @@ pub struct DurationReport {
     pub performance: Vec<PerformanceWarning>,
 }
 impl DurationReport {
-    fn from_prepared(prepared: Prepared) -> Result<Self, Diagnostic> {
+    pub fn from_prepared(prepared: Prepared) -> Result<Self, Diagnostic> {
         let animation = prepared.animation;
         let frames = ebi_core::math::frame_count(animation.duration, animation.rate)
             .map_err(|e| Diagnostic::new("S304", e, "", Span::default()))?;

@@ -128,7 +128,7 @@ pub fn validate_file_command(
 
 /// Resolve controls anew; requests carry no writable property paths or indices
 /// into the project. A selection change, removed effect or changed kind fails.
-fn apply(
+pub fn apply(
     controller: &InspectorController,
     document: &InspectorDocument,
     request: &Value,
@@ -212,14 +212,6 @@ fn read_control<'a>(
         .ok_or("inspector control is no longer available")?;
     if !control.visible {
         return Err("inspector control is unavailable".into());
-    }
-    if request["op"] == "inspector_numeric" && request["field"] == "resolution" {
-        return control
-            .project_settings
-            .as_ref()
-            .filter(|_| control.sensitive && control.editable)
-            .map(|settings| &settings.resolution)
-            .ok_or_else(|| "Project resolution is unavailable".into());
     }
     Ok(control)
 }
@@ -410,16 +402,31 @@ fn apply_control(
             if control.kind != ControlKind::ProjectSettings {
                 return Err("control is not project settings".into());
             }
-            if request["field"] != "frame_rate" {
-                return Err("unknown project settings field".into());
+            match request["field"].as_str() {
+                Some("frame_rate") => controller.stage_project_frame_rate(
+                    request["value"]
+                        .as_str()
+                        .ok_or("frame rate is required")?
+                        .parse()
+                        .map_err(|_| "invalid project frame rate")?,
+                )?,
+                Some("resolution") => {
+                    let dimensions = request["values"]
+                        .as_array()
+                        .ok_or("Resolution requires two dimensions")?;
+                    let [width, height] = dimensions.as_slice() else {
+                        return Err("Resolution requires two dimensions".into());
+                    };
+                    let dimension = |value: &Value| {
+                        value
+                            .as_str()
+                            .and_then(|value| value.trim().parse::<u32>().ok())
+                            .ok_or("Invalid project dimension")
+                    };
+                    controller.stage_project_dimensions(dimension(width)?, dimension(height)?)?;
+                }
+                _ => return Err("unknown project settings field".into()),
             }
-            controller.stage_project_frame_rate(
-                request["value"]
-                    .as_str()
-                    .ok_or("frame rate is required")?
-                    .parse()
-                    .map_err(|_| "invalid project frame rate")?,
-            )?;
             return Ok(());
         }
         "settings_discard" | "settings_apply" => {

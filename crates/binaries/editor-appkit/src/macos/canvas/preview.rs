@@ -20,7 +20,7 @@ pub struct State {
     text_indicator: shrimply_components_appkit::ActivityIndicator,
     pub guide_button: Option<Retained<objc2_app_kit::NSButton>>,
     loading_indicator: shrimply_components_appkit::ActivityIndicator,
-    pub frame_rate_label: Option<Retained<objc2_app_kit::NSTextField>>,
+    pub frame_rate_label: Option<Retained<objc2_app_kit::NSButton>>,
     pub cursor_hidden: bool,
     pub last_sample: Option<shrimply_preview_provider_nori::PointerSample>,
     pub modifiers: shrimply_preview_provider_nori::Modifiers,
@@ -33,7 +33,7 @@ impl State {
         text_selection: Retained<objc2_app_kit::NSButton>,
         text_indicator: shrimply_components_appkit::ActivityIndicator,
         loading_indicator: shrimply_components_appkit::ActivityIndicator,
-        frame_rate_label: Retained<objc2_app_kit::NSTextField>,
+        frame_rate_label: Retained<objc2_app_kit::NSButton>,
         session: &EditorSession,
     ) -> Self {
         let mut startup = None;
@@ -95,8 +95,8 @@ impl State {
             .as_ref()
             .expect("preview frame-rate label installed");
         let label = objc2_foundation::NSString::from_str(&toolbar.frame_rate);
-        if field.stringValue() != label {
-            field.setStringValue(&label);
+        if field.title() != label {
+            field.setTitle(&label);
         }
         self.loading_indicator.set_busy(toolbar.loading);
     }

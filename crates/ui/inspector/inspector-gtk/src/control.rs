@@ -120,7 +120,9 @@ pub(super) fn add_control(
         }
         ControlKind::FontFamilies => value::fonts(section, context, target, control),
         ControlKind::LayeredDrawing => value::drawing(section, context, target, control),
-        ControlKind::Performance => section.add_wide_control(&super::benchmarking::widget()),
+        ControlKind::Performance => {
+            section.add_wide_control(&shrimply_components_gtk::ui::live_performance());
+        }
         ControlKind::ProjectSettings => super::project::settings(section, context, control),
         ControlKind::InfoHeading => unreachable!("information heading handled by section"),
         ControlKind::FileLocation => {

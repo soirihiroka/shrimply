@@ -29,21 +29,6 @@ impl InspectorController {
         }
     }
 
-    pub fn set_project_name(&self, name: &str) {
-        let mut project = self.project.borrow_mut();
-        if project.name == name {
-            return;
-        }
-        project.name.clear();
-        project.name.push_str(name);
-        shrimply_project_document::project::commit_coalesced_edit(&project, "project-name");
-        drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange::default(),
-        );
-    }
-
     pub fn set_project_tags(&self, tags: &[String]) {
         self.update_project_tags(|_| shrimply_project_document::project::normalize_tags(tags));
     }

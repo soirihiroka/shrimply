@@ -186,8 +186,7 @@ fn player(
     frame_rate_label.add_css_class("monospace");
     frame_rate_label.add_css_class("preview-frame-rate-label");
     let frame_rate_button = gtk::Button::new();
-    frame_rate_button.set_can_focus(false);
-    frame_rate_button.set_sensitive(false);
+    frame_rate_button.set_action_name(Some("win.performance"));
     frame_rate_button.add_css_class("preview-control-chip");
     frame_rate_button.add_css_class("flat");
     frame_rate_button.set_size_request(PREVIEW_TOOLBAR_ICON_SIZE, PREVIEW_TOOLBAR_ICON_SIZE);
