@@ -1,8 +1,8 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::BTreeMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -66,24 +66,6 @@ impl From<BridgeError> for OpenError {
 }
 
 #[cfg(not(target_os = "android"))]
-static REQUESTED_JOIN: std::sync::OnceLock<(
-    std::path::PathBuf,
-    shrimply_project_service::ProjectLink,
-)> = std::sync::OnceLock::new();
-
-#[cfg(not(target_os = "android"))]
-pub fn request_join(path: &Path, server: &str, project_id: &str) -> Result<(), String> {
-    let link = shrimply_project_service::ProjectLink {
-        server: shrimply_editor_state::preferences::normalize_project_server_url(server)
-            .map_err(str::to_owned)?,
-        project_id: Uuid::parse_str(project_id).map_err(|error| error.to_string())?,
-    };
-    REQUESTED_JOIN
-        .set((path.to_path_buf(), link))
-        .map_err(|_| "A project join is already pending".into())
-}
-
-#[cfg(not(target_os = "android"))]
 pub fn open(
     path: &Path,
     forced: &[VersionMismatch],
@@ -99,42 +81,11 @@ pub fn open(
 
 #[cfg(not(target_os = "android"))]
 pub fn connect_project(path: &Path, forced: &[VersionMismatch]) -> Result<Bridge, OpenError> {
-    let requested = REQUESTED_JOIN
-        .get()
-        .filter(|(candidate, _)| candidate == path)
-        .map(|(_, link)| link);
-    let workspace = SharedWorkspace::open(path)?;
-    let link = workspace.as_ref().map(SharedWorkspace::link);
-    if requested
-        .is_some_and(|requested| link.map_or_else(|| path.is_file(), |link| link != requested))
-    {
-        return Err(
-            "The workspace already belongs to another project server or project"
-                .to_string()
-                .into(),
-        );
-    }
-    if let Some(link) = requested.or(link)
-        && let Some(prompt) = VersionPrompt::remote(&link.server)
+    if let Some(workspace) = SharedWorkspace::open(path)?
+        && let Some(prompt) = VersionPrompt::remote(&workspace.link().server)
         && !forced.contains(&prompt.mismatch)
     {
         return Err(OpenError::Version(Box::new(prompt)));
-    }
-    if let Some(link) = requested
-        && !path.is_file()
-    {
-        fs::create_dir_all(
-            path.parent()
-                .ok_or_else(|| "Project needs a destination directory".to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        // A second launcher may have joined the same project during the version check.
-        if let Err(error) = SharedWorkspace::join(path, &link.server, link.project_id)
-            && !(path.is_file()
-                && SharedWorkspace::open(path)?.is_some_and(|workspace| workspace.link() == link))
-        {
-            return Err(error.into());
-        }
     }
     version::checked_bridge(path, forced)
 }
@@ -182,7 +133,8 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     let Some(media) = Media::open(path)? else {
         return project::load_project_snapshot(path);
     };
-    let mut project = media.workspace.draft()?;
+    let version = media.workspace.get(&media.client)?;
+    let mut project = Arc::unwrap_or_clone(version.project);
     media.bind(&mut project)?;
     Ok(project)
 }
@@ -202,69 +154,110 @@ pub fn reload_checkpoint(path: &Path) -> Result<Option<Project>, String> {
 }
 
 pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
-    if SharedWorkspace::database(path).is_file() {
-        return Err("Choose a destination outside other shared project workspaces".into());
-    }
-    if !project
-        .assets()
-        .iter()
-        .any(|asset| shrimply_project_service::blob_digest(asset.path()).is_some())
-    {
-        return project::save_project_copy(path, project);
-    }
-    let path = project::normalized_project_path(path);
-    let directory = tempfile::Builder::new()
-        .prefix("shrimply-media-")
-        .tempdir_in(
-            path.parent()
-                .ok_or("The project copy needs a parent directory")?,
-        )
-        .map_err(|error| error.to_string())?;
     let mut project = project.clone();
-    let mut copied = HashSet::new();
+    if let Some(media) = Media::open(&project::active_project_path())? {
+        project.captured_http_assets.extend(
+            media
+                .workspace
+                .captured_assets(&media.client, &media.cache)?,
+        );
+    }
+    save_managed_copy(path, project)
+}
+
+fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
+    use shrimply_project_service::{MediaBlob, blob_digest};
+
+    let path = project::normalized_project_path(path);
+    if SharedWorkspace::open(&path)?.is_some() {
+        return Err("Choose a local destination outside shared project workspaces".into());
+    }
+    project.index_assets()?;
+    if project.assets().is_empty() {
+        return project::save_project_copy(&path, &project);
+    }
+
+    let media = path.with_extension("media");
+    if media.try_exists().map_err(|error| error.to_string())? {
+        return Err(format!(
+            "Choose a destination without an existing media folder at {}",
+            media.display()
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or("The project copy needs a parent directory")?;
+    let stage = tempfile::Builder::new()
+        .prefix(".shrimply-media-")
+        .tempdir_in(parent)
+        .map_err(|error| error.to_string())?;
+    let mut sources = BTreeMap::<PathBuf, PathBuf>::new();
+    let mut blobs = BTreeMap::<String, std::ffi::OsString>::new();
     let mut result = Ok(());
     project.visit_assets_mut(|asset| {
-        let Some(digest) = shrimply_project_service::blob_digest(asset.path()).map(str::to_owned)
-        else {
-            return;
-        };
         if result.is_err() {
             return;
         }
-        let destination = directory
-            .path()
-            .join(asset.path().file_name().expect("blob filename"));
         result = (|| {
-            if copied.insert(destination.clone()) {
-                let snapshot = asset.snapshot()?;
-                let mut reader = snapshot
-                    .seekable_reader()
-                    .map_err(|error| error.to_string())?
-                    .ok_or("The shared asset has no media reader")?;
-                let mut file = fs::File::create(&destination).map_err(|error| error.to_string())?;
-                let (copied, checksum) =
-                    shrimply_resource_pipeline::fingerprint::copy(&mut reader, &mut file)
-                        .map_err(|error| error.to_string())?;
-                if copied != snapshot.len() || checksum != digest {
-                    return Err(format!("The shared asset {digest} failed verification"));
-                }
-                file.sync_all().map_err(|error| error.to_string())?;
+            let source = asset.path().to_owned();
+            if let Some(path) = sources.get(&source) {
+                *asset = shrimply_asset::Asset::new(path);
+                return Ok(());
             }
-            *asset = shrimply_asset::Asset::new(destination);
+            let snapshot = asset.snapshot()?;
+            let mut file =
+                tempfile::NamedTempFile::new_in(stage.path()).map_err(|error| error.to_string())?;
+            let (length, digest) = snapshot.copy_verified(&mut file)?;
+            if blob_digest(&source).is_some_and(|expected| expected != digest) {
+                return Err(format!(
+                    "Media verification failed for {}",
+                    source.display()
+                ));
+            }
+            let filename = match blobs.entry(digest.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let reference = MediaBlob { digest, length }.reference_path(&source);
+                    let filename = reference
+                        .file_name()
+                        .expect("blob reference has a filename")
+                        .to_owned();
+                    file.as_file()
+                        .sync_all()
+                        .map_err(|error| error.to_string())?;
+                    file.persist_noclobber(stage.path().join(&filename))
+                        .map_err(|error| error.to_string())?;
+                    entry.insert(filename.clone());
+                    filename
+                }
+            };
+            let destination = media.join(filename);
+            *asset = shrimply_asset::Asset::new(&destination);
+            sources.insert(source, destination);
             Ok(())
         })();
     });
     result?;
-    project::save_project_copy(&path, &project)?;
-    let _ = directory.keep();
+    project.bind_project_files();
+    project.project_http_assets = None;
+    fs::rename(stage.path(), &media).map_err(|error| error.to_string())?;
+    if let Err(error) = project::save_project_copy(&path, &project) {
+        if let Err(cleanup) = fs::remove_dir_all(&media) {
+            tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
 pub fn activate(path: &Path, project: &Project) {
     let target = path.to_path_buf();
+    let remote = SharedWorkspace::open(path)
+        .expect("project location was checked on open")
+        .is_some();
     let mut in_flight: Option<(ApplyChanges, Arc<Project>)> = None;
     let mut canonical_media = MediaRewrites::new();
-    project::activate_attached_project(project, path, move |before, after| {
+    project::activate_attached_project(project, path, remote, move |before, after| {
         let mut acknowledged = None;
         if let Some((operation, sent)) = &mut in_flight {
             let sent = sent.clone();
@@ -305,7 +298,7 @@ pub fn activate(path: &Path, project: &Project) {
             };
             let result = publish(&target, &mut operation);
             in_flight = Some((operation, Arc::new(after.clone())));
-            if !matches!(&result, Err(PublishError::Retry(_))) {
+            if remote || !matches!(&result, Err(PublishError::Retry(_))) {
                 in_flight = None;
             }
             canonical_media.extend(result?);
@@ -443,6 +436,13 @@ impl Editor {
     }
 
     pub fn poll(&self) -> Option<String> {
+        if project::take_rejected_remote_edit()
+            && let Some(committed) = project::committed_project()
+        {
+            let mut candidate = Arc::unwrap_or_clone(committed);
+            candidate.copy_view_state_from(&self.project.borrow());
+            replace_live_project(&self.project, &self.player, &self.selection, candidate);
+        }
         let mut version_notice = None;
         if let Ok((started, result)) = self.receive.try_recv() {
             match result {
@@ -508,6 +508,7 @@ impl Editor {
                         }
                     }
                     if recovered {
+                        project::clear_remote_save_error();
                         player_state::refresh_project(
                             &self.player,
                             player_state::ProjectChange {

@@ -35,10 +35,12 @@ thread_local! {
     static HISTORY_REVISION: Cell<u64> = const { Cell::new(0) };
     static PROVISIONAL_EDIT: Cell<bool> = const { Cell::new(false) };
     static PROVISIONAL_GESTURE: RefCell<Weak<ProvisionalGesture>> = const { RefCell::new(Weak::new()) };
+    static REJECTED_REMOTE_EDIT: Cell<bool> = const { Cell::new(false) };
 }
 
 struct ActiveSession {
     attached: bool,
+    publish_before_commit: bool,
     document: ProjectSession,
     sender: HistorySender,
     fingerprint: Arc<Mutex<Option<String>>>,
@@ -87,7 +89,7 @@ type PublishAttached = dyn FnMut(&Project, &Project) -> Result<(), PublishError>
 struct Attachment {
     published: Arc<Project>,
     published_at: Instant,
-    recovery: PathBuf,
+    recovery: Option<PathBuf>,
     conflict: Option<String>,
     staged: Option<Arc<Project>>,
     publish: Box<PublishAttached>,
@@ -114,6 +116,7 @@ pub fn restore_editor_view(path: &Path, project: &mut Project) {
 pub fn activate_attached_project(
     project: &Project,
     path: &Path,
+    publish_before_commit: bool,
     publish: impl FnMut(&Project, &Project) -> Result<(), PublishError> + Send + 'static,
 ) {
     set_active_project_path(path);
@@ -128,12 +131,25 @@ pub fn activate_attached_project(
     let attachment = Attachment {
         published: project.clone(),
         published_at: Instant::now(),
-        recovery,
+        recovery: (!publish_before_commit).then_some(recovery),
         conflict: None,
         staged: None,
         publish: Box::new(publish),
     };
-    start_history_worker(project, path.to_path_buf(), None, false, Some(attachment));
+    start_history_worker(
+        project,
+        path.to_path_buf(),
+        HistoryStorage::Attached(attachment),
+    );
+}
+
+pub fn activate_remote_project(path: &Path, project: &Project) {
+    set_active_project_path(path);
+    start_history_worker(
+        Arc::new(project.clone()),
+        path.to_path_buf(),
+        HistoryStorage::Remote,
+    );
 }
 
 /// An editor invalidation token that also changes when a session is replaced.
@@ -363,9 +379,10 @@ pub fn activate_project(mut prepared: PreparedProject) -> Project {
     start_history_worker(
         Arc::new(project.clone()),
         prepared.path.clone(),
-        Some(prepared.fingerprint.clone()),
-        prepared.recovered,
-        None,
+        HistoryStorage::Local {
+            fingerprint: Some(prepared.fingerprint.clone()),
+            recovered: prepared.recovered,
+        },
     );
     tracing::info!(path = %prepared.path.display(), "Activated project");
     project
@@ -429,8 +446,6 @@ pub fn commit_edit_checked(project: &Project, message: &str) -> Result<(), Strin
         return Ok(());
     }
     queue_and_commit(project, message, None)
-        .then_some(())
-        .ok_or_else(|| "project history worker rejected the edit".to_string())
 }
 
 /// Persist a prepared API edit before advancing the in-memory undo history.
@@ -438,25 +453,44 @@ pub fn commit_edit_saved(project: &Project, message: &str) -> Result<(), String>
     project
         .validate()
         .map_err(|error| format!("cannot commit invalid project: {error}"))?;
+    let project = Arc::new(project.clone());
+    save_candidate(project.clone(), message)?;
+    commit_session(project, None);
+    Ok(())
+}
+
+fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
     let sender = ACTIVE_SESSION
         .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
         .ok_or("project history is unavailable")?;
     let (response_tx, response_rx) = mpsc::channel();
     begin_commit_status(message);
-    let project = Arc::new(project.clone());
-    sender
+    let result = sender
         .send(HistoryJob::CommitSaved {
-            project: project.clone(),
+            project,
             response_tx,
         })
-        .map_err(|_| "project history worker stopped unexpectedly")?;
-    let result = response_rx
-        .recv()
-        .map_err(|_| "project history worker dropped the commit response")?;
+        .map_err(|_| "project history worker stopped unexpectedly".to_string())
+        .and_then(|()| {
+            response_rx
+                .recv()
+                .map_err(|_| "project history worker dropped the commit response".to_string())?
+        });
     finish_commit_status();
-    result?;
-    commit_session(project, None);
-    Ok(())
+    if result.is_err() && requires_publication() {
+        REJECTED_REMOTE_EDIT.set(true);
+    }
+    result
+}
+
+pub fn take_rejected_remote_edit() -> bool {
+    REJECTED_REMOTE_EDIT.replace(false)
+}
+
+pub fn clear_remote_save_error() {
+    if requires_publication() {
+        set_save_status(SaveStatus::Saved);
+    }
 }
 
 /// Adopt an already validated external save without writing over the file that
@@ -537,19 +571,10 @@ pub fn change_history_saved(project: &mut Project, redo: bool) -> Result<bool, S
         return Ok(false);
     };
     candidate.copy_view_state_from(project);
-    let sender = ACTIVE_SESSION
-        .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-        .ok_or("project history is unavailable")?;
-    let (response_tx, response_rx) = mpsc::channel();
-    sender
-        .send(HistoryJob::CommitSaved {
-            project: Arc::new(candidate),
-            response_tx,
-        })
-        .map_err(|_| "project history worker stopped unexpectedly")?;
-    response_rx
-        .recv()
-        .map_err(|_| "project history worker dropped the commit response")??;
+    save_candidate(
+        Arc::new(candidate),
+        if redo { "Redo edit" } else { "Undo edit" },
+    )?;
     Ok(change_session_history(project, redo))
 }
 
@@ -590,6 +615,9 @@ pub fn redo(project: &mut Project) -> bool {
 }
 
 fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool {
+    if requires_publication() {
+        return change_history_saved(project, redo).unwrap_or(false);
+    }
     if !change_session_history(project, redo) {
         return false;
     }
@@ -706,16 +734,30 @@ fn commit(project: &Project, message: &str, coalesce_group: Option<&str>) -> boo
     if PROVISIONAL_EDIT.get() {
         return true;
     }
-    queue_and_commit(project, message, coalesce_group)
+    queue_and_commit(project, message, coalesce_group).is_ok()
 }
 
-fn queue_and_commit(project: &Project, message: &str, coalesce_group: Option<&str>) -> bool {
+fn requires_publication() -> bool {
+    ACTIVE_SESSION.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|session| session.publish_before_commit)
+    })
+}
+
+fn queue_and_commit(
+    project: &Project,
+    message: &str,
+    coalesce_group: Option<&str>,
+) -> Result<(), String> {
     let project = Arc::new(project.clone());
-    if !queue_project(project.clone(), message) {
-        return false;
+    if requires_publication() {
+        save_candidate(project.clone(), message)?;
+    } else if !queue_project(project.clone(), message) {
+        return Err("project history worker rejected the edit".into());
     }
     commit_session(project, coalesce_group);
-    true
+    Ok(())
 }
 
 fn queue_project(project: Arc<Project>, action: &str) -> bool {
@@ -770,17 +812,40 @@ fn history_worker(project: impl FnOnce() -> Arc<Project>) -> HistorySender {
     let sender =
         ACTIVE_SESSION.with(|slot| slot.borrow().as_ref().map(|session| session.sender.clone()));
     sender.unwrap_or_else(|| {
-        start_history_worker(project(), active_project_path(), None, false, None)
+        start_history_worker(
+            project(),
+            active_project_path(),
+            HistoryStorage::Local {
+                fingerprint: None,
+                recovered: false,
+            },
+        )
     })
+}
+
+enum HistoryStorage {
+    Local {
+        fingerprint: Option<String>,
+        recovered: bool,
+    },
+    Remote,
+    Attached(Attachment),
 }
 
 fn start_history_worker(
     mut project: Arc<Project>,
     mut path: PathBuf,
-    initial_fingerprint: Option<String>,
-    recovered: bool,
-    mut attachment: Option<Attachment>,
+    storage: HistoryStorage,
 ) -> HistorySender {
+    let in_memory = matches!(&storage, HistoryStorage::Remote);
+    let (initial_fingerprint, recovered, mut attachment) = match storage {
+        HistoryStorage::Local {
+            fingerprint,
+            recovered,
+        } => (fingerprint, recovered, None),
+        HistoryStorage::Remote => (None, false, None),
+        HistoryStorage::Attached(attachment) => (None, false, Some(attachment)),
+    };
     let (jobs, receiver) = mpsc::channel();
     let updates = Arc::new(Mutex::new(None::<PendingUpdates>));
     let awaiting_publish = Arc::new(AtomicBool::new(false));
@@ -789,10 +854,13 @@ fn start_history_worker(
         updates: updates.clone(),
         awaiting_publish: awaiting_publish.clone(),
     };
+    let publish_before_commit = attachment
+        .as_ref()
+        .is_some_and(|attachment| attachment.recovery.is_none());
     let fingerprint = Arc::new(Mutex::new(initial_fingerprint));
     let observed_fingerprint = fingerprint.clone();
     let attached = attachment.is_some();
-    let document = if attached {
+    let document = if attached || in_memory {
         ProjectSession::at_revision(project.clone(), 0, session::SHARED_HISTORY_LIMIT)
     } else {
         ProjectSession::new(project.clone())
@@ -862,13 +930,14 @@ fn start_history_worker(
                                 &project,
                                 &observed_fingerprint,
                                 attachment.as_mut(),
+                                in_memory,
                             )
                         } else {
                             save_view_state_project(
                                 &path,
                                 &project,
                                 &observed_fingerprint,
-                                attachment.is_some(),
+                                attachment.is_some() || in_memory,
                             )
                         };
                         pending_save = result.is_err();
@@ -883,6 +952,7 @@ fn start_history_worker(
                         }
                         if saving_content
                             && attachment.is_none()
+                            && !in_memory
                             && last_snapshot.elapsed() >= HISTORY_SAVE_INTERVAL
                         {
                             save_snapshot(&path, &project);
@@ -897,13 +967,14 @@ fn start_history_worker(
                                 &project,
                                 &observed_fingerprint,
                                 attachment.as_mut(),
+                                in_memory,
                             );
                         } else {
                             let _ = save_view_state_project(
                                 &path,
                                 &project,
                                 &observed_fingerprint,
-                                attachment.is_some(),
+                                attachment.is_some() || in_memory,
                             );
                         }
                         break;
@@ -965,6 +1036,7 @@ fn start_history_worker(
                             &project,
                             &observed_fingerprint,
                             attachment.as_mut(),
+                            in_memory,
                         ) {
                             let _ = response_tx.send(Err(error));
                             continue;
@@ -974,8 +1046,13 @@ fn start_history_worker(
                         pending_save = false;
                         recovery_due = None;
                     }
-                    let result =
-                        save_project(&path, &updated, &observed_fingerprint, attachment.as_mut());
+                    let result = save_project(
+                        &path,
+                        &updated,
+                        &observed_fingerprint,
+                        attachment.as_mut(),
+                        in_memory,
+                    );
                     if result.is_ok() {
                         finish_publish();
                         project = updated;
@@ -1020,10 +1097,16 @@ fn start_history_worker(
                             &path,
                             &project,
                             &observed_fingerprint,
-                            attachment.is_some(),
+                            attachment.is_some() || in_memory,
                         )
                     } else {
-                        save_project(&path, &project, &observed_fingerprint, attachment.as_mut())
+                        save_project(
+                            &path,
+                            &project,
+                            &observed_fingerprint,
+                            attachment.as_mut(),
+                            in_memory,
+                        )
                     };
                     pending_save = result.is_err();
                     save_failed = pending_save;
@@ -1047,6 +1130,7 @@ fn start_history_worker(
                             &project,
                             &observed_fingerprint,
                             attachment.as_mut(),
+                            in_memory,
                         );
                         if result.is_err() || new_path == path {
                             let _ = response_tx.send(result);
@@ -1076,13 +1160,19 @@ fn start_history_worker(
                     let result = if !pending_save {
                         Ok(())
                     } else if pending_content {
-                        save_project(&path, &project, &observed_fingerprint, attachment.as_mut())
+                        save_project(
+                            &path,
+                            &project,
+                            &observed_fingerprint,
+                            attachment.as_mut(),
+                            in_memory,
+                        )
                     } else {
                         save_view_state_project(
                             &path,
                             &project,
                             &observed_fingerprint,
-                            attachment.is_some(),
+                            attachment.is_some() || in_memory,
                         )
                     };
                     let saved = result.is_ok();
@@ -1100,6 +1190,7 @@ fn start_history_worker(
     ACTIVE_SESSION.with(|slot| {
         *slot.borrow_mut() = Some(ActiveSession {
             attached,
+            publish_before_commit,
             document,
             sender: sender.clone(),
             fingerprint,
@@ -1114,6 +1205,7 @@ fn save_project(
     project: &Arc<Project>,
     fingerprint: &Mutex<Option<String>>,
     attachment: Option<&mut Attachment>,
+    in_memory: bool,
 ) -> Result<(), String> {
     let result = if let Some(attachment) = attachment {
         let result = publish_attached(path, project, attachment);
@@ -1125,6 +1217,8 @@ fn save_project(
             Err(error) => SaveStatus::Failed(error.clone()),
         });
         result
+    } else if in_memory {
+        View::capture(project).write(path)
     } else {
         write_project(path, project, fingerprint, true)
     };
@@ -1139,13 +1233,25 @@ fn publish_attached(
     project: &Arc<Project>,
     attachment: &mut Attachment,
 ) -> Result<(), String> {
+    let Some(backup) = &attachment.recovery else {
+        if !Arc::ptr_eq(&attachment.published, project) {
+            (attachment.publish)(&attachment.published, project).map_err(|error| match error {
+                PublishError::Retry(error) | PublishError::Conflict(error) => error,
+            })?;
+            attachment.published = project.clone();
+            attachment.published_at = Instant::now();
+        }
+        if let Err(error) = View::capture(project).write(path) {
+            tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
+        }
+        return Ok(());
+    };
     if !Arc::ptr_eq(&attachment.published, project)
         && attachment
             .staged
             .as_ref()
             .is_none_or(|staged| !Arc::ptr_eq(staged, project))
     {
-        let backup = &attachment.recovery;
         fs::create_dir_all(backup.parent().expect("recovery path has a parent"))
             .map_err(|error| error.to_string())
             .and_then(|()| storage::write_project(backup, project))
@@ -1154,7 +1260,7 @@ fn publish_attached(
     }
     match (attachment.publish)(&attachment.published, project) {
         Ok(()) => {
-            recovery::discard(&attachment.recovery);
+            recovery::discard(backup);
             if let Err(error) = View::capture(project).write(path) {
                 tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
             }
@@ -1162,22 +1268,20 @@ fn publish_attached(
         Err(PublishError::Retry(error)) => {
             return Err(format!(
                 "{error}. Unpublished edits have been saved at {}",
-                attachment.recovery.display()
+                backup.display()
             ));
         }
         Err(PublishError::Conflict(error)) => {
-            let backup = attachment
-                .recovery
-                .with_file_name(format!("{}.shrimp", Uuid::new_v4()));
-            fs::rename(&attachment.recovery, &backup).map_err(|rename_error| {
+            let conflict = backup.with_file_name(format!("{}.shrimp", Uuid::new_v4()));
+            fs::rename(backup, &conflict).map_err(|rename_error| {
                 format!(
                     "{error}. Pending edits remain at {} ({rename_error})",
-                    attachment.recovery.display()
+                    backup.display()
                 )
             })?;
             attachment.conflict = Some(format!(
                 "{error}. Conflicting edits were preserved in {}",
-                backup.display()
+                conflict.display()
             ));
         }
     }

@@ -54,6 +54,16 @@ pub struct ClipMetadata {
     pub embedded_lut: Option<CubeLut>,
 }
 
+impl ClipMetadata {
+    /// Whether the clip requests its embedded LUT during RAW development.
+    pub fn apply_embedded_lut(&self) -> bool {
+        !self
+            .post_3dlut_mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("disabled"))
+    }
+}
+
 /// Per-frame metadata parsed from an optional leading `bmdf` atom.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameMetadata {
@@ -216,10 +226,14 @@ fn parse_bmdf(data: &[u8], meta: &mut FrameMetadata) {
                     meta.white_balance_tint = Some(f32::from(tint));
                 }
             }
-            b"isoe" if payload.len() >= 2 => {
-                let iso = u16::from_be_bytes([payload[0], payload[1]]);
+            b"isoe" => {
+                let iso = match *payload {
+                    [hi, lo] => u32::from(u16::from_be_bytes([hi, lo])),
+                    [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
+                    _ => 0,
+                };
                 if iso > 0 {
-                    meta.iso = Some(u32::from(iso));
+                    meta.iso = Some(iso);
                 }
             }
             b"expo" if payload.len() >= 4 => {
@@ -672,7 +686,14 @@ fn parse_meta_box(meta: &[u8], out: &mut ClipMetadata) {
             }
             "post_3dlut_mode" => out.post_3dlut_mode = decode_meta_string(dtype, val),
             "post_3dlut_embedded_size" => raw_lut_size = decode_meta_u32(dtype, val),
-            "post_3dlut_embedded_title" => raw_lut_title = decode_meta_string(dtype, val),
+            "post_3dlut_embedded_name" => {
+                if let Some(name) = decode_meta_string(dtype, val) {
+                    raw_lut_title = Some(name);
+                }
+            }
+            "post_3dlut_embedded_title" if raw_lut_title.is_none() => {
+                raw_lut_title = decode_meta_string(dtype, val);
+            }
             "post_3dlut_embedded_data" if dtype == 22 || dtype == 0 => {
                 raw_lut_data = Some(val);
             }
@@ -687,19 +708,10 @@ fn parse_meta_box(meta: &[u8], out: &mut ClipMetadata) {
         }
     }
 
-    let lut_disabled = out
-        .post_3dlut_mode
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("disabled"));
-    if !lut_disabled {
-        if let (Some(size), Some(raw)) = (raw_lut_size, raw_lut_data)
-            && let Ok(lut) = CubeLut::from_b_fastest_f32(size, raw_lut_title, raw)
-        {
-            out.embedded_lut = Some(lut);
-        } else if let Some(lut) = text_lut {
-            out.embedded_lut = Some(lut);
-        }
-    }
+    out.embedded_lut = raw_lut_size
+        .zip(raw_lut_data)
+        .and_then(|(size, raw)| CubeLut::from_b_fastest_f32(size, raw_lut_title, raw).ok())
+        .or(text_lut);
 }
 
 fn decode_meta_u32_pair(dtype: u32, val: &[u8]) -> Option<[u32; 2]> {

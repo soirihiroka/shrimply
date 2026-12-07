@@ -12,6 +12,11 @@ pub(super) fn inspect(
     snapshot: AssetSnapshot,
     file_kind: FileKind,
 ) -> Result<MediaInfo, String> {
+    if source.has_bound_metadata()
+        && let Some(info) = inspect_project_media(&source, &snapshot, file_kind)?
+    {
+        return Ok(info);
+    }
     let path = snapshot.path();
     let vendor = VideoDecoderSession::open_vendor(&snapshot, 0, None, None)?;
     let input = match shrimply_media_info::demux::open_asset_with_interrupt(&snapshot, || false) {
@@ -113,6 +118,63 @@ pub(super) fn inspect(
         caption_cues: Vec::new(),
         layered_image_layers: Vec::new(),
     })
+}
+
+fn inspect_project_media(
+    source: &Asset,
+    snapshot: &AssetSnapshot,
+    file_kind: FileKind,
+) -> Result<Option<MediaInfo>, String> {
+    let info = shrimply_media_info::inspect(source)?;
+    let mut video_sizes = Vec::new();
+    let mut video_fps = None;
+    let mut audio_streams = 0;
+    let mut video_streams = 0;
+    for stream in &info.streams {
+        if stream.disposition.contains("ATTACHED_PIC") {
+            continue;
+        }
+        match stream.kind.as_str() {
+            "audio" => audio_streams += 1,
+            "video" if file_kind != FileKind::Audio => {
+                video_streams += 1;
+                if let Some(video) = stream
+                    .video
+                    .as_ref()
+                    .filter(|video| video.width != 0 && video.height != 0)
+                {
+                    video_sizes.push(UVec2::new(video.width, video.height));
+                    if video_fps.is_none() {
+                        video_fps = video
+                            .average_frame_rate
+                            .as_ref()
+                            .or(video.nominal_frame_rate.as_ref())
+                            .filter(|rate| rate.numerator > 0 && rate.denominator > 0)
+                            .map(|rate| panko_core::fraction_new(rate.numerator, rate.denominator));
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
+            _ => {}
+        }
+    }
+    if video_streams == 0 && audio_streams == 0 {
+        return Ok(None);
+    }
+    Ok(Some(MediaInfo {
+        source: source.clone(),
+        snapshot: snapshot.clone(),
+        project_file: None,
+        duration: info.playback_duration().unwrap_or(Time::ZERO),
+        visual_kind: (video_streams > 0).then_some(VisualMediaKind::Video),
+        video_streams,
+        video_sizes,
+        video_fps,
+        audio_streams,
+        caption_cues: Vec::new(),
+        layered_image_layers: Vec::new(),
+    }))
 }
 
 pub fn video_dimensions(path: &Path, track_id: u32) -> Option<UVec2> {

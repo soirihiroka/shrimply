@@ -25,7 +25,9 @@ use shrimply_components_appkit::{
 };
 use shrimply_editor_state::player_state;
 use shrimply_inspector_core::{InspectorController, InspectorSection, InspectorTarget};
-use shrimply_inspector_ffi::{InspectorDocument, InspectorItem, InspectorListItem};
+use shrimply_inspector_ffi::{
+    InspectorDocument, InspectorItem, InspectorListItem, MediaBinSelection,
+};
 use shrimply_project_document::project::Project;
 use shrimply_timeline_edit::selection_state;
 use std::cell::{Cell, RefCell};
@@ -57,6 +59,7 @@ struct State {
     visible_document: RefCell<Option<InspectorDocument>>,
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
     media_drop: RefCell<Weak<media_drop::MediaDrop>>,
+    media_selection: Rc<RefCell<MediaBinSelection>>,
     font_activation: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>>,
 }
 
@@ -192,6 +195,7 @@ impl Inspector {
             visible_document: RefCell::new(None),
             visible_scroll: Rc::new(RefCell::new(None)),
             media_drop: RefCell::new(Weak::default()),
+            media_selection: Default::default(),
             font_activation: RefCell::new(font_activation),
         });
         shrimply_editor_state::preferences::connect(&preferences, {
@@ -372,7 +376,11 @@ impl State {
         mtm: MainThreadMarker,
     ) -> Retained<NSView> {
         use objc2::MainThreadOnly;
-        use objc2_app_kit::{NSButton, NSMenu, NSTextAlignment, NSTextField};
+        use objc2_app_kit::{
+            NSCellImagePosition, NSColor, NSImageView, NSLayoutConstraintOrientation,
+            NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
+            NSTextAlignment, NSTextField,
+        };
         use objc2_foundation::{NSPoint, NSString, ns_string};
         use shrimply_components_appkit::{
             ActionButton, SingleLineTextInput, attach_menu, column_append, row_stack,
@@ -392,77 +400,101 @@ impl State {
             attach_menu(&item, move || context.activate(&action, mtm), mtm);
         }
 
-        let drop = media_drop::MediaDrop::new(context.clone(), mtm);
+        self.media_selection
+            .borrow_mut()
+            .retain(files.iter().map(|file| file.path.as_str()));
+        let drop = media_drop::MediaDrop::new(context.clone(), self.media_selection.clone(), mtm);
         self.media_drop.replace(Weak::new(&*drop));
         let toolbar = row_stack(6.0, mtm);
         let column = column_stack(4.0, mtm);
         column.setDetachesHiddenViews(true);
-        let rows: Vec<_> = files
-            .iter()
-            .map(|file| {
-                let row = if file.kind == shrimply_inspector_core::ControlKind::Action {
-                    let row = control::view(file, context, mtm);
-                    if let Some(button) = row.downcast_ref::<NSButton>() {
-                        button.setAlignment(NSTextAlignment::Left);
-                        button.setBordered(false);
-                    }
-                    row
-                } else {
-                    let row = row_stack(6.0, mtm);
-                    if !file.prefix_icon.is_empty() {
-                        row.addArrangedSubview(&objc2_app_kit::NSImageView::imageViewWithImage(
-                            &shrimply_components_appkit::symbol(&file.prefix_icon, ""),
-                            mtm,
-                        ));
-                    }
-                    row.addArrangedSubview(&NSTextField::labelWithString(
-                        &NSString::from_str(&file.label),
-                        mtm,
-                    ));
-                    if !file.value.is_empty() {
-                        row.addArrangedSubview(&NSTextField::labelWithString(
-                            &NSString::from_str(&text(&file.value)),
-                            mtm,
-                        ));
-                    }
-                    Retained::into_super(row)
-                };
-                if !file.tooltip.is_empty() {
-                    row.setToolTip(Some(&NSString::from_str(&file.tooltip)));
-                }
-                if !file.drag_payload.is_empty() {
-                    drop.attach_source(&row, file.drag_payload.clone(), mtm);
-                }
-                let row = if let Some((icon, label)) = file.media_access {
-                    let label = text(label);
-                    let status = objc2_app_kit::NSImageView::imageViewWithImage(
-                        &shrimply_components_appkit::symbol(icon, &label),
-                        mtm,
-                    );
-                    status.setToolTip(Some(&NSString::from_str(&label)));
-                    status.setContentHuggingPriority_forOrientation(
-                        objc2_app_kit::NSLayoutPriorityRequired,
-                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-                    );
-                    let file_row = row_stack(6.0, mtm);
-                    file_row.addArrangedSubview(&row);
-                    file_row.addArrangedSubview(&status);
-                    Retained::into_super(file_row)
-                } else {
-                    row
-                };
-                if !file.path.is_empty() {
-                    drop.attach_file_menu(&row, file.path.clone(), mtm);
-                }
+        for file in files {
+            let row = row_stack(6.0, mtm);
+            row.setEdgeInsets(NSEdgeInsets {
+                top: 4.0,
+                left: 6.0,
+                bottom: 4.0,
+                right: 6.0,
+            });
+            if file.path.is_empty() {
+                row.addArrangedSubview(&NSTextField::labelWithString(
+                    &NSString::from_str(&text(&file.label)),
+                    mtm,
+                ));
                 column_append_intrinsic(&column, &row);
-                (file.path.clone(), row)
-            })
-            .collect();
+                continue;
+            }
+            let button = ActionButton::new(
+                &file.label,
+                {
+                    let row = Weak::new(&*row);
+                    let drop = Weak::new(&*drop);
+                    move || {
+                        if let (Some(row), Some(drop)) = (row.load(), drop.load()) {
+                            drop.select_row(&row);
+                        }
+                    }
+                },
+                mtm,
+            );
+            let button = button.view();
+            button.setBordered(false);
+            button.setAlignment(NSTextAlignment::Natural);
+            if !file.prefix_icon.is_empty() {
+                button.setImage(Some(&shrimply_components_appkit::symbol(
+                    &file.prefix_icon,
+                    "",
+                )));
+                button.setImagePosition(NSCellImagePosition::ImageLeading);
+            }
+            button.setUsesSingleLineMode(true);
+            button.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+            button.setContentHuggingPriority_forOrientation(
+                NSLayoutPriorityDefaultLow,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            button.setContentCompressionResistancePriority_forOrientation(
+                NSLayoutPriorityDefaultLow,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            row.addArrangedSubview(button);
+            if !file.value.is_empty() {
+                let value =
+                    NSTextField::labelWithString(&NSString::from_str(&text(&file.value)), mtm);
+                value.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                row.addArrangedSubview(&value);
+            }
+            if !file.tooltip.is_empty() {
+                row.setToolTip(Some(&NSString::from_str(&file.tooltip)));
+            }
+            if let Some((icon, label)) = file.media_access {
+                let label = text(label);
+                let status = NSImageView::imageViewWithImage(
+                    &shrimply_components_appkit::symbol(icon, &label),
+                    mtm,
+                );
+                status.setToolTip(Some(&NSString::from_str(&label)));
+                status.setContentHuggingPriority_forOrientation(
+                    NSLayoutPriorityRequired,
+                    NSLayoutConstraintOrientation::Horizontal,
+                );
+                row.addArrangedSubview(&status);
+            }
+            drop.attach_row(
+                &row,
+                button,
+                file.path.clone(),
+                file.drag_payload.clone(),
+                mtm,
+            );
+            column_append_intrinsic(&column, &row);
+        }
         let list = self.list.clone();
         let query = list.borrow().media_query.clone();
+        let media_drop = Weak::new(&*drop);
         let filter = move |query: String| {
-            for (path, row) in &rows {
-                row.setHidden(!shrimply_inspector_ffi::media_bin_matches(path, &query));
+            if let Some(drop) = media_drop.load() {
+                drop.filter(&query);
             }
             list.borrow_mut().media_query = query;
         };

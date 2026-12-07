@@ -1,30 +1,15 @@
 use serde::de::DeserializeOwned;
 use shrimply_project_document::project::VideoItem;
 use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect, color_grading::ColorGradingModifier,
+    ModifierEffect, RasterModifierEffect,
+    color_grading::{ColorGradingGamut, ColorGradingModifier, ColorGradingTransfer},
 };
 
 use crate::{ControlKind, InspectorControl, InspectorRuntime, InspectorSection, NumberSpec};
 
-const TRANSFER_CHOICES: &[(&str, &str)] = &[
-    ("srgb", "sRGB"),
-    ("rec709", "Rec.709"),
-    ("linear", "Linear"),
-    ("bmd_film_gen5", "Blackmagic Film Gen 5"),
-    ("bmd_film_gen4", "Blackmagic Film Gen 4"),
-    ("bmd_extended_video", "Blackmagic Extended Video"),
-    ("aces_cct", "ACEScct"),
-    ("red_log3g10", "RED Log3G10"),
-];
-
-const GAMUT_CHOICES: &[(&str, &str)] = &[
-    ("rec709", "sRGB / Rec.709"),
-    ("rec2020", "Rec.2020"),
-    ("red_wide_gamut_rgb", "REDWideGamutRGB"),
-];
-
 pub(super) fn presentation(
     value: &ColorGradingModifier,
+    source: &shrimply_asset::Asset,
     index: usize,
     modifier_id: uuid::Uuid,
     runtime: InspectorRuntime,
@@ -32,37 +17,128 @@ pub(super) fn presentation(
     let base = format!("/modifiers/{index}/effect/effect/config");
     let mut section = InspectorSection::default();
 
-    section.add(color_selector(
-        format!("{base}/input_transfer"),
-        "Input transfer",
-        enum_text(value.input_transfer),
-        "edit-color-grading-input-space",
-        modifier_id,
-        TRANSFER_CHOICES,
-    ));
-    section.add(color_selector(
-        format!("{base}/output_transfer"),
-        "Output transfer",
-        enum_text(value.output_transfer),
-        "edit-color-grading-output-space",
-        modifier_id,
-        TRANSFER_CHOICES,
-    ));
-    section.add(color_selector(
-        format!("{base}/input_gamut"),
-        "Input gamut",
-        enum_text(value.input_gamut),
-        "edit-color-grading-input-space",
-        modifier_id,
-        GAMUT_CHOICES,
-    ));
-    section.add(color_selector(
-        format!("{base}/output_gamut"),
-        "Output gamut",
-        enum_text(value.output_gamut),
-        "edit-color-grading-output-space",
-        modifier_id,
-        GAMUT_CHOICES,
+    if value.use_embedded_braw_lut
+        || source
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("braw"))
+    {
+        section.add(color_selector(
+            format!("{base}/use_embedded_braw_lut"),
+            "LUT source",
+            value.use_embedded_braw_lut.to_string(),
+            "edit-color-grading-lut",
+            modifier_id,
+            &[("false", "LUT file"), ("true", "Embedded BRAW LUT")],
+        ));
+    }
+
+    if !value.use_embedded_braw_lut {
+        section.add(
+            InspectorControl::new(
+                ControlKind::Text,
+                format!("{base}/lut_path"),
+                "LUT file (.cube, .spi1d, .spi3d)",
+            )
+            .value(value.lut_path.clone())
+            .immediate_commit("edit-color-grading-lut")
+            .target(modifier_id),
+        );
+        if !value.lut_path.is_empty() {
+            if let Err(error) =
+                shrimply_visual_core::raster_modifiers::load_lut_cached(&value.lut_path)
+            {
+                section.add(
+                    InspectorControl::new(
+                        ControlKind::ReadOnly,
+                        format!("{base}/lut_status"),
+                        "LUT status",
+                    )
+                    .value(error),
+                );
+            }
+            section.add(color_selector(
+                format!("{base}/lut_before_grade"),
+                "LUT position",
+                value.lut_before_grade.to_string(),
+                "edit-color-grading-lut",
+                modifier_id,
+                &[
+                    ("true", "Input (before grading)"),
+                    ("false", "Look (after grading)"),
+                ],
+            ));
+        }
+        let input_lut = value.lut_before_grade && !value.lut_path.is_empty();
+        for (field, label, selection, commit, choices) in [
+            (
+                "input_transfer",
+                if input_lut {
+                    "LUT output transfer"
+                } else {
+                    "Input transfer"
+                },
+                enum_text(value.input_transfer),
+                "edit-color-grading-input-space",
+                ColorGradingTransfer::CHOICES,
+            ),
+            (
+                "input_gamut",
+                if input_lut {
+                    "LUT output gamut"
+                } else {
+                    "Input gamut"
+                },
+                enum_text(value.input_gamut),
+                "edit-color-grading-input-space",
+                ColorGradingGamut::CHOICES,
+            ),
+            (
+                "output_transfer",
+                "Grade output transfer",
+                enum_text(value.output_transfer),
+                "edit-color-grading-output-space",
+                ColorGradingTransfer::CHOICES,
+            ),
+            (
+                "output_gamut",
+                "Grade output gamut",
+                enum_text(value.output_gamut),
+                "edit-color-grading-output-space",
+                ColorGradingGamut::CHOICES,
+            ),
+        ] {
+            let tooltip = if commit == "edit-color-grading-input-space" {
+                "Color encoding entering the grade"
+            } else {
+                "Color encoding passed to the next effect"
+            };
+            section.add(
+                color_selector(
+                    format!("{base}/{field}"),
+                    label,
+                    selection,
+                    commit,
+                    modifier_id,
+                    choices,
+                )
+                .tooltip(tooltip),
+            );
+        }
+    }
+    section.add(super::modifier_scalar_control(
+        format!("{base}/lut_intensity"),
+        "LUT intensity",
+        &value.lut_intensity,
+        runtime,
+        NumberSpec {
+            minimum: 0.0,
+            maximum: 1.0,
+            drag_step: 0.01,
+            digits: 2,
+            unit: "",
+        },
+        false,
     ));
 
     for (field, label, channels, minimum, maximum) in [
@@ -243,30 +319,6 @@ pub(super) fn presentation(
         ));
     }
 
-    section.add(
-        InspectorControl::new(
-            ControlKind::Text,
-            format!("{base}/lut_path"),
-            "3D LUT (.cube)",
-        )
-        .value(value.lut_path.clone())
-        .immediate_commit("edit-color-grading-lut")
-        .target(modifier_id),
-    );
-    section.add(super::modifier_scalar_control(
-        format!("{base}/lut_intensity"),
-        "LUT intensity",
-        &value.lut_intensity,
-        runtime,
-        NumberSpec {
-            minimum: 0.0,
-            maximum: 1.0,
-            drag_step: 0.01,
-            digits: 2,
-            unit: "",
-        },
-        false,
-    ));
     section
 }
 
@@ -283,6 +335,8 @@ pub(super) fn set_field(
             | "effect/effect/config/input_gamut"
             | "effect/effect/config/output_gamut"
             | "effect/effect/config/lut_path"
+            | "effect/effect/config/use_embedded_braw_lut"
+            | "effect/effect/config/lut_before_grade"
     ) {
         return None;
     }
@@ -307,6 +361,20 @@ pub(super) fn set_field(
         "effect/effect/config/input_gamut" => set(&mut value.input_gamut, enum_value(text)),
         "effect/effect/config/output_gamut" => set(&mut value.output_gamut, enum_value(text)),
         "effect/effect/config/lut_path" => set(&mut value.lut_path, Ok(text.trim().to_string())),
+        "effect/effect/config/lut_before_grade" => set(
+            &mut value.lut_before_grade,
+            text.parse().map_err(|_| "Invalid LUT position".into()),
+        ),
+        "effect/effect/config/use_embedded_braw_lut" => {
+            let next = match text {
+                "true" => item.file.snapshot().and_then(|source| {
+                    shrimply_visual_core::raster_modifiers::embedded_braw_lut(source).map(|_| true)
+                }),
+                "false" => Ok(false),
+                _ => Err("Invalid LUT source".into()),
+            };
+            set(&mut value.use_embedded_braw_lut, next)
+        }
         _ => unreachable!(),
     })
 }

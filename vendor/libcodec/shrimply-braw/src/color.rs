@@ -220,7 +220,11 @@ impl DevelopOptions {
             iso: meta.iso,
             gamut,
             transfer,
-            lut: meta.embedded_lut.clone(),
+            lut: meta
+                .embedded_lut
+                .as_ref()
+                .filter(|_| meta.apply_embedded_lut())
+                .cloned(),
             ..Self::default()
         };
 

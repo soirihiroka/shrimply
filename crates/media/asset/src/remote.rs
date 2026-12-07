@@ -131,6 +131,24 @@ pub fn public_source_url(value: &str) -> Result<String, String> {
 pub fn load(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
     request(url, max_bytes, false)
 }
+
+/// Fetch the complete response for a project server capture.
+pub fn copy_once(url: &str, mut destination: impl std::io::Write) -> Result<u64, String> {
+    let url = normalized_url(url)?;
+    let mut response = client()?
+        .get(url)
+        .header(header::ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(20 * 60))
+        .send()
+        .map_err(|error| error.without_url().to_string())?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "HTTP {} while capturing a complete resource",
+            response.status()
+        ));
+    }
+    std::io::copy(&mut response, &mut destination).map_err(|error| error.to_string())
+}
 /// Hosts can explicitly revalidate; remote resources are never polled by file watchers.
 pub fn refresh(url: &str, max_bytes: usize) -> Result<Arc<Download>, String> {
     request(url, max_bytes, true)

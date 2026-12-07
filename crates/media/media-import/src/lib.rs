@@ -124,11 +124,21 @@ pub struct MediaInfo {
     pub caption_cues: Vec<VttCue>,
 }
 
+#[derive(Default)]
 pub struct ImportResult {
     pub selection: Vec<ItemKey>,
     pub video: bool,
     pub audio: bool,
     pub captions: bool,
+}
+
+impl ImportResult {
+    pub fn append(&mut self, next: Self) {
+        self.selection.extend(next.selection);
+        self.video |= next.video;
+        self.audio |= next.audio;
+        self.captions |= next.captions;
+    }
 }
 
 pub fn approve_inspection(path: &Path) -> Result<(), String> {
@@ -264,16 +274,18 @@ pub fn inspect_project_ebi(
 pub fn inspect_ebi_bundle(
     source: &Path,
     root: &Path,
-    canvas_size: CanvasSize,
+    project: &shrimply_project_document::project::Project,
     default_duration: Time,
 ) -> Result<(MediaInfo, Vec<String>), String> {
+    let canvas_size = project.canvas_size;
     let entry = source
         .strip_prefix(root)
         .map_err(|_| format!("{} is outside the Ebi import root", source.display()))?
         .to_str()
         .ok_or("Ebi source path must be UTF-8")?
         .replace('\\', "/");
-    let sources = ebi_lang::FileSources::new(root)?;
+    let sources =
+        ebi_lang::FileSources::new(root)?.with_project_http(project.project_http_assets.clone());
     let snapshot = Asset::new(source).snapshot()?;
     let mut engine = ebi_engine(canvas_size);
     let prepared = engine

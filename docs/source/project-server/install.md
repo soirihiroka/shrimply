@@ -20,6 +20,7 @@ $ docker run -d --name shrimply-project-server --restart unless-stopped \
 
 The `shrimply-projects` volume holds the database and media. Stop the
 container before backing up or moving the volume.
+Use a fresh volume when setting up protocol 6 with the shared blob store.
 
 ## Connect from Shrimply
 

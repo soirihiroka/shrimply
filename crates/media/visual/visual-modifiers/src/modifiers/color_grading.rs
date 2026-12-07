@@ -6,29 +6,7 @@ use uuid::Uuid;
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 use shrimply_property_model::timeline_value::*;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColorGradingTransfer {
-    #[default]
-    Srgb,
-    Linear,
-    BmdFilmGen5,
-    BmdFilmGen4,
-    BmdExtendedVideo,
-    AcesCct,
-    #[serde(rename = "red_log3g10")]
-    RedLog3G10,
-    Rec709,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColorGradingGamut {
-    #[default]
-    Rec709,
-    Rec2020,
-    RedWideGamutRgb,
-}
+pub use ika_compositing::{ColorGradingGamut, ColorGradingTransfer};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ColorGradingModifier {
@@ -73,6 +51,11 @@ pub struct ColorGradingModifier {
     pub luma_max: TimelineValue<f32>,
     #[serde(default)]
     pub lut_path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_embedded_braw_lut: bool,
+    // Missing values in saved grades use their original post-grade LUT order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lut_before_grade: bool,
     pub lut_intensity: TimelineValue<f32>,
 }
 
@@ -104,6 +87,8 @@ impl Default for ColorGradingModifier {
             luma_min: zero(),
             luma_max: one(),
             lut_path: String::new(),
+            use_embedded_braw_lut: false,
+            lut_before_grade: true,
             lut_intensity: TimelineValue::<f32>::new_const(1.0),
         }
     }

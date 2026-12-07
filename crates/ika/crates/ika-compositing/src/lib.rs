@@ -8,7 +8,7 @@ pub use gpu::{AlignedCompositor, AlignedLayer, ColorGradingPipeline, Compositor,
 pub mod grading;
 pub use grading::{
     ColorGradingGamut, ColorGradingSpec, ColorGradingTransfer, CubeLut, kelvin_tint_relative_gains,
-    load_cube_lut_cached,
+    load_lut_cached, read_braw_grading_lut,
 };
 
 use panko::Color;

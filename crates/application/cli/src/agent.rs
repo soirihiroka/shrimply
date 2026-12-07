@@ -149,7 +149,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     let project_path = root
         .get_one::<String>("project")
         .or(positional)
-        .map(|path| std::path::absolute(path).map_err(|error| error.to_string()))
+        .map(|path| shrimply_project_service::project_argument(std::ffi::OsStr::new(path)))
         .transpose()?;
     if path == "project serve" {
         let definition = commands::get(path)?;
@@ -157,7 +157,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             .map_err(|error| format!("invalid arguments: {error}"))?;
         let path = project_path.ok_or("invalid arguments: --project is required")?;
         if root.get_flag("dry-run") {
-            project::load_project_snapshot(&path)?;
+            attached::load_saved_snapshot(&path)?;
             return Ok(
                 json!({"success":true,"project":path,"dry_run":true,"planned":{"serve":"headless"}}),
             );
@@ -218,6 +218,110 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             json!({"cli":BuildVersion::current(),"editor":editor,"editor_error":editor_error}),
         );
     }
+    if definition.name == "create_project" {
+        let request: CreateProjectRequest = serde_json::from_value(
+            (definition.validate)(arguments)
+                .map_err(|error| format!("invalid arguments: {error}"))?,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut document = project::Project {
+            caption_tracks: vec![project::CaptionTrack::default()],
+            video_tracks: vec![project::VisualTrack::default()],
+            audio_tracks: vec![project::AudioTrack::default()],
+            ..Default::default()
+        };
+        shrimply_editing_api::extra::settings(
+            &mut document,
+            &ProjectSettingsRequest {
+                name: request.name,
+                width: request.width,
+                height: request.height,
+                fps: request.fps,
+            },
+        )?;
+        let path = project_path.or_else(|| request.project_path.map(PathBuf::from));
+        let (document, location) = if let Some(server) = request.server {
+            if dry_run {
+                return Ok(
+                    json!({"success":true,"dry_run":true,"planned":{"create":document,"server":server}}),
+                );
+            }
+            let (workspace, version) = SharedWorkspace::create(&server, &document)?;
+            let link = workspace.link();
+            let location = json!({"kind":"remote","server":link.server,"id":link.project_id,"target":link.argument()});
+            (std::sync::Arc::unwrap_or_clone(version.project), location)
+        } else {
+            let path =
+                path.ok_or("invalid arguments: --project is required to create a local project")?;
+            if !project::is_project_path(&path) || SharedWorkspace::open(&path)?.is_some() {
+                return Err("new local projects require a local .shrimp path".into());
+            }
+            if path.try_exists().map_err(|error| error.to_string())? {
+                return Err("project already exists; creation never overwrites a file".into());
+            }
+            if dry_run {
+                return Ok(
+                    json!({"success":true,"project":path,"dry_run":true,"planned":{"create":document}}),
+                );
+            }
+            project::create_new_project_file(&path, &document)?;
+            if let Err(error) = shrimply_project_service::catalog::register(&path, &document) {
+                eprintln!("Could not register project: {error}");
+            }
+            (document, json!({"kind":"local","path":path}))
+        };
+        return Ok(
+            json!({"success":true,"command":path_string(definition),"result":{
+                "created":true,"location":location,"content_revision":preview::revision(&document)?
+            }}),
+        );
+    }
+    if definition.name == "connect_project" {
+        let request: ConnectProjectRequest = serde_json::from_value(
+            (definition.validate)(arguments)
+                .map_err(|error| format!("invalid arguments: {error}"))?,
+        )
+        .map_err(|error| error.to_string())?;
+        let path = match (request.server, request.remote_project_id) {
+            (Some(server), Some(id)) => {
+                let id = id
+                    .parse::<uuid::Uuid>()
+                    .map_err(|error| error.to_string())?;
+                shrimply_project_service::ProjectLink::new(&server, id)?.session_path()
+            }
+            (None, None) => project_path
+                .or_else(|| request.project_path.map(PathBuf::from))
+                .ok_or("invalid arguments: --project is required")?,
+            _ => {
+                return Err(
+                    "invalid arguments: --server and --remote-project-id must be used together"
+                        .into(),
+                );
+            }
+        };
+        let shared = SharedWorkspace::open(&path)?;
+        let target = shared
+            .as_ref()
+            .map(|workspace| workspace.link().argument())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        if dry_run {
+            attached::load_saved_snapshot(&path)?;
+            return Ok(
+                json!({"success":true,"project":target,"dry_run":true,"planned":{
+                    "open":if shared.is_some() {"shared"} else {"headless"}
+                }}),
+            );
+        }
+        if !path.is_file() && shared.is_none() {
+            return Err("project does not exist".into());
+        }
+        let mode = open_bridge(&path, force_version)?
+            .handshake(None)
+            .map_err(|error| error.to_string())?;
+        return Ok(
+            json!({"success":true,"project":target,"result":{"mode":mode,"ready":true,"opened":true}}),
+        );
+    }
     let path = project_path
         .or_else(|| {
             arguments
@@ -229,9 +333,6 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     let path = project::normalized_project_path(
         &std::path::absolute(path).map_err(|error| error.to_string())?,
     );
-    if matches!(definition.name, "create_project" | "connect_project") {
-        arguments["project_path"] = Value::String(path.to_string_lossy().into_owned());
-    }
     if definition.name == "render_project" {
         let request = (definition.validate)(arguments)
             .map_err(|error| format!("invalid arguments: {error}"))?;
@@ -259,92 +360,6 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     resolve_addresses(leaf, definition, &path, &mut arguments, force_version)?;
     arguments =
         (definition.validate)(arguments).map_err(|error| format!("invalid arguments: {error}"))?;
-    if definition.name == "create_project" {
-        let request: CreateProjectRequest =
-            serde_json::from_value(arguments).map_err(|error| error.to_string())?;
-        let mut project = project::Project {
-            caption_tracks: vec![project::CaptionTrack::default()],
-            video_tracks: vec![project::VisualTrack::default()],
-            audio_tracks: vec![project::AudioTrack::default()],
-            ..Default::default()
-        };
-        shrimply_editing_api::extra::settings(
-            &mut project,
-            &ProjectSettingsRequest {
-                name: request.name,
-                width: request.width,
-                height: request.height,
-                fps: request.fps,
-            },
-        )?;
-        if !project::is_project_path(&path) {
-            return Err("new projects require a .shrimp extension".into());
-        }
-        if path.try_exists().map_err(|error| error.to_string())? {
-            return Err("project already exists; creation never overwrites a file".into());
-        }
-        if dry_run {
-            return Ok(
-                json!({"success":true,"command":path_string(definition),"project":path,"dry_run":true,"planned":{"create":project}}),
-            );
-        }
-        let (project, location) = if let Some(server) = request.server {
-            let (workspace, document) = SharedWorkspace::create(&path, &server, &project)?;
-            let link = workspace.link();
-            let location = json!({"kind":"remote","server":link.server,"id":link.project_id});
-            (std::sync::Arc::unwrap_or_clone(document), location)
-        } else {
-            project::create_new_project_file(&path, &project)?;
-            (project, json!({"kind":"local"}))
-        };
-        if let Err(error) = shrimply_project_service::catalog::register(&path, &project) {
-            eprintln!("Could not register project: {error}");
-        }
-        return Ok(
-            json!({"success":true,"command":path_string(definition),"project":path,"result":{"created":true,"location":location,"content_revision":preview::revision(&project)?}}),
-        );
-    }
-    if definition.name == "connect_project" {
-        let request: ConnectProjectRequest =
-            serde_json::from_value(arguments).map_err(|error| error.to_string())?;
-        let remote = match (request.server, request.remote_project_id) {
-            (Some(server), Some(id)) => Some((
-                server,
-                id.parse::<uuid::Uuid>()
-                    .map_err(|error| error.to_string())?,
-            )),
-            (None, None) => None,
-            _ => {
-                return Err(
-                    "invalid arguments: --server and --remote-project-id must be used together"
-                        .into(),
-                );
-            }
-        };
-        if dry_run {
-            if remote.is_none() {
-                project::load_project_snapshot(&path)?;
-            }
-            return Ok(
-                json!({"success":true,"project":path,"dry_run":true,"planned":{"open":if remote.is_some() {"shared"} else {"headless"}}}),
-            );
-        }
-        if let Some((server, id)) = remote {
-            if !force_version && let Some(prompt) = VersionPrompt::remote(&server) {
-                return Err(version_error(&prompt));
-            }
-            SharedWorkspace::join(&path, &server, id)?;
-        }
-        if !path.is_file() {
-            return Err("project does not exist".into());
-        }
-        let mode = open_bridge(&path, force_version)?
-            .handshake(None)
-            .map_err(|error| error.to_string())?;
-        return Ok(json!({"success": true, "project": path, "result": {
-            "mode": mode, "ready": true, "opened": true
-        }}));
-    }
     let closing = definition.name == "project_close" && !dry_run;
     if closing && project::project_lock_owner(&path)?.is_none() {
         return Ok(

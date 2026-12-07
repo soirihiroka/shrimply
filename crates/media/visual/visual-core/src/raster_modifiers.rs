@@ -1,9 +1,13 @@
 //! Ordered raster state changes surrounding the shared pixel kernels.
+use std::sync::Arc;
+
+use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_color, resolve_scalar,
 };
-use shrimply_render_core::{VideoSampleMethod, effects::PixelEffect};
+pub use shrimply_render_core::load_lut_cached;
+use shrimply_render_core::{CubeLut, VideoSampleMethod, effects::PixelEffect};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 
 pub enum Operation {
@@ -278,7 +282,13 @@ pub fn modifier(
                 == shrimply_visual_modifiers::mask::MaskMode::Luminance,
             invert: mask.invert,
         })),
-        _ => operation(effect, evaluation, expressions, content_accurate)?,
+        _ => operation(
+            effect,
+            &request.item.file,
+            evaluation,
+            expressions,
+            content_accurate,
+        )?,
     };
     Ok(operation.map(|operation| Modifier {
         operation,
@@ -298,8 +308,31 @@ pub fn sampling(
     )
 }
 
-pub fn operation(
+#[cached::proc_macro::cached(
+    max_size = 16,
+    key = "(AssetSnapshot, Option<usize>)",
+    convert = { (source.clone(), source.bound_reader_identity()) },
+    sync_writes = "by_key",
+    companions = false
+)]
+pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Arc<CubeLut>, String> {
+    if !source
+        .path()
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("braw"))
+    {
+        return Err("An embedded BRAW LUT requires a Blackmagic RAW clip".into());
+    }
+    source.verify_current()?;
+    let mut reader = source.open_reader().map_err(|error| error.to_string())?;
+    let lut = shrimply_render_core::read_braw_grading_lut(&mut reader)?;
+    source.verify_current()?;
+    Ok(Arc::new(lut))
+}
+
+fn operation(
     effect: &RasterModifierEffect,
+    source: &shrimply_asset::Asset,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
     content_accurate: bool,
@@ -393,28 +426,24 @@ pub fn operation(
             })
         }
         RasterModifierEffect::ColorGrading(effect) => {
-            use shrimply_visual_modifiers::color_grading::{
-                ColorGradingGamut as ModGamut, ColorGradingTransfer as ModTransfer,
-            };
-            let map_transfer = |transfer| match transfer {
-                ModTransfer::Srgb => shrimply_render_core::ColorGradingTransfer::Srgb,
-                ModTransfer::Linear => shrimply_render_core::ColorGradingTransfer::Linear,
-                ModTransfer::BmdFilmGen5 => shrimply_render_core::ColorGradingTransfer::BmdFilmGen5,
-                ModTransfer::BmdFilmGen4 => shrimply_render_core::ColorGradingTransfer::BmdFilmGen4,
-                ModTransfer::BmdExtendedVideo => {
-                    shrimply_render_core::ColorGradingTransfer::BmdExtendedVideo
-                }
-                ModTransfer::AcesCct => shrimply_render_core::ColorGradingTransfer::AcesCct,
-                ModTransfer::RedLog3G10 => shrimply_render_core::ColorGradingTransfer::RedLog3G10,
-                ModTransfer::Rec709 => shrimply_render_core::ColorGradingTransfer::Rec709,
-            };
-            let map_gamut = |gamut| match gamut {
-                ModGamut::Rec709 => shrimply_render_core::ColorGradingGamut::Rec709,
-                ModGamut::Rec2020 => shrimply_render_core::ColorGradingGamut::Rec2020,
-                ModGamut::RedWideGamutRgb => {
-                    shrimply_render_core::ColorGradingGamut::RedWideGamutRgb
-                }
-            };
+            let (input_transfer, output_transfer, input_gamut, output_gamut, lut) =
+                if effect.use_embedded_braw_lut {
+                    (
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                        Some(embedded_braw_lut(source.snapshot()?)?),
+                    )
+                } else {
+                    (
+                        effect.input_transfer,
+                        effect.output_transfer,
+                        effect.input_gamut,
+                        effect.output_gamut,
+                        load_lut_cached(&effect.lut_path).ok().flatten(),
+                    )
+                };
             let mut resolve_rgb = |values: &[_; 3], min: f32, max: f32| {
                 values
                     .each_ref()
@@ -425,10 +454,10 @@ pub fn operation(
             let gain = resolve_rgb(&effect.gain, 0.0, 4.0);
             let offset = resolve_rgb(&effect.offset, -1.0, 1.0);
             Operation::ColorGrading(shrimply_render_core::ColorGradingSpec {
-                input_transfer: map_transfer(effect.input_transfer),
-                output_transfer: map_transfer(effect.output_transfer),
-                input_gamut: map_gamut(effect.input_gamut),
-                output_gamut: map_gamut(effect.output_gamut),
+                input_transfer,
+                output_transfer,
+                input_gamut,
+                output_gamut,
                 kelvin: resolve_scalar(&effect.kelvin, evaluation, expressions)
                     .clamp(2000.0, 15000.0),
                 tint: resolve_scalar(&effect.tint, evaluation, expressions).clamp(-100.0, 100.0),
@@ -461,9 +490,10 @@ pub fn operation(
                     .clamp(0.0, 1.0),
                 luma_min: resolve_scalar(&effect.luma_min, evaluation, expressions).clamp(0.0, 1.0),
                 luma_max: resolve_scalar(&effect.luma_max, evaluation, expressions).clamp(0.0, 1.0),
-                lut: shrimply_render_core::load_cube_lut_cached(&effect.lut_path),
+                lut,
                 lut_intensity: resolve_scalar(&effect.lut_intensity, evaluation, expressions)
                     .clamp(0.0, 1.0),
+                lut_before_grade: effect.use_embedded_braw_lut || effect.lut_before_grade,
             })
         }
         _ => {

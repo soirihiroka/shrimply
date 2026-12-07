@@ -142,7 +142,7 @@ pub struct Scene {
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     pending_seek: Option<Time>,
     suspended: bool,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     revision: u64,
     timeline_end: Time,
     expanded_paths: Vec<Vec<uuid::Uuid>>,

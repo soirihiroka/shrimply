@@ -27,7 +27,7 @@ impl CubeLut {
         let mut domain_max = [1.0_f32; 3];
         let mut table = Vec::new();
 
-        for raw_line in text.lines() {
+        for raw_line in text.trim_start_matches('\u{feff}').lines() {
             let line = raw_line.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
@@ -71,6 +71,25 @@ impl CubeLut {
                 domain_max = parse_rgb(rest)?;
                 continue;
             }
+            if let Some(rest) = line
+                .strip_prefix("LUT_1D_INPUT_RANGE")
+                .or_else(|| line.strip_prefix("LUT_3D_INPUT_RANGE"))
+            {
+                let (min, max) = rest
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .ok_or("Invalid Cube LUT input range")?;
+                let min = min
+                    .parse::<f32>()
+                    .map_err(|_| "Invalid Cube LUT input minimum")?;
+                let max = max
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|_| "Invalid Cube LUT input maximum")?;
+                domain_min = [min; 3];
+                domain_max = [max; 3];
+                continue;
+            }
             if line
                 .chars()
                 .next()
@@ -91,7 +110,10 @@ impl CubeLut {
             return Err("Cube LUT entry count does not match declared size");
         }
         for c in 0..3 {
-            if domain_max[c] <= domain_min[c] {
+            if !domain_min[c].is_finite()
+                || !domain_max[c].is_finite()
+                || domain_max[c] <= domain_min[c]
+            {
                 return Err("Invalid Cube LUT domain bounds");
             }
         }

@@ -76,15 +76,15 @@ pub(super) enum PaintTool {
 }
 
 const MIDDLE_MOUSE_BUTTON: isize = 2;
-const MASK_PASTEBOARD_TYPE: &str = "com.shrimply.mask-modifier";
 
-enum DropPayload {
-    ProjectFile(String),
-    Files(Vec<Retained<NSURL>>),
-    Mask(String),
+use shrimply_timeline_nori::external_content::{
+    ExternalDrop, ExternalDropAction, MASK_DRAG_MIME, PROJECT_FILE_DRAG_MIME,
+};
+
+enum PasteboardOffer {
+    Shared(ExternalDrop),
+    FileUrls(Vec<Retained<NSURL>>),
     Image,
-    ImageUrl(String),
-    Text(String),
 }
 
 define_class!(
@@ -726,40 +726,38 @@ impl CanvasView {
         super::error_alert::show(self.mtm(), error);
     }
 
-    fn drop_payload(pasteboard: &NSPasteboard) -> Option<DropPayload> {
-        if let Some(payload) = pasteboard.stringForType(&NSString::from_str(
-            shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME,
-        )) {
-            return Some(DropPayload::ProjectFile(payload.to_string()));
+    fn drop_payload(pasteboard: &NSPasteboard) -> Option<PasteboardOffer> {
+        if let Some(payload) = pasteboard.stringForType(&NSString::from_str(PROJECT_FILE_DRAG_MIME))
+        {
+            return Some(PasteboardOffer::Shared(ExternalDrop::ProjectFile(
+                payload.to_string(),
+            )));
         }
-        let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
-        if let Some(mask) = pasteboard.stringForType(&mask_type) {
-            return Some(DropPayload::Mask(mask.to_string()));
+        if let Some(mask) = pasteboard.stringForType(&NSString::from_str(MASK_DRAG_MIME)) {
+            return Some(PasteboardOffer::Shared(ExternalDrop::Mask(
+                mask.to_string(),
+            )));
         }
-        let files = super::media::file_urls(pasteboard);
-        if !files.is_empty() {
-            return Some(DropPayload::Files(files));
+        let urls = super::media::file_urls(pasteboard);
+        if !urls.is_empty() {
+            return Some(PasteboardOffer::FileUrls(urls));
         }
         if super::media::clipboard_image_type(pasteboard).is_some() {
-            return Some(DropPayload::Image);
+            return Some(PasteboardOffer::Image);
         }
         if let Some(url) = pasteboard.stringForType(unsafe { NSPasteboardTypeURL }) {
-            return Some(DropPayload::ImageUrl(url.to_string()));
+            return Some(PasteboardOffer::Shared(ExternalDrop::ImageUrl(
+                url.to_string(),
+            )));
         }
         pasteboard
             .stringForType(unsafe { NSPasteboardTypeString })
-            .map(|text| {
-                match shrimply_timeline_nori::external_content::classify_external_text(
-                    text.to_string(),
-                ) {
-                    shrimply_timeline_nori::external_content::ExternalText::Text(text) => {
-                        DropPayload::Text(text)
-                    }
-                    shrimply_timeline_nori::external_content::ExternalText::ImageUrl(url) => {
-                        DropPayload::ImageUrl(url)
-                    }
-                }
-            })
+            .map(|text| PasteboardOffer::Shared(ExternalDrop::plain_text(text.to_string())))
+    }
+
+    fn drag_point(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> panko::Vec2 {
+        let point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        panko::vec2(point.x as f32, point.y as f32)
     }
 
     fn drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
@@ -770,55 +768,35 @@ impl CanvasView {
             self.clear_drop_preview();
             return NSDragOperation::None;
         }
-        let pasteboard = sender.draggingPasteboard();
-        let Some(payload) = Self::drop_payload(&pasteboard) else {
-            self.clear_drop_preview();
-            return NSDragOperation::None;
-        };
-        let point = self.convertPoint_fromView(sender.draggingLocation(), None);
-        let point = panko::Vec2::new(point.x as f32, point.y as f32);
-        let accepted = {
-            let mut content = self.ivars().content.borrow_mut();
-            let Content::Timeline(scene) = &mut *content else {
-                return NSDragOperation::None;
-            };
-            match payload {
-                DropPayload::Files(files) => {
-                    let Ok(paths) = super::media::file_url_paths(&files) else {
-                        return NSDragOperation::None;
-                    };
-                    let path = paths.first().expect("file URL list is not empty").clone();
+        let offer =
+            Self::drop_payload(&sender.draggingPasteboard()).and_then(|offer| match offer {
+                PasteboardOffer::Shared(content) => Some(content),
+                PasteboardOffer::Image => Some(ExternalDrop::NativeImage),
+                PasteboardOffer::FileUrls(urls) => {
+                    let paths = super::media::file_url_paths(&urls).ok()?;
+                    let first = paths.first()?;
                     if self
                         .ivars()
                         .drop_source
                         .borrow()
                         .as_ref()
-                        .is_none_or(|(current, _)| current != &path)
+                        .is_none_or(|(current, _)| current != first)
                     {
-                        self.ivars().drop_source.replace(Some((
-                            path.clone(),
-                            super::media::ScopedUrl::new(files[0].clone())
-                                .expect("local drag file URL"),
-                        )));
+                        let scope = super::media::ScopedUrl::new(urls[0].clone()).ok()?;
+                        self.ivars()
+                            .drop_source
+                            .replace(Some((first.clone(), scope)));
                     }
-                    scene.update_external_files_preview(&paths, point)
+                    Some(ExternalDrop::Files(paths))
                 }
-                DropPayload::Text(text) => scene.update_text_drop_preview(text, point),
-                DropPayload::Mask(mask) => mask
-                    .parse()
-                    .is_ok_and(|modifier_id| scene.mask_drop_target(modifier_id, point)),
-                DropPayload::Image | DropPayload::ImageUrl(_) | DropPayload::ProjectFile(_) => {
-                    scene.clear_drop_preview();
-                    scene.external_drop_target(point)
-                }
-            }
-        };
-        if accepted {
-            NSDragOperation::Copy
-        } else {
-            self.clear_drop_preview();
-            NSDragOperation::None
+            });
+        let mut content = self.ivars().content.borrow_mut();
+        if let Content::Timeline(scene) = &mut *content
+            && scene.preview_external_drop(offer, self.drag_point(sender))
+        {
+            return NSDragOperation::Copy;
         }
+        NSDragOperation::None
     }
 
     fn clear_drop_preview(&self) {
@@ -829,43 +807,16 @@ impl CanvasView {
     }
 
     fn perform_file_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-        if self.drag_operation(sender) != NSDragOperation::Copy {
-            return false;
-        }
         let pasteboard = sender.draggingPasteboard();
-        let Some(payload) = Self::drop_payload(&pasteboard) else {
-            self.clear_drop_preview();
-            return false;
-        };
-        let point = self.convertPoint_fromView(sender.draggingLocation(), None);
-        let point = panko::Vec2::new(point.x as f32, point.y as f32);
-        let result = (|| match payload {
-            DropPayload::Files(urls) => self.perform_external_file_urls(urls, Some(point)),
-            payload => {
-                let content = match payload {
-                    DropPayload::Image => super::media::clipboard_image_path(&pasteboard)?
-                        .map(|path| {
-                            shrimply_timeline_nori::external_content::ExternalDrop::Files(vec![
-                                path,
-                            ])
-                        })
-                        .ok_or_else(|| "dragged image has no readable image data".to_string()),
-                    DropPayload::ProjectFile(path) => Ok(
-                        shrimply_timeline_nori::external_content::ExternalDrop::ProjectFile(path),
-                    ),
-                    DropPayload::ImageUrl(url) => {
-                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::ImageUrl(url))
-                    }
-                    DropPayload::Text(text) => {
-                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::Text(text))
-                    }
-                    DropPayload::Mask(mask) => {
-                        Ok(shrimply_timeline_nori::external_content::ExternalDrop::Mask(mask))
-                    }
-                    DropPayload::Files(_) => unreachable!("file payload handled separately"),
-                };
-                content.and_then(|content| self.perform_external_drop(content, Some(point)))
+        let point = Some(self.drag_point(sender));
+        let result = (|| match Self::drop_payload(&pasteboard).ok_or("Unsupported timeline drop")? {
+            PasteboardOffer::FileUrls(urls) => self.perform_external_file_urls(urls, point),
+            PasteboardOffer::Image => {
+                let file = super::media::clipboard_image_path(&pasteboard)?
+                    .ok_or("Dragged image has no readable image data")?;
+                self.perform_external_drop(ExternalDrop::Files(vec![file]), point)
             }
+            PasteboardOffer::Shared(content) => self.perform_external_drop(content, point),
         })();
         self.clear_drop_preview();
         if let Err(error) = result {
@@ -877,29 +828,10 @@ impl CanvasView {
 
     fn perform_external_drop(
         &self,
-        content: shrimply_timeline_nori::external_content::ExternalDrop,
+        content: ExternalDrop,
         point: Option<panko::Vec2>,
     ) -> Result<(), String> {
-        let mut canvas = self.ivars().content.borrow_mut();
-        let Content::Timeline(scene) = &mut *canvas else {
-            return Err("timeline drop reached a non-timeline canvas".into());
-        };
-        let action = scene.perform_external_drop(content, point)?;
-        drop(canvas);
-        match action {
-            shrimply_timeline_nori::external_content::ExternalDropAction::Complete => Ok(()),
-            shrimply_timeline_nori::external_content::ExternalDropAction::Importing(_) => Ok(()),
-            shrimply_timeline_nori::external_content::ExternalDropAction::ConfirmRemux {
-                batch,
-            } => {
-                let accepted = self.confirm_remux_prompt();
-                let mut content = self.ivars().content.borrow_mut();
-                let Content::Timeline(scene) = &mut *content else {
-                    return Err("timeline closed while confirming media remux".into());
-                };
-                scene.confirm_import_remux(batch, accepted)
-            }
-        }
+        self.start_external_drop(content, point).map(drop)
     }
 
     fn perform_external_file_urls(
@@ -908,33 +840,9 @@ impl CanvasView {
         point: Option<panko::Vec2>,
     ) -> Result<(), String> {
         let (paths, scopes) = super::media::scoped_file_urls(urls)?;
-        let action = {
-            let mut content = self.ivars().content.borrow_mut();
-            let Content::Timeline(scene) = &mut *content else {
-                return Err("timeline drop reached a non-timeline canvas".into());
-            };
-            scene.perform_external_drop(
-                shrimply_timeline_nori::external_content::ExternalDrop::Files(paths),
-                point,
-            )?
-        };
-        let batch = match action {
-            shrimply_timeline_nori::external_content::ExternalDropAction::Importing(batch) => batch,
-            shrimply_timeline_nori::external_content::ExternalDropAction::ConfirmRemux {
-                batch,
-            } => {
-                let accepted = self.confirm_remux_prompt();
-                let mut content = self.ivars().content.borrow_mut();
-                let Content::Timeline(scene) = &mut *content else {
-                    return Err("timeline closed while confirming media remux".into());
-                };
-                scene.confirm_import_remux(batch, accepted)?;
-                batch
-            }
-            shrimply_timeline_nori::external_content::ExternalDropAction::Complete => {
-                return Err("file import completed without an asynchronous operation".into());
-            }
-        };
+        let batch = self
+            .start_external_drop(ExternalDrop::Files(paths), point)?
+            .ok_or("File import did not produce an import batch")?;
         self.ivars()
             .imports
             .borrow_mut()
@@ -942,14 +850,40 @@ impl CanvasView {
         Ok(())
     }
 
+    fn start_external_drop(
+        &self,
+        offer: ExternalDrop,
+        point: Option<panko::Vec2>,
+    ) -> Result<Option<shrimply_timeline_nori::import_queue::BatchId>, String> {
+        let action = {
+            let mut content = self.ivars().content.borrow_mut();
+            let Content::Timeline(scene) = &mut *content else {
+                return Err("Timeline drop reached a non-timeline canvas".into());
+            };
+            scene.perform_external_drop(offer, point)?
+        };
+        match action {
+            ExternalDropAction::Complete => Ok(None),
+            ExternalDropAction::Importing(batch) => Ok(Some(batch)),
+            ExternalDropAction::ConfirmRemux { batch } => {
+                let accepted = self.confirm_remux_prompt();
+                let mut content = self.ivars().content.borrow_mut();
+                let Content::Timeline(scene) = &mut *content else {
+                    return Err("Timeline closed while confirming media remux".into());
+                };
+                scene.confirm_import_remux(batch, accepted)?;
+                Ok(Some(batch))
+            }
+        }
+    }
+
     fn confirm_remux_prompt(&self) -> bool {
         let alert = objc2_app_kit::NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str("Remux MKV/WebM to MP4?"));
-        alert.setInformativeText(&NSString::from_str(
-            "MP4 is the supported timeline format. The MP4 will be created beside the source. After import, you can choose whether to delete the original.",
-        ));
-        alert.addButtonWithTitle(&NSString::from_str("Remux"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let prompt = shrimply_timeline_nori::external_content::remux_prompt();
+        alert.setMessageText(&NSString::from_str(&prompt.title));
+        alert.setInformativeText(&NSString::from_str(&prompt.body));
+        alert.addButtonWithTitle(&NSString::from_str(&prompt.confirm));
+        alert.addButtonWithTitle(&NSString::from_str(&prompt.cancel));
         alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn
     }
 
@@ -1382,7 +1316,7 @@ pub fn new(
     }
     if matches!(*view.ivars().content.borrow(), Content::Timeline(_)) {
         view.setAllowedTouchTypes(objc2_app_kit::NSTouchTypeMask::Direct);
-        let mask_type = NSString::from_str(MASK_PASTEBOARD_TYPE);
+        let mask_type = NSString::from_str(MASK_DRAG_MIME);
         let image_types: Vec<_> = super::media::clipboard_image_types().collect();
         let mut types: Vec<&NSString> = vec![
             unsafe { NSPasteboardTypeFileURL },

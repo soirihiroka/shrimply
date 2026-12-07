@@ -56,20 +56,30 @@ impl Runtime {
         })
     }
 
-    pub(super) fn media_bin_search(&self, request: &Value) -> Result<Value, String> {
+    pub(super) fn media_bin_rows(&mut self, request: &Value) -> Result<Value, String> {
         let query = request["query"]
             .as_str()
             .ok_or("Search query is required")?;
-        let paths: Vec<_> = self
+        let files = self
             .inspector_document
             .as_ref()
             .and_then(document::InspectorDocument::media_bin)
-            .into_iter()
-            .flat_map(|(_, files)| files)
-            .map(|file| file.path.as_str())
-            .filter(|path| document::media_bin_matches(path, query))
+            .map_or(&[][..], |(_, files)| files);
+        let visible: Vec<_> = files
+            .iter()
+            .filter(|file| file.visible && document::media_bin_matches(&file.path, query))
             .collect();
-        Ok(serde_json::json!({"paths": paths}))
+        let paths: Vec<_> = visible.iter().map(|file| file.path.as_str()).collect();
+        if let Some(path) = request["path"].as_str() {
+            self.media_bin_selection.select(path, &paths, false, true);
+        }
+        Ok(serde_json::json!({
+            "paths": paths,
+            "selected_paths": paths.iter().filter(|path| self.media_bin_selection.contains(path)).collect::<Vec<_>>(),
+            "selected_drag": self.media_bin_selection.group_payload(visible.iter().map(|file| (
+                file.path.as_str(), file.drag_payload.as_str()
+            ))).unwrap_or_default(),
+        }))
     }
 
     pub(super) fn media_file_properties(&self, request: &Value) -> Result<Value, String> {
@@ -205,6 +215,10 @@ impl Runtime {
             &preferences.compute_server_url,
             &preferences.last_tts_model,
         );
+        if let Some((_, files)) = next.media_bin() {
+            self.media_bin_selection
+                .retain(files.iter().map(|file| file.path.as_str()));
+        }
         let mut snapshot = self.inspector_interaction.snapshot(&next);
         self.inspector_fonts.decorate(&next, &mut snapshot);
         if let Err(error) = self

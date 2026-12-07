@@ -176,24 +176,33 @@ impl Sources for TextSources {
 #[cfg(not(target_arch = "wasm32"))]
 impl Sources for shrimply_asset::ProjectSources {
     fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
-        if path.starts_with("https://") || path.starts_with("http://") {
-            return remote::open_seekable(path);
+        if let Some(asset) = self.assets.get(path) {
+            return asset.snapshot();
         }
-        self.assets
-            .get(path)
-            .ok_or_else(|| format!("project video {path:?} does not exist"))?
-            .snapshot()
+        if is_remote(path) {
+            return match &self.http {
+                Some(http) => http.resolve(path)?.snapshot(),
+                None => remote::open_seekable(path),
+            };
+        }
+        Err(format!("project video {path:?} does not exist"))
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         if let Some(text) = self.text.get(path) {
             return Ok(text.as_bytes().to_vec());
         }
-        self.assets
-            .get(path)
-            .ok_or_else(|| format!("project resource {path:?} does not exist"))?
-            .snapshot()?
-            .read_bounded(64 * 1024 * 1024)
+        const MAX_BYTES: usize = 64 * 1024 * 1024;
+        if let Some(asset) = self.assets.get(path) {
+            return asset.snapshot()?.read_bounded(MAX_BYTES);
+        }
+        if is_remote(path) {
+            return match &self.http {
+                Some(http) => http.resolve(path)?.snapshot()?.read_bounded(MAX_BYTES),
+                None => remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone()),
+            };
+        }
+        Err(format!("project resource {path:?} does not exist"))
     }
 }
 
@@ -207,6 +216,7 @@ pub struct FileSources {
     pub max_bytes: usize,
     downloads: Arc<Mutex<Cache<String, remote::Download>>>,
     entry: Option<(String, SourceSnapshot)>,
+    project_http: Option<shrimply_asset::ProjectHttpAssets>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for FileSources {
@@ -230,6 +240,7 @@ impl FileSources {
             max_bytes: 64 * 1024 * 1024,
             downloads: Arc::new(Mutex::new(Cache::new(128 * 1024 * 1024, 128))),
             entry: None,
+            project_http: None,
         })
     }
 
@@ -237,6 +248,11 @@ impl FileSources {
     pub fn with_entry(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
         let fingerprint = digest(&bytes);
         self.entry = Some((path.into(), (Arc::new(bytes), fingerprint)));
+        self
+    }
+
+    pub fn with_project_http(mut self, assets: Option<shrimply_asset::ProjectHttpAssets>) -> Self {
+        self.project_http = assets;
         self
     }
 
@@ -305,6 +321,15 @@ impl FileSources {
             return Some(Ok(snapshot.clone()));
         }
         is_remote(path).then(|| {
+            if let Some(assets) = &self.project_http {
+                let bytes = Arc::new(
+                    assets
+                        .resolve(path)?
+                        .snapshot()?
+                        .read_bounded(self.max_bytes)?,
+                );
+                return Ok((bytes.clone(), digest(&bytes)));
+            }
             let download = self.download(path)?;
             Ok((download.bytes.clone(), download.fingerprint.clone()))
         })
@@ -314,7 +339,10 @@ impl FileSources {
 impl Sources for FileSources {
     fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
         if is_remote(path) {
-            return remote::open_seekable(path);
+            return match &self.project_http {
+                Some(assets) => assets.resolve(path)?.snapshot(),
+                None => remote::open_seekable(path),
+            };
         }
         let path = self.local_path(path)?;
         if !path.is_file() {

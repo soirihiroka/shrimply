@@ -9,7 +9,7 @@ pub use panko::{Color, ColorCorrectionParams, LayerBlendMode};
 pub use ika_compositing::native::*;
 pub use ika_compositing::{
     ColorGradingGamut, ColorGradingSpec, ColorGradingTransfer, CubeLut, VideoSampleMethod,
-    load_cube_lut_cached,
+    load_lut_cached, read_braw_grading_lut,
 };
 #[cfg(feature = "shaders")]
 include!(concat!(env!("OUT_DIR"), "/background.rs"));

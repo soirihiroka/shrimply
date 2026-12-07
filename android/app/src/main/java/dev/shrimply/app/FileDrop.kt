@@ -5,6 +5,7 @@ import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.view.DragEvent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -15,6 +16,7 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,6 +26,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal const val projectFileDragMime = "application/x-shrimply-project-file"
+
+private fun Offset.json() = JSONObject().put("x", x).put("y", y)
 
 /** Only URI leases, coordinates, and native presentation live here. Rust owns the import. */
 @Composable
@@ -57,24 +61,53 @@ internal fun Modifier.fileDropTarget(
     }
     val target = remember(timeline, files, activity, density, atTimeline, projectPath, mediaBin) {
         object : DragAndDropTarget {
+            private var hovering = false
+
+            private fun timelinePoint(event: DragEvent): Offset? {
+                if (!atTimeline) return null
+                val local = coordinates[0]?.takeIf { it.isAttached } ?: return null
+                return local.localPositionOf(local.findRootCoordinates(), Offset(event.x, event.y)) / density
+            }
+
+            override fun onEntered(event: DragAndDropEvent) = onMoved(event)
+
+            override fun onMoved(event: DragAndDropEvent) {
+                val drag = event.toAndroidDragEvent()
+                val point = timelinePoint(drag) ?: return
+                val description = drag.clipDescription ?: return
+                val payload = (drag.localState as? String).orEmpty()
+                val files = description.hasMimeType("text/uri-list")
+                if (payload.isNotEmpty() || files) {
+                    hovering = true
+                    timeline.dragOver(payload, point, files)
+                }
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                if (hovering) timeline.dragOver("", Offset.Zero)
+                hovering = false
+            }
+
+            override fun onEnded(event: DragAndDropEvent) = onExited(event)
+
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val project = currentPath ?: return false
                 val androidEvent = event.toAndroidDragEvent()
                 val clip = androidEvent.clipData ?: return false
-                val point = if (atTimeline) {
-                    val local = coordinates[0]?.takeIf { it.isAttached } ?: return false
-                    local.localPositionOf(local.findRootCoordinates(), Offset(androidEvent.x, androidEvent.y)) / density
-                } else null
+                val point = timelinePoint(androidEvent)
+                if (atTimeline && point == null) return false
                 if (androidEvent.clipDescription?.hasMimeType(projectFileDragMime) == true) {
                     if (point == null || clip.itemCount != 1) return false
                     val payload = clip.getItemAt(0).text?.toString() ?: return false
-                    scope.launch {
+                    hovering = false
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
-                            timeline.request(JSONObject().put("op", "file_drop_project_file")
-                                .put("project_path", project).put("payload", payload)
-                                .put("point", JSONObject().put("x", point.x).put("y", point.y)))
+                            timeline.request("file_drop_project_file", "project_path" to project,
+                                "payload" to payload, "point" to point.json())
+                        } catch (failure: CancellationException) {
+                            throw failure
                         } catch (failure: Exception) {
-                            if (failure !is kotlinx.coroutines.CancellationException) report(failure.message.orEmpty())
+                            report(failure.message.orEmpty())
                         }
                     }
                     return true
@@ -88,7 +121,7 @@ internal fun Modifier.fileDropTarget(
                     var handedOff = false
                     try {
                         val begin = JSONObject().put("op", "file_drop_begin").put("project_path", project).put("media_bin", mediaBin)
-                        point?.let { begin.put("point", JSONObject().put("x", it.x).put("y", it.y)) }
+                        point?.let { begin.put("point", it.json()) }
                         val sessionId = withContext(NonCancellable) {
                             timeline.request(begin).getString("id").also { id = it }
                         }

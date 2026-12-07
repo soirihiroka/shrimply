@@ -193,33 +193,31 @@ pub(super) async fn call(
             use shrimply_project_document::project as document;
 
             let redo = call.name == "history_redo";
-            let (changed, captured) = {
-                let mut project = project.borrow_mut();
-                let captured = EditorSelection::capture(selection, &project);
-                let changed = if let Some(remote) = remote {
-                    if let Some(mut candidate) = document::history_destination(redo) {
-                        candidate.copy_view_state_from(&project);
-                        remote.borrow().bind_media(&mut candidate)?;
-                        remote.borrow().queue(
-                            &project,
-                            &candidate,
-                            if redo { "Redo edit" } else { "Undo edit" },
-                            &[],
-                            None,
-                        )?;
-                        let changed =
-                            if redo { document::redo } else { document::undo }(&mut project);
-                        if changed {
-                            *project = candidate;
-                        }
-                        changed
-                    } else {
-                        false
+            let captured = EditorSelection::capture(selection, &project.borrow());
+            let changed = if let Some(remote) = remote {
+                if let Some(mut candidate) = document::history_destination(redo) {
+                    let before = project.borrow().clone();
+                    candidate.copy_view_state_from(&before);
+                    let (candidate, _) = super::remote::Session::publish(
+                        remote,
+                        before,
+                        candidate,
+                        if redo { "Redo edit" } else { "Undo edit" },
+                        Uuid::new_v4(),
+                        canceled.clone(),
+                    )
+                    .await?;
+                    let mut current = project.borrow_mut();
+                    let changed = if redo { document::redo } else { document::undo }(&mut current);
+                    if changed {
+                        *current = candidate;
                     }
+                    changed
                 } else {
-                    document::change_history_saved(&mut project, redo)?
-                };
-                (changed, captured)
+                    false
+                }
+            } else {
+                document::change_history_saved(&mut project.borrow_mut(), redo)?
             };
             if changed {
                 let project = project.borrow();

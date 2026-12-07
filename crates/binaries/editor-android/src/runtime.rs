@@ -65,6 +65,7 @@ pub(crate) struct Runtime {
     inspector: Option<shrimply_inspector_core::InspectorController>,
     project_inspector: Option<shrimply_inspector_core::InspectorController>,
     inspector_document: Option<shrimply_inspector_ffi::InspectorDocument>,
+    media_bin_selection: shrimply_inspector_ffi::MediaBinSelection,
     inspector_interaction: shrimply_inspector_ffi::remote::Interaction,
     project_settings_interaction: shrimply_inspector_ffi::remote::Interaction,
     inspector_fonts: shrimply_inspector_ffi::remote::Fonts,
@@ -136,6 +137,7 @@ impl Runtime {
             inspector: None,
             project_inspector: None,
             inspector_document: None,
+            media_bin_selection: Default::default(),
             inspector_interaction: Default::default(),
             project_settings_interaction: Default::default(),
             inspector_fonts: Default::default(),
@@ -433,7 +435,7 @@ impl Runtime {
                 self.backend.snapshot()
             }
             "project_settings_dialog" => self.project_settings_dialog(request),
-            "media_bin_search" => self.media_bin_search(request),
+            "media_bin_search" | "media_bin_select" => self.media_bin_rows(request),
             "media_file_properties" => self.media_file_properties(request),
             "rename_media_file" => self.rename_media_file(request),
             "replace_media_file" => self.replace_media_file(request),
@@ -767,6 +769,7 @@ impl Runtime {
             self.inspector = None;
             self.project_inspector = None;
             self.inspector_document = None;
+            self.media_bin_selection = Default::default();
             self.inspector_interaction.clear();
             self.project_settings_interaction.clear();
             self.inspector_fonts = Default::default();

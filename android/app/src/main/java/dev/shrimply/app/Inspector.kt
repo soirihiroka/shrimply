@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -64,6 +66,8 @@ import org.json.JSONObject
 
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
+private fun JSONArray.stringSet(): Set<String> = (0 until length()).map(::getString).toSet()
+
 /** Render localized Rust widget descriptions and forward their opaque commands. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +78,10 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     val bin = document?.optJSONObject("media_bin")
     val fileActions = bin?.getJSONArray("file_actions")
+    val activeProjectPath by remember(timeline, bin != null) {
+        derivedStateOf { if (bin == null) "" else timeline.snapshot.value.optJSONObject("project")?.optString("path").orEmpty() }
+    }
+    val projectPath = activeProjectPath
     var mediaQuery by rememberSaveable(timeline.identity) { mutableStateOf("") }
     var showMediaActions by remember { mutableStateOf(false) }
     var mediaActionPoint by remember { mutableStateOf<Offset?>(null) }
@@ -88,16 +96,23 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 })
         }
     }
-    var matchingFiles by remember { mutableStateOf<Set<String>?>(null) }
-    val paths = bin?.optJSONArray("paths")?.toString()
-    LaunchedEffect(timeline.identity, mediaQuery, paths) {
-        matchingFiles = if (mediaQuery.isBlank() || bin == null) null else try {
-            val result = timeline.request(JSONObject().put("op", "media_bin_search").put("query", mediaQuery))
-                .getJSONArray("paths")
-            (0 until result.length()).map(result::getString).toSet()
+    val scope = rememberCoroutineScope()
+    var mediaBinResult by remember(timeline.identity, projectPath) { mutableStateOf<JSONObject?>(null) }
+    suspend fun refreshMediaBin(operation: String, vararg arguments: Pair<String, Any>) {
+        val query = mediaQuery
+        try {
+            val result = timeline.request(operation, "project_path" to projectPath, "query" to query, *arguments)
+            if (activeProjectPath == projectPath && mediaQuery == query) mediaBinResult = result
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
+        catch (_: Exception) { }
     }
+    val paths = bin?.optJSONArray("paths")?.toString()
+    LaunchedEffect(timeline.identity, projectPath, mediaQuery, paths) {
+        if (bin != null) refreshMediaBin("media_bin_search")
+    }
+    val matchingFiles = mediaBinResult?.optJSONArray("paths")?.stringSet()
+    val selectedFiles = mediaBinResult?.optJSONArray("selected_paths")?.stringSet().orEmpty()
+    val selectionDrag = mediaBinResult?.optString("selected_drag").orEmpty()
     val contextMenu = if (bin == null) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Final) {
         mediaActionPoint = it
     }
@@ -143,7 +158,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                     val card = section.getBoolean("card")
                     val expanded = section.optBoolean("expanded", true)
                     val controls = if (expanded) section.getJSONArray("controls").objects().filter { control ->
-                        bin == null || mediaQuery.isBlank() || matchingFiles?.contains(control.optString("media_path")) != false
+                        bin == null || matchingFiles?.contains(control.optString("media_path")) != false
                     } else emptyList()
                     if (index > 0) item(key = "$id/gap", contentType = "gap") { Spacer(Modifier.height(8.dp)) }
                     if (card) item(key = "$id/header", contentType = "header") {
@@ -163,9 +178,15 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                                 InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
                             }
                         } else Box(Modifier.padding(vertical = 2.dp)) {
-                            if (fileActions != null && control.has("media_path"))
-                                MediaFileRow(timeline, control, fileActions, enabled, send, selectFile)
-                            else InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
+                            if (fileActions != null && control.has("media_path")) {
+                                val path = control.getString("media_path")
+                                val selected = path in selectedFiles
+                                val singlePayload = control.getString("media_drag")
+                                val payload = if (selected && singlePayload.isNotEmpty()) selectionDrag.ifEmpty { singlePayload } else singlePayload
+                                MediaFileRow(timeline, control, fileActions, projectPath, path, selected, payload, enabled, selectFile) {
+                                    scope.launch { refreshMediaBin("media_bin_select", "path" to path) }
+                                }
+                            } else InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
                         }
                     }
                 }
@@ -208,37 +229,33 @@ private fun Modifier.mediaBinContextClick(pass: PointerEventPass, scope: Any? = 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions: JSONArray, enabled: Boolean,
-    send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit,
+private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions: JSONArray, projectPath: String,
+    path: String, selected: Boolean, dragPayload: String, enabled: Boolean, selectFile: (JSONObject) -> Unit, onSelect: () -> Unit,
 ) {
     val icon = control.getString("media_icon")
     val source = control.getString("media_source")
     val tooltip = rememberTooltipState()
-    val insert = control.optJSONObject("command")
-    val insertEnabled = enabled && control.getBoolean("enabled")
-    val action = if (insert == null) Modifier else Modifier.clickable(enabled = insertEnabled, role = Role.Button) { send(insert) }
-    val payload = control.getString("media_drag")
-    val drag = if (!insertEnabled || payload.isEmpty()) Modifier else Modifier.dragAndDropSource(transferData = {
-        DragAndDropTransferData(clipData = ClipData("", arrayOf(projectFileDragMime), ClipData.Item(payload)), localState = payload)
+    val drag = if (!enabled || dragPayload.isEmpty()) Modifier else Modifier.dragAndDropSource(transferData = {
+        DragAndDropTransferData(clipData = ClipData("", arrayOf(projectFileDragMime), ClipData.Item(dragPayload)), localState = dragPayload)
     })
-    val path = control.getString("media_path")
-    val projectPath = timeline.snapshot.value.optJSONObject("project")?.optString("path").orEmpty()
-    var menuPoint by remember(timeline.identity, projectPath, path) { mutableStateOf<Offset?>(null) }
+    var menuPoint by remember(timeline.identity, projectPath, path, enabled) { mutableStateOf<Offset?>(null) }
     val context = if (!enabled || path.isEmpty()) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Initial, projectPath to path) {
         menuPoint = it
     }
+    val highlight = if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.small) else Modifier
+    val select = if (path.isEmpty()) Modifier else Modifier.selectable(selected = selected, enabled = enabled, onClick = onSelect)
     Box(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().then(context).heightIn(min = 36.dp).padding(horizontal = 8.dp),
+        Row(Modifier.fillMaxWidth().then(context).then(highlight).then(select).heightIn(min = 36.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (icon.isNotEmpty()) Box(Modifier.size(24.dp).then(drag), contentAlignment = Alignment.Center) {
-                Icon(iconVector(icon), if (payload.isEmpty()) null else tr("Drag file to timeline"), Modifier.size(16.dp))
+                Icon(iconVector(icon), if (dragPayload.isEmpty()) null else tr("Drag file to timeline"), Modifier.size(16.dp))
             }
             TooltipBox(
                 positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
                 tooltip = { PlainTooltip { Text(source) } },
                 state = tooltip, enableUserInput = source.isNotEmpty(), modifier = Modifier.weight(1f),
             ) {
-                Column(Modifier.fillMaxWidth().then(action).heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
                     Text(control.getString("label"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val detail = control.optString("display")
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)

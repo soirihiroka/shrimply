@@ -327,11 +327,15 @@ pub fn visual_modifier_presentations(
                             color_correction::presentation(value, index, runtime),
                         ))
                     }
-                    RasterModifierEffect::ColorGrading(value) => {
-                        Some(VisualModifierBodyPresentation::ColorGrading(
-                            color_grading::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
+                    RasterModifierEffect::ColorGrading(value) => Some(
+                        VisualModifierBodyPresentation::ColorGrading(color_grading::presentation(
+                            value,
+                            &item.file,
+                            index,
+                            modifier.id,
+                            runtime,
+                        )),
+                    ),
                     RasterModifierEffect::ColorizeDuotone(value) => {
                         Some(VisualModifierBodyPresentation::ColorizeDuotone(
                             colorize_duotone::presentation(value, index, runtime),
