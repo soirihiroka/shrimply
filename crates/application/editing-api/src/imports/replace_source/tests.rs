@@ -219,6 +219,13 @@ fn project_text_and_ebi_replacement_share_an_atomic_batch() {
 #[test]
 fn replace_clip_source_copy_root_promotes_dependencies_together() {
     let fixture = Fixture::new();
+    let root = fixture.source.parent().unwrap();
+    fs::write(
+        root.join("duration.ebi"),
+        r#"let length=read<Duration>("duration.json")"#,
+    )
+    .unwrap();
+    fs::write(root.join("duration.json"), r#""3s""#).unwrap();
     let mut replacement = fixture.replacement(false);
     replacement.copy_root = Some(
         fixture
@@ -231,23 +238,33 @@ fn replace_clip_source_copy_root_promotes_dependencies_together() {
     let mut prepared = fixture
         .prepare(&fixture.request(vec![EditOperation::ReplaceClipSource(replacement)]))
         .unwrap();
-    let path = prepared.project.video_tracks[0].items[0]
-        .file
-        .path()
-        .to_path_buf();
-    assert!(!path.exists());
-    prepared.promote().unwrap();
-    assert!(path.exists());
-    assert!(path.parent().unwrap().join("duration.ebi").exists());
-    assert_eq!(
-        native::inspect(
-            path,
-            prepared.project.canvas_size,
-            Time { seconds: 5.into() }
-        )
+    let entry = prepared.project.video_tracks[0].items[0]
+        .project_text_path()
         .unwrap()
-        .duration
-        .seconds,
+        .to_owned();
+    assert_eq!(entry, "ebi/new.ebi");
+    assert!(
+        prepared
+            .project
+            .text_files
+            .get("ebi/duration.ebi")
+            .is_some()
+    );
+    let dependency = prepared
+        .project
+        .asset_files
+        .get("ebi/duration.json")
+        .unwrap()
+        .path()
+        .to_owned();
+    assert!(!dependency.exists());
+    prepared.promote().unwrap();
+    assert!(dependency.is_file());
+    assert_eq!(
+        native::inspect_project_ebi(&prepared.project, &entry, Time { seconds: 5.into() })
+            .unwrap()
+            .duration
+            .seconds,
         panko_core::Fraction::from(3)
     );
 }
@@ -273,18 +290,12 @@ fn replace_clip_source_failure_discards_all_staged_operations() {
         "{error}"
     );
     assert_eq!(before, serde_json::to_value(&fixture.project).unwrap());
-    assert_eq!(
-        fs::read_dir(
-            fixture
-                .project_path
-                .parent()
-                .unwrap()
-                .join("media/imported")
-        )
+    let staged = fixture
+        .project_path
+        .parent()
         .unwrap()
-        .count(),
-        0
-    );
+        .join("media/imported");
+    assert!(!staged.exists() || fs::read_dir(staged).unwrap().next().is_none());
 }
 
 #[test]

@@ -76,6 +76,7 @@ pub(super) fn write_snapshot(path: &Path, project: &Project) -> Result<PathBuf, 
 fn project_for_storage(path: &Path, project: &Project) -> Result<Project, String> {
     let mut project = project.clone();
     project.ensure_ids();
+    project.index_assets()?;
     project.validate()?;
     let directory = std::path::absolute(path.parent().unwrap_or_else(|| Path::new(".")))
         .map_err(|error| format!("could not resolve {}: {error}", path.display()))?;

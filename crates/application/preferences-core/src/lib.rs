@@ -67,7 +67,7 @@ const MAX_TEMPORAL_DECODER_POOL_SIZE: u32 = 256;
 const GIB_BYTES: u64 = 1024 * 1024 * 1024;
 const DEFAULT_TIMELINE_CURSOR: &str = "pointer";
 const DEFAULT_TIMELINE_DRAG_COLLISION_MODE: &str = "overwrite";
-const DEFAULT_VISUAL_DURATION: Time = Time {
+pub const DEFAULT_VISUAL_DURATION: Time = Time {
     seconds: Fraction::new_raw(3, 1),
 };
 const DEFAULT_COMPUTE_SERVER_URL: &str = "http://127.0.0.1:8787";

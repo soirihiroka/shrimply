@@ -375,7 +375,7 @@ impl Scene {
                                 rate: project.fps,
                                 ..Default::default()
                             },
-                            Some(&project.text_files),
+                            Some(&project.project_sources()),
                         )?;
                         if let Some(backend) = &self.ebi_video_backend {
                             source.set_video_backend(backend.clone());
@@ -396,7 +396,7 @@ impl Scene {
                         project.canvas_size,
                         project.fps,
                         self.strict_sources,
-                        Some(&project.text_files),
+                        Some(&project.project_sources()),
                     )?;
                     if let Some(error) = source.take_error() {
                         self.ebi_errors.push(error);

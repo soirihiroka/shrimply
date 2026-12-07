@@ -6,6 +6,8 @@ use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum InspectorTarget {
     Project,
+    MediaBin,
+    Performance,
     Item(ItemAddress),
     Track(TrackAddress),
     Transition {
@@ -15,7 +17,9 @@ pub enum InspectorTarget {
 }
 
 pub(crate) fn resolve(project: &Project, selection: &SharedSelectionState) -> InspectorTarget {
-    let target = if let Some((item, side)) =
+    let target = if selection_state::performance_inspector(selection) {
+        InspectorTarget::Performance
+    } else if let Some((item, side)) =
         selection_state::focused_transition_address(selection, project)
     {
         InspectorTarget::Transition { item, side }
@@ -24,18 +28,18 @@ pub(crate) fn resolve(project: &Project, selection: &SharedSelectionState) -> In
     } else if let Some(track) = selection_state::focused_track_address(selection, project) {
         InspectorTarget::Track(track)
     } else {
-        InspectorTarget::Project
+        InspectorTarget::MediaBin
     };
     if available(project, &target) {
         target
     } else {
-        InspectorTarget::Project
+        InspectorTarget::MediaBin
     }
 }
 
 fn available(project: &Project, target: &InspectorTarget) -> bool {
     match target {
-        InspectorTarget::Project => true,
+        InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => true,
         InspectorTarget::Item(address) => project.item(address).is_some(),
         InspectorTarget::Track(address) => project.track(address).is_some(),
         InspectorTarget::Transition { item, side } => match project.item(item) {

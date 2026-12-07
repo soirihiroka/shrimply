@@ -776,6 +776,8 @@ impl ProjectBackend {
         let file_kind =
             shrimply_media_import::file_kind(Path::new(name)).ok_or("unsupported file type")?;
         let remux = file_kind == shrimply_media_import::FileKind::RemuxToMp4;
+        let project_ebi = file_kind
+            == shrimply_media_import::FileKind::Visual(shrimply_media_import::VisualMediaKind::Ebi);
         let destinations: Vec<&Value> = if let Some(targets) = request
             .get("import_targets")
             .filter(|value| !value.is_null())
@@ -861,7 +863,7 @@ impl ProjectBackend {
                 let collision = if targets.is_empty() { "new_track" } else { "reject" };
                 let frame = start.as_frame(project.fps);
                 let request = preview::edit_request("insert_files", json!({
-                    "files":[{"source":staged.path,"targets":targets}], "frame":frame, "link":true, "collision":collision,
+                    "files":[{"source":staged.path,"targets":targets}], "frame":frame, "link":!project_ebi, "collision":collision,
                 }))?.expect("insert_files is a shared edit operation");
                 let mut prepared = imports::prepare(
                     project.clone(),
@@ -881,6 +883,9 @@ impl ProjectBackend {
                 .map_err(|cleanup| format!("{error}; {cleanup}"))?;
         }
         result?;
+        if project_ebi {
+            self.discard_staged(&staged, inspected_snapshot.as_ref())?;
+        }
         self.snapshot()
     }
 

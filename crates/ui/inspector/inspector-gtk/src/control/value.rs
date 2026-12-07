@@ -55,11 +55,11 @@ pub(super) fn action(
             }
             let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
             filters.append(&filter);
-            let dialog = gtk::FileDialog::builder()
-                .title(tr!(selection.title).as_ref())
-                .filters(&filters)
-                .default_filter(&filter)
-                .build();
+            let mut dialog = gtk::FileDialog::builder().title(tr!(selection.title).as_ref());
+            if !selection.extensions.is_empty() {
+                dialog = dialog.filters(&filters).default_filter(&filter);
+            }
+            let dialog = dialog.build();
             let controller = controller.clone();
             let target = activation_target.clone();
             let refresh = refresh.clone();

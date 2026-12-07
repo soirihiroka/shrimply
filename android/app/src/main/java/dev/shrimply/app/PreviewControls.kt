@@ -43,6 +43,7 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
     val controls = snapshot.optJSONObject("preview_controls") ?: return
     if (!controls.getBoolean("visible")) return
     val guide = controls.getJSONObject("guide")
+    val performanceLabel = tr("Performance")
     val size = if (compact) 40.dp else 48.dp
     val scope = rememberCoroutineScope()
     var failure by remember { mutableStateOf<String?>(null) }
@@ -56,7 +57,12 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                     busy = loading,
                 )
             }
-            Box(Modifier.size(size).semantics { contentDescription = controls.getString("frame_rate_label") }, contentAlignment = Alignment.Center) {
+            IconButton(modifier = Modifier.size(size).semantics { contentDescription = performanceLabel }, onClick = {
+                scope.launch {
+                    try { timeline.request("toggle_performance_inspector") }
+                    catch (error: Exception) { failure = error.message }
+                }
+            }) {
                 Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
             }
             Box(Modifier.size(size).semantics { contentDescription = controls.getString("speed_label") }, contentAlignment = Alignment.Center) {

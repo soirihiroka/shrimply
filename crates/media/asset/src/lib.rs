@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
 pub mod remote;
+
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -21,8 +22,18 @@ const WATCH_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Asset {
     path: PathBuf,
+    project_path: Option<Arc<str>>,
+    unresolved: bool,
     entry: Arc<OnceLock<Arc<Entry>>>,
     reader: Option<Arc<ReaderSource>>,
+}
+
+/// A read-only view for resource loaders. Text and media keep their own storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectSources {
+    pub text: Arc<BTreeMap<String, Arc<str>>>,
+    pub assets: Arc<BTreeMap<String, Asset>>,
+    pub asset_revision: u64,
 }
 
 /// A random-access asset input, independent of the local filesystem.
@@ -112,6 +123,8 @@ impl Asset {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            project_path: None,
+            unresolved: false,
             entry: Arc::new(OnceLock::new()),
             reader: None,
         }
@@ -134,13 +147,24 @@ impl Asset {
         &self.path
     }
 
+    pub fn project_path(&self) -> Option<&str> {
+        self.project_path.as_deref()
+    }
+
+    pub fn with_project_path(mut self, path: impl Into<Arc<str>>) -> Self {
+        self.project_path = Some(path.into());
+        self
+    }
+
     pub fn has_bound_reader(&self) -> bool {
         self.reader.is_some()
     }
 
     pub fn resolve_against(&self, directory: &Path) -> Self {
-        if self.reader.is_none() && self.path.is_relative() {
-            Self::new(directory.join(&self.path))
+        if !self.unresolved && self.reader.is_none() && self.path.is_relative() {
+            let mut resolved = Self::new(directory.join(&self.path));
+            resolved.project_path.clone_from(&self.project_path);
+            resolved
         } else {
             self.clone()
         }
@@ -222,6 +246,9 @@ impl Asset {
     }
 
     fn entry(&self) -> Result<Arc<Entry>, String> {
+        if self.unresolved {
+            return Err(format!("unresolved project asset {}", self.path.display()));
+        }
         if let Some(entry) = self.entry.get() {
             return Ok(Arc::clone(entry));
         }
@@ -783,7 +810,10 @@ impl Serialize for Asset {
     where
         S: Serializer,
     {
-        self.path.serialize(serializer)
+        match self.project_path() {
+            Some(project_path) => AssetReference { project_path }.serialize(serializer),
+            None => self.path.serialize(serializer),
+        }
     }
 }
 
@@ -792,6 +822,25 @@ impl<'de> Deserialize<'de> for Asset {
     where
         D: Deserializer<'de>,
     {
-        PathBuf::deserialize(deserializer).map(Self::new)
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StoredAsset {
+            Reference { project_path: String },
+            Path(PathBuf),
+        }
+        Ok(match StoredAsset::deserialize(deserializer)? {
+            StoredAsset::Reference { project_path } => {
+                let mut asset =
+                    Self::new(PathBuf::from(&project_path)).with_project_path(project_path);
+                asset.unresolved = true;
+                asset
+            }
+            StoredAsset::Path(path) => Self::new(path),
+        })
     }
+}
+
+#[derive(Serialize)]
+struct AssetReference<'a> {
+    project_path: &'a str,
 }

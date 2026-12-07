@@ -661,6 +661,9 @@ impl InspectorController {
             unreachable!("validated video target must be an item")
         };
         match action {
+            InspectorControlAction::AddBinFile | InspectorControlAction::InsertBinFile => {
+                return Err("Open the Media Bin to use this action".into());
+            }
             action @ (InspectorControlAction::GenerateVideo { .. }
             | InspectorControlAction::CancelVideoGeneration
             | InspectorControlAction::RetryVideoGenerationModels

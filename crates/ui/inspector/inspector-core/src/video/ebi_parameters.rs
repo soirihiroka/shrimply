@@ -6,7 +6,7 @@ use crate::{
 };
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    Color, ItemAddress, TextFiles, VideoItem, VideoItemContent,
+    Color, ItemAddress, ProjectSources, VideoItem, VideoItemContent,
 };
 use shrimply_visual_core::ebi::{Viewport, reflection as source};
 use std::{
@@ -99,7 +99,7 @@ impl Tracker {
         &mut self,
         item: &VideoItem,
         viewport: Viewport,
-        files: &TextFiles,
+        files: &ProjectSources,
     ) -> Result<Option<source::Snapshot>, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Ok(None);
@@ -144,7 +144,7 @@ impl InspectorController {
             project.fps,
         );
         let mut tracker = self.ebi_reflection.borrow_mut();
-        let state = tracker.snapshot(item, viewport, &project.text_files);
+        let state = tracker.snapshot(item, viewport, &project.project_sources());
         let file = if let Some(path) = item.project_text_path() {
             project
                 .text_files
@@ -211,7 +211,7 @@ impl InspectorController {
         let state = self
             .ebi_reflection
             .borrow_mut()
-            .snapshot(item, viewport, &project.text_files)?
+            .snapshot(item, viewport, &project.project_sources())?
             .ok_or(
                 "Ebi reflection is still preparing; try again once its controls are available",
             )?;

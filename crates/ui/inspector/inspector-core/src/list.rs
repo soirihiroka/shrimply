@@ -60,7 +60,9 @@ impl InspectorListState {
 
     fn target_state(&self, target: &InspectorTarget) -> Option<&TargetListState> {
         match target {
-            InspectorTarget::Project => self.project.as_ref(),
+            InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
+                self.project.as_ref()
+            }
             InspectorTarget::Item(address) | InspectorTarget::Transition { item: address, .. } => {
                 self.items.get(address)
             }
@@ -70,7 +72,9 @@ impl InspectorListState {
 
     fn target_state_mut(&mut self, target: &InspectorTarget) -> &mut TargetListState {
         match target {
-            InspectorTarget::Project => self.project.get_or_insert_default(),
+            InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
+                self.project.get_or_insert_default()
+            }
             InspectorTarget::Item(address) | InspectorTarget::Transition { item: address, .. } => {
                 self.items.entry(address.clone()).or_default()
             }

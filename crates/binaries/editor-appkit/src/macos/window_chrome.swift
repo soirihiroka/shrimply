@@ -57,6 +57,7 @@ func makeWindow(_ role: WindowRole, title: String, size: NSSize, minimum: NSSize
         }
     case .editor:
         window.tabbingMode = .disallowed
+        window.titleVisibility = .hidden
     case .settings, .sheet:
         break
     }
@@ -78,6 +79,7 @@ public func installToolbar(
         toolbar = NSToolbar(identifier: "Editor")
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
+        toolbar.centeredItemIdentifiers = [NSToolbarItem.Identifier("project-title")]
     case .settings:
         toolbar = NSToolbar(identifier: "Settings")
     case .about, .sheet:

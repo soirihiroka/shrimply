@@ -171,6 +171,7 @@ pub(crate) mod qobject {
         #[qproperty(i32, active_category, cxx_name = "activeCategory")]
         #[qproperty(f64, scroll_position, cxx_name = "scrollPosition")]
         #[qproperty(QString, title)]
+        #[qproperty(bool, project_dialog, cxx_name = "projectDialog")]
         type InspectorBackend = super::InspectorBackendRust;
 
         #[qinvokable]
@@ -1040,6 +1041,7 @@ pub struct InspectorBackendRust {
     scroll_position: f64,
     title: QString,
     document: Option<InspectorDocument>,
+    project_dialog: bool,
     list_state: InspectorListState,
     stabilization_generating: Option<bool>,
     resolved_transform: Option<shrimply_project_document::project::ResolvedTransform>,

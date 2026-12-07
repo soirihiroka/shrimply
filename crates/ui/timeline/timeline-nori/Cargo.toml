@@ -19,7 +19,7 @@ shrimply-property-transfer = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
 shrimply-compute-client = { workspace = true }
 shrimply-editor-state = { workspace = true }
-shrimply-editing-api.workspace = true
+shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-player-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-project-service.workspace = true

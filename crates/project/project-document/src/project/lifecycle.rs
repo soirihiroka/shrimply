@@ -87,6 +87,22 @@ fn prepare_imported_outcome(outcome: ProjectValidationOutcome) -> ProjectValidat
 }
 
 impl Project {
+    #[cfg(feature = "editor")]
+    pub fn rename(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("Enter a project name".into());
+        }
+        if self.name != name {
+            let original = std::mem::replace(&mut self.name, name.to_owned());
+            if let Err(error) = commit_edit_checked(self, "Rename project") {
+                self.name = original;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_video_settings(
         &mut self,
         canvas_size: CanvasSize,
@@ -329,6 +345,7 @@ impl Project {
             ));
         }
         self.validate_text_files()?;
+        self.validate_asset_files()?;
         for (track_index, track) in self.video_tracks.iter().enumerate() {
             for (item_index, item) in track.items.iter().enumerate() {
                 item.modifier_output_kind().map_err(|error| {
@@ -556,7 +573,7 @@ impl Project {
             .find_map(|track| track.items.iter().find(|item| item.is_media()))
     }
 
-    pub(super) fn video_items(&self) -> impl Iterator<Item = &VideoItem> {
+    pub fn video_items(&self) -> impl Iterator<Item = &VideoItem> {
         self.video_tracks
             .iter()
             .chain(
@@ -622,6 +639,17 @@ impl Project {
     }
 
     pub fn assets(&self) -> Vec<&Asset> {
+        self.asset_files
+            .values()
+            .chain(
+                self.timeline_assets()
+                    .into_iter()
+                    .filter(|asset| asset.project_path().is_none()),
+            )
+            .collect()
+    }
+
+    pub fn timeline_assets(&self) -> Vec<&Asset> {
         let mut assets = Vec::new();
         self.visit_assets(|asset| {
             if !asset.as_os_str().is_empty() {
@@ -638,13 +666,11 @@ impl Project {
             .filter(|asset| asset.has_bound_reader())
             .map(|asset| (asset.path().to_path_buf(), asset))
             .collect::<std::collections::HashMap<_, _>>();
-        if !readers.is_empty() {
-            self.visit_assets_mut(|asset| {
-                if let Some(source) = readers.get(asset.path()) {
-                    *asset = (*source).clone();
-                }
-            });
-        }
+        self.visit_assets_mut(|asset| {
+            if let Some(source) = readers.get(asset.path()) {
+                *asset = (*source).clone();
+            }
+        });
     }
 
     pub fn watch_assets(&self) -> Result<(), String> {
@@ -657,7 +683,10 @@ impl Project {
     pub fn uses_video_asset(&self, path: &Path) -> bool {
         let mut used = false;
         self.visit_video_assets(|asset| used |= asset.path() == path);
-        used
+        used || self
+            .video_items()
+            .any(|clip| clip.project_text_path().is_some())
+            && self.asset_files.values().any(|asset| asset.path() == path)
     }
 
     pub fn uses_audio_asset(&self, path: &Path) -> bool {
@@ -738,6 +767,18 @@ impl Project {
     }
 
     pub fn visit_assets_mut(&mut self, mut visit: impl FnMut(&mut Asset)) {
+        for asset in std::sync::Arc::make_mut(&mut self.asset_files).values_mut() {
+            visit(asset);
+        }
+        self.visit_timeline_assets_mut(|asset| {
+            if asset.project_path().is_none() {
+                visit(asset);
+            }
+        });
+        self.bind_project_files();
+    }
+
+    pub(super) fn visit_timeline_assets_mut(&mut self, mut visit: impl FnMut(&mut Asset)) {
         for item in self.video_items_mut() {
             item.visit_assets_mut(&mut visit);
         }
@@ -768,13 +809,19 @@ pub(super) fn replace_preserving_readers<T: serde::de::DeserializeOwned>(
     let mut replacement = serde_json::from_value(value)?;
     let mut readers = std::collections::HashMap::new();
     visit(current, &mut |asset| {
-        if asset.has_bound_reader() {
-            readers.insert(asset.path().to_path_buf(), asset.clone());
+        if asset.has_bound_reader() || asset.project_path().is_some() {
+            let key = asset
+                .project_path()
+                .map_or_else(|| asset.path().to_owned(), PathBuf::from);
+            readers.insert(key, asset.clone());
         }
     });
     if !readers.is_empty() {
         visit(&mut replacement, &mut |asset| {
-            if let Some(bound) = readers.get(asset.path()) {
+            let key = asset
+                .project_path()
+                .map_or_else(|| asset.path().to_owned(), PathBuf::from);
+            if let Some(bound) = readers.get(&key) {
                 *asset = bound.clone();
             }
         });

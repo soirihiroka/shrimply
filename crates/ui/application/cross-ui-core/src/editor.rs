@@ -95,6 +95,18 @@ pub struct EditorSession {
 }
 
 impl EditorSession {
+    pub fn rename_project(&self, name: &str) -> Result<(), String> {
+        self.project.borrow_mut().rename(name)
+    }
+
+    pub fn toggle_performance_inspector(&self) -> bool {
+        selection_state::toggle_performance_inspector(&self.selection_state)
+    }
+
+    pub fn dismiss_performance_inspector(&self) {
+        selection_state::set_performance_inspector(&self.selection_state, false);
+    }
+
     /// Execute shared menu commands and return window-level requests to the host.
     pub fn activate_project_menu(
         &self,
@@ -246,14 +258,22 @@ impl EditorSession {
             player_state::set_playing(&self.player_state, false);
         }
         while let Ok(change) = self.asset_changes.try_recv() {
-            let (audio, video) = {
-                let project = self.project.borrow();
+            let (audio, video, registered) = {
+                let mut project = self.project.borrow_mut();
+                let registered = project
+                    .asset_files
+                    .values()
+                    .any(|asset| asset.path() == change.path);
+                if registered {
+                    project.asset_source_revision = project.asset_source_revision.wrapping_add(1);
+                }
                 (
                     project.uses_audio_asset(&change.path),
                     project.uses_video_asset(&change.path),
+                    registered,
                 )
             };
-            if audio || video {
+            if audio || video || registered {
                 tracing::info!(
                     path = %change.path.display(),
                     revision = change.revision,
@@ -268,7 +288,7 @@ impl EditorSession {
                         audio_beats: audio,
                         audio_waveforms: audio,
                         video,
-                        asset_contents: true,
+                        asset_contents: audio || video,
                         inspector: true,
                         ..Default::default()
                     },

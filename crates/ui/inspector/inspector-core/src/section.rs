@@ -142,6 +142,8 @@ impl AnalysisControlPresentation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InspectorControlAction {
+    AddBinFile,
+    InsertBinFile,
     GenerateVideo {
         model: u64,
     },

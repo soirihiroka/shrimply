@@ -23,7 +23,7 @@ enum Operation {
     },
     Silences(silence::Config),
     Audio {
-        project: shrimply_project_document::Project,
+        project: Box<shrimply_project_document::Project>,
         format: audio::Format,
     },
 }
@@ -78,10 +78,12 @@ impl Session {
             }
             ContextMenuRequest::RemoveSilences => Operation::Silences(Default::default()),
             ContextMenuRequest::ExportAudio => Operation::Audio {
-                project: scene
-                    .selected_audio_project()
-                    .ok_or("No audio is selected.")?
-                    .at_zero(),
+                project: Box::new(
+                    scene
+                        .selected_audio_project()
+                        .ok_or("No audio is selected.")?
+                        .at_zero(),
+                ),
                 format: audio::Format::default(),
             },
             _ => return Err("This action is not a timeline media service".into()),
@@ -161,7 +163,7 @@ impl Session {
         if revision != self.revision || request["format"] != format.extension() {
             return Err("The audio export settings changed while choosing a destination".into());
         }
-        Ok((project.clone(), *format))
+        Ok((project.as_ref().clone(), *format))
     }
 
     pub fn validate_file(&self, request: &Value) -> Result<(), String> {
