@@ -78,11 +78,41 @@ def decode_tokens(
     return tokens
 
 
+def isolated_glyphs(
+    gray: np.ndarray, tokens: list[Token]
+) -> tuple[np.ndarray, list[int]] | None:
+    # When a textured or multicolored background defeats Otsu, look for one
+    # detached ink band per character at the light or dark end of the image.
+    if any(not token.text.strip() for token in tokens):
+        return None
+    height, width = gray.shape
+    matches = []
+    for signal in (gray, 255 - gray):
+        median, upper = np.quantile(signal, [0.5, 0.8])
+        threshold = max(median + 24, upper - 5)
+        mask = (signal >= threshold).astype(np.uint8)
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        x, y, w, h, area = stats.T
+        detached = (x > 0) & (y > 0) & (x + w < width) & (y + h < height)
+        foreground = (detached & (area >= max(4, height * height / 200)))[labels]
+        transitions = np.flatnonzero(np.diff(foreground.any(axis=0), prepend=False, append=False))
+        if transitions.size != 2 * len(tokens):
+            continue
+        starts, ends = transitions[::2], transitions[1::2]
+        centers = (starts + ends) / 2
+        estimates = np.array([(token.start + token.end) * width / 2 for token in tokens])
+        # Agreement with the recognizer prevents detached background objects
+        # from moving the selection to a different place in the crop.
+        if np.any(np.abs(centers - estimates) > height / 2):
+            continue
+        bounds = [int(starts[0]), *((ends[:-1] + starts[1:]) // 2).tolist(), int(ends[-1])]
+        matches.append((foreground, bounds))
+    return matches[0] if len(matches) == 1 else None
+
+
 def refine_bounds(
     crop: np.ndarray, quad: np.ndarray, tokens: list[Token]
 ) -> tuple[np.ndarray, list[Token]]:
-    # The CTC positions are estimates. On a uniform text background, use the
-    # actual ink to find the edges and the gaps between the estimated centers.
     height, width = crop.shape[:2]
     gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
     _, ink = cv2.threshold(gray, 0, 1, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
@@ -97,11 +127,29 @@ def refine_bounds(
     margin = height / 2
     foreground[:, :max(0, int(tokens[0].start * width - margin))] = False
     foreground[:, min(width, int(np.ceil(tokens[-1].end * width + margin))):] = False
-    if border.mean() >= foreground.mean() / 2:
-        return quad, tokens
+    bounds = bounds_from_projection(foreground, tokens) if border.mean() < foreground.mean() / 2 else None
+    if bounds is None:
+        detached = isolated_glyphs(gray, tokens)
+        if detached is None:
+            return quad, tokens
+        foreground, bounds = detached
+
+    ys = np.flatnonzero(foreground.any(axis=1))
+    top, bottom = int(ys[0]), int(ys[-1]) + 1
+    tight = UNIT_QUAD * np.array([1, (bottom - top) / height], dtype=np.float32)
+    tight[:, 1] += top / height
+    transform = cv2.getPerspectiveTransform(UNIT_QUAD, quad)
+    refined_quad = cv2.perspectiveTransform(tight[None], transform)[0]
+    return refined_quad, [
+        Token(text=token.text, start=start / width, end=end / width)
+        for token, start, end in zip(tokens, bounds[:-1], bounds[1:], strict=True)
+    ]
+
+
+def bounds_from_projection(foreground: np.ndarray, tokens: list[Token]) -> list[int] | None:
+    width = foreground.shape[1]
     columns = foreground.sum(axis=0, dtype=np.int32)
     xs = np.flatnonzero(columns)
-    ys = np.flatnonzero(foreground.any(axis=1))
     left, right = int(xs[0]), int(xs[-1]) + 1
     # Rank boundaries by their adjacent ink, then by their distance from
     # the CTC estimate. Neighboring centers keep the search bands ordered.
@@ -111,25 +159,14 @@ def refine_bounds(
         lo = max(bounds[-1] + 1, int((before.start + before.end) * width / 2) + 1)
         hi = min(right, int(np.ceil((after.start + after.end) * width / 2)))
         if lo >= hi:
-            return quad, tokens
+            return None
         estimate = (before.end + after.start) * width / 2
         bounds.append(min(range(lo, hi), key=lambda x: (edges[x - 1], abs(x - estimate))))
     bounds.append(right)
-    spans = list(zip(bounds, bounds[1:]))
-    # A wrong foreground polarity or a textured crop can yield misleading gaps.
     if any(token.text.strip() and not columns[start:end].any()
-           for token, (start, end) in zip(tokens, spans, strict=True)):
-        return quad, tokens
-
-    top, bottom = int(ys[0]), int(ys[-1]) + 1
-    tight = UNIT_QUAD * np.array([1, (bottom - top) / height], dtype=np.float32)
-    tight[:, 1] += top / height
-    transform = cv2.getPerspectiveTransform(UNIT_QUAD, quad)
-    refined_quad = cv2.perspectiveTransform(tight[None], transform)[0]
-    return refined_quad, [
-        Token(text=token.text, start=start / width, end=end / width)
-        for token, (start, end) in zip(tokens, spans, strict=True)
-    ]
+           for token, start, end in zip(tokens, bounds[:-1], bounds[1:], strict=True)):
+        return None
+    return bounds
 
 
 def reading_order(lines: list[Line]) -> list[Line]:
