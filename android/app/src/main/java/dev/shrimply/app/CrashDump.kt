@@ -129,6 +129,7 @@ internal fun CrashDumpPrompt() {
     val dump = pending ?: return
     var open by remember(dump) { mutableStateOf(false) }
     var shareFailure by remember(dump) { mutableStateOf(false) }
+    val shareLabel = tr("Share Dump")
     val close = {
         CrashDumps.acknowledge(context, dump)
         pending = null
@@ -153,9 +154,9 @@ internal fun CrashDumpPrompt() {
                         clipData = ClipData.newUri(context.contentResolver, dump.file.name, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    context.startActivity(Intent.createChooser(share, tr("Share Dump")))
+                    context.startActivity(Intent.createChooser(share, shareLabel))
                 }.onFailure { shareFailure = true }
-            }) { Text(tr(if (open) "Share Dump" else "Show Dump")) }
+            }) { Text(if (open) shareLabel else tr("Show Dump")) }
         },
     )
     if (shareFailure) AlertDialog(
