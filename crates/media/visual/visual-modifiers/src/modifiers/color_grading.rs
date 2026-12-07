@@ -53,6 +53,7 @@ pub struct ColorGradingModifier {
     pub lut_path: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_embedded_braw_lut: bool,
+    // Missing values in saved grades use their original post-grade LUT order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lut_before_grade: bool,
     pub lut_intensity: TimelineValue<f32>,
@@ -87,7 +88,7 @@ impl Default for ColorGradingModifier {
             luma_max: one(),
             lut_path: String::new(),
             use_embedded_braw_lut: false,
-            lut_before_grade: false,
+            lut_before_grade: true,
             lut_intensity: TimelineValue::<f32>::new_const(1.0),
         }
     }

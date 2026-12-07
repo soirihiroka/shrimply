@@ -226,10 +226,14 @@ fn parse_bmdf(data: &[u8], meta: &mut FrameMetadata) {
                     meta.white_balance_tint = Some(f32::from(tint));
                 }
             }
-            b"isoe" if payload.len() >= 2 => {
-                let iso = u16::from_be_bytes([payload[0], payload[1]]);
+            b"isoe" => {
+                let iso = match *payload {
+                    [hi, lo] => u32::from(u16::from_be_bytes([hi, lo])),
+                    [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
+                    _ => 0,
+                };
                 if iso > 0 {
-                    meta.iso = Some(u32::from(iso));
+                    meta.iso = Some(iso);
                 }
             }
             b"expo" if payload.len() >= 4 => {

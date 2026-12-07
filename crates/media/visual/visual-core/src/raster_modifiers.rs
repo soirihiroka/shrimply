@@ -308,7 +308,13 @@ pub fn sampling(
     )
 }
 
-#[cached::proc_macro::cached(max_size = 16, sync_writes = "by_key", companions = false)]
+#[cached::proc_macro::cached(
+    max_size = 16,
+    key = "(AssetSnapshot, Option<usize>)",
+    convert = { (source.clone(), source.bound_reader_identity()) },
+    sync_writes = "by_key",
+    companions = false
+)]
 pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Arc<CubeLut>, String> {
     if !source
         .path()
@@ -317,10 +323,11 @@ pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Arc<CubeLut>, String> 
     {
         return Err("An embedded BRAW LUT requires a Blackmagic RAW clip".into());
     }
+    source.verify_current()?;
     let mut reader = source.open_reader().map_err(|error| error.to_string())?;
-    Ok(Arc::new(shrimply_render_core::read_braw_grading_lut(
-        &mut reader,
-    )?))
+    let lut = shrimply_render_core::read_braw_grading_lut(&mut reader)?;
+    source.verify_current()?;
+    Ok(Arc::new(lut))
 }
 
 fn operation(

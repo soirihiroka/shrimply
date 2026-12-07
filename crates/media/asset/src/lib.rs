@@ -267,6 +267,14 @@ impl AssetSnapshot {
         &self.asset
     }
 
+    /// Identity of the bound reader for caches that must distinguish immutable sources at one path.
+    pub fn bound_reader_identity(&self) -> Option<usize> {
+        self.asset
+            .reader
+            .as_ref()
+            .map(|reader| Arc::as_ptr(reader) as usize)
+    }
+
     pub fn revision(&self) -> u64 {
         self.version.revision
     }

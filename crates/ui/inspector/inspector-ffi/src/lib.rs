@@ -116,10 +116,12 @@ pub fn media_file_actions() -> Value {
     Value::Array(
         MediaFileAction::ALL
             .into_iter()
-            .map(|action| serde_json::json!({
-                "id": action.id(),
-                "label": shrimply_i18n::text(action.label()),
-            }))
+            .map(|action| {
+                serde_json::json!({
+                    "id": action.id(),
+                    "label": shrimply_i18n::text(action.label()),
+                })
+            })
             .collect(),
     )
 }

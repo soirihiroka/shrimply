@@ -34,38 +34,6 @@ pub(super) fn presentation(
     }
 
     if !value.use_embedded_braw_lut {
-        section.add(color_selector(
-            format!("{base}/input_transfer"),
-            "Input transfer",
-            enum_text(value.input_transfer),
-            "edit-color-grading-input-space",
-            modifier_id,
-            ColorGradingTransfer::CHOICES,
-        ));
-        section.add(color_selector(
-            format!("{base}/output_transfer"),
-            "Output transfer",
-            enum_text(value.output_transfer),
-            "edit-color-grading-output-space",
-            modifier_id,
-            ColorGradingTransfer::CHOICES,
-        ));
-        section.add(color_selector(
-            format!("{base}/input_gamut"),
-            "Input gamut",
-            enum_text(value.input_gamut),
-            "edit-color-grading-input-space",
-            modifier_id,
-            ColorGradingGamut::CHOICES,
-        ));
-        section.add(color_selector(
-            format!("{base}/output_gamut"),
-            "Output gamut",
-            enum_text(value.output_gamut),
-            "edit-color-grading-output-space",
-            modifier_id,
-            ColorGradingGamut::CHOICES,
-        ));
         section.add(
             InspectorControl::new(
                 ControlKind::Text,
@@ -100,6 +68,62 @@ pub(super) fn presentation(
                     ("false", "Look (after grading)"),
                 ],
             ));
+        }
+        let input_lut = value.lut_before_grade && !value.lut_path.is_empty();
+        for (field, label, selection, commit, choices) in [
+            (
+                "input_transfer",
+                if input_lut {
+                    "LUT output transfer"
+                } else {
+                    "Input transfer"
+                },
+                enum_text(value.input_transfer),
+                "edit-color-grading-input-space",
+                ColorGradingTransfer::CHOICES,
+            ),
+            (
+                "input_gamut",
+                if input_lut {
+                    "LUT output gamut"
+                } else {
+                    "Input gamut"
+                },
+                enum_text(value.input_gamut),
+                "edit-color-grading-input-space",
+                ColorGradingGamut::CHOICES,
+            ),
+            (
+                "output_transfer",
+                "Grade output transfer",
+                enum_text(value.output_transfer),
+                "edit-color-grading-output-space",
+                ColorGradingTransfer::CHOICES,
+            ),
+            (
+                "output_gamut",
+                "Grade output gamut",
+                enum_text(value.output_gamut),
+                "edit-color-grading-output-space",
+                ColorGradingGamut::CHOICES,
+            ),
+        ] {
+            let tooltip = if commit == "edit-color-grading-input-space" {
+                "Color encoding entering the grade"
+            } else {
+                "Color encoding passed to the next effect"
+            };
+            section.add(
+                color_selector(
+                    format!("{base}/{field}"),
+                    label,
+                    selection,
+                    commit,
+                    modifier_id,
+                    choices,
+                )
+                .tooltip(tooltip),
+            );
         }
     }
     section.add(super::modifier_scalar_control(
