@@ -86,8 +86,13 @@ impl ScreenRecorder {
             (Pixel::BGRA, true) => live_preview::PixelFormat::Bgra,
             _ => live_preview::PixelFormat::Bgrx,
         };
-        self.preview
-            .publish(width, height, stride, preview_format, &bytes);
+        self.preview.publish(
+            (width, height),
+            (width, height),
+            stride,
+            preview_format,
+            &bytes,
+        );
         if let Some((writer, temp)) = self.writer.as_mut()
             && let Err(error) = writer
                 .configure_input(format)

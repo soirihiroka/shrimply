@@ -474,8 +474,8 @@ fn run_live_camera(
                 let _ = events.send(LiveSessionEvent::Ready { width, height });
             }
             preview.publish(
-                width,
-                height,
+                (width, height),
+                (width, height),
                 stride,
                 live_preview::PixelFormat::Bgrx,
                 bytes,

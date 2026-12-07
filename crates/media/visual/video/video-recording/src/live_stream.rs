@@ -218,6 +218,7 @@ mod codec_impl {
                     stride,
                     format,
                     bytes,
+                    ..
                 } => {
                     if *format == PixelFormat::Rgba && i64::from(*stride) == i64::from(*width) * 4 {
                         self.encode_rgba((*width, *height), bytes, true, pts)
@@ -233,6 +234,7 @@ mod codec_impl {
                     height,
                     rotation,
                     image,
+                    ..
                 } => {
                     let image = image
                         .clone()

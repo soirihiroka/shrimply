@@ -265,7 +265,7 @@ pub fn live_clip_frame_transform(
     use panko::{Mat3, Vec2};
 
     let pixels = Vec2::new(frame.width as f32, frame.height as f32).max(Vec2::ONE);
-    let bounds = frame.fitted_bounds(item.source_width, item.source_height);
+    let bounds = shrimply_preview_interaction_nori::provider::live_frame_bounds(item, frame);
     let oriented_pixels = frame.oriented_size(pixels);
     Mat3::from_translation(bounds.min)
         * Mat3::from_scale(bounds.size() / oriented_pixels)

@@ -61,6 +61,7 @@ impl LiveVideoConfig {
         item_id: Uuid,
         project_fps: Fraction,
         features: &LiveTelemetryMap,
+        capture_alpha_by_default: bool,
     ) -> Self {
         use shrimply_project_types::DeviceFeatureValue;
         let choice = |id| features.get(id).and_then(DeviceFeatureValue::as_str);
@@ -81,7 +82,7 @@ impl LiveVideoConfig {
             camera_fps: fps,
             resolution,
             show_cursor: flag("show_cursor").unwrap_or(true),
-            capture_alpha: flag("capture_alpha").unwrap_or(false),
+            capture_alpha: flag("capture_alpha").unwrap_or(capture_alpha_by_default),
             #[cfg(all(
                 feature = "capture",
                 any(target_os = "linux", windows, target_os = "macos")
@@ -203,13 +204,13 @@ impl VideoRecording {
         source: Option<&str>,
         #[cfg(windows)] native_window: usize,
     ) -> Result<Self, String> {
-        let mut config =
-            LiveVideoConfig::from_features(Uuid::new_v4(), fps, &LiveTelemetryMap::new());
+        let mut config = LiveVideoConfig::from_features(
+            Uuid::new_v4(),
+            fps,
+            &LiveTelemetryMap::new(),
+            cfg!(target_os = "linux") && source.is_none(),
+        );
         config.quick = true;
-        #[cfg(target_os = "linux")]
-        if source.is_none() {
-            config.capture_alpha = true;
-        }
         let session = if let Some(source) = source {
             LiveVideoSession::start_camera(source, config, LiveTelemetryMap::new())?
         } else {

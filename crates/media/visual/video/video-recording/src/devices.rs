@@ -35,8 +35,8 @@ pub(crate) fn screen_device_descriptor() -> LiveDeviceDescriptor {
         DeviceFeatureDescriptor {
             id: "capture_alpha".into(),
             label: "Capture Alpha".into(),
-            kind: DeviceFeatureKind::Bool { default: false },
-            current: Some(DeviceFeatureValue::Bool(false)),
+            kind: DeviceFeatureKind::Bool { default: true },
+            current: None,
             keyframeable: false,
             auto_feature_id: None,
             read_only: false,
