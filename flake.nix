@@ -74,6 +74,7 @@
               }).overrideAttrs (old: {
                 # The pinned nixpkgs recipe still configures the removed OpenGL output.
                 configureFlags = builtins.filter (flag: flag != "--disable-opengl") old.configureFlags;
+                patches = (old.patches or []) ++ [ ./packaging/ffmpeg-nvenc-alpha.patch ];
                 postPatch = (old.postPatch or "") + "\ncp RELEASE FF_VERSION\n";
               });
             in final.symlinkJoin {

@@ -419,13 +419,13 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
         return Ok(cached.clone());
     }
     let native = frame.1.native();
-    let rgba = if session.software
-        || matches!(
-            native.format(),
-            ffmpeg_next::format::Pixel::RGBA
-                | ffmpeg_next::format::Pixel::RGB48LE
-                | ffmpeg_next::format::Pixel::RGB48BE
-        ) {
+    let software_frame = native
+        .format()
+        .descriptor()
+        .is_some_and(|descriptor| unsafe {
+            (*descriptor.as_ptr()).flags & u64::from(ffmpeg_next::sys::AV_PIX_FMT_FLAG_HWACCEL) == 0
+        });
+    let rgba = if session.software || software_frame {
         if session.converter.is_none() {
             session.converter = Some(RgbFrameConverter::new(ffmpeg_next::format::Pixel::RGBA)?);
         }
