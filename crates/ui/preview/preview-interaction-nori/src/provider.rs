@@ -330,6 +330,14 @@ impl PreviewBuilder for BuildContext<'_> {
     }
 }
 
+pub fn live_frame_bounds(
+    item: &shrimply_project_document::project::VideoItem,
+    frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
+) -> Rect {
+    let screen = item.live_item().is_some_and(|clip| clip.source.is_screen());
+    frame.bounds_in_clip((item.source_width, item.source_height), !screen)
+}
+
 pub(crate) fn item_source_bounds(
     project: &Project,
     item: &shrimply_project_document::project::VideoItem,
@@ -347,7 +355,7 @@ pub(crate) fn item_source_bounds(
             live_preview::item_frame(item.id)
         };
         if let Some(frame) = frame {
-            return frame.bounds_in_clip(item.source_width, item.source_height);
+            return live_frame_bounds(item, &frame);
         }
     }
     let size = if item.source_width > 0 && item.source_height > 0 {

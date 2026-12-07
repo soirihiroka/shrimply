@@ -23,3 +23,5 @@ jobs:
           verify-macos-live-display: appkit-ffmpeg
           	$(APPKIT_BUILD_ENV) $(CARGO) test --locked -p shrimply-video-recording --lib screen_capturekit_crop_and_display_geometry
           MAKE
+      - name: Check the macOS editor with the existing AppKit delegate fix
+        run: make check

@@ -405,14 +405,15 @@ fn screen_capturekit_crop_and_display_geometry() {
         let contents = CGRectCreateDictionaryRepresentation(rect);
         let content_scale = CFNumber::new_f64(content_scale);
         let pixel_scale = CFNumber::new_f64(2.0);
+        let keys = unsafe {
+            [
+                SCStreamFrameInfoContentRect.as_ref(),
+                SCStreamFrameInfoContentScale.as_ref(),
+                SCStreamFrameInfoScaleFactor.as_ref(),
+            ]
+        };
         let metadata = CFDictionary::<CFString, CFType>::from_slices(
-            unsafe {
-                &[
-                    SCStreamFrameInfoContentRect.as_ref(),
-                    SCStreamFrameInfoContentScale.as_ref(),
-                    SCStreamFrameInfoScaleFactor.as_ref(),
-                ]
-            },
+            &keys,
             &[
                 contents.as_ref(),
                 content_scale.as_ref(),

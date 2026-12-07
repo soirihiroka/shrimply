@@ -23,8 +23,9 @@ use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenuItem, NSMenuItemValidation, NSToolbar, NSToolbarDelegate,
-    NSToolbarItem, NSUserInterfaceItemIdentification, NSWindow, NSWindowDelegate,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation,
+    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarItem,
+    NSUserInterfaceItemIdentification, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
@@ -74,8 +75,8 @@ define_class!(
     struct Editor;
 
     unsafe impl NSObjectProtocol for Editor {}
-    unsafe impl objc2_app_kit::NSTextFieldDelegate for Editor {}
-    unsafe impl objc2_app_kit::NSControlTextEditingDelegate for Editor {
+    unsafe impl NSTextFieldDelegate for Editor {}
+    unsafe impl NSControlTextEditingDelegate for Editor {
         #[unsafe(method(controlTextDidEndEditing:))]
         fn title_edit_ended(&self, _notification: &NSNotification) {
             self.finish_project_title(true);

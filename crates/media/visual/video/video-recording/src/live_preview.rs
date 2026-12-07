@@ -113,7 +113,7 @@ impl LivePreviewFrame {
         Vec2::new(width, height)
     }
 
-    pub fn bounds_in_clip(&self, width: u32, height: u32) -> Rect {
+    pub fn bounds_in_clip(&self, (width, height): (u32, u32), fit_to_clip: bool) -> Rect {
         let display = self.oriented_size(
             Vec2::new(self.display_width as f32, self.display_height as f32).max(Vec2::ONE),
         );
@@ -122,7 +122,12 @@ impl LivePreviewFrame {
         } else {
             display
         };
-        Rect::from_center_size(clip * 0.5, display)
+        let size = if fit_to_clip {
+            display * (clip / display).min_element()
+        } else {
+            display
+        };
+        Rect::from_center_size(clip * 0.5, size)
     }
 }
 
