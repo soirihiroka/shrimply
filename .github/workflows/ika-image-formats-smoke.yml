@@ -21,6 +21,8 @@ jobs:
           path: fixtures
           persist-credentials: false
           sparse-checkout: .github/ebi-image-smoke
+      - name: Check out workspace path dependencies
+        run: git submodule update --init --depth 1 external/vtracer
       - name: Probe and decode real bitmap fixtures
         run: |
           make -f - run-image-format-fixtures <<'MAKEFILE'
