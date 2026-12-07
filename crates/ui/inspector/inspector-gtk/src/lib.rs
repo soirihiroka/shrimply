@@ -1,5 +1,4 @@
 mod audio;
-mod benchmarking;
 mod control;
 mod ebi;
 pub use ebi::EBI_SOURCE_SAVE_ACTION;
@@ -116,6 +115,7 @@ pub fn new(
     preferences: SharedPreferences,
     fallback_focus: gtk::Widget,
     property_clipboard: shrimply_property_transfer::SharedClipboard,
+    project_dialog: bool,
 ) -> gtk::Widget {
     let default_font =
         shrimply_editor_state::preferences::snapshot(&preferences).default_text_font_family;
@@ -126,13 +126,20 @@ pub fn new(
     )
     .with_default_text_font(default_font.clone())
     .with_property_clipboard(property_clipboard.clone());
+    let core = if project_dialog {
+        core.for_project_dialog()
+    } else {
+        core
+    };
     #[cfg(target_os = "linux")]
     let core = core.with_analysis_backend(
         shrimply_inspector_core::InspectorAnalysisBackend::default()
             .camera(shrimply_preview_render_vulkan::analysis::camera)
             .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill),
     );
-    activate_project_google_fonts(&project.borrow(), &default_font, &core);
+    if !project_dialog {
+        activate_project_google_fonts(&project.borrow(), &default_font, &core);
+    }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let category_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
     category_bar.set_visible(false);
@@ -158,77 +165,83 @@ pub fn new(
     layout.append(&category_bar);
     layout.append(&scrolled);
 
-    let selection_content = content.clone();
-    let selection_category_bar = category_bar.clone();
-    let selection_scrolled = scrolled.clone();
-    let selection_project = project.clone();
-    let selection_player_state = player_state.clone();
-    let selection_inspector_state = state.clone();
-    selection_state::connect_named(&selection_state, "inspector selection rebuild", move || {
-        queue_rebuild(
-            &selection_content,
-            &selection_category_bar,
-            &selection_scrolled,
-            &selection_project,
-            &selection_player_state,
-            &selection_inspector_state,
+    if !project_dialog {
+        let selection_content = content.clone();
+        let selection_category_bar = category_bar.clone();
+        let selection_scrolled = scrolled.clone();
+        let selection_project = project.clone();
+        let selection_player_state = player_state.clone();
+        let selection_inspector_state = state.clone();
+        selection_state::connect_named(
+            &selection_state,
+            "inspector selection rebuild",
+            move || {
+                queue_rebuild(
+                    &selection_content,
+                    &selection_category_bar,
+                    &selection_scrolled,
+                    &selection_project,
+                    &selection_player_state,
+                    &selection_inspector_state,
+                );
+            },
         );
-    });
 
-    let project_content = content.clone();
-    let project_category_bar = category_bar.clone();
-    let project_scrolled = scrolled.clone();
-    let project_for_listener = project.clone();
-    let project_player_state = player_state.clone();
-    let project_inspector_state = state.clone();
-    player_state::connect_named(&player_state, "inspector project rebuild", move |event| {
-        let crate::player_state::PlayerEvent::Project(change) = event else {
-            return;
-        };
-        if !change.inspector {
-            return;
-        }
-        queue_rebuild(
-            &project_content,
-            &project_category_bar,
-            &project_scrolled,
-            &project_for_listener,
-            &project_player_state,
-            &project_inspector_state,
-        );
-    });
-
-    let poll_layout = layout.downgrade();
-    let poll_content = content.downgrade();
-    let poll_category_bar = category_bar.downgrade();
-    let poll_scrolled = scrolled.downgrade();
-    let poll_project = project.clone();
-    let poll_player_state = player_state.clone();
-    let poll_state = state.clone();
-    let mut pending_dependencies = false;
-    glib::timeout_add_local(shrimply_inspector_ffi::POLL_INTERVAL, move || {
-        let (Some(layout), Some(content), Some(category_bar), Some(scrolled)) = (
-            poll_layout.upgrade(),
-            poll_content.upgrade(),
-            poll_category_bar.upgrade(),
-            poll_scrolled.upgrade(),
-        ) else {
-            return glib::ControlFlow::Break;
-        };
-        pending_dependencies |= shrimply_inspector_ffi::poll(&poll_state.core);
-        if layout.is_mapped() && pending_dependencies {
-            pending_dependencies = false;
+        let project_content = content.clone();
+        let project_category_bar = category_bar.clone();
+        let project_scrolled = scrolled.clone();
+        let project_for_listener = project.clone();
+        let project_player_state = player_state.clone();
+        let project_inspector_state = state.clone();
+        player_state::connect_named(&player_state, "inspector project rebuild", move |event| {
+            let crate::player_state::PlayerEvent::Project(change) = event else {
+                return;
+            };
+            if !change.inspector {
+                return;
+            }
             queue_rebuild(
-                &content,
-                &category_bar,
-                &scrolled,
-                &poll_project,
-                &poll_player_state,
-                &poll_state,
+                &project_content,
+                &project_category_bar,
+                &project_scrolled,
+                &project_for_listener,
+                &project_player_state,
+                &project_inspector_state,
             );
-        }
-        glib::ControlFlow::Continue
-    });
+        });
+
+        let poll_layout = layout.downgrade();
+        let poll_content = content.downgrade();
+        let poll_category_bar = category_bar.downgrade();
+        let poll_scrolled = scrolled.downgrade();
+        let poll_project = project.clone();
+        let poll_player_state = player_state.clone();
+        let poll_state = state.clone();
+        let mut pending_dependencies = false;
+        glib::timeout_add_local(shrimply_inspector_ffi::POLL_INTERVAL, move || {
+            let (Some(layout), Some(content), Some(category_bar), Some(scrolled)) = (
+                poll_layout.upgrade(),
+                poll_content.upgrade(),
+                poll_category_bar.upgrade(),
+                poll_scrolled.upgrade(),
+            ) else {
+                return glib::ControlFlow::Break;
+            };
+            pending_dependencies |= shrimply_inspector_ffi::poll(&poll_state.core);
+            if layout.is_mapped() && pending_dependencies {
+                pending_dependencies = false;
+                queue_rebuild(
+                    &content,
+                    &category_bar,
+                    &scrolled,
+                    &poll_project,
+                    &poll_player_state,
+                    &poll_state,
+                );
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     rebuild(
         &content,

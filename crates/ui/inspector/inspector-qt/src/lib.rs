@@ -158,6 +158,21 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
     })
 }
 
+fn project_dialog_document() -> Option<InspectorDocument> {
+    CONTROLLER.with_borrow(|controller| {
+        let snapshot = controller
+            .as_ref()?
+            .snapshot_for(InspectorTarget::Project, None);
+        let document = shrimply_inspector_ffi::basic(snapshot);
+        Some(InspectorDocument {
+            target: document.target,
+            title: document.title,
+            categories: document.categories,
+            preview_item: None,
+        })
+    })
+}
+
 fn take_document() -> Option<InspectorDocument> {
     receive_project_fonts();
     receive_cache_statuses();
@@ -653,7 +668,11 @@ fn select_control_file(
         .map(|ext| format!("*.{ext}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let filter = format!("{} ({patterns})", selection.title);
+    let filter = if patterns.is_empty() {
+        "All files (*)".to_owned()
+    } else {
+        format!("{} ({patterns})", selection.title)
+    };
     let Some(path) = shrimply_components_qt::file_picker::open(label, selection.title, &filter)
     else {
         return Ok(());

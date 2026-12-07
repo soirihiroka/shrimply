@@ -9,7 +9,7 @@ mod notifications;
 mod pending;
 use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
-use ebi_lang::{Limits, Prepared, Sources, TextSources};
+use ebi_lang::{Limits, Prepared, Sources};
 use pending::Pending;
 use std::{
     collections::BTreeMap,
@@ -47,7 +47,7 @@ struct Configuration {
     inputs: Arc<BTreeMap<String, serde_json::Value>>,
     viewport: Viewport,
     available_duration: Option<ebi_core::Fraction>,
-    text: Option<TextSources>,
+    text: Option<shrimply_asset::ProjectSources>,
 }
 enum Command {
     Changed,
@@ -146,9 +146,9 @@ impl Runtime {
         )
     }
 
-    pub fn with_text_sources(
+    pub fn with_project_files(
         entry: String,
-        text: TextSources,
+        text: shrimply_asset::ProjectSources,
         viewport: Viewport,
         limits: Limits,
     ) -> Result<Self, String> {
@@ -263,7 +263,7 @@ impl Runtime {
             true
         })
     }
-    pub fn set_text_sources(&self, sources: TextSources) -> Result<(), String> {
+    pub fn set_project_files(&self, sources: shrimply_asset::ProjectSources) -> Result<(), String> {
         self.configure(|configuration| {
             let Some(previous) = &mut configuration.text else {
                 return false;

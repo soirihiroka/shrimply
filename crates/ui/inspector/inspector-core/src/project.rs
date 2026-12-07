@@ -2,6 +2,116 @@ use std::path::PathBuf;
 
 use shrimply_project_document::project::{CanvasSize, Project, Time};
 
+use crate::{
+    ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
+};
+
+pub(crate) fn media_bin(project: &Project) -> InspectorSection {
+    use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
+    use std::path::Path;
+
+    let mut controls = vec![
+        InspectorControl::new(ControlKind::Action, "", "Add to Media Bin")
+            .action(InspectorControlAction::AddBinFile)
+            .action_style(ActionButtonStyle::Primary),
+    ];
+    let mut paths = project
+        .asset_files
+        .keys()
+        .map(String::as_str)
+        .chain(project.text_files.iter().map(|(path, _)| path))
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    for path in paths {
+        let kind = file_kind(Path::new(path));
+        let insertable = match kind {
+            Some(FileKind::Audio | FileKind::Visual(VisualMediaKind::Ebi)) => true,
+            Some(FileKind::Vtt | FileKind::Visual(_)) => project.asset_files.contains_key(path),
+            _ => false,
+        };
+        let available = project
+            .asset_files
+            .get(path)
+            .is_none_or(|asset| asset.has_bound_reader() || asset.path().is_file());
+        controls.push(if insertable && available {
+            InspectorControl::new(ControlKind::Action, path, path)
+                .action(InspectorControlAction::InsertBinFile)
+                .action_style(ActionButtonStyle::Flat)
+                .tooltip("Insert at playhead")
+        } else {
+            InspectorControl::new(ControlKind::ReadOnly, path, path)
+                .value(if available {
+                    "Project file"
+                } else {
+                    "Unavailable"
+                })
+                .read_only()
+        });
+    }
+    if controls.len() == 1 {
+        controls
+            .push(InspectorControl::new(ControlKind::ReadOnly, "", "No project files").read_only());
+    }
+    InspectorSection { controls }
+}
+
+impl crate::InspectorController {
+    pub(crate) fn add_bin_file(&self, path: &std::path::Path) -> Result<(), String> {
+        let candidate = self.project.borrow().clone();
+        let prepared = shrimply_editing_api::imports::add_bin_file(
+            candidate,
+            path,
+            &shrimply_project_document::project::active_project_path(),
+        )?;
+        self.commit_bin_edit(prepared, "Add to Media Bin", false)
+    }
+
+    pub(crate) fn insert_bin_file(&self, path: &str) -> Result<(), String> {
+        let candidate = self.project.borrow().clone();
+        let playhead = crate::model::player_snapshot(&self.player_state).position;
+        let frame = playhead.as_frame(candidate.fps);
+        let prepared = shrimply_editing_api::imports::insert_bin_file(
+            candidate,
+            path,
+            frame,
+            shrimply_timeline_edit::selection_state::active_scope(&self.selection_state),
+            Time::from_seconds(5),
+        )?;
+        self.commit_bin_edit(prepared, "Insert project file", true)
+    }
+
+    fn commit_bin_edit(
+        &self,
+        mut edit: shrimply_editing_api::imports::PreparedEdit,
+        label: &str,
+        timeline: bool,
+    ) -> Result<(), String> {
+        edit.promote()?;
+        if let Err(error) =
+            shrimply_project_document::project::commit_edit_checked(&edit.project, label)
+        {
+            edit.discard_promoted();
+            return Err(error);
+        }
+        let duration = timeline.then(|| edit.project.duration());
+        self.project.replace(edit.project);
+        shrimply_editor_state::player_state::refresh_project(
+            &self.player_state,
+            shrimply_editor_state::player_state::ProjectChange {
+                duration,
+                audio: timeline,
+                audio_beats: timeline,
+                audio_waveforms: timeline,
+                video: timeline,
+                captions: timeline,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+}
+
 pub use shrimply_project_document::project::{MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

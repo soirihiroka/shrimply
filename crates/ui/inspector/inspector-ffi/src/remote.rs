@@ -128,7 +128,7 @@ pub fn validate_file_command(
 
 /// Resolve controls anew; requests carry no writable property paths or indices
 /// into the project. A selection change, removed effect or changed kind fails.
-fn apply(
+pub fn apply(
     controller: &InspectorController,
     document: &InspectorDocument,
     request: &Value,

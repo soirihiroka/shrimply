@@ -11,6 +11,7 @@ Item {
     implicitWidth: backend.minimumWidth()
     required property Item categoryBarParent
     property bool compactCategories: false
+    property bool projectDialog: false
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
     signal error(string body)
@@ -31,6 +32,7 @@ Item {
 
     InspectorBackend {
         id: backend
+        projectDialog: root.projectDialog
         onShowError: function(body) { root.error(body) }
         onShowConfirmation: function(body) { root.confirmation(body) }
         onOpenPath: function(url) { Qt.openUrlExternally(url) }
@@ -39,7 +41,7 @@ Item {
     Timer {
         interval: 50
         repeat: true
-        running: true
+        running: root.visible
         triggeredOnStart: true
         onTriggered: {
             if (backend.targetChangePending())

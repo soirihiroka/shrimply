@@ -138,6 +138,12 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Exercise project asset imports and document compatibility
+        if: matrix.platform == 'linux'
+        run: |
+          nix develop .#gtk --accept-flake-config --command make test ARGS='-p shrimply-editing-api imports::replace_source::tests'
+          nix develop .#gtk --accept-flake-config --command make test ARGS='-p shrimply-project-document project::codec::tests'
+
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7

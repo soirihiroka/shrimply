@@ -56,7 +56,12 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
                     busy = loading,
                 )
             }
-            Box(Modifier.size(size).semantics { contentDescription = controls.getString("frame_rate_label") }, contentAlignment = Alignment.Center) {
+            IconButton(modifier = Modifier.size(size).semantics { contentDescription = tr("Performance") }, onClick = {
+                scope.launch {
+                    try { timeline.request("toggle_performance_inspector") }
+                    catch (error: Exception) { failure = error.message }
+                }
+            }) {
                 Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
             }
             Box(Modifier.size(size).semantics { contentDescription = controls.getString("speed_label") }, contentAlignment = Alignment.Center) {

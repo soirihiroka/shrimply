@@ -11,6 +11,10 @@ pub struct FileSelection {
 impl InspectorControlAction {
     pub fn file_selection(self) -> Option<FileSelection> {
         Some(match self {
+            Self::AddBinFile => FileSelection {
+                title: "Add to Media Bin",
+                extensions: &[],
+            },
             Self::SelectVideoGenerationMedia { .. } => FileSelection {
                 title: "Select generation media",
                 extensions: &[
@@ -43,6 +47,7 @@ impl InspectorController {
         path: &Path,
     ) -> Result<(), String> {
         match action {
+            InspectorControlAction::AddBinFile => self.add_bin_file(path),
             InspectorControlAction::SelectVideoGenerationMedia { model, input } => {
                 self.add_video_generation_media(target, model, input, path)
             }

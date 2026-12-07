@@ -51,6 +51,7 @@ pub struct InspectorSnapshot {
     pub capabilities: InspectorCapabilities,
     pub runtime: InspectorRuntime,
     pub project: Option<crate::project::ProjectPresentation>,
+    pub media_bin: crate::InspectorSection,
     pub track: Option<crate::track::TrackPresentation>,
     pub transition: Option<crate::transition::TransitionPresentation>,
     pub video: Option<crate::video::VideoPresentation>,
@@ -230,7 +231,8 @@ impl InspectorAnalysisBackend {
 pub struct InspectorController {
     pub(crate) project: Rc<RefCell<Project>>,
     pub(crate) player_state: SharedPlayerState,
-    selection_state: SharedSelectionState,
+    pub(crate) selection_state: SharedSelectionState,
+    project_dialog: bool,
     default_text_font: Rc<RefCell<Option<shrimply_property_model::FontFamily>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
@@ -293,6 +295,7 @@ impl InspectorController {
             project,
             player_state,
             selection_state,
+            project_dialog: false,
             default_text_font: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
@@ -361,7 +364,16 @@ impl InspectorController {
     }
 
     pub fn target(&self) -> InspectorTarget {
+        if self.project_dialog {
+            return InspectorTarget::Project;
+        }
         crate::target::resolve(&self.project.borrow(), &self.selection_state)
+    }
+
+    pub fn for_project_dialog(mut self) -> Self {
+        self.project_dialog = true;
+        self.project_settings = Rc::default();
+        self
     }
 
     pub fn refresh_video(&self) {
@@ -445,9 +457,20 @@ impl InspectorController {
         &self,
         camera_models: Option<&Result<Vec<String>, String>>,
     ) -> InspectorSnapshot {
+        let target = self.target();
+        self.snapshot_for(target, camera_models)
+    }
+
+    pub fn snapshot_for(
+        &self,
+        target: InspectorTarget,
+        camera_models: Option<&Result<Vec<String>, String>>,
+    ) -> InspectorSnapshot {
         let project = self.project.borrow();
-        let target = crate::target::resolve(&project, &self.selection_state);
-        if !matches!(&target, InspectorTarget::Item(ItemAddress::Video { .. })) {
+        if !matches!(
+            &target,
+            InspectorTarget::Project | InspectorTarget::Item(ItemAddress::Video { .. })
+        ) {
             self.ebi_reflection.borrow_mut().clear();
         }
         let track = match &target {
@@ -507,6 +530,11 @@ impl InspectorController {
             runtime,
             project: matches!(&target, InspectorTarget::Project)
                 .then(|| crate::project::presentation(&project)),
+            media_bin: if target == InspectorTarget::MediaBin {
+                crate::project::media_bin(&project)
+            } else {
+                crate::InspectorSection::default()
+            },
             track,
             transition,
             video,
@@ -1195,27 +1223,9 @@ fn target_details(
     track: Option<&crate::track::TrackPresentation>,
 ) -> Vec<InspectorDetail> {
     match target {
-        InspectorTarget::Project => vec![
-            InspectorDetail {
-                label: "Tracks",
-                value: format!(
-                    "{} video, {} audio, {} caption",
-                    project.video_tracks.len(),
-                    project.audio_tracks.len(),
-                    project.caption_tracks.len()
-                ),
-            },
-            InspectorDetail {
-                label: "Duration",
-                value: shrimply_project_document::time_format::project_duration(project.duration()),
-            },
-            InspectorDetail {
-                label: "Project File",
-                value: shrimply_project_document::project::active_project_path()
-                    .to_string_lossy()
-                    .into_owned(),
-            },
-        ],
+        InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
+            Vec::new()
+        }
         InspectorTarget::Track(_) => track
             .expect("resolved track inspector target must have cached presentation")
             .details(),
@@ -1338,7 +1348,10 @@ pub(crate) fn target_runtime(
         InspectorTarget::Item(address) | InspectorTarget::Transition { item: address, .. } => {
             Some(address)
         }
-        InspectorTarget::Project | InspectorTarget::Track(_) => None,
+        InspectorTarget::Project
+        | InspectorTarget::MediaBin
+        | InspectorTarget::Performance
+        | InspectorTarget::Track(_) => None,
     };
     let local_time = address.and_then(|address| {
         let sequence_time =
@@ -1398,6 +1411,8 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
 pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<(String, Value)> {
     match target {
         InspectorTarget::Project => Some(("Project".to_string(), serialize(project))),
+        InspectorTarget::MediaBin => Some(("Media Bin".to_owned(), Value::Null)),
+        InspectorTarget::Performance => Some(("Performance".to_owned(), Value::Null)),
         InspectorTarget::Item(address) => {
             let item = project.item(address)?;
             let title = match &item {
@@ -1469,6 +1484,9 @@ pub(crate) fn replace_target(
     value: Value,
 ) -> Result<(), String> {
     match target {
+        InspectorTarget::MediaBin | InspectorTarget::Performance => {
+            return Err("the inspector view has no editable timeline target".into());
+        }
         InspectorTarget::Project => project
             .replace_from_json(value)
             .map_err(|error| format!("invalid inspector value: {error}"))?,

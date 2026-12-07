@@ -10,6 +10,7 @@ mod loading;
 mod media;
 mod menu_sheet;
 mod menus;
+mod project_chrome;
 mod save;
 pub mod settings;
 mod timeline;
@@ -53,6 +54,9 @@ struct EditorIvars {
     fullscreen_preview: Cell<bool>,
     fullscreen: RefCell<fullscreen::State>,
     settings: OnceCell<Retained<settings::SettingsWindow>>,
+    project_title: OnceCell<project_chrome::Title>,
+    project_settings: RefCell<Option<(Retained<NSWindow>, shrimply_inspector_appkit::Inspector)>>,
+
     event_monitor: OnceCell<Retained<objc2::runtime::AnyObject>>,
     project_path: std::path::PathBuf,
     trust_requests: std::sync::mpsc::Receiver<shrimply_trust_core::Request>,
@@ -70,6 +74,24 @@ define_class!(
     struct Editor;
 
     unsafe impl NSObjectProtocol for Editor {}
+    unsafe impl objc2_app_kit::NSTextFieldDelegate for Editor {}
+    unsafe impl objc2_app_kit::NSControlTextEditingDelegate for Editor {
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn title_edit_ended(&self, _notification: &NSNotification) {
+            self.finish_project_title(true);
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        unsafe fn title_edit_command(&self, _field: &objc2_app_kit::NSControl, _view: &objc2_app_kit::NSTextView, action: objc2::runtime::Sel) -> bool {
+            if action == sel!(cancelOperation:) {
+                self.finish_project_title(false);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
 
     unsafe impl NSMenuItemValidation for Editor {
         #[unsafe(method(validateMenuItem:))]
@@ -260,7 +282,13 @@ define_class!(
             if let Some(error) = update.audio_playback_stopped { self.show_error(&error); }
             if let Some(error) = update.recording_error { self.show_error(&error); }
             if let Some(notice) = update.version_notice { self.show_error(&notice); }
-            if let Some(title) = update.title { self.ivars().window.get().expect("window installed").setTitle(&NSString::from_str(&title.text)); }
+            if let Some(title) = update.title {
+                self.ivars().window.get().expect("window installed").setTitle(&NSString::from_str(&title.text));
+                if let Some(control) = self.ivars().project_title.get() { control.update(&title.text); }
+            }
+            if let Some((_, inspector)) = self.ivars().project_settings.borrow().as_ref() {
+                for error in inspector.poll(self.mtm()) { self.show_error(&error); }
+            }
         }
 
         #[unsafe(method(renderFrame:))]
@@ -391,6 +419,26 @@ define_class!(
         #[unsafe(method(toggleInspector:))]
         fn toggle_inspector(&self, _sender: &NSObject) {
             self.update_editor_layout(|layout| layout.inspector_visible = !layout.inspector_visible);
+        }
+
+        #[unsafe(method(editProjectTitle:))]
+        fn edit_project_title(&self, _sender: &NSObject) {
+            let Some(title) = self.ivars().project_title.get() else { return };
+            let session = self.ivars().session.get().expect("project loaded");
+            title.begin(&session.project.borrow().name);
+        }
+
+        #[unsafe(method(projectSettings:))]
+        fn project_settings(&self, _sender: &NSObject) {
+            self.show_project_settings();
+        }
+
+        #[unsafe(method(togglePerformanceInspector:))]
+        fn toggle_performance_inspector(&self, _sender: &NSObject) {
+            let session = self.ivars().session.get().expect("project loaded");
+            if session.toggle_performance_inspector() {
+                self.update_editor_layout(|layout| layout.inspector_visible = true);
+            }
         }
 
         #[unsafe(method(toggleTimeline:))]
@@ -578,6 +626,13 @@ impl Editor {
         let previous = ivars.editor_layout.replace(Some(desired));
         let animate = previous.is_some() && !fullscreen && !ivars.fullscreen.borrow().is_active();
         let inspector_collapsed = fullscreen || !desired.inspector_visible;
+        if inspector_collapsed {
+            ivars
+                .session
+                .get()
+                .expect("project loaded")
+                .dismiss_performance_inspector();
+        }
         let timeline_collapsed = fullscreen || !desired.timeline_visible;
         let inspector_changed =
             previous.is_some_and(|prev| prev.inspector_visible != desired.inspector_visible);
@@ -657,6 +712,8 @@ pub fn run(path: &Path) -> Result<bool, ()> {
         fullscreen_preview: Cell::new(false),
         fullscreen: RefCell::new(fullscreen::State::default()),
         settings: OnceCell::new(),
+        project_title: OnceCell::new(),
+        project_settings: RefCell::new(None),
         event_monitor: OnceCell::new(),
         project_path: path.to_path_buf(),
         trust_requests: shrimply_trust_core::interactive_requests(),

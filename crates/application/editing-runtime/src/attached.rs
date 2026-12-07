@@ -173,6 +173,7 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
     if let Some(media) = Media::open(path)? {
         media.bind(&mut snapshot.project)?;
     }
+    snapshot.project.bind_project_files();
     project::restore_editor_view(path, &mut snapshot.project);
     Ok(snapshot.project)
 }
@@ -192,7 +193,12 @@ pub fn flush_checkpoint(path: &Path) -> Result<(), String> {
 
 pub fn reload_checkpoint(path: &Path) -> Result<Option<Project>, String> {
     let mut response = request(path, BridgeCommand::ReloadCheckpoint)?;
-    serde_json::from_value(response["project"].take()).map_err(|error| error.to_string())
+    let mut project: Option<Project> =
+        serde_json::from_value(response["project"].take()).map_err(|error| error.to_string())?;
+    if let Some(project) = &mut project {
+        project.bind_project_files();
+    }
+    Ok(project)
 }
 
 pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
