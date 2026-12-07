@@ -707,14 +707,7 @@ fn project_settings(
     let fps =
         StringSelector::new(
             &rate.value,
-            rate.values
-                .iter()
-                .zip(&rate.labels)
-                .map(|(value, label)| StringChoice {
-                    value: value.clone(),
-                    label: label.clone(),
-                })
-                .collect(),
+            choices(rate).collect(),
             {
                 let context = context.clone();
                 let actions = actions.clone();
