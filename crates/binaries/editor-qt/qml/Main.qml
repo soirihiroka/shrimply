@@ -796,9 +796,9 @@ DesktopWindow {
 
         function show(touch) {
             if (!previewLoader.item) return
-            previewLoader.item.cancelPointerInput()
-            previewLoader.item.forceActiveFocus()
             textSelection = previewLoader.item.selectTextContext(previewContextAnchor.x, previewContextAnchor.y)
+            if (!textSelection) previewLoader.item.cancelPointerInput()
+            previewLoader.item.forceActiveFocus()
             labels = textSelection ? [backend.translate("Copy"), backend.translate("Create Selection")] : backend.previewContextLabels()
             updateChecks()
             present(previewContextAnchor, backend.previewContextBottomSheet(touch))

@@ -35,14 +35,17 @@ impl Surface {
     }
 
     pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
-        if !inside_text_preview(layout, point) || self.active() {
+        if !inside_text_preview(layout, point) || (self.active() && !self.selecting_text()) {
             return false;
         }
         let selected = self
             .text
             .selection_mut(clock)
             .is_some_and(|selection| selection.context_at(layout.viewport, point));
-        self.core.frame_pending |= selected;
+        if selected {
+            self.finish_text_press();
+            self.core.frame_pending = true;
+        }
         selected
     }
 
