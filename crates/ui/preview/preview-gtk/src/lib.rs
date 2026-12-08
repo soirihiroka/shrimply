@@ -49,7 +49,7 @@ use crate::preview_surface::PreviewController;
 use crate::project::{Project, Time};
 use crate::selection_state::SharedSelectionState;
 use crate::timeline::renderer::vec2;
-use adw::prelude::AdwDialogExt;
+use adw::prelude::{AdwDialogExt, AlertDialogExt};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use shrimply_components_gtk::ui::ActivityIndicator;
