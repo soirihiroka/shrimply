@@ -155,12 +155,6 @@ impl Drop for ActiveVideoRecording {
 }
 
 impl Scene {
-    pub fn video_recording_in_progress(&self) -> bool {
-        self.active_video_recording
-            .as_ref()
-            .is_some_and(|active| !active.stopping)
-    }
-
     pub fn video_recording_clock_active(&self) -> bool {
         self.active_video_recording
             .as_ref()

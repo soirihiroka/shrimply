@@ -137,6 +137,7 @@ internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: Pr
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         ScreenRecordingService.stopOwner(identity)
+        InputRecordingService.releaseOwner(identity)
         latest.set(null)
         main.removeCallbacks(update)
         val closing = handle.getAndSet(0)

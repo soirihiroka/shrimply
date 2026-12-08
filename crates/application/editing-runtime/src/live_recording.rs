@@ -219,6 +219,8 @@ pub struct LiveRecordingCoordinator {
     #[cfg(target_os = "android")]
     microphone_permission: MicrophonePermission,
     #[cfg(target_os = "android")]
+    microphone_needed: bool,
+    #[cfg(target_os = "android")]
     quick_video_active: bool,
     #[cfg(any(target_os = "android", target_os = "macos"))]
     denied_previews: HashMap<Uuid, VideoSessionKey>,
@@ -252,6 +254,8 @@ impl LiveRecordingCoordinator {
             expression_audio: Default::default(),
             #[cfg(target_os = "android")]
             microphone_permission: MicrophonePermission::Unknown,
+            #[cfg(target_os = "android")]
+            microphone_needed: false,
             #[cfg(target_os = "android")]
             quick_video_active: false,
             #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -298,11 +302,20 @@ impl LiveRecordingCoordinator {
     }
 
     #[cfg(target_os = "android")]
-    pub fn set_microphone_permission(&mut self, granted: bool) {
-        self.microphone_permission = if granted {
-            MicrophonePermission::Granted
-        } else {
-            MicrophonePermission::Denied
+    pub fn microphone_in_use(&self) -> bool {
+        self.microphone_needed
+            || self
+                .recordings
+                .values()
+                .any(|pass| pass.address.kind() == ItemKind::Audio)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_microphone_permission(&mut self, granted: Option<bool>) {
+        self.microphone_permission = match granted {
+            Some(true) => MicrophonePermission::Granted,
+            Some(false) => MicrophonePermission::Denied,
+            None => MicrophonePermission::Unknown,
         };
     }
 
@@ -728,6 +741,10 @@ impl LiveRecordingCoordinator {
         self.denied_previews
             .retain(|id, _| desired_local_videos.contains(id));
 
+        #[cfg(target_os = "android")]
+        {
+            self.microphone_needed = !desired_local_mics.is_empty();
+        }
         // Tear down obsolete local mic sessions.
         let stale_mics: Vec<Uuid> = self
             .mic_sessions
