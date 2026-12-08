@@ -51,7 +51,7 @@ jobs:
             runner: ubuntu-24.04
             timeout: 240
             command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
+              nix develop .#gtk --accept-flake-config --command make check
           - platform: macos
             runner: macos-26
             command: make check
