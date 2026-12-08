@@ -455,8 +455,8 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
                 } => {
                     video_surface.set_frame(frame, position, revision, settled);
                 }
-                VideoEvent::Clear { .. } => {
-                    video_surface.clear_frame();
+                VideoEvent::Clear { size, .. } => {
+                    video_surface.clear_frame(size);
                 }
                 VideoEvent::Loading { .. } | VideoEvent::Manim(_) | VideoEvent::Error(_) => {
                     unreachable!()

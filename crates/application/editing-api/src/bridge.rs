@@ -2,6 +2,8 @@ use crate::protocol::{BridgeCommand, BuildVersion};
 use sha2::{Digest, Sha256};
 use shrimply_project_document::project::{ProjectLockOwner, is_project_path};
 use shrimply_rpc::editing::{self as rpc, editing_service_client::EditingServiceClient};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 #[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -9,7 +11,9 @@ use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use std::time::Instant;
 use std::{
+    fs,
     future::Future,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
@@ -22,6 +26,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(not(target_os = "android"))]
 const START_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const FLATPAK_INSTANCE_HASH_LENGTH: usize = 16;
+const ENDPOINT_PREFIX: &str = "edit2";
 
 #[derive(Debug)]
 pub enum BridgeError {
@@ -106,7 +111,94 @@ pub fn runtime_directory() -> Result<PathBuf, String> {
 }
 
 pub fn socket_path(owner: &ProjectLockOwner) -> Result<PathBuf, String> {
-    endpoint_path(owner, "edit2")
+    endpoint_path(owner, ENDPOINT_PREFIX)
+}
+
+pub struct ActiveSession {
+    pub project_path: PathBuf,
+    pub project_name: Option<String>,
+    pub mode: String,
+}
+
+/// Probe this user's local editing endpoints without opening or restarting projects.
+pub fn active_sessions() -> Result<Vec<ActiveSession>, String> {
+    let directory = runtime_directory()?;
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", directory.display())),
+    };
+    let runtime = shrimply_rpc::client_runtime().map_err(|error| error.to_string())?;
+    let prefix = format!("{ENDPOINT_PREFIX}-");
+    let mut probes = tokio::task::JoinSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".sock"))
+            .and_then(|name| name.rsplit('-').next()?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        #[cfg(unix)]
+        if !entry.file_type().is_ok_and(|kind| kind.is_socket()) {
+            continue;
+        }
+        let path = entry.path();
+        probes.spawn_on(
+            async move {
+                tokio::time::timeout(WRITE_TIMEOUT, async {
+                    let channel = shrimply_local_ipc::rpc::connect(&path, pid).await.ok()?;
+                    session_identity(channel).await
+                })
+                .await
+                .ok()?
+            },
+            runtime.handle(),
+        );
+    }
+    let mut sessions = runtime
+        .block_on(probes.join_all())
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    sessions.sort_by(|left, right| left.project_path.cmp(&right.project_path));
+    Ok(sessions)
+}
+
+async fn session_identity(channel: Channel) -> Option<ActiveSession> {
+    let mut client = EditingServiceClient::new(channel);
+    let request = timed_request(
+        rpc::Project {
+            path: String::new(),
+        },
+        WRITE_TIMEOUT,
+    );
+    match client.handshake(request).await {
+        Ok(reply) => {
+            let reply = reply.into_inner();
+            Some(ActiveSession {
+                project_path: reply.project_path?.into(),
+                project_name: reply.project_name,
+                mode: reply.mode,
+            })
+        }
+        Err(error) if error.code() == Code::FailedPrecondition => {
+            // Earlier gRPC owners report the owned project in path mismatch replies.
+            let path = error
+                .message()
+                .strip_prefix("editing service is open for ")?;
+            let request = timed_request(rpc::Project { path: path.into() }, WRITE_TIMEOUT);
+            let reply = client.handshake(request).await.ok()?.into_inner();
+            Some(ActiveSession {
+                project_path: path.into(),
+                project_name: None,
+                mode: reply.mode,
+            })
+        }
+        Err(_) => None,
+    }
 }
 
 fn endpoint_path(owner: &ProjectLockOwner, prefix: &str) -> Result<PathBuf, String> {

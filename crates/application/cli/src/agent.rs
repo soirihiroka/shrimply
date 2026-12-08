@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shrimply_editing_api::{bridge::Bridge, commands, preview, protocol::*};
 use shrimply_editing_runtime::attached::{self, OpenError, VersionPrompt};
 use shrimply_project_document::project;
-use shrimply_project_service::SharedWorkspace;
+use shrimply_project_service::{ProjectLink, SharedWorkspace, catalog as projects};
 use std::{
     io::{IsTerminal, Read},
     path::{Path, PathBuf},
@@ -171,6 +171,15 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     let force_version = root.get_flag("force-version");
     let if_revision = root.get_one::<String>("if-revision").cloned();
     let mut arguments = arguments(leaf, definition)?;
+    if matches!(definition.name, "list_projects" | "list_sessions") {
+        if project_path.is_some() || if_revision.is_some() {
+            return Err(
+                "invalid arguments: discovery does not take --project or --if-revision".into(),
+            );
+        }
+        let result = discover_projects(definition, arguments)?;
+        return Ok(json!({"success":true,"command":path_string(definition),"result":result}));
+    }
     if definition.name == "project_login" {
         let request: ProjectLoginRequest = serde_json::from_value(arguments)
             .map_err(|error| format!("invalid arguments: {error}"))?;
@@ -408,6 +417,38 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
 
 fn path_string(definition: &commands::Command) -> String {
     format!("shrimply {}", definition.path)
+}
+
+fn discover_projects(definition: &commands::Command, arguments: Value) -> Result<Value, String> {
+    if definition.name == "list_projects" {
+        let request: ListProjectsRequest = serde_json::from_value(arguments)
+            .map_err(|error| format!("invalid arguments: {error}"))?;
+        let catalog = match request.server {
+            Some(server) => projects::list_server(&server)?,
+            None => projects::list()?,
+        };
+        let projects = catalog.projects.into_iter()
+            .filter(projects::search(request.query.as_deref().unwrap_or_default()))
+            .map(|entry| {
+                let target = entry.remote.as_ref().map(ProjectLink::argument)
+                    .or_else(|| entry.path.map(|path| path.to_string_lossy().into_owned()));
+                json!({"name":entry.name,"tags":entry.tags,"target":target,"remote":entry.remote,"opened_at":entry.opened_at})
+            })
+            .collect::<Vec<_>>();
+        return Ok(json!({"projects":projects,"servers":catalog.servers}));
+    }
+    (definition.validate)(arguments).map_err(|error| format!("invalid arguments: {error}"))?;
+    let sessions = shrimply_editing_api::bridge::active_sessions()?
+        .into_iter()
+        .map(|session| {
+            let workspace = SharedWorkspace::open(&session.project_path)?;
+            let remote = workspace.as_ref().map(SharedWorkspace::link);
+            let target = remote.map(ProjectLink::argument)
+                .unwrap_or_else(|| session.project_path.to_string_lossy().into_owned());
+            Ok(json!({"name":session.project_name,"target":target,"remote":remote,"mode":session.mode}))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(json!({"sessions":sessions}))
 }
 
 fn arguments(matches: &ArgMatches, definition: &commands::Command) -> Result<Value, String> {

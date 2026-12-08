@@ -10,6 +10,7 @@ use shrimply_preview_provider_nori::{
     CursorUpdate, Key, KeyState, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
     PointerInput, PointerSample, PointerTool, PreviewExtensionKey, PreviewResponse,
 };
+use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use shrimply_preview_runtime::captions::{self, CaptionAppearance};
 use shrimply_preview_runtime::renderer::{Appearance, VideoRenderer};
 use shrimply_preview_runtime::surface::{Clock, Configuration, Surface};
@@ -18,7 +19,7 @@ use crate::PreviewMedia;
 use crate::player_state::{self, SharedPlayerState};
 use crate::preferences::store as preferences_store;
 use crate::preview_focus::{self, SharedPreviewFocus};
-use crate::project::{ItemAddress, Project, Time};
+use crate::project::{CanvasSize, ItemAddress, Project, Time};
 use crate::selection_state::{self, SharedSelectionState};
 use crate::timeline::renderer::{Color, Rect, vec2};
 use shrimply_preview_runtime::Frame as CompositedVideoFrame;
@@ -67,7 +68,7 @@ struct VideoSurfaceState {
     ebi_inspector: ebi_inspector::Inspector,
     presentation: Option<Presentation>,
     renderer: Option<VideoRenderer>,
-    frame: Option<CompositedVideoFrame>,
+    frame: Option<PresentedFrame<CompositedVideoFrame>>,
     surface: Surface,
     media: PreviewMedia,
     guides_visible: bool,
@@ -394,18 +395,16 @@ impl PreviewController {
             revision,
             settled,
         });
-        if state.frame.as_ref().map(|item| item.serial) != Some(frame.serial) {
-            state.frame = Some(frame);
-        }
+        state.frame = Some(PresentedFrame::Image(frame));
         drop(state);
         self.area.queue_render();
     }
 
-    pub fn clear_frame(&self) {
+    pub fn clear_frame(&self, size: CanvasSize) {
         let mut state = self.surface.state.borrow_mut();
         state.ebi_inspector.dismiss();
         state.presentation = None;
-        state.frame = None;
+        state.frame = Some(PresentedFrame::Clear(size));
         drop(state);
         self.area.queue_render();
     }
@@ -422,19 +421,22 @@ impl VideoSurface {
 
     pub fn current_frame_texture(&self) -> Result<Option<gdk::Texture>, String> {
         let state = self.state.borrow();
-        let Some(frame) = &state.frame else {
-            return Ok(None);
+        let RgbaFrame {
+            width,
+            height,
+            pixels,
+        } = match &state.frame {
+            Some(PresentedFrame::Image(frame)) => frame.capture_rgba()?,
+            Some(PresentedFrame::Clear(size)) => RgbaFrame::transparent(*size),
+            None => return Ok(None),
         };
-        let width = i32::try_from(frame.width).map_err(|_| "preview width is too large")?;
-        let height = i32::try_from(frame.height).map_err(|_| "preview height is too large")?;
-        let stride = frame.width as usize * std::mem::size_of::<u32>();
-        let bytes = frame.rgba_bytes()?;
+        let stride = width as usize * std::mem::size_of::<u32>();
         Ok(Some(
             gdk::MemoryTexture::new(
                 width,
                 height,
                 gdk::MemoryFormat::R8g8b8a8,
-                &glib::Bytes::from_owned(bytes),
+                &glib::Bytes::from_owned(pixels),
                 stride,
             )
             .upcast(),
@@ -521,38 +523,33 @@ fn attach_render(
             downsample_method: state.preview_downsample_method,
         };
         let ebi_inspector = state.ebi_inspector.clone();
-        let ebi_sources = state.frame.as_ref().map(|frame| frame.ebi_sources.clone());
         let VideoSurfaceState {
             renderer,
             frame,
             surface,
             ..
         } = &mut *state;
+        let frame = frame.as_ref().and_then(PresentedFrame::image);
+        let ebi_sources = frame.map(|frame| frame.ebi_sources.clone());
         let result = renderer
             .as_mut()
             .expect("preview renderer was initialized")
-            .render(
-                surface_px,
-                surface_scale,
-                frame.as_ref(),
-                appearance,
-                |canvas| {
-                    if let Err(error) = surface.draw_overlay(
-                        canvas,
-                        &project,
-                        focused_video.as_ref(),
-                        clock,
-                        configuration,
-                        captions,
-                        caption_split_hover,
-                        |canvas| {
-                            ebi_inspector.draw(canvas, ebi_sources.as_deref());
-                        },
-                    ) {
-                        tracing::error!(%error, "Could not draw preview overlay");
-                    }
-                },
-            );
+            .render(surface_px, surface_scale, frame, appearance, |canvas| {
+                if let Err(error) = surface.draw_overlay(
+                    canvas,
+                    &project,
+                    focused_video.as_ref(),
+                    clock,
+                    configuration,
+                    captions,
+                    caption_split_hover,
+                    |canvas| {
+                        ebi_inspector.draw(canvas, ebi_sources.as_deref());
+                    },
+                ) {
+                    tracing::error!(%error, "Could not draw preview overlay");
+                }
+            });
         if let Err(error) = result {
             tracing::error!("Could not render video preview: {error}");
         }

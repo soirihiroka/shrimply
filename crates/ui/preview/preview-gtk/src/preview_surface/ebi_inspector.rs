@@ -168,6 +168,7 @@ pub(super) fn inspect(surface: ProviderDispatch<'_>, point: GlamVec2) {
         .borrow()
         .frame
         .as_ref()
+        .and_then(PresentedFrame::image)
         .and_then(|frame| frame.ebi_sources.get(&selected.address))
         .cloned();
     let Some(source) = source else {
@@ -341,6 +342,7 @@ pub(super) fn inspect(surface: ProviderDispatch<'_>, point: GlamVec2) {
                         .borrow()
                         .frame
                         .as_ref()
+                        .and_then(PresentedFrame::image)
                         .and_then(|frame| frame.ebi_sources.get(&selected.address))
                         .is_some_and(|source| inspection::matches_frame(&hit, source)) =>
             {

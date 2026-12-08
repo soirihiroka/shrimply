@@ -20,7 +20,7 @@ pub struct ProjectEntry {
 impl ProjectEntry {
     pub fn key(&self) -> String {
         match &self.remote {
-            Some(link) => format!("{}#{}", link.server, link.project_id),
+            Some(link) => link.argument(),
             None => format!("{:?}", self.path),
         }
     }
@@ -49,7 +49,6 @@ impl ProjectEntry {
             .or_else(|| self.path.clone())
             .ok_or_else(|| "catalog entry has no project location".into())
     }
-
 }
 
 pub fn search(query: &str) -> impl Fn(&ProjectEntry) -> bool {
@@ -152,50 +151,58 @@ pub fn list_server(server: &str) -> Result<ProjectCatalog, String> {
         servers: vec![ProjectSource::new(server)],
     });
     if let Some(error) = &catalog.servers[0].error {
-        return Err(format!("Could not list projects on {}: {error}", catalog.servers[0].url));
+        return Err(format!(
+            "Could not list projects on {}: {error}",
+            catalog.servers[0].url
+        ));
     }
     Ok(catalog)
 }
 
 fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
-    let remote = std::thread::scope(|scope| {
-        std::mem::take(&mut catalog.servers).into_iter().map(|mut source| {
+    std::thread::scope(|scope| {
+        let tasks = catalog
+            .servers
+            .iter_mut()
+            .map(|source| {
                 scope.spawn(move || {
-                    let projects = ProjectClient::new(&source.url)
-                        .and_then(|client| client.list_projects().map_err(|error| error.to_string()))
-                        .map(|(projects, name)| {
+                    let result = ProjectClient::new(&source.url).and_then(|client| {
+                        client.list_projects().map_err(|error| error.to_string())
+                    });
+                    match result {
+                        Ok((projects, name)) => {
                             if let Some(name) = name {
                                 source.name = name;
                             }
                             projects
-                        })
-                        .inspect_err(
-                            |error| tracing::warn!(server = %source.url, %error, "Could not list projects"),
-                        );
-                    (source, projects)
+                                .into_iter()
+                                .map(|entry| ProjectEntry {
+                                    name: entry.name,
+                                    tags: Vec::new(),
+                                    path: None,
+                                    remote: Some(ProjectLink {
+                                        server: source.url.clone(),
+                                        project_id: entry.id,
+                                    }),
+                                    opened_at: entry.opened_at,
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                        Err(error) => {
+                            tracing::warn!(server = %source.url, %error, "Could not list projects");
+                            source.error = Some(error);
+                            Vec::new()
+                        }
+                    }
                 })
             })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|task| task.join().expect("project listing worker panicked"))
-            .collect::<Vec<_>>()
-    });
-    for (mut source, entries) in remote {
-        match entries {
-            Ok(entries) => catalog.projects.extend(entries.into_iter().map(|entry| ProjectEntry {
-                name: entry.name,
-                tags: Vec::new(),
-                path: None,
-                remote: Some(ProjectLink {
-                    server: source.url.clone(),
-                    project_id: entry.id,
-                }),
-                opened_at: entry.opened_at,
-            })),
-            Err(error) => source.error = Some(error),
+            .collect::<Vec<_>>();
+        for task in tasks {
+            catalog
+                .projects
+                .extend(task.join().expect("project listing worker panicked"));
         }
-        catalog.servers.push(source);
-    }
+    });
     catalog.projects.sort_by_cached_key(|entry| {
         (
             std::cmp::Reverse(entry.opened_at),

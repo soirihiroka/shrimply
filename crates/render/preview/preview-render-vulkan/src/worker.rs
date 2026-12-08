@@ -2,7 +2,9 @@ use super::{Compositor, PreviewFrame};
 use ika_video_render::Buffer;
 #[cfg(target_os = "android")]
 use ika_video_render::Texture;
-use shrimply_preview_render_core::{CompositeAccuracy, FrameAudioAnalysis, Scene, worker::*};
+use shrimply_preview_render_core::{
+    CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
+};
 use shrimply_project_document::project::{Project, Time};
 use std::sync::{Arc, mpsc::Receiver};
 
@@ -14,7 +16,6 @@ pub struct Frame {
     pub rendered: Buffer,
     pub width: u32,
     pub height: u32,
-    pub serial: u64,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     contains_live_input: bool,
 }
@@ -30,21 +31,17 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
 }
 
 impl Frame {
-    pub fn rgba_bytes(&self) -> Result<Vec<u8>, String> {
-        ika_video_render::Renderer::new()?.readback(&self.rendered)
+    pub fn capture_rgba(&self) -> Result<RgbaFrame, String> {
+        Ok(RgbaFrame {
+            width: i32::try_from(self.width).map_err(|_| "Preview width is too large")?,
+            height: i32::try_from(self.height).map_err(|_| "Preview height is too large")?,
+            pixels: ika_video_render::Renderer::new()?.readback(&self.rendered)?,
+        })
     }
 
     /// Explicit capture reads the completed GPU composite; presentation stays on the GPU.
     pub fn png(&self) -> Result<Vec<u8>, String> {
-        let pixels = self.rgba_bytes()?;
-        let width = i32::try_from(self.width).map_err(|_| "Preview width is too large")?;
-        let height = i32::try_from(self.height).map_err(|_| "Preview height is too large")?;
-        shrimply_preview_render_core::capture::RgbaFrame {
-            width,
-            height,
-            pixels,
-        }
-        .png()
+        self.capture_rgba()?.png()
     }
 }
 
@@ -63,29 +60,20 @@ impl PendingGpuFrame for PreviewFrame {
         self.rendered.accuracy.settled(self.rendered.loading)
     }
 
-    fn into_frame(self, serial: u64) -> (Frame, FrameAudioAnalysis) {
-        let width = self.rendered.width;
-        let height = self.rendered.height;
-        let audio_analysis = self.rendered.audio_analysis.clone();
-        let ebi_sources = self.rendered.ebi_sources.clone();
-        let source_frame = self.rendered.source_frame;
-        assert!(
-            self.completed().expect("Vulkan GPU submission failed"),
-            "Frame emitted before GPU completion"
-        );
+    fn into_frame(self) -> (Frame, FrameAudioAnalysis) {
+        let rendered = self.rendered;
         (
             Frame {
-                source_frame,
+                source_frame: rendered.source_frame,
                 #[cfg(target_os = "android")]
                 display: self.display,
-                rendered: self.rendered.buffer,
-                width,
-                height,
-                serial,
-                ebi_sources,
-                contains_live_input: self.rendered.contains_live_input,
+                rendered: rendered.buffer,
+                width: rendered.width,
+                height: rendered.height,
+                ebi_sources: rendered.ebi_sources,
+                contains_live_input: rendered.contains_live_input,
             },
-            audio_analysis,
+            rendered.audio_analysis,
         )
     }
 }
@@ -126,17 +114,27 @@ impl GpuCompositor for Compositor {
         project: &Project,
         position: Time,
         accuracy: CompositeAccuracy,
-    ) -> Result<Option<PreviewFrame>, String> {
-        let prepared = {
+    ) -> Result<Option<PreviewSubmission<PreviewFrame>>, String> {
+        let plan = {
             let _measurement = shrimply_profiling::measure("Vulkan compositor / Prepare scene");
             self.prepare(project, position, accuracy)?
         };
-        prepared
-            .map(|plan| {
-                let _measurement = shrimply_profiling::measure("Vulkan compositor / Submit frame");
-                Compositor::render(self, plan)
-            })
-            .transpose()
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        if plan.can_clear_preview() {
+            #[cfg(target_os = "android")]
+            {
+                self.display = None;
+            }
+            self.begin_frame();
+            self.retain_used_sources();
+            return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
+        }
+        let _measurement = shrimply_profiling::measure("Vulkan compositor / Submit frame");
+        Compositor::render(self, plan)
+            .map(PreviewSubmission::Frame)
+            .map(Some)
     }
 }
 

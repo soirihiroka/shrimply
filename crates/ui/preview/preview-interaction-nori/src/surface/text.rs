@@ -8,7 +8,6 @@ impl Surface {
     }
 
     pub fn begin_text_recognition(&mut self) {
-        self.sync_text_selection();
         if self.text.begin() {
             self.core.frame_pending = true;
             self.suppress_text_press();
@@ -20,7 +19,6 @@ impl Surface {
         frame: Frame,
         outcome: Result<Vec<shrimply_compute_client::ocr::Line>, String>,
     ) {
-        self.sync_text_selection();
         self.text.finish(frame, outcome);
         self.core.frame_pending = true;
         self.suppress_text_press();

@@ -3,14 +3,14 @@ use std::time::Duration;
 pub const FINAL_PREVIEW_DELAY: Duration = Duration::from_millis(450);
 pub const LOCAL_SCRUB_WINDOW_SECONDS: i64 = 3;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Accuracy {
     #[default]
     BestEffort,
     Accurate,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct CompositeAccuracy {
     pub time: Accuracy,
     pub content: Accuracy,

@@ -15,6 +15,7 @@ use ndk::native_window::NativeWindow;
 use panko_core as math;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
+use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -201,7 +202,6 @@ fn run_project(
     let mut meter_animating = false;
     let mut benchmark_frames = 0;
     let mut input_at = None;
-    let mut preview_texture = None;
     let mut last_preview = None;
     let mut last_update = Instant::now();
     loop {
@@ -385,7 +385,6 @@ fn run_project(
         generation = runtime.generation;
         if reset {
             runtime.preview_frame = None;
-            preview_texture = None;
             publish_frame(
                 &targets,
                 0,
@@ -837,17 +836,11 @@ fn run_project(
             changed |= update.toolbar_changed;
             if let Some(event) = update.visual {
                 use shrimply_preview_render_core::worker::VideoEvent;
-                preview_texture = match event {
-                    VideoEvent::Frame { frame, .. } => {
-                        runtime.preview_frame = Some(frame.clone());
-                        Some(frame.display)
-                    }
-                    VideoEvent::Clear { .. } => {
-                        runtime.preview_frame = None;
-                        None
-                    }
+                runtime.preview_frame = Some(match event {
+                    VideoEvent::Frame { frame, .. } => PresentedFrame::Image(frame),
+                    VideoEvent::Clear { size, .. } => PresentedFrame::Clear(size),
                     _ => unreachable!("preview visual event"),
-                };
+                });
                 preview_dirty = true;
             }
             if let Some(error) = update.errors.into_iter().next_back() {
@@ -866,7 +859,7 @@ fn run_project(
                 runtime.error = Some(error);
                 changed = true;
             }
-            let preview = crate::preview::Frame::new(&runtime, preview_texture.clone());
+            let preview = crate::preview::Frame::new(&runtime);
             if last_preview.as_ref() != Some(&preview) {
                 last_preview = Some(preview.clone());
                 publish_frame(
@@ -1396,6 +1389,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
                     std::path::Path::new(&path),
                 )?;
                 let project = shrimply_preview_render_core::benchmark::scene(project, &kind)?;
+                let size = project.canvas_size;
                 let report = shrimply_preview_render_core::benchmark::run(
                     project,
                     count,
@@ -1410,7 +1404,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
                 )?;
                 std::fs::write(
                     shrimply_path_core::cache_directory()?.join("pipeline-last-frame.png"),
-                    report.frame.ok_or("No visible benchmark frame")?.png()?,
+                    match report.frame {
+                        Some(frame) => frame.png()?,
+                        None => RgbaFrame::transparent(size).png()?,
+                    },
                 )
                 .map_err(|error| error.to_string())?;
                 Ok(report.text)

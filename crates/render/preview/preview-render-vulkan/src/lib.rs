@@ -340,15 +340,7 @@ impl Compositor {
         }
         let direct_video = source_frame.is_some();
         let mut submissions = Vec::new();
-        self.sources.begin_frame();
-        #[cfg(target_os = "android")]
-        {
-            self.used_live_native = false;
-        }
-        self.used_morphs.clear();
-        self.used_layered_sources.clear();
-        #[cfg(any(target_os = "linux", windows))]
-        self.used_manim.clear();
+        self.begin_frame();
         let mut external_masks = Vec::new();
         let size = (plan.width, plan.height);
         for external in &plan.external_layers {
@@ -373,6 +365,34 @@ impl Compositor {
             submissions.push(composite);
             buffer
         };
+        self.retain_used_sources();
+        Ok(Rendered {
+            source_frame,
+            ebi_sources: plan.ebi_sources,
+            buffer,
+            width: size.0,
+            height: size.1,
+            audio_analysis: plan.audio_analysis,
+            loading: plan.loading,
+            contains_live_input: plan.contains_live_input,
+            accuracy: plan.accuracy,
+            _submissions: submissions,
+        })
+    }
+
+    fn begin_frame(&mut self) {
+        self.sources.begin_frame();
+        #[cfg(target_os = "android")]
+        {
+            self.used_live_native = false;
+        }
+        self.used_morphs.clear();
+        self.used_layered_sources.clear();
+        #[cfg(any(target_os = "linux", windows))]
+        self.used_manim.clear();
+    }
+
+    fn retain_used_sources(&mut self) {
         self.morphs.retain(|key, _| self.used_morphs.contains(key));
         self.sources.retain_used();
         #[cfg(target_os = "android")]
@@ -391,18 +411,6 @@ impl Compositor {
             }
             false
         });
-        Ok(Rendered {
-            source_frame,
-            ebi_sources: plan.ebi_sources,
-            buffer,
-            width: size.0,
-            height: size.1,
-            audio_analysis: plan.audio_analysis,
-            loading: plan.loading,
-            contains_live_input: plan.contains_live_input,
-            accuracy: plan.accuracy,
-            _submissions: submissions,
-        })
     }
 
     fn layers(

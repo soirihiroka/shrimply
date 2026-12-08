@@ -197,8 +197,8 @@ impl CanvasView {
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);
                 }
-                Some(VideoEvent::Clear { revision, .. }) => {
-                    preview.presenter.clear();
+                Some(VideoEvent::Clear { revision, size, .. }) => {
+                    preview.presenter.clear(size);
                     preview.presentation_view = None;
                     preview.presented_revision = Some(revision);
                     self.ivars().surface_dirty.set(true);
