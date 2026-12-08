@@ -13,9 +13,5 @@ pub(super) fn rgba(
     if byte_len == 0 || byte_len != buffer.metal().length() {
         return Err("Captured image dimensions do not match the Metal buffer".into());
     }
-    Ok(RgbaFrame {
-        width: i32::try_from(width).map_err(|_| "Captured Metal frame width is too large")?,
-        height: i32::try_from(height).map_err(|_| "Captured Metal frame height is too large")?,
-        pixels: buffer.copy_bytes(),
-    })
+    RgbaFrame::from_dimensions(width, height, buffer.copy_bytes())
 }

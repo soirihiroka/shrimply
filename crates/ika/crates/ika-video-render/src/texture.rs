@@ -17,9 +17,9 @@ pub(crate) const SEMAPHORE_HANDLE: vk::ExternalSemaphoreHandleTypeFlags =
 #[cfg(windows)]
 pub(crate) const SEMAPHORE_HANDLE: vk::ExternalSemaphoreHandleTypeFlags =
     vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_WIN32;
-use std::sync::Arc;
 #[cfg(any(target_os = "linux", windows))]
 use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextureKind {
@@ -52,6 +52,7 @@ impl Eq for Texture {}
 struct Storage {
     device: Arc<Device>,
     image: vk::Image,
+    view: OnceLock<Result<vk::ImageView, vk::Result>>,
     memory: vk::DeviceMemory,
     #[cfg(any(target_os = "linux", windows))]
     exports: Mutex<Vec<(vk::Semaphore, vk::Fence)>>,
@@ -159,6 +160,7 @@ impl Texture {
         Ok(Self(Arc::new(Storage {
             device,
             image,
+            view: OnceLock::new(),
             memory,
             #[cfg(any(target_os = "linux", windows))]
             exports: Mutex::new(Vec::new()),
@@ -206,6 +208,23 @@ impl Texture {
     }
     pub(crate) fn image(&self) -> vk::Image {
         self.0.image
+    }
+    pub(crate) fn image_view(&self) -> Result<vk::ImageView, vk::Result> {
+        *self.0.view.get_or_init(|| unsafe {
+            self.0.device.raw.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(self.0.image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .level_count(self.0.levels)
+                            .layer_count(1),
+                    ),
+                None,
+            )
+        })
     }
     pub(crate) fn kind(&self) -> TextureKind {
         self.0.kind
@@ -342,6 +361,9 @@ impl Drop for Storage {
             }
         }
         unsafe {
+            if let Some(Ok(view)) = self.view.get().copied() {
+                self.device.raw.destroy_image_view(view, None);
+            }
             self.device.raw.destroy_image(self.image, None);
             self.device.raw.free_memory(self.memory, None);
         }

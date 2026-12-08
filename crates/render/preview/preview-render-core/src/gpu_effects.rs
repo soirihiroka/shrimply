@@ -320,8 +320,15 @@ fn apply_modifiers(
                         apply_dithering(renderer, input, state, effect, size, submissions)?;
                 }
                 Operation::ColorGrading(effect) => {
-                    (state, input) =
-                        apply_color_grading(renderer, input, state, effect, size, submissions)?;
+                    (state, input) = apply_color_grading(
+                        renderer,
+                        sources,
+                        input,
+                        state,
+                        effect,
+                        size,
+                        submissions,
+                    )?;
                 }
                 Operation::Sam2Mask(effect) => {
                     if sam2_target == Some(&effect.target) {
@@ -665,6 +672,7 @@ fn apply_dithering(
 
 fn apply_color_grading(
     renderer: &mut Renderer,
+    sources: &mut crate::sources::Sources,
     input: Buffer,
     state: SpatialState,
     effect: &shrimply_render_core::ColorGradingSpec,
@@ -676,7 +684,7 @@ fn apply_color_grading(
     let lut_buf = effect
         .lut
         .as_ref()
-        .map(|lut| renderer.upload(&lut.pack_rgba32f_bytes()))
+        .map(|lut| sources.lut(renderer, lut))
         .transpose()?;
     let wb = effect.wb_gains();
     let (lut_size, lut_is_3d, dmin, dinv) = effect.lut_layout();

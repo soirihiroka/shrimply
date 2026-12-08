@@ -276,13 +276,12 @@ impl VideoBackend for Backend {
             return Ok(rendered);
         }
         let rendered = self.render(project, settings, position, cancelled)?;
-        let (texture, submission) = self
+        let (texture, _submission) = self
             .compositor
             .as_mut()
             .expect("prepared export compositor")
             .renderer
-            .display_texture(&rendered.buffer, rendered.width, rendered.height)?;
-        submission.wait()?;
+            .display_texture_flat(&rendered.buffer, rendered.width, rendered.height)?;
         // Android's Vulkan WSI forwards desiredPresentTime to the window's
         // buffer timestamp. Zero means automatic wall-clock timing, so use 1ns
         // for the first frame; MediaCodec rounds that to the intended 0us PTS.

@@ -65,10 +65,7 @@ pub fn application_font_files(from: usize) -> Vec<std::path::PathBuf> {
         .to_vec()
 }
 
-pub fn set_host_font_resources(
-    directories: &[std::path::PathBuf],
-    cache: &std::path::Path,
-) {
+pub fn set_host_font_resources(directories: &[std::path::PathBuf], cache: &std::path::Path) {
     let mut updated = false;
     if SYSTEM_DIRECTORIES.set(directories.to_vec()).is_ok() {
         updated = true;

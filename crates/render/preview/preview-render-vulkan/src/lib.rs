@@ -25,8 +25,6 @@ use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
-#[cfg(target_os = "android")]
-use std::rc::Rc;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -60,18 +58,11 @@ impl Rendered {
 }
 
 pub struct PreviewFrame {
-    #[cfg(target_os = "android")]
-    pub display: gpu::Texture,
     pub rendered: Rendered,
-    #[cfg(target_os = "android")]
-    display_ready: Rc<Submission>,
 }
 
 impl PreviewFrame {
     pub fn completed(&self) -> Result<bool, String> {
-        #[cfg(target_os = "android")]
-        return self.display_ready.completed();
-        #[cfg(any(target_os = "linux", windows))]
         self.rendered
             ._submissions
             .last()
@@ -80,8 +71,6 @@ impl PreviewFrame {
 }
 
 pub struct Compositor {
-    #[cfg(target_os = "android")]
-    display: Option<(u64, gpu::Texture, Rc<Submission>)>,
     scene: Scene,
     morphs: HashMap<shrimply_preview_render_core::MorphCacheKey, morph::Cached>,
     used_morphs: HashSet<shrimply_preview_render_core::MorphCacheKey>,
@@ -111,8 +100,6 @@ impl Compositor {
     pub fn new() -> Result<Self, String> {
         let renderer = Renderer::new()?;
         Ok(Self {
-            #[cfg(target_os = "android")]
-            display: None,
             scene: ebi::scene(),
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
@@ -154,18 +141,10 @@ impl Compositor {
         self.scene.set_capture_target(target);
     }
     pub fn request_project_frame(&mut self, audio_changed: bool) {
-        #[cfg(target_os = "android")]
-        {
-            self.display = None;
-        }
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
     }
     pub fn invalidate(&mut self) {
-        #[cfg(target_os = "android")]
-        {
-            self.display = None;
-        }
         self.scene.invalidate();
         self.morphs.clear();
         self.renderer.clear_video_contexts();
@@ -199,44 +178,11 @@ impl Compositor {
         self.scene.prepare(project, time, accuracy)
     }
     pub fn render(&mut self, plan: FramePlan) -> Result<PreviewFrame, String> {
-        #[cfg(target_os = "android")]
-        let continuous = plan.accuracy.continuous_playback();
         let rendered = {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Compose layers");
             self.render_gpu(plan, 0)?
         };
-        #[cfg(any(target_os = "linux", windows))]
-        return Ok(PreviewFrame { rendered });
-
-        #[cfg(target_os = "android")]
-        {
-            let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare display");
-            let (display, display_ready) = if let Some((source, display, submitted)) = &self.display
-                && continuous
-                && rendered.source_frame == Some(*source)
-            {
-                shrimply_profiling::increment(
-                    "Vulkan rendering / Unchanged display textures reused",
-                );
-                (display.clone(), submitted.clone())
-            } else {
-                let (display, submitted) = self.renderer.display_texture(
-                    &rendered.buffer,
-                    rendered.width,
-                    rendered.height,
-                )?;
-                let submitted = Rc::new(submitted);
-                self.display = rendered
-                    .source_frame
-                    .map(|source| (source, display.clone(), submitted.clone()));
-                (display, submitted)
-            };
-            Ok(PreviewFrame {
-                display,
-                rendered,
-                display_ready,
-            })
-        }
+        Ok(PreviewFrame { rendered })
     }
 
     pub fn render_rgba(
@@ -249,11 +195,11 @@ impl Compositor {
         self.set_capture_target(target);
         let rendered = self.render_accurate(project, position, 0, cancelled)?;
         rendered.wait()?;
-        Ok(shrimply_preview_render_core::capture::RgbaFrame {
-            width: i32::try_from(rendered.width).map_err(|_| "Frame width is too large")?,
-            height: i32::try_from(rendered.height).map_err(|_| "Frame height is too large")?,
-            pixels: self.renderer.readback(&rendered.buffer)?,
-        })
+        shrimply_preview_render_core::capture::RgbaFrame::from_dimensions(
+            rendered.width,
+            rendered.height,
+            self.renderer.readback(&rendered.buffer)?,
+        )
     }
 
     pub fn capture_rgba(
@@ -471,7 +417,7 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
-                    let (buffer, region) = self.render_generated(frame, bounded)?;
+                    let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
                     generated_region = bounded.then_some(region);
                     buffer
                 }

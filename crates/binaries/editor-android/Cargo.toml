@@ -55,6 +55,7 @@ shrimply-editing-runtime.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-export-core.workspace = true
 shrimply-caption-export-core.workspace = true
+shrimply-gpu-vulkan.workspace = true
 ika-fonts = { workspace = true, features = ["fontconfig"] }
 shrimply-preview-render-vulkan.workspace = true
 shrimply-preview-provider-nori.workspace = true

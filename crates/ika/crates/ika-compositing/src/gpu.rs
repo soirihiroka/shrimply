@@ -347,12 +347,7 @@ pub struct PixelPipeline {
 
 impl PixelPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let pipeline = render_pipeline(
-            device,
-            &shader(device),
-            format,
-            APPLY_PIXEL_EFFECT_ENTRY,
-        );
+        let pipeline = render_pipeline(device, &shader(device), format, APPLY_PIXEL_EFFECT_ENTRY);
         let layout = pipeline.get_bind_group_layout(FOREGROUND_GROUP);
         Self { pipeline, layout }
     }
@@ -449,12 +444,7 @@ pub struct ColorGradingPipeline {
 
 impl ColorGradingPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let pipeline = render_pipeline(
-            device,
-            &shader(device),
-            format,
-            APPLY_COLOR_GRADING_ENTRY,
-        );
+        let pipeline = render_pipeline(device, &shader(device), format, APPLY_COLOR_GRADING_ENTRY);
         let layout = pipeline.get_bind_group_layout(FOREGROUND_GROUP);
         let empty_words: [u8; 16] = [0.0_f32, 0.0, 0.0, 1.0]
             .map(f32::to_ne_bytes)
@@ -557,7 +547,9 @@ impl ColorGradingPipeline {
         let lut_buffer = if let Some(lut) = &spec.lut {
             let mut cache = self.cached_lut.lock().expect("color grading LUT cache");
             if let Some((cached_key, buffer)) = cache.as_ref()
-                && cached_key.upgrade().is_some_and(|cached| Arc::ptr_eq(&cached, lut))
+                && cached_key
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, lut))
             {
                 buffer.clone()
             } else {

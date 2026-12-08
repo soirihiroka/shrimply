@@ -3,7 +3,10 @@ pub(crate) mod export;
 mod recording;
 
 use crate::runtime::{Runtime, SharedLifecycle};
-use ika_video_render::surface::Renderer;
+use ika::gpu::{
+    scene::{GpuRenderer, SurfacePresenter},
+    wgpu,
+};
 use jni::sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jlong, jobject};
 use jni::{
     EnvUnowned,
@@ -18,7 +21,7 @@ use shrimply_player_core as player;
 use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use std::{
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
     },
@@ -32,7 +35,7 @@ const BENCHMARK_FRAMES: usize = 1200;
 // Keep only neighboring graph areas warm when lazy inspector rows leave composition.
 const MAX_IDLE_GRAPH_SURFACES: usize = 2;
 const FRAME_BUDGET_NS: u128 = 1_000_000_000 / 60;
-const SYNC_RESIZE_TIMEOUT: Duration = Duration::from_millis(32);
+const SYNC_RESIZE_TIMEOUT: Duration = Duration::from_millis(8);
 static FONT_RESOURCES: std::sync::OnceLock<(Vec<std::path::PathBuf>, std::path::PathBuf)> =
     std::sync::OnceLock::new();
 static APPLICATION: std::sync::OnceLock<jni::refs::Global<JObject<'static>>> =
@@ -85,7 +88,6 @@ struct Frame {
     size: (u32, u32),
     palette: Option<crate::runtime::palette::NativePalette>,
     drawing: Option<ika::gpu::canvas::Canvas>,
-    raster: OnceLock<ika_video_render::Texture>,
     preview: Option<crate::preview::Frame>,
     density: f32,
     input_at: Option<Instant>,
@@ -273,6 +275,7 @@ fn run_project(
         };
         last_update = Instant::now();
         changed |= runtime.poll_inspector();
+        let mut request_mutated = false;
         while let Some(next) = command {
             match next {
                 ProjectCommand::Request(request, source, response) => {
@@ -288,7 +291,7 @@ fn run_project(
                         last_preview = None;
                     }
                     changed = true;
-                    timeline_dirty |= !matches!(
+                    let mutating = !matches!(
                         request["op"].as_str(),
                         Some(
                             "status"
@@ -300,6 +303,8 @@ fn run_project(
                                 | "export_destination"
                         )
                     );
+                    timeline_dirty |= mutating;
+                    request_mutated |= mutating;
                     let _ = response.send(result);
                 }
                 ProjectCommand::Wake => {}
@@ -354,7 +359,9 @@ fn run_project(
             next_preview_viewport,
             at,
             overflow,
-            surfaces_changed,
+            timeline_surface_changed,
+            preview_surface_changed,
+            graph_surfaces_changed,
             external_drag,
         ) = {
             let mut pending = input.lock().expect("Android input queue poisoned");
@@ -366,7 +373,9 @@ fn run_project(
                 pending.preview_viewport,
                 pending.at.take(),
                 std::mem::take(&mut pending.overflow),
-                std::mem::take(&mut pending.surfaces_changed),
+                std::mem::take(&mut pending.timeline_surface_changed),
+                std::mem::take(&mut pending.preview_surface_changed),
+                std::mem::take(&mut pending.graph_surfaces_changed),
                 pending.external_drag.take(),
             )
         };
@@ -375,9 +384,15 @@ fn run_project(
         {
             scene.preview_external_drop(offer, point);
         }
-        if surfaces_changed {
+        if timeline_surface_changed {
             timeline_dirty = true;
+            changed = true;
+        }
+        if graph_surfaces_changed {
             runtime.graph_dirty = true;
+            changed = true;
+        }
+        if preview_surface_changed {
             last_preview = None;
             changed = true;
         }
@@ -392,7 +407,6 @@ fn run_project(
                     size: (0, 0),
                     palette: runtime.native_palette,
                     drawing: None,
-                    raster: OnceLock::new(),
                     preview: None,
                     density: 1.0,
                     input_at: None,
@@ -708,7 +722,6 @@ fn run_project(
                             size: (viewport.width, viewport.height),
                             palette: runtime.native_palette,
                             drawing: Some(canvas),
-                            raster: OnceLock::new(),
                             preview: None,
                             density: viewport.density,
                             input_at: at.or(input_at.take()),
@@ -820,7 +833,6 @@ fn run_project(
                             size: (graph_viewport.width, graph_viewport.height),
                             palette: runtime.native_palette,
                             drawing: Some(canvas),
-                            raster: OnceLock::new(),
                             preview: None,
                             density: graph_viewport.density,
                             input_at: at,
@@ -831,7 +843,8 @@ fn run_project(
             }
             runtime.graph_dirty = false;
         }
-        let mut preview_dirty = reset || changed || preview_input;
+        let mut preview_dirty =
+            reset || request_mutated || preview_surface_changed || preview_input || after != before;
         if let Some(update) = runtime.poll_preview_media() {
             changed |= update.toolbar_changed;
             if let Some(event) = update.visual {
@@ -869,7 +882,6 @@ fn run_project(
                         size: (preview_viewport.width, preview_viewport.height),
                         palette: runtime.native_palette,
                         drawing: None,
-                        raster: OnceLock::new(),
                         preview: Some(preview),
                         density: preview_viewport.density,
                         input_at: None,
@@ -912,7 +924,13 @@ fn sync_viewport(
         *slot = next;
         changed
     };
-    pending.surfaces_changed = true;
+    if changed || remove_graph {
+        match role {
+            0 => pending.timeline_surface_changed = true,
+            1 => pending.preview_surface_changed = true,
+            _ => pending.graph_surfaces_changed = true,
+        }
+    }
     if !next.visible && (changed || remove_graph) {
         pending.push(match role {
             0 => crate::input::Input::Scene(shrimply_timeline_nori::scene::Event::Cancel),
@@ -934,7 +952,40 @@ fn sync_viewport(
             ),
         });
     }
-    pending.surfaces_changed = true;
+}
+
+fn shared_wgpu() -> Result<&'static shrimply_gpu_vulkan::SharedContext, String> {
+    let device = ika_video_render::device::Device::get()?;
+    let context = shrimply_gpu_vulkan::shared_context(device.device_uuid())?;
+    ika::gpu::scene::set_shared_device(context.device.clone(), context.queue.clone());
+    Ok(context)
+}
+
+fn create_presenter(
+    context: &shrimply_gpu_vulkan::SharedContext,
+    window: &NativeWindow,
+) -> Result<SurfacePresenter, String> {
+    use wgpu::rwh;
+    let handle = rwh::AndroidNdkWindowHandle::new(window.ptr().cast());
+    let surface = unsafe {
+        context
+            .instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Ok(rwh::RawDisplayHandle::Android(
+                    rwh::AndroidDisplayHandle::new(),
+                )),
+                raw_window_handle: Ok(rwh::RawWindowHandle::AndroidNdk(handle)),
+            })
+    }
+    .map_err(|error| format!("create Android WebGPU surface: {error}"))?;
+    SurfacePresenter::new(
+        surface,
+        &context.adapter,
+        &[
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8Unorm,
+        ],
+    )
 }
 
 struct RenderWorker {
@@ -952,7 +1003,9 @@ struct RenderState {
     current: Option<Frame>,
     current_palette: Option<crate::runtime::palette::NativePalette>,
     source_frames: shrimply_profiling::SourceFrameTracker,
-    renderer: Option<Renderer>,
+    // Keep presenter before window so VkSurfaceKHR always drops before ANativeWindow.
+    presenter: Option<SurfacePresenter>,
+    gpu: Option<GpuRenderer>,
     preview: crate::preview::Preview,
     window: Option<NativeWindow>,
     width: u32,
@@ -970,7 +1023,8 @@ impl RenderState {
             current: None,
             current_palette: None,
             source_frames: shrimply_profiling::SourceFrameTracker::default(),
-            renderer: None,
+            presenter: None,
+            gpu: None,
             preview: crate::preview::Preview::default(),
             window: None,
             width: 0,
@@ -983,21 +1037,29 @@ impl RenderState {
     }
 
     fn ensure_renderer(&mut self) {
-        if self.renderer.is_none()
+        if self.presenter.is_none()
             && self.active
             && self.visible
             && self.width > 0
             && self.height > 0
+            && let Some(window) = self.window.as_ref()
         {
-            self.renderer = self
-                .window
-                .as_ref()
-                .map(|window| Renderer::new(window, self.width, self.height));
+            let context = shared_wgpu().expect("initialize Android WebGPU context");
+            let presenter = create_presenter(context, window).expect("create Android surface");
+            let format = presenter.format();
+            if self.gpu.as_ref().is_none_or(|gpu| gpu.format() != format) {
+                self.gpu = Some(GpuRenderer::new(
+                    context.device.clone(),
+                    context.queue.clone(),
+                    format,
+                ));
+            }
+            self.presenter = Some(presenter);
         }
     }
 
     fn draw_current(&mut self) -> bool {
-        let Some(renderer) = self.renderer.as_mut() else {
+        let (Some(presenter), Some(gpu)) = (self.presenter.as_mut(), self.gpu.as_mut()) else {
             return true;
         };
         let Some(frame) = self.current.as_ref() else {
@@ -1009,10 +1071,13 @@ impl RenderState {
             palette.apply();
             self.current_palette = Some(palette);
         }
+        let pixels = [self.width, self.height];
         let valid = if let Some(preview) = &frame.preview {
             self.preview
                 .draw(
-                    renderer,
+                    presenter,
+                    gpu,
+                    pixels,
                     preview,
                     self.density,
                     frame.size == (self.width, self.height) && frame.density == self.density,
@@ -1020,27 +1085,18 @@ impl RenderState {
                 .expect("present Android preview")
         } else {
             let clear = shrimply_cross_ui_theme::current().view_bg;
-            let (width, height) = renderer.size();
             if let Some(drawing) = frame
                 .drawing
                 .as_ref()
-                .filter(|drawing| drawing.size() == [width, height])
+                .filter(|drawing| drawing.size() == pixels)
             {
-                let texture = frame.raster.get_or_init(|| {
-                    let pixels = drawing.read_rgba(clear).expect("render Android editor UI");
-                    renderer
-                        .upload_rgba(drawing.size(), &pixels)
-                        .expect("transfer Android editor UI")
-                });
-                let mut layer = ika_video_render::surface::Layer::full(texture, (width, height));
-                layer.premultiplied = true;
-                layer.sampling = ika_video_render::surface::Sampling::Nearest;
-                renderer
-                    .present(clear, &[layer], None)
+                presenter
+                    .present(gpu, drawing, clear)
                     .expect("present Android editor UI")
             } else {
-                renderer
-                    .present(clear, &[], None)
+                let empty = ika::gpu::canvas::Canvas::new(pixels);
+                presenter
+                    .present(gpu, &empty, clear)
                     .expect("clear Android editor UI")
             }
         };
@@ -1052,7 +1108,7 @@ impl RenderState {
                     .and_then(|preview| preview.source_frame),
             );
         } else {
-            renderer.resize(self.width, self.height);
+            presenter.invalidate();
         }
         valid
     }
@@ -1071,7 +1127,7 @@ impl RenderState {
             || !self.visible
             || self.width == 0
             || self.height == 0
-            || self.renderer.is_none()
+            || self.presenter.is_none()
         {
             self.dirty = false;
             return;
@@ -1106,8 +1162,6 @@ impl RenderState {
             .as_ref()
             .is_some_and(|frame| frame.size == (self.width, self.height) || self.role == 1)
         {
-            // Retry once if acquire_next_image returned OUT_OF_DATE_KHR so the
-            // TextureView receives a presented buffer before returning to the UI thread.
             let presented = self.draw_current() || self.draw_current();
             self.dirty = !presented;
         } else {
@@ -1150,11 +1204,7 @@ fn run_render(worker: RenderWorker) {
                         slot.visible = None;
                     }
                     // Release the old VkSurface before its retained native window.
-                    if next.is_some() && (w == 0 || h == 0) {
-                        drop(state.renderer.take());
-                    } else if let Some(renderer) = state.renderer.as_mut() {
-                        renderer.set_window(next.as_ref(), w, h);
-                    }
+                    drop(state.presenter.take());
                     state.window = next;
                     (state.width, state.height, state.density) = (w, h, d);
                     if state.window.is_none() {
@@ -1170,13 +1220,11 @@ fn run_render(worker: RenderWorker) {
                 RenderCommand::Resize(w, h, ack) => {
                     (state.width, state.height) = (w, h);
                     if state.width == 0 || state.height == 0 {
-                        drop(state.renderer.take());
+                        drop(state.presenter.take());
                         state.dirty = false;
                     } else {
-                        if let Some(renderer) = state.renderer.as_mut()
-                            && state.window.is_some()
-                        {
-                            renderer.resize(state.width, state.height);
+                        if let Some(presenter) = state.presenter.as_mut() {
+                            presenter.invalidate();
                         }
                         state.present_sync(&latest, &frame_ready);
                     }
@@ -1185,11 +1233,11 @@ fn run_render(worker: RenderWorker) {
                 RenderCommand::Active(next, ack) => {
                     state.active = next;
                     if !state.active {
-                        drop(state.renderer.take());
+                        drop(state.presenter.take());
                     } else {
                         state.ensure_renderer();
                     }
-                    state.dirty = state.renderer.is_some();
+                    state.dirty = state.presenter.is_some();
                     ack.send(()).expect("render lifecycle acknowledgment");
                 }
                 RenderCommand::Wake => {}
@@ -1213,7 +1261,7 @@ fn run_render(worker: RenderWorker) {
         if !state.active || !state.visible || state.window.is_none() {
             state.dirty = false;
         }
-        if !state.dirty || state.renderer.is_none() {
+        if !state.dirty || state.presenter.is_none() {
             state.dirty = false;
             continue;
         }
@@ -1283,7 +1331,8 @@ fn run_render(worker: RenderWorker) {
             }
         }
     }
-    drop(state.renderer);
+    drop(state.presenter);
+    drop(state.gpu);
     drop(state.window);
 }
 
@@ -1345,8 +1394,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
             let cache = cache.try_to_string(env)?;
             shrimply_path_core::initialize_android_directories(config.into(), cache.into())
                 .expect("initialize Android application directories");
-            let cache_dir = shrimply_path_core::cache_directory()
-                .expect("Android cache directory");
+            let cache_dir = shrimply_path_core::cache_directory().expect("Android cache directory");
             shrimply_asset::remote::set_disk_cache_directory(cache_dir.join("google-fonts-ebi"));
             ika_video_render::device::Device::set_pipeline_cache_path(
                 cache_dir.join("vulkan-pipelines.bin"),

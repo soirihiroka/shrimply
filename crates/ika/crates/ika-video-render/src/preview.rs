@@ -34,6 +34,7 @@ struct VideoImage {
     passes: Vec<MipPass>,
     view: wgpu::TextureView,
     previous: Option<Buffer>,
+    mipmaps_ready: bool,
 }
 
 pub struct DisplayFrame(pub(super) Texture);
@@ -52,6 +53,7 @@ impl Composition {
     pub fn new() -> Result<Self, String> {
         let native = Renderer::new()?;
         let (device, queue) = shrimply_gpu_vulkan::device_for_uuid(native.device_uuid())?;
+        ika_wgpu::scene::set_shared_device(device.clone(), queue.clone());
         let canvas = GpuRenderer::new(device.clone(), queue.clone(), RGBA);
         let mipmaps = Mipmaps::new(&device);
         Ok(Self {
@@ -69,10 +71,11 @@ impl Composition {
         &mut self,
         size: [u32; 2],
         video: Option<(&Buffer, [u32; 2])>,
+        needs_mipmaps: bool,
         draw: impl FnOnce(&Canvas, Option<&wgpu::TextureView>),
     ) -> Result<DisplayFrame, String> {
         if let Some((frame, size)) = video {
-            self.update_video(frame, size)?;
+            self.update_video(frame, size, needs_mipmaps)?;
         }
         if self.output.as_ref().is_none_or(|image| image.size != size) {
             self.output = Some(SharedImage::new(&self.device, size)?);
@@ -105,7 +108,12 @@ impl Composition {
         result
     }
 
-    fn update_video(&mut self, buffer: &Buffer, size: [u32; 2]) -> Result<(), String> {
+    fn update_video(
+        &mut self,
+        buffer: &Buffer,
+        size: [u32; 2],
+        needs_mipmaps: bool,
+    ) -> Result<(), String> {
         let [width, height] = size;
         if width == 0
             || height == 0
@@ -165,29 +173,43 @@ impl Composition {
                 passes,
                 view,
                 previous: None,
+                mipmaps_ready: false,
             });
         }
         let video = self.video.as_mut().expect("initialized preview video");
-        if video
+        let unchanged = video
             .previous
             .as_ref()
-            .is_some_and(|previous| previous.address() == buffer.address())
-        {
+            .is_some_and(|previous| previous.address() == buffer.address());
+        if unchanged && (!needs_mipmaps || video.mipmaps_ready) {
             return Ok(());
         }
         let result = (|| {
-            let ready = video
-                .bridge
-                .webgpu
-                .release_after_rendering(&self.device, &self.queue)?;
-            self.native
-                .copy_to_external(&video.bridge.native, buffer, ready)?;
-            video
-                .bridge
-                .webgpu
-                .acquire_for_rendering(&self.device, &self.queue)?;
+            if !unchanged {
+                let ready = video
+                    .bridge
+                    .webgpu
+                    .release_after_rendering(&self.device, &self.queue)?;
+                self.native
+                    .copy_to_external(&video.bridge.native, buffer, ready)?;
+                video
+                    .bridge
+                    .webgpu
+                    .acquire_for_rendering(&self.device, &self.queue)?;
+            }
             let mut command = self.device.create_command_encoder(&Default::default());
-            self.mipmaps.record(&mut command, &video.passes);
+            if !unchanged {
+                let passes = if needs_mipmaps {
+                    &video.passes[..]
+                } else {
+                    &video.passes[..1]
+                };
+                self.mipmaps.record(&mut command, passes, 0);
+                video.mipmaps_ready = needs_mipmaps;
+            } else {
+                self.mipmaps.record(&mut command, &video.passes[1..], 1);
+                video.mipmaps_ready = true;
+            }
             self.queue
                 .submit([command.finish()])
                 .ok_or("Prepare Ika preview video textures")?;
@@ -306,8 +328,8 @@ impl Mipmaps {
         passes
     }
 
-    fn record(&self, encoder: &mut wgpu::CommandEncoder, passes: &[MipPass]) {
-        for (index, mip) in passes.iter().enumerate() {
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, passes: &[MipPass], first_level: usize) {
+        for (offset, mip) in passes.iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &mip.output,
@@ -320,7 +342,7 @@ impl Mipmaps {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(if index == 0 {
+            pass.set_pipeline(if first_level + offset == 0 {
                 &self.base
             } else {
                 &self.downsample

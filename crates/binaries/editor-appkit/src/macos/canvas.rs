@@ -1066,17 +1066,18 @@ impl CanvasView {
                                 content.min,
                                 content.size() * source / authored,
                             );
-                            let downsampling =
-                                (content.size() * scale as f32).cmplt(authored).any();
+                            let sampling =
+                                shrimply_preview_interaction_nori::surface::video_sampling(
+                                    content.size(),
+                                    scale as f32,
+                                    [frame.width, frame.height],
+                                    prefs.preview_upsample_method,
+                                    prefs.preview_downsample_method,
+                                );
                             canvas.save();
                             canvas.clip_rect(path_rect(clip_rect), ika::draw::Corners::Round(0.0));
                             canvas.clip_rect(path_rect(content), ika::draw::Corners::Round(0.0));
-                            canvas.image_view(
-                                path_rect(drawn),
-                                view,
-                                1.0,
-                                preview_image_sampling(downsampling, &prefs),
-                            );
+                            canvas.image_view(path_rect(drawn), view, 1.0, sampling);
                             canvas.restore();
                         }
                         let focused_video =
@@ -1331,24 +1332,4 @@ pub fn new(
         view.registerForDraggedTypes(&NSArray::from_slice(&types));
     }
     view
-}
-
-fn preview_image_sampling(
-    downsampling: bool,
-    preferences: &shrimply_editor_state::preferences::PreferencesSnapshot,
-) -> ika::gpu::canvas::ImageSampling {
-    use ika::gpu::canvas::ImageSampling;
-    use shrimply_editor_state::preferences::{PreviewDownsampleMethod, PreviewUpsampleMethod};
-    if downsampling {
-        match preferences.preview_downsample_method {
-            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
-            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
-        }
-    } else {
-        match preferences.preview_upsample_method {
-            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
-        }
-    }
 }

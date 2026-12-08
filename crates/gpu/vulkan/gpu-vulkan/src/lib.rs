@@ -14,7 +14,15 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::HardwareOutput;
+pub use android::{HardwareInput, HardwareOutput};
+
+pub struct SharedContext {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    device_uuid: [u8; vk::UUID_SIZE],
+}
 
 #[cfg(any(target_os = "linux", windows))]
 pub struct ExportedFrame {
@@ -46,9 +54,26 @@ pub struct ExternalImage {
     next_semaphore_value: Cell<u64>,
     raw_device: ash_wgpu::Device,
 }
+pub fn shared_context(device_uuid: [u8; vk::UUID_SIZE]) -> Result<&'static SharedContext, String> {
+    static CONTEXT: std::sync::OnceLock<Result<SharedContext, String>> = std::sync::OnceLock::new();
+    let context = CONTEXT
+        .get_or_init(|| create_context(device_uuid))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    if context.device_uuid != device_uuid {
+        return Err("Vulkan device UUID changed after initialization".into());
+    }
+    Ok(context)
+}
+
 pub fn device_for_uuid(
     device_uuid: [u8; vk::UUID_SIZE],
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let context = shared_context(device_uuid)?;
+    Ok((context.device.clone(), context.queue.clone()))
+}
+
+fn create_context(device_uuid: [u8; vk::UUID_SIZE]) -> Result<SharedContext, String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::VULKAN;
     // The Android compositor can select a driver with a zero conformance
@@ -117,7 +142,13 @@ pub fn device_for_uuid(
     }
     .map_err(|error| format!("create Vulkan device: {error}"))?;
     tracing::info!(adapter = %info.name, backend = ?info.backend, "Vulkan renderer initialized");
-    Ok((device, queue))
+    Ok(SharedContext {
+        instance,
+        adapter,
+        device,
+        queue,
+        device_uuid,
+    })
 }
 
 #[cfg(any(target_os = "linux", windows))]

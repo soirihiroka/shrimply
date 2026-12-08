@@ -23,6 +23,14 @@ pub struct RgbaFrame {
 }
 
 impl RgbaFrame {
+    pub fn from_dimensions(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
+        Ok(Self {
+            width: i32::try_from(width).map_err(|_| "Frame width is too large")?,
+            height: i32::try_from(height).map_err(|_| "Frame height is too large")?,
+            pixels,
+        })
+    }
+
     pub fn transparent(size: CanvasSize) -> Self {
         Self {
             width: size.width.try_into().expect("valid canvas width"),

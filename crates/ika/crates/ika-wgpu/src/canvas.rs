@@ -973,7 +973,10 @@ impl Canvas {
             .iter()
             .map(|canvas| canvas.recorded())
             .collect::<Result<_, _>>()?;
-        let slices: Vec<&[Item]> = recorded.iter().map(|entry| entry.items.as_slice()).collect();
+        let slices: Vec<&[Item]> = recorded
+            .iter()
+            .map(|entry| entry.items.as_slice())
+            .collect();
         renderer.render_slices(size, &slices, target, gpu_color(clear))
     }
 

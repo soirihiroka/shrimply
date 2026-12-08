@@ -2,16 +2,18 @@ use crate::gpu::{Buffer, ImportedFrame, Renderer};
 use shrimply_preview_render_core::{DecodedImage, Raster};
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[derive(Default)]
 pub(super) struct Sources {
     images: HashMap<u64, Buffer>,
     videos: HashMap<usize, ImportedFrame>,
     live_rgba: HashMap<u64, Buffer>,
+    luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
     used_images: HashSet<u64>,
     used_videos: HashSet<usize>,
     used_live_rgba: HashSet<u64>,
+    used_luts: HashSet<usize>,
 }
 
 impl Sources {
@@ -19,6 +21,7 @@ impl Sources {
         self.used_images.clear();
         self.used_videos.clear();
         self.used_live_rgba.clear();
+        self.used_luts.clear();
     }
 
     pub(super) fn retain_used(&mut self) {
@@ -26,6 +29,27 @@ impl Sources {
         self.videos.retain(|key, _| self.used_videos.contains(key));
         self.live_rgba
             .retain(|key, _| self.used_live_rgba.contains(key));
+        self.luts
+            .retain(|key, (lut, _)| self.used_luts.contains(key) && lut.strong_count() > 0);
+    }
+
+    pub(super) fn lut(
+        &mut self,
+        renderer: &Renderer,
+        lut: &Arc<shrimply_render_core::CubeLut>,
+    ) -> Result<Buffer, String> {
+        let key = Arc::as_ptr(lut) as usize;
+        self.used_luts.insert(key);
+        if let Some((cached, buffer)) = self.luts.get(&key)
+            && cached
+                .upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, lut))
+        {
+            return Ok(buffer.clone());
+        }
+        let buffer = renderer.upload(&lut.pack_rgba32f_bytes())?;
+        self.luts.insert(key, (Arc::downgrade(lut), buffer.clone()));
+        Ok(buffer)
     }
 
     pub(super) fn live_rgba(

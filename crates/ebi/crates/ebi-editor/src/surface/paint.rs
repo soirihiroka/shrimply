@@ -797,7 +797,7 @@ impl Editor {
             let wrap = self.word_wrap();
             let width = self.width;
             let display = self.buffer.display();
-            let layout = |gutter| {
+            let layout = |gutter: f32| {
                 let width = wrap.then(|| (width - gutter - inset).max(1.0));
                 code_layout(
                     &display.text,

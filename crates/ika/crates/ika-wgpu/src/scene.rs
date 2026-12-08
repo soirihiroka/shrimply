@@ -326,7 +326,6 @@ pub struct GpuRenderer {
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
-    multisample: Option<([u32; 2], wgpu::TextureView)>,
     scratch: scratch::Scratch,
 }
 
@@ -477,7 +476,6 @@ impl GpuRenderer {
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
-            multisample: None,
             scratch: scratch::Scratch::default(),
         }
     }
@@ -715,21 +713,6 @@ impl GpuRenderer {
             });
             self.scene_bindings = Some((storage, bindings));
         }
-        if self
-            .multisample
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != size)
-        {
-            let msaa = self.scratch.target(
-                &self.device,
-                self.format,
-                scratch::Kind::Multisample,
-                size,
-                0,
-            );
-            self.multisample = Some((size, msaa.view.clone()));
-        }
-        let root_msaa = &self.multisample.as_ref().expect("multisample attachment").1;
         let buffers = FrameBuffers {
             vertex: &vertex,
             index: &index,
@@ -745,43 +728,46 @@ impl GpuRenderer {
             if pass.inherited {
                 continue;
             }
-            let attachment = (pass.size != size).then(|| {
-                self.scratch.target(
-                    &self.device,
-                    self.format,
-                    scratch::Kind::Multisample,
-                    pass.size,
-                    0,
-                )
-            });
-            let msaa = attachment
-                .as_ref()
-                .map_or(root_msaa, |texture| &texture.view);
             let clear = if index_pass + 1 == pass_count {
                 clear
             } else {
                 wgpu::Color::TRANSPARENT
             };
             let Some([width, height]) = pass.depth else {
-                flat.render(&mut encoder, index_pass, msaa, clear, None, 0);
+                let kind = if pass.draws.iter().any(Draw::reads_backdrop) {
+                    scratch::Kind::Multisample
+                } else {
+                    scratch::Kind::TransientMultisample
+                };
+                let msaa = self
+                    .scratch
+                    .target(&self.device, self.format, kind, pass.size, 0);
+                flat.render(&mut encoder, index_pass, &msaa.view, clear, None, 0);
                 continue;
             };
-            let depth = self.scratch.target(
-                &self.device,
-                self.format,
-                scratch::Kind::Depth,
-                pass.size,
-                0,
-            );
             let translucent = pass
                 .draws
                 .iter()
                 .any(|draw| draw.coverage() != Coverage::Opaque);
+            let (msaa_kind, depth_kind) = if translucent {
+                (scratch::Kind::Multisample, scratch::Kind::Depth)
+            } else {
+                (
+                    scratch::Kind::TransientMultisample,
+                    scratch::Kind::TransientDepth,
+                )
+            };
+            let msaa = self
+                .scratch
+                .target(&self.device, self.format, msaa_kind, pass.size, 0);
+            let depth =
+                self.scratch
+                    .target(&self.device, self.format, depth_kind, pass.size, 0);
             {
                 let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ika layer"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: msaa,
+                        view: &msaa.view,
                         depth_slice: None,
                         resolve_target: (!translucent).then_some(&pass.target),
                         ops: wgpu::Operations {
@@ -850,7 +836,7 @@ impl GpuRenderer {
                     &self.device,
                     &mut encoder,
                     &layer,
-                    msaa,
+                    &msaa.view,
                     &pass.target,
                     [width, height],
                 );

@@ -1,19 +1,35 @@
-//! Native Vulkan texture borrowing and presentation; planning and playback are shared.
+//! Direct Ika WebGPU preview presentation with zero-copy Android hardware video import.
 use crate::runtime::Runtime;
-use ika_video_render::{
-    Texture,
-    surface::{Layer, Renderer, Sampling},
+use ika::{
+    draw::Corners,
+    gpu::{
+        canvas::ImageSampling,
+        scene::{GpuRenderer, SurfacePresenter},
+    },
 };
+use shrimply_gpu_vulkan::HardwareInput;
 use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
 use shrimply_preview_interaction_nori::{captions, guides, surface};
-use shrimply_preview_provider_nori::{Color, Rect, math};
+use shrimply_preview_provider_nori::{Color, Rect, drawing::path_rect, math};
 use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{CaptionItem, Time};
+
+#[derive(Clone)]
+struct VideoBuffer {
+    buffer: ika_video_render::Buffer,
+    size: [u32; 2],
+}
+
+impl PartialEq for VideoBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.buffer.address() == other.buffer.address() && self.size == other.size
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Frame {
     pub source_frame: Option<u64>,
-    pub texture: Option<Texture>,
+    video: Option<VideoBuffer>,
     canvas_size: panko::UVec2,
     background: Color,
     padding: u32,
@@ -50,7 +66,10 @@ impl Frame {
             .and_then(PresentedFrame::image);
         Self {
             source_frame: image.and_then(|frame| frame.source_frame),
-            texture: image.map(|frame| frame.display.clone()),
+            video: image.map(|frame| VideoBuffer {
+                buffer: frame.rendered.clone(),
+                size: [frame.width, frame.height],
+            }),
             canvas_size: panko::uvec2(size.width, size.height),
             background: shrimply_cross_ui_theme::current().window_bg,
             padding: guides::padding_px(
@@ -72,46 +91,35 @@ impl Frame {
 
 #[derive(Default)]
 pub(crate) struct Preview {
-    background: Option<(BackgroundKey, Texture)>,
-    captions: Option<(CaptionKey, Texture)>,
-    overlay: Option<(surface::Overlay, Texture)>,
-}
-
-#[derive(PartialEq)]
-struct BackgroundKey {
-    size: [u32; 2],
-    appearance: surface::BackgroundAppearance,
-}
-
-#[derive(PartialEq)]
-struct CaptionKey {
-    size: [u32; 2],
-    density: f32,
-    position: Time,
-    font_size: f32,
-    background: Color<u8>,
-    items: Vec<CaptionItem>,
+    native: Option<ika_video_render::Renderer>,
+    slots: [Option<HardwareInput>; 2],
+    active_slot: usize,
+    uploaded: Option<(u64, [u32; 2])>,
 }
 
 impl Preview {
     pub(crate) fn draw(
         &mut self,
-        renderer: &mut Renderer,
+        presenter: &mut SurfacePresenter,
+        gpu: &mut GpuRenderer,
+        pixels: [u32; 2],
         frame: &Frame,
         density: f32,
         overlay_valid: bool,
     ) -> Result<bool, String> {
-        let (width, height) = renderer.size();
-        let pixels = [width, height];
+        let [width, height] = pixels;
         let overlay = frame
             .overlay
             .as_ref()
             .filter(|overlay| overlay_valid && overlay.size == pixels);
-        shrimply_profiling::increment(if frame.texture.is_some() {
+        shrimply_profiling::increment(if frame.video.is_some() {
             "Preview / Frames with texture"
         } else {
             "Preview / Frames without texture"
         });
+        if let Some(video) = frame.video.as_ref() {
+            self.upload_video(gpu, video)?;
+        }
         let rect = overlay.map_or_else(
             || {
                 math::video_content_rect(
@@ -132,115 +140,90 @@ impl Preview {
             |overlay| Rect::from_min_max(overlay.clip.min * density, overlay.clip.max * density),
         );
         let logical = |rect: Rect| Rect::from_min_max(rect.min / density, rect.max / density);
-        let background = BackgroundKey {
-            size: pixels,
-            appearance: surface::BackgroundAppearance {
-                content_rect: logical(rect),
-                clip_rect: logical(clip),
+        let logical_rect = logical(rect);
+        let logical_clip = logical(clip);
+        let base = surface::overlay_canvas(pixels, density);
+        surface::draw_background(
+            &base,
+            surface::BackgroundAppearance {
+                content_rect: logical_rect,
+                clip_rect: logical_clip,
                 background: frame.background,
                 shadow_size: frame.shadow,
                 pixel_scale: density,
             },
-        };
-        let backdrop = cached(&mut self.background, background, |key| {
-            let canvas = surface::overlay_canvas(key.size, density);
-            surface::draw_background(&canvas, key.appearance);
-            renderer.upload_rgba(key.size, &canvas.read_rgba(Color::TRANSPARENT)?)
-        })?;
-        let size = (width, height);
-        let mut layers = vec![overlay_layer(backdrop, size)];
-        if let Some(texture) = frame.texture.as_ref() {
-            layers.push(Layer {
-                texture,
-                rect: [rect.left(), rect.top(), rect.width(), rect.height()],
-                clip: Some([clip.left(), clip.top(), clip.right(), clip.bottom()]),
-                turns: 0,
-                premultiplied: false,
-                sampling: video_sampling(frame, rect, texture),
-            });
-        }
-        if frame.captions.is_empty() {
-            self.captions = None;
-        } else {
-            let captions = CaptionKey {
-                size: pixels,
+        );
+        if let Some(video) = frame.video.as_ref()
+            && let Some(slot) = self.slots[self.active_slot].as_ref()
+        {
+            let sampling = match surface::video_sampling(
+                logical_rect.size(),
                 density,
-                position: frame.caption_position,
-                font_size: frame.caption_size,
-                background: frame.caption_background,
-                items: frame.captions.clone(),
+                video.size,
+                frame.upsample,
+                frame.downsample,
+            ) {
+                ImageSampling::Nearest => ImageSampling::Nearest,
+                ImageSampling::Linear | ImageSampling::Trilinear => ImageSampling::Linear,
             };
-            let captured = cached(&mut self.captions, captions, |key| {
-                let canvas = surface::overlay_canvas(key.size, key.density);
-                captions::draw_active_captions(
-                    &canvas,
-                    &key.items,
-                    key.position,
-                    captions::CaptionAppearance {
-                        preview_rect: Rect::from_xywh(
-                            0.,
-                            0.,
-                            width as f32 / density,
-                            height as f32 / density,
-                        ),
-                        font_size: key.font_size,
-                        background_color: key.background,
-                        bottom_inset: 0.,
-                    },
-                    None,
-                );
-                renderer.upload_rgba(key.size, &canvas.read_rgba(Color::TRANSPARENT)?)
-            })?;
-            layers.push(overlay_layer(captured, size));
+            base.save();
+            base.clip_rect(path_rect(logical_clip), Corners::Round(0.0));
+            base.image_view(path_rect(logical_rect), &slot.view, 1., sampling);
+            base.restore();
         }
-        let Some(overlay) = overlay else {
-            self.overlay = None;
-            return renderer.present(Color::TRANSPARENT, &layers, None);
+        if !frame.captions.is_empty() {
+            captions::draw_active_captions(
+                &base,
+                &frame.captions,
+                frame.caption_position,
+                captions::CaptionAppearance {
+                    preview_rect: Rect::from_xywh(
+                        0.,
+                        0.,
+                        width as f32 / density,
+                        height as f32 / density,
+                    ),
+                    font_size: frame.caption_size,
+                    background_color: frame.caption_background,
+                    bottom_inset: 0.,
+                },
+                None,
+            );
+        }
+        if let Some(overlay) = overlay {
+            overlay.with_canvas(|overlay_canvas| {
+                presenter.present_slices(gpu, pixels, &[&base, overlay_canvas], Color::TRANSPARENT)
+            })
+        } else {
+            presenter.present(gpu, &base, Color::TRANSPARENT)
+        }
+    }
+
+    fn upload_video(&mut self, gpu: &GpuRenderer, video: &VideoBuffer) -> Result<(), String> {
+        let key = (video.buffer.address(), video.size);
+        if self.uploaded == Some(key) && self.slots[self.active_slot].is_some() {
+            return Ok(());
+        }
+        let next = 1 - self.active_slot;
+        if self.native.is_none() {
+            self.native = Some(ika_video_render::Renderer::new()?);
+        }
+        let slot = match &mut self.slots[next] {
+            Some(existing) if existing.size() == video.size => existing,
+            slot => {
+                *slot = Some(HardwareInput::new(gpu.device(), video.size)?);
+                slot.as_mut().expect("allocated Android video input")
+            }
         };
-        if overlay.reads_backdrop() {
-            let backdrop = renderer.read_layers(Color::TRANSPARENT, &layers)?;
-            let pixels = overlay.pixels_with_backdrop(&backdrop)?;
-            let merged = renderer.upload_rgba(overlay.size, &pixels)?;
-            return renderer.present(Color::TRANSPARENT, &[overlay_layer(&merged, size)], None);
-        }
-        let controls = cached(&mut self.overlay, overlay.clone(), |key| {
-            renderer.upload_rgba(key.size, key.pixels()?)
-        })?;
-        layers.push(overlay_layer(controls, size));
-        renderer.present(Color::TRANSPARENT, &layers, None)
-    }
-}
-
-fn cached<K: PartialEq>(
-    cached: &mut Option<(K, Texture)>,
-    key: K,
-    create: impl FnOnce(&K) -> Result<Texture, String>,
-) -> Result<&Texture, String> {
-    if cached.as_ref().is_none_or(|(previous, _)| *previous != key) {
-        let texture = create(&key)?;
-        *cached = Some((key, texture));
-    }
-    Ok(&cached.as_ref().expect("cached native preview layer").1)
-}
-
-fn overlay_layer(texture: &Texture, extent: (u32, u32)) -> Layer<'_> {
-    let mut layer = Layer::full(texture, extent);
-    layer.premultiplied = true;
-    layer.sampling = Sampling::Nearest;
-    layer
-}
-
-fn video_sampling(frame: &Frame, rect: Rect, texture: &Texture) -> Sampling {
-    if rect.width() < texture.width() as f32 || rect.height() < texture.height() as f32 {
-        match frame.downsample {
-            PreviewDownsampleMethod::Nearest => Sampling::Nearest,
-            PreviewDownsampleMethod::Bilinear => Sampling::Linear,
-            PreviewDownsampleMethod::Trilinear => Sampling::Mipmapped,
-        }
-    } else {
-        match frame.upsample {
-            PreviewUpsampleMethod::Nearest => Sampling::Nearest,
-            PreviewUpsampleMethod::Bilinear => Sampling::Linear,
-        }
+        slot.release(gpu.device(), gpu.queue())?;
+        self.native
+            .as_mut()
+            .expect("initialized Android Vulkan transfer")
+            .copy_buffer_to_hardware(&video.buffer, &slot.buffer)?
+            .wait()?;
+        slot.acquire(gpu.device(), gpu.queue())?;
+        self.active_slot = next;
+        self.uploaded = Some(key);
+        Ok(())
     }
 }

@@ -1,7 +1,5 @@
 use super::{Compositor, PreviewFrame};
 use ika_video_render::Buffer;
-#[cfg(target_os = "android")]
-use ika_video_render::Texture;
 use shrimply_preview_render_core::{
     CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
@@ -11,8 +9,6 @@ use std::sync::{Arc, mpsc::Receiver};
 #[derive(Clone)]
 pub struct Frame {
     pub source_frame: Option<u64>,
-    #[cfg(target_os = "android")]
-    pub display: Texture,
     pub rendered: Buffer,
     pub width: u32,
     pub height: u32,
@@ -32,11 +28,7 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
 
 impl Frame {
     pub fn capture_rgba(&self) -> Result<RgbaFrame, String> {
-        Ok(RgbaFrame {
-            width: i32::try_from(self.width).map_err(|_| "Preview width is too large")?,
-            height: i32::try_from(self.height).map_err(|_| "Preview height is too large")?,
-            pixels: ika_video_render::Renderer::new()?.readback(&self.rendered)?,
-        })
+        RgbaFrame::from_dimensions(self.width, self.height, self.rendered.readback()?)
     }
 
     /// Explicit capture reads the completed GPU composite; presentation stays on the GPU.
@@ -65,8 +57,6 @@ impl PendingGpuFrame for PreviewFrame {
         (
             Frame {
                 source_frame: rendered.source_frame,
-                #[cfg(target_os = "android")]
-                display: self.display,
                 rendered: rendered.buffer,
                 width: rendered.width,
                 height: rendered.height,
@@ -123,10 +113,6 @@ impl GpuCompositor for Compositor {
             return Ok(None);
         };
         if plan.can_clear_preview() {
-            #[cfg(target_os = "android")]
-            {
-                self.display = None;
-            }
             self.begin_frame();
             self.retain_used_sources();
             return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
@@ -173,12 +159,13 @@ pub fn worker<F: From<Frame> + Send + 'static>(
     config: RenderResourceConfig,
     channels: VideoWorkerChannels<F>,
 ) {
-    let compositor = match Compositor::new() {
+    let mut compositor = match Compositor::new() {
         Ok(compositor) => compositor,
         Err(error) => {
             let _ = channels.event_tx.send(VideoEvent::Error(error));
             return;
         }
     };
+    let _ = compositor.renderer.warmup();
     run_gpu_worker(compositor, project, config, channels);
 }

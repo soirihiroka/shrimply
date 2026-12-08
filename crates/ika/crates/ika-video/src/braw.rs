@@ -24,7 +24,14 @@ static HEADLESS_GPU: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::n
 fn headless_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     HEADLESS_GPU
         .get_or_init(|| {
-            let instance = wgpu::Instance::default();
+            let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            #[cfg(target_os = "android")]
+            let descriptor = wgpu::InstanceDescriptor {
+                flags: descriptor.flags
+                    | wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+                ..descriptor
+            };
+            let instance = wgpu::Instance::new(descriptor);
             let adapter =
                 pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,

@@ -14,12 +14,16 @@ struct Storage {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     size: u64,
+    capacity: u64,
     address: u64,
-    host_visible: bool,
+    mapped: Option<*mut u8>,
     exportable: bool,
     #[cfg(target_os = "linux")]
     allocation_size: usize,
 }
+
+unsafe impl Send for Storage {}
+unsafe impl Sync for Storage {}
 
 impl Buffer {
     pub(crate) fn new(
@@ -117,6 +121,24 @@ impl Buffer {
             .contains(
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
+        let mapped = if upload && host_visible {
+            match unsafe {
+                device
+                    .raw
+                    .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+            } {
+                Ok(pointer) => Some(pointer.cast::<u8>()),
+                Err(e) => {
+                    unsafe {
+                        device.raw.destroy_buffer(buffer, None);
+                        device.raw.free_memory(memory, None);
+                    }
+                    return Err(format!("map Vulkan host buffer: {e:?}"));
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self(Arc::new(Storage {
             #[cfg(target_os = "linux")]
             oidn: OnceLock::new(),
@@ -124,8 +146,9 @@ impl Buffer {
             buffer,
             memory,
             size: size as u64,
+            capacity: storage_size as u64,
             address,
-            host_visible,
+            mapped,
             exportable,
             #[cfg(target_os = "linux")]
             allocation_size: requirements.size as usize,
@@ -177,6 +200,24 @@ impl Buffer {
     pub fn len(&self) -> usize {
         self.0.size as usize
     }
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.capacity as usize
+    }
+    pub(crate) fn resize_unused(&mut self, length: usize) -> bool {
+        let required = if self.0.device.word_storage {
+            length.next_multiple_of(size_of::<u32>())
+        } else {
+            length
+        };
+        if required as u64 > self.0.capacity {
+            return false;
+        }
+        let Some(storage) = Arc::get_mut(&mut self.0) else {
+            return false;
+        };
+        storage.size = length as u64;
+        true
+    }
     pub fn is_empty(&self) -> bool {
         self.0.size == 0
     }
@@ -184,40 +225,118 @@ impl Buffer {
         self.0.buffer
     }
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() != self.len() || !self.0.host_visible {
+        let Some(destination) = self.0.mapped else {
+            return Err("Invalid Vulkan upload buffer".into());
+        };
+        if bytes.len() != self.len() {
             return Err("Invalid Vulkan upload buffer".into());
         }
-        let destination = unsafe {
-            self.0
-                .device
-                .raw
-                .map_memory(self.0.memory, 0, self.0.size, vk::MemoryMapFlags::empty())
-        }
-        .map_err(|e| format!("map Vulkan upload: {e:?}"))?;
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination.cast(), bytes.len());
-            self.0.device.raw.unmap_memory(self.0.memory);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len());
         }
         Ok(())
     }
 
     /// Explicit capture only. Presentation imports GPU memory into OpenGL instead.
     pub fn copy_bytes(&self) -> Result<Vec<u8>, String> {
-        if !self.0.host_visible {
+        let Some(pointer) = self.0.mapped else {
             return Err("Vulkan capture requires a readback buffer".into());
+        };
+        Ok(unsafe { std::slice::from_raw_parts(pointer, self.len()).to_vec() })
+    }
+
+    /// Read back a device-local buffer with a single fence wait and no `vkQueueWaitIdle`.
+    pub fn readback(&self) -> Result<Vec<u8>, String> {
+        if self.0.mapped.is_some() {
+            return self.copy_bytes();
         }
-        let pointer = unsafe {
-            self.0
-                .device
-                .raw
-                .map_memory(self.0.memory, 0, self.0.size, vk::MemoryMapFlags::empty())
+        let device = &self.0.device;
+        let output = Buffer::new(device.clone(), self.len(), true, false)?;
+        let pool = unsafe {
+            device.raw.create_command_pool(
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(device.family)
+                    .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                None,
+            )
         }
-        .map_err(|e| format!("map Vulkan capture: {e:?}"))?;
-        let bytes = unsafe { std::slice::from_raw_parts(pointer.cast(), self.len()).to_vec() };
+        .map_err(|e| format!("create Vulkan readback pool: {e:?}"))?;
+        let result = (|| {
+            let command = unsafe {
+                device.raw.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+            }
+            .map_err(|e| format!("allocate Vulkan readback command: {e:?}"))?[0];
+            unsafe {
+                device.raw.begin_command_buffer(
+                    command,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+            }
+            .map_err(|e| format!("begin Vulkan readback command: {e:?}"))?;
+            unsafe {
+                device.raw.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(
+                            vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                        )
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                device.raw.cmd_copy_buffer(
+                    command,
+                    self.raw(),
+                    output.raw(),
+                    &[vk::BufferCopy::default().size(self.0.size)],
+                );
+                device.raw.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                    &[],
+                    &[],
+                );
+                device.raw.end_command_buffer(command)
+            }
+            .map_err(|e| format!("finish Vulkan readback command: {e:?}"))?;
+            let fence = unsafe {
+                device
+                    .raw
+                    .create_fence(&vk::FenceCreateInfo::default(), None)
+            }
+            .map_err(|e| format!("create Vulkan readback fence: {e:?}"))?;
+            let submit = device.submit(&[command], fence, &[]);
+            let wait = if submit.is_ok() {
+                unsafe { device.raw.wait_for_fences(&[fence], true, u64::MAX) }
+                    .map_err(|e| format!("wait for Vulkan readback: {e:?}"))
+            } else {
+                Ok(())
+            };
+            unsafe {
+                device.raw.destroy_fence(fence, None);
+            }
+            submit?;
+            wait?;
+            output.copy_bytes()
+        })();
         unsafe {
-            self.0.device.raw.unmap_memory(self.0.memory);
+            device.raw.destroy_command_pool(pool, None);
         }
-        Ok(bytes)
+        result
     }
 }
 
@@ -226,6 +345,9 @@ impl Drop for Storage {
         #[cfg(target_os = "linux")]
         drop(self.oidn.take());
         unsafe {
+            if self.mapped.is_some() {
+                self.device.raw.unmap_memory(self.memory);
+            }
             self.device.raw.destroy_buffer(self.buffer, None);
             self.device.raw.free_memory(self.memory, None);
         }

@@ -56,7 +56,7 @@ pub(super) struct Graphics {
     render_pass: vk::RenderPass,
     pipeline: vk::Pipeline,
     targets: Vec<(vk::ImageView, vk::Framebuffer)>,
-    sources: Vec<(vk::ImageView, Texture)>,
+    sources: Vec<Texture>,
 }
 
 impl Graphics {
@@ -260,7 +260,7 @@ impl Graphics {
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_write_mask(vk::ColorComponentFlags::RGBA)];
             let result = gpu.create_graphics_pipelines(
-                vk::PipelineCache::null(),
+                self.shared.pipeline_cache_handle(),
                 &[vk::GraphicsPipelineCreateInfo::default()
                     .stages(&stages)
                     .vertex_input_state(&vk::PipelineVertexInputStateCreateInfo::default())
@@ -327,9 +327,7 @@ impl Graphics {
         unsafe {
             gpu.reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())?;
             gpu.reset_descriptor_pool(self.set_pool, vk::DescriptorPoolResetFlags::empty())?;
-            for (view, _) in self.sources.drain(..) {
-                gpu.destroy_image_view(view, None);
-            }
+            self.sources.clear();
             let layouts = [self.set_layout; MAX_LAYERS];
             let sets = if layers.is_empty() {
                 Vec::new()
@@ -370,18 +368,9 @@ impl Graphics {
                     continue;
                 }
                 let texture = layer.texture;
-                let view = image_view(
-                    gpu,
-                    texture.image(),
-                    vk::Format::R8G8B8A8_UNORM,
-                    texture.levels(),
-                )?;
-                self.sources.push((view, texture.clone()));
-                let layout = if texture.mipmapped() {
-                    vk::ImageLayout::GENERAL
-                } else {
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-                };
+                let view = texture.image_view()?;
+                self.sources.push(texture.clone());
+                let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
                 let sampler = match layer.sampling {
                     Sampling::Nearest => self.samplers[0],
                     Sampling::Linear => self.samplers[1],
@@ -468,10 +457,8 @@ impl Drop for Graphics {
     fn drop(&mut self) {
         self.clear_targets();
         let gpu = &self.shared.raw;
+        self.sources.clear();
         unsafe {
-            for (view, _) in self.sources.drain(..) {
-                gpu.destroy_image_view(view, None);
-            }
             for sampler in self.samplers {
                 gpu.destroy_sampler(sampler, None);
             }

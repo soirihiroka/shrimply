@@ -251,7 +251,7 @@ impl Scene {
                 ) || vector.is_some() && generated_transition.is_some();
                 if !supported {
                     return Err(format!(
-                        "Clip {} has a transition effect not yet connected to Metal",
+                        "Clip {} has a transition effect not yet supported by the GPU compositor",
                         item.id
                     ));
                 }
@@ -645,7 +645,9 @@ impl Scene {
                     let Some(media::Frame::Image(image)) =
                         self.media.frame(&prepared.address, media::Plane::Content)
                     else {
-                        return Err("This visual source is not yet connected to Metal".into());
+                        return Err(
+                            "This visual source is not yet supported by the GPU compositor".into(),
+                        );
                     };
                     let width = image.image.width() as u32;
                     let height = image.image.height() as u32;

@@ -24,6 +24,8 @@ impl Renderer {
         {
             return Err("Invalid optical-flow endpoint dimensions".into());
         }
+        let mut stages = Vec::new();
+        let mut resources = vec![source.clone(), target.clone()];
         let mut pyramid = vec![(source, target, size)];
         while pyramid.len() < MAX_PYRAMID_LEVELS {
             let (source, target, size) = pyramid.last().expect("flow pyramid has endpoints");
@@ -41,9 +43,8 @@ impl Renderer {
                     .set("height", &size.1.to_ne_bytes())?
                     .set("output_width", &next_size.0.to_ne_bytes())?
                     .set("output_height", &next_size.1.to_ne_bytes())?;
-                submissions.push(unsafe {
-                    self.dispatch(args, vec![input.clone(), output.clone()], [count, 1, 1])
-                }?);
+                resources.push(output.clone());
+                stages.push((args, [count, 1, 1]));
                 Ok(output)
             };
             let source = downsample(source)?;
@@ -75,18 +76,8 @@ impl Renderer {
                     .set("previous_width", &previous_grid.0.to_ne_bytes())?
                     .set("previous_height", &previous_grid.1.to_ne_bytes())?
                     .set("has_previous", &[u8::from(previous_buffer.is_some())])?;
-                submissions.push(unsafe {
-                    self.dispatch(
-                        args,
-                        vec![
-                            source.clone(),
-                            target.clone(),
-                            prior.clone(),
-                            output.clone(),
-                        ],
-                        [count, 1, 1],
-                    )
-                }?);
+                resources.push(output.clone());
+                stages.push((args, [count, 1, 1]));
                 Ok(output)
             };
             let forward = estimate(
@@ -105,6 +96,12 @@ impl Renderer {
                 grid,
             });
         }
+        submissions.push(unsafe {
+            self.dispatch_batch_extents(
+                stages.iter().map(|(args, extent)| (args, *extent)),
+                resources,
+            )
+        }?);
         previous.ok_or_else(|| "Optical-flow pyramid is empty".into())
     }
 }

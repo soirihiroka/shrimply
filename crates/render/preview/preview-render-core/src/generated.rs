@@ -102,7 +102,9 @@ impl Scene {
                     .as_ref()
                     .is_some_and(|mask| mask.enabled)
             {
-                return Err("Vector modifier masks are not yet connected to Metal".into());
+                return Err(
+                    "Vector modifier masks are not yet supported by the GPU compositor".into(),
+                );
             }
             match &modifier.effect {
                 ModifierEffect::Vectorize(_) if matches!(item.content, VideoItemContent::Image) => {
@@ -142,7 +144,9 @@ impl Scene {
                     &mut self.expressions,
                     self.requested_accuracy.content_accurate(),
                 )?
-                .ok_or("Vector source's raster modifier is not yet connected to Metal")?,
+                .ok_or(
+                    "Vector source's raster modifier is not yet supported by the GPU compositor",
+                )?,
             );
         }
         let masks = shrimply_visual_core::text::take_masks(&mut operations);

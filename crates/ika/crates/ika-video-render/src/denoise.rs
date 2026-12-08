@@ -26,6 +26,7 @@ impl Renderer {
         {
             return Err("Invalid GPU denoiser buffers".into());
         }
+        let mut stages = Vec::with_capacity(3);
         for (pass, step) in [1_u32, 2, 4].into_iter().enumerate() {
             let (source, target) = if pass % 2 == 0 {
                 (input, output)
@@ -39,14 +40,15 @@ impl Renderer {
                 .set("width", &size.0.to_ne_bytes())?
                 .set("height", &size.1.to_ne_bytes())?
                 .set("step", &step.to_ne_bytes())?;
-            submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    vec![source.clone(), target.clone(), depth_normal.clone()],
-                    [size.0 as usize, size.1 as usize, 1],
-                )
-            }?);
+            stages.push(args);
         }
+        submissions.push(unsafe {
+            self.dispatch_batch(
+                &stages,
+                vec![input.clone(), output.clone(), depth_normal.clone()],
+                [size.0 as usize, size.1 as usize, 1],
+            )
+        }?);
         Ok(())
     }
 }

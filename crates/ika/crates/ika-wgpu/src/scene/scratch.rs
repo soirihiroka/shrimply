@@ -13,7 +13,9 @@ pub(super) enum Kind {
     ResolvedLayer,
     FilteredLayer,
     Multisample,
+    TransientMultisample,
     Depth,
+    TransientDepth,
     Accumulated,
     Revealage,
     Backdrop,
@@ -60,6 +62,7 @@ impl Scratch {
         }
 
         let attachment = TextureUsages::RENDER_ATTACHMENT;
+        let transient = attachment | TextureUsages::TRANSIENT_ATTACHMENT;
         let sampled = attachment | TextureUsages::TEXTURE_BINDING;
         let (label, format, samples, usage) = match kind {
             Kind::Readback => (
@@ -71,7 +74,14 @@ impl Scratch {
             Kind::ResolvedLayer => ("Ika layer color", format, 1, sampled),
             Kind::FilteredLayer => ("Ika filtered layer color", format, 1, sampled),
             Kind::Multisample => ("Ika layer multisample color", format, SAMPLES, attachment),
+            Kind::TransientMultisample => (
+                "Ika transient multisample color",
+                format,
+                SAMPLES,
+                transient,
+            ),
             Kind::Depth => ("Ika layer depth", DEPTH, SAMPLES, attachment),
+            Kind::TransientDepth => ("Ika transient depth", DEPTH, SAMPLES, transient),
             Kind::Accumulated => (
                 "Ika transparency accumulation",
                 super::transparency::ACCUMULATED,

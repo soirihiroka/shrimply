@@ -847,10 +847,15 @@ impl<'a> FlatFrame<'a> {
                     opacity,
                 } => {
                     let size = self.passes[*pass].size;
+                    let kind = if self.passes[*pass].draws.iter().any(Draw::reads_backdrop) {
+                        scratch::Kind::Multisample
+                    } else {
+                        scratch::Kind::TransientMultisample
+                    };
                     let multisample = gpu.scratch.target(
                         &gpu.device,
                         gpu.format,
-                        scratch::Kind::Multisample,
+                        kind,
                         size,
                         level + 1,
                     );

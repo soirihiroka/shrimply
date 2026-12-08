@@ -169,18 +169,104 @@ impl Drop for HardwareImage {
 }
 
 impl Renderer {
-    pub fn import_rgba_hardware(&mut self, buffer: &HardwareBuffer) -> Result<Buffer, String> {
+    pub fn import_rgba_hardware(
+        &mut self,
+        buffer: &HardwareBuffer,
+    ) -> Result<(Buffer, Submission), String> {
         let description = buffer.describe();
         let size = (description.width, description.height);
-        let (output, submission) = self.import_hardware_image(
+        self.import_hardware_image(
             buffer,
             size,
             [0, 0, size.0 as i32, size.1 as i32],
             // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
             Arc::new(()),
-        )?;
-        submission.wait()?;
-        Ok(output)
+        )
+    }
+
+    /// Copy a composited RGBA8 buffer into an AHardwareBuffer and release it to
+    /// `QUEUE_FAMILY_FOREIGN_EXT` in `SHADER_READ_ONLY_OPTIMAL` for WGPU sampling.
+    pub fn copy_buffer_to_hardware(
+        &mut self,
+        source: &Buffer,
+        target: &HardwareBuffer,
+    ) -> Result<Submission, String> {
+        let description = target.describe();
+        let (width, height) = (description.width, description.height);
+        if (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(size_of::<u32>()))
+            != Some(source.len())
+        {
+            return Err("Android hardware buffer dimensions do not match RGBA buffer".into());
+        }
+        let imported = self.hardware_image(target)?;
+        let command = self.command()?;
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let prepare = [vk::ImageMemoryBarrier::default()
+            .image(imported.image)
+            .subresource_range(range)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+        let release = [vk::ImageMemoryBarrier::default()
+            .image(imported.image)
+            .subresource_range(range)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(self.device.family)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+        unsafe {
+            let gpu = &self.device.raw;
+            gpu.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(
+                        vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    )
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                &[],
+                &prepare,
+            );
+            gpu.cmd_copy_buffer_to_image(
+                command,
+                source.raw(),
+                imported.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[vk::BufferImageCopy::default()
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_extent(vk::Extent3D {
+                        width,
+                        height,
+                        depth: 1,
+                    })],
+            );
+            gpu.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &release,
+            );
+        }
+        let mut submission = self.submit(command, vec![source.clone()])?;
+        submission._native_images.push((imported, Arc::new(())));
+        Ok(submission)
     }
 
     pub(super) fn import_video(
@@ -362,6 +448,15 @@ impl Renderer {
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
         let mut external_format =
             vk::ExternalFormatANDROID::default().external_format(key.external);
+        let usage = if key.format == vk::Format::R8G8B8A8_UNORM
+            && format
+                .format_features
+                .contains(vk::FormatFeatureFlags::TRANSFER_DST)
+        {
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST
+        } else {
+            vk::ImageUsageFlags::SAMPLED
+        };
         let mut info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(key.format)
@@ -374,7 +469,7 @@ impl Renderer {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::SAMPLED)
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .push_next(&mut external);
         if key.format == vk::Format::UNDEFINED {

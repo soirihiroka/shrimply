@@ -2,7 +2,7 @@
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 use ika::draw::Corners;
@@ -109,6 +109,31 @@ pub struct Clock {
     pub moving: bool,
 }
 
+pub fn video_sampling(
+    content_size: Vec2,
+    pixel_scale: f32,
+    source_size: [u32; 2],
+    upsample: shrimply_preferences_core::PreviewUpsampleMethod,
+    downsample: shrimply_preferences_core::PreviewDownsampleMethod,
+) -> ika::gpu::canvas::ImageSampling {
+    use ika::gpu::canvas::ImageSampling;
+    use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
+    let smaller = content_size.x * pixel_scale < source_size[0] as f32
+        || content_size.y * pixel_scale < source_size[1] as f32;
+    if smaller {
+        match downsample {
+            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
+            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
+            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
+        }
+    } else {
+        match upsample {
+            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
+            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
+        }
+    }
+}
+
 pub fn overlay_canvas(size: [u32; 2], scale: f32) -> PreviewCanvas {
     let canvas = PreviewCanvas::new(size);
     canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
@@ -117,7 +142,6 @@ pub fn overlay_canvas(size: [u32; 2], scale: f32) -> PreviewCanvas {
 
 struct Recording {
     canvas: Mutex<PreviewCanvas>,
-    pixels: OnceLock<Result<Vec<u8>, String>>,
 }
 
 #[derive(Clone)]
@@ -129,34 +153,14 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn reads_backdrop(&self) -> bool {
-        self.recording
-            .canvas
-            .lock()
-            .expect("preview overlay recording poisoned")
-            .reads_backdrop()
-    }
-
-    pub fn pixels_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
-        self.recording
-            .canvas
-            .lock()
-            .expect("preview overlay recording poisoned")
-            .read_rgba_with_backdrop(pixels)
-    }
-
-    pub fn pixels(&self) -> Result<&[u8], String> {
-        self.recording
-            .pixels
-            .get_or_init(|| {
-                self.recording
-                    .canvas
-                    .lock()
-                    .expect("preview overlay recording poisoned")
-                    .read_rgba(Color::TRANSPARENT)
-            })
-            .as_deref()
-            .map_err(Clone::clone)
+    pub fn with_canvas<R>(&self, draw: impl FnOnce(&PreviewCanvas) -> R) -> R {
+        draw(
+            &self
+                .recording
+                .canvas
+                .lock()
+                .expect("preview overlay recording poisoned"),
+        )
     }
 }
 
@@ -917,7 +921,6 @@ impl Surface {
         self.overlay = Some(Overlay {
             recording: Arc::new(Recording {
                 canvas: Mutex::new(canvas),
-                pixels: OnceLock::new(),
             }),
             viewport: layout.viewport,
             clip: layout.clip_rect,

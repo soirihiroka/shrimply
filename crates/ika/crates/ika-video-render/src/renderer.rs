@@ -369,30 +369,42 @@ impl Renderer {
             return Err("Allocation exceeds the GPU's 32-bit buffer index range".into());
         }
         let mut buffers = self.buffers.borrow_mut();
-        if let Some((_, buffer)) = buffers.iter().find(|(host, buffer)| {
-            *host == upload
-                && buffer.exportable() == exportable
-                && buffer.len() == length
-                && buffer.unused()
-        }) {
+        let required = if self.device.word_storage {
+            length.next_multiple_of(size_of::<u32>())
+        } else {
+            length
+        };
+        let max_capacity = required.saturating_mul(2);
+        if let Some((_, buffer)) = buffers
+            .iter_mut()
+            .filter(|(host, buffer)| {
+                *host == upload
+                    && buffer.exportable() == exportable
+                    && buffer.unused()
+                    && buffer.capacity() >= required
+                    && buffer.capacity() <= max_capacity
+            })
+            .min_by_key(|(_, buffer)| buffer.capacity())
+            && buffer.resize_unused(length)
+        {
             return Ok(buffer.clone());
         }
         let mut retained = buffers
             .iter()
-            .map(|(_, buffer)| buffer.len())
+            .map(|(_, buffer)| buffer.capacity())
             .sum::<usize>();
         while buffers.len() >= MAX_CACHED_BUFFERS
-            || retained > MAX_CACHED_BUFFER_BYTES.saturating_sub(length)
+            || retained > MAX_CACHED_BUFFER_BYTES.saturating_sub(required)
         {
             let Some(index) = buffers.iter().position(|(_, buffer)| buffer.unused()) else {
                 break;
             };
-            retained -= buffers.swap_remove(index).1.len();
+            retained -= buffers.swap_remove(index).1.capacity();
         }
         let buffer = Buffer::new(self.device.clone(), length, upload, exportable)?;
         if buffers.len() < MAX_CACHED_BUFFERS
-            && length <= MAX_CACHED_BUFFER_BYTES
-            && retained <= MAX_CACHED_BUFFER_BYTES - length
+            && buffer.capacity() <= MAX_CACHED_BUFFER_BYTES
+            && retained <= MAX_CACHED_BUFFER_BYTES - buffer.capacity()
         {
             buffers.push((upload, buffer.clone()));
         }
@@ -547,12 +559,26 @@ impl Renderer {
     unsafe fn dispatch_batch<'a>(
         &mut self,
         stages: impl IntoIterator<Item = &'a Arguments>,
-        mut resources: Vec<Buffer>,
+        resources: Vec<Buffer>,
         extent: [usize; 3],
+    ) -> Result<Submission, String> {
+        unsafe {
+            self.dispatch_batch_extents(stages.into_iter().map(|stage| (stage, extent)), resources)
+        }
+    }
+
+    /// Record dependent compute stages with individual extents into one command buffer.
+    ///
+    /// # Safety
+    /// Every GPU address in the stages must reference a retained resource of sufficient size.
+    unsafe fn dispatch_batch_extents<'a>(
+        &mut self,
+        stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
+        mut resources: Vec<Buffer>,
     ) -> Result<Submission, String> {
         let command = self.command()?;
         let mut count = 0;
-        for stage in stages {
+        for (stage, extent) in stages {
             if let Err(error) = unsafe {
                 self.record_dispatch(
                     command,
@@ -629,11 +655,13 @@ impl Renderer {
         unsafe {
             self.device.raw.cmd_pipeline_barrier(
                 command,
-                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
                 &[vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+                    .src_access_mask(
+                        vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    )
                     .dst_access_mask(
                         vk::AccessFlags::SHADER_READ
                             | vk::AccessFlags::SHADER_WRITE
@@ -906,6 +934,16 @@ impl Renderer {
         self.upload_texture(source, (width, height), TextureKind::Video)
     }
 
+    /// Upload a 1:1 non-mipmapped texture without generating a mip chain (e.g. hardware video export).
+    pub fn display_texture_flat(
+        &self,
+        source: &Buffer,
+        width: u32,
+        height: u32,
+    ) -> Result<(Texture, Submission), String> {
+        self.upload_texture(source, (width, height), TextureKind::Local)
+    }
+
     pub(crate) fn upload_texture(
         &self,
         source: &Buffer,
@@ -1050,7 +1088,7 @@ impl Renderer {
                     releases.push(
                         vk::ImageMemoryBarrier::default()
                             .old_layout(layout)
-                            .new_layout(if kind.mipmapped() || kind.exportable() {
+                            .new_layout(if kind.exportable() {
                                 vk::ImageLayout::GENERAL
                             } else {
                                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
@@ -1082,16 +1120,18 @@ impl Renderer {
     }
 
     pub fn readback(&self, source: &Buffer) -> Result<Vec<u8>, String> {
-        let output = Buffer::new(self.device.clone(), source.len(), true, false)?;
+        let output = self.buffer(source.len(), true, false)?;
         let command = self.command()?;
         unsafe {
             self.device.raw.cmd_pipeline_barrier(
                 command,
-                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
                 &[vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+                    .src_access_mask(
+                        vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    )
                     .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
                 &[],
                 &[],

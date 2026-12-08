@@ -23,4 +23,5 @@ shrimply-project-document = { workspace = true, default-features = true }
 panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
+shrimply-preferences-core = { workspace = true }
 shrimply-video-recording = { workspace = true, default-features = false }

@@ -1,5 +1,4 @@
 use crate::{Buffer, Renderer};
-use ash::vk;
 
 impl Renderer {
     pub fn gaussian(
@@ -13,6 +12,7 @@ impl Renderer {
             .and_then(|count| count.checked_mul(4))
             .ok_or("Gaussian output size overflow")?;
         let output = self.allocate(length)?;
+        let pipeline_cache = self.device.pipeline_cache_handle();
         let _guard = self.device.queue_lock();
         if self.gaussian.is_none() {
             self.gaussian = Some(shrimply_3dgs_vulkan::Renderer::new(
@@ -21,7 +21,7 @@ impl Renderer {
                     memory_properties: self.device.memory,
                     queue: self.device.queue,
                     command_pool: self.pool.raw,
-                    pipeline_cache: vk::PipelineCache::null(),
+                    pipeline_cache,
                 },
             )?);
         }

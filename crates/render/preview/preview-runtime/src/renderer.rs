@@ -8,7 +8,9 @@ use ika_video_render::{
     preview::{Composition, ImageSampling},
 };
 use panko::{Affine2, Color, IVec2, Vec2};
-use shrimply_preview_interaction_nori::surface::{BackgroundAppearance, draw_background};
+use shrimply_preview_interaction_nori::surface::{
+    BackgroundAppearance, draw_background, video_sampling,
+};
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 
 #[derive(Clone, Copy)]
@@ -40,9 +42,19 @@ impl VideoRenderer {
         draw_overlay: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
         let (composition, presenter) = self.0.as_mut().ok_or("Preview display was closed")?;
+        let sampling = frame.map(|frame| {
+            video_sampling(
+                appearance.content_rect.size(),
+                scale,
+                [frame.width, frame.height],
+                appearance.upsample_method,
+                appearance.downsample_method,
+            )
+        });
         let texture = composition.compose(
             [surface.x.max(1) as u32, surface.y.max(1) as u32],
             frame.map(|frame| (&frame.rendered, [frame.width, frame.height])),
+            sampling == Some(ImageSampling::Trilinear),
             |canvas, video| {
                 canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
                 draw_background(
@@ -55,21 +67,7 @@ impl VideoRenderer {
                         pixel_scale: scale,
                     },
                 );
-                if let Some((frame, texture)) = frame.zip(video) {
-                    let smaller = appearance.content_rect.width() * scale < frame.width as f32
-                        || appearance.content_rect.height() * scale < frame.height as f32;
-                    let sampling = if smaller {
-                        match appearance.downsample_method {
-                            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
-                            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
-                            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
-                        }
-                    } else {
-                        match appearance.upsample_method {
-                            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
-                            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
-                        }
-                    };
+                if let Some((sampling, texture)) = sampling.zip(video) {
                     canvas.save();
                     canvas.clip_rect(path_rect(appearance.clip_rect), Corners::Round(0.0));
                     canvas.image_view_premultiplied(
