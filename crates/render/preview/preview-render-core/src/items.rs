@@ -20,6 +20,17 @@ pub(super) struct PreparedItem<'a> {
     pub video_mask: Option<shrimply_project_document::project::CanvasSize>,
 }
 
+impl PreparedItem<'_> {
+    pub(super) fn uses_live_input(&self) -> bool {
+        let source = self.motion_blur_source.as_ref().unwrap_or(&self.item);
+        (source.is_live() && !source.has_recorded_live_media())
+            || self
+                .children
+                .as_ref()
+                .is_some_and(|children| children.iter().any(Self::uses_live_input))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Target<'a> {
     Items(&'a [uuid::Uuid]),

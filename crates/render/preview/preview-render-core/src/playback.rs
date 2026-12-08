@@ -31,7 +31,7 @@ type SettledRender = (Instant, u64, Time, CompositeAccuracy);
 pub type TextCapture = ocr::Capture;
 
 pub trait PreviewFrameCapture {
-    fn text_capture(&self) -> TextCapture;
+    fn text_capture(&self) -> Option<TextCapture>;
 }
 
 /// Apply a preview interaction response to player state and interaction
@@ -515,11 +515,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                             settled: true,
                             excluded_item_id: None,
                             ..
-                        } => Some(ocr::Frame {
+                        } => frame.text_capture().map(|capture| ocr::Frame {
                             position: *position,
                             revision: *revision,
                             latest_revision: self.inner.latest_revision.clone(),
-                            capture: frame.text_capture(),
+                            capture,
                         }),
                         _ => None,
                     };

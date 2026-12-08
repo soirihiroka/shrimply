@@ -36,6 +36,7 @@ pub(super) struct Pending {
     time: Time,
     accuracy: shrimply_preview_render_core::CompositeAccuracy,
     loading: bool,
+    contains_live_input: bool,
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     frame: shrimply_render_metal::Frame,
     texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -78,6 +79,7 @@ impl Pending {
                 buffer,
                 texture: self.texture.expect("Metal preview frame texture"),
                 size: (self.width, self.height),
+                contains_live_input: self.contains_live_input,
             },
             self.audio_analysis,
         )
@@ -459,6 +461,7 @@ impl Compositor {
             time: plan.time,
             accuracy: plan.accuracy,
             loading: plan.loading,
+            contains_live_input: plan.contains_live_input,
             audio_analysis: plan.audio_analysis,
             frame,
             texture,

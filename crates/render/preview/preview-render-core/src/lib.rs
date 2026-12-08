@@ -116,6 +116,7 @@ pub struct FramePlan {
     pub time: Time,
     pub accuracy: CompositeAccuracy,
     pub loading: bool,
+    pub contains_live_input: bool,
     pub audio_analysis: FrameAudioAnalysis,
     pub layers: Vec<Layer>,
     pub external_layers: Vec<ExternalLayers>,
@@ -216,11 +217,8 @@ pub struct Scene {
 pub fn active_live_recording(
     project: &Project,
     time: Time,
-) -> Option<(
-    usize,
-    std::sync::Arc<shrimply_video_recording::live_preview::LivePreviewFrame>,
-)> {
-    shrimply_video_recording::live_preview::current_at(time).and_then(|(track_id, frame)| {
+) -> Option<(usize, Option<std::sync::Arc<LivePreviewFrame>>)> {
+    shrimply_video_recording::live_preview::active_at(time).and_then(|(track_id, frame)| {
         project
             .video_tracks
             .iter()
@@ -499,6 +497,14 @@ impl Scene {
             .live_recording_active()
             .then(|| active_live_recording(project, time))
             .flatten();
+        let contains_live_input = live_recording.is_some()
+            || items.iter().any(items::PreparedItem::uses_live_input)
+            || dependency_records.iter().any(|dependency| {
+                dependency
+                    .items
+                    .iter()
+                    .any(items::PreparedItem::uses_live_input)
+            });
         let key = (
             time,
             self.media.revision(),
@@ -530,7 +536,9 @@ impl Scene {
                 layers: self.layers(project, &dependency.audio, dependency.items, None)?,
             });
         }
-        let layers = self.layers(project, &audio, items, live_recording)?;
+        let live_layer =
+            live_recording.and_then(|(track, frame)| frame.map(|frame| (track, frame)));
+        let layers = self.layers(project, &audio, items, live_layer)?;
         if self.manim_pending || self.stabilization_pending {
             return Ok(None);
         }
@@ -553,6 +561,7 @@ impl Scene {
             time,
             accuracy,
             loading: self.manim_loading || self.blender_loading || self.ebi_loading,
+            contains_live_input,
             audio_analysis: audio,
             layers,
             external_layers,
