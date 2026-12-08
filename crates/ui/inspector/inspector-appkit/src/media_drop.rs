@@ -37,8 +37,10 @@ fn visible_rows(rows: &[FileRow]) -> impl Iterator<Item = &FileRow> {
 }
 
 fn file_row<'a>(rows: &'a [FileRow], view: &NSView) -> Option<&'a FileRow> {
-    visible_rows(rows)
-        .find(|row| std::ptr::eq(&*row.view, view) || std::ptr::eq::<NSView>(&row.button, view))
+    visible_rows(rows).find(|row| {
+        let button: &NSView = &row.button;
+        std::ptr::eq(&*row.view, view) || std::ptr::eq(button, view)
+    })
 }
 
 pub(super) struct MediaDropIvars {
@@ -76,7 +78,7 @@ define_class!(
         fn perform_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
             let urls = pasteboard_file_urls(&sender.draggingPasteboard());
             if urls.is_empty() {
-                return false;
+                return false.into();
             }
             let files = urls.into_iter().map(ScopedUrl::new).collect::<Result<Vec<_>, _>>();
             let result = files.and_then(|files| self.ivars().context.controller.add_bin_files(files));
