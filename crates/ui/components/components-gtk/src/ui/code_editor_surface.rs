@@ -429,29 +429,21 @@ pub fn code_editor_surface(
     ));
     area.add_controller(focus);
     let motion = gtk::EventControllerMotion::new();
-    let scrollbar_cursor = Rc::new(Cell::new(false));
-    let hover = glib::clone!(
+    motion.connect_motion(glib::clone!(
         #[weak]
         area,
         #[strong]
         model,
-        move |controller: &gtk::EventControllerMotion, x: f64, y: f64| {
-            let mut editor = model.borrow_mut();
+        move |controller, x, y| {
             if !controller
                 .current_event_state()
                 .contains(gdk::ModifierType::BUTTON1_MASK)
-                && editor.pointer_move(pointer(controller, x, y))
+                && model.borrow_mut().pointer_move(pointer(controller, x, y))
             {
                 area.queue_render();
             }
-            let over_scrollbar = editor.scrollbar_at(x as f32, y as f32);
-            if scrollbar_cursor.replace(over_scrollbar) != over_scrollbar {
-                area.set_cursor_from_name(Some(if over_scrollbar { "default" } else { "text" }));
-            }
         }
-    );
-    motion.connect_enter(hover.clone());
-    motion.connect_motion(hover);
+    ));
     motion.connect_leave(glib::clone!(
         #[weak]
         area,
