@@ -35,7 +35,7 @@ internal class StreamingNotification(private val context: Context, private val o
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
-        val title = tr("Streaming live video")
+        val title = NativeI18n.text("Streaming live video", "{}")
         manager.createNotificationChannel(NotificationChannel(Channel, title, NotificationManager.IMPORTANCE_LOW))
         val editor = PendingIntent.getActivity(context, 0,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
