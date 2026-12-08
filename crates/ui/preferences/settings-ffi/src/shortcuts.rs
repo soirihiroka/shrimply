@@ -80,15 +80,20 @@ impl ShortcutSettings {
             all_groups[0]["controls"] =
                 json!([{"widget":"text","label":text("No matching shortcuts")}]);
         }
-        all_groups.insert(0, json!({"widget":"group","controls":[]}));
-        all_groups[0]["header_action"] = json!({
-            "widget":"button","label":text("Reset All Shortcuts"),
-            "enabled":Command::ALL.iter().copied().any(|command| keymap.customized(command)),
-            "choices":[{"label":text("Reset All"),"command":{"action":"shortcut_reset_all"}}],
-            "title":text("Reset All Shortcuts"),
-            "close_label":text("Cancel"),
-            "body":text("Restore the default shortcuts for every command?"),
-        });
+        if platform != Platform::AppKit {
+            all_groups.insert(0, json!({
+                "widget":"group",
+                "controls":[],
+                "header_action":{
+                    "widget":"button","label":text("Reset All Shortcuts"),
+                    "enabled":Command::ALL.iter().copied().any(|command| keymap.customized(command)),
+                    "choices":[{"label":text("Reset All"),"command":{"action":"shortcut_reset_all"}}],
+                    "title":text("Reset All Shortcuts"),
+                    "close_label":text("Cancel"),
+                    "body":text("Restore the default shortcuts for every command?"),
+                },
+            }));
+        }
         // Keep category and group identities stable as search results change.
         let all = category_page(
             "shortcuts:all",

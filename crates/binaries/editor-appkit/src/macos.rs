@@ -245,8 +245,8 @@ define_class!(
     }
 
     impl Editor {
-        #[unsafe(method(exportVideo:))]
-        fn export_video(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+        #[unsafe(method(exportMedia:))]
+        fn export_media(&self, _sender: Option<&objc2::runtime::AnyObject>) {
             let result = self
                 .ivars()
                 .layout
@@ -257,7 +257,7 @@ define_class!(
                         .canvases
                         .first()
                         .ok_or_else(|| "The editor has no canvas.".to_string())?
-                        .export_video()
+                        .export_project_media()
                 });
             if let Err(error) = result {
                 self.show_error(&error);

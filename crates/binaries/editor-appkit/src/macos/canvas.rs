@@ -77,9 +77,8 @@ pub(super) enum PaintTool {
 
 const MIDDLE_MOUSE_BUTTON: isize = 2;
 
-use shrimply_timeline_nori::external_content::{
-    ExternalDrop, ExternalDropAction, MASK_DRAG_MIME, PROJECT_FILE_DRAG_MIME,
-};
+use shrimply_components_appkit::PROJECT_FILE_PASTEBOARD_TYPE;
+use shrimply_timeline_nori::external_content::{ExternalDrop, ExternalDropAction, MASK_DRAG_MIME};
 
 enum PasteboardOffer {
     Shared(ExternalDrop),
@@ -743,7 +742,8 @@ impl CanvasView {
     }
 
     fn drop_payload(pasteboard: &NSPasteboard) -> Option<PasteboardOffer> {
-        if let Some(payload) = pasteboard.stringForType(&NSString::from_str(PROJECT_FILE_DRAG_MIME))
+        if let Some(payload) =
+            pasteboard.stringForType(&NSString::from_str(PROJECT_FILE_PASTEBOARD_TYPE))
         {
             return Some(PasteboardOffer::Shared(ExternalDrop::ProjectFile(
                 payload.to_string(),
@@ -1341,8 +1341,7 @@ pub fn new(
             &mask_type,
         ];
         types.extend(image_types.iter().map(|kind| &**kind));
-        let project_file_type =
-            NSString::from_str(shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME);
+        let project_file_type = NSString::from_str(PROJECT_FILE_PASTEBOARD_TYPE);
         types.push(&project_file_type);
         view.registerForDraggedTypes(&NSArray::from_slice(&types));
     }

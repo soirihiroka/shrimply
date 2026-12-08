@@ -9,14 +9,11 @@ use objc2_app_kit::{
     NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent,
     NSEventMask, NSFont, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem,
     NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton,
-    NSScrollView, NSSearchField, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
+    NSScrollView, NSSearchField, NSStackView, NSStepper, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSTextView, NSToolbar,
-    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowTitleVisibility,
-    NSWorkspace,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSTextView, NSView,
+    NSWindow, NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -37,12 +34,20 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 
-const SIDEBAR_FRACTION: f64 = 0.22;
+const SHEET_SIZE: NSSize = NSSize::new(760.0, 520.0);
+const MINIMUM_SHEET_SIZE: NSSize = NSSize::new(560.0, 390.0);
 
 type FormParts = NSArray<AnyObject>;
 
 unsafe extern "C" {
     fn shrimply_settings_form_create() -> *mut c_void;
+    fn shrimply_settings_layout(
+        window: *const NSWindow,
+        navigation: *const NSScrollView,
+        form: *const NSView,
+        search: *const NSSearchField,
+        done: *const NSButton,
+    );
     fn shrimply_settings_form_update(
         host: *const c_void,
         page: *const c_void,
@@ -59,11 +64,8 @@ unsafe extern "C" {
 
 struct Layout {
     window: Retained<NSWindow>,
-    sidebar: Retained<NSSplitViewItem>,
     navigation: Retained<NSTableView>,
-    compact: Retained<NSPopUpButton>,
     form: Retained<NSView>,
-    search: Option<Retained<NSSearchField>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,43 +155,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for SettingsWindow {}
 
-    unsafe impl NSWindowDelegate for SettingsWindow {
-        #[unsafe(method(windowDidResize:))]
-        fn window_did_resize(&self, _event: &NSNotification) {
-            self.resize_navigation();
-        }
-
-        #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, _event: &NSNotification) {
-            let window = &self.ivars().layout.get().expect("settings layout").window;
-            if let Some(parent) = window.parentWindow() {
-                parent.removeChildWindow(window);
-            }
-            self.ivars().closing.set(true);
-            let _ = self.ivars().settings.borrow_mut().apply(
-                &self.ivars().store, &json!({"action":"preferences_close"}),
-            );
-            self.finish_closing();
-        }
-    }
-
-    unsafe impl NSToolbarDelegate for SettingsWindow {
-        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
-        fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            self.toolbar_identifiers()
-        }
-
-        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
-        fn allowed_toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            self.toolbar_identifiers()
-        }
-
-        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
-        fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSString, _inserting: bool) -> Option<Retained<NSToolbarItem>> {
-            self.category_toolbar_item(identifier)
-        }
-    }
-
     unsafe impl NSControlTextEditingDelegate for SettingsWindow {}
 
     unsafe impl NSTableViewDataSource for SettingsWindow {
@@ -275,13 +240,6 @@ define_class!(
         fn poll_settings(&self, _timer: &NSTimer) {
             self.refresh();
             self.finish_closing();
-        }
-
-        #[unsafe(method(selectSettingsPage:))]
-        fn select_settings_page(&self, sender: &NSPopUpButton) {
-            if let Ok(index) = usize::try_from(sender.indexOfSelectedItem()) {
-                self.select(index);
-            }
         }
 
         #[unsafe(method(searchCategories:))]
@@ -411,24 +369,41 @@ impl SettingsWindow {
     pub fn present(&self, parent: &NSWindow) {
         let layout = self.ivars().layout.get_or_init(|| self.build());
         let window = &layout.window;
+        if window.sheetParent().is_some() || parent.attachedSheet().is_some() {
+            return;
+        }
         self.ivars().closing.set(false);
-        if window.toolbar().is_none() {
-            chrome::install_toolbar(window, chrome::WindowRole::Settings, Some(self));
-        }
-        if window.parentWindow().is_none() {
-            let mut frame = window.frame();
-            let center = parent.frame().mid();
-            frame.origin = NSPoint::new(
-                center.x - frame.size.width / 2.0,
-                center.y - frame.size.height / 2.0,
-            );
-            let frame = window.constrainFrameRect_toScreen(frame, parent.screen().as_deref());
-            window.setFrame_display(frame, false);
-            // Each Settings window has its own controller and cannot own the launcher or editor.
-            unsafe { parent.addChildWindow_ordered(window, NSWindowOrderingMode::Above) };
-        }
-        self.resize_navigation();
-        window.makeKeyAndOrderFront(None);
+        let parent_size = parent
+            .contentView()
+            .expect("settings parent content")
+            .bounds()
+            .size;
+        window.setContentSize(NSSize::new(
+            parent_size
+                .width
+                .clamp(MINIMUM_SHEET_SIZE.width, SHEET_SIZE.width),
+            parent_size
+                .height
+                .clamp(MINIMUM_SHEET_SIZE.height, SHEET_SIZE.height),
+        ));
+        let owner = Weak::new(self);
+        let completed = RcBlock::new(move |_| {
+            if let Some(owner) = owner.load() {
+                owner.ivars().closing.set(true);
+                let _ = owner
+                    .ivars()
+                    .settings
+                    .borrow_mut()
+                    .apply(&owner.ivars().store, &json!({"action":"preferences_close"}));
+                owner.finish_closing();
+            }
+        });
+        window
+            .contentView()
+            .expect("settings content")
+            .layoutSubtreeIfNeeded();
+        layout.navigation.sizeLastColumnToFit();
+        parent.beginSheet_completionHandler(window, Some(&completed));
         self.refresh();
         let mut timer = self.ivars().timer.borrow_mut();
         if timer.is_none() {
@@ -463,31 +438,6 @@ impl SettingsWindow {
         if let Some(on_close) = self.ivars().on_close.borrow_mut().take() {
             on_close();
         }
-    }
-
-    fn category_toolbar_item(&self, identifier: &NSString) -> Option<Retained<NSToolbarItem>> {
-        let layout = self.ivars().layout.get()?;
-        let item =
-            NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
-        if identifier == ns_string!("SettingsSearch") {
-            item.setView(Some(layout.search.as_deref()?.as_ref()));
-        } else if identifier == ns_string!("SettingsPage") {
-            item.setView(Some(&layout.compact));
-            item.setHidden(!layout.sidebar.isCollapsed());
-        } else {
-            return None;
-        }
-        item.setAutovalidates(false);
-        Some(item)
-    }
-
-    fn toolbar_identifiers(&self) -> Retained<NSArray<NSString>> {
-        let separator = unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier };
-        let mut items = vec![separator, ns_string!("SettingsPage")];
-        if self.ivars().search_model.get().is_some() {
-            items.push(ns_string!("SettingsSearch"));
-        }
-        NSArray::from_slice(&items)
     }
 
     fn categories(&self) -> &[Value] {
@@ -527,22 +477,15 @@ impl SettingsWindow {
                 }
                 search
             });
-        let size = NSSize::new(810.0, 600.0);
         let window = chrome::window(
             chrome::WindowRole::Settings,
             string(&document["title"]),
-            size,
-            NSSize::new(460.0, 390.0),
+            SHEET_SIZE,
+            MINIMUM_SHEET_SIZE,
             mtm,
         );
-        window.setDelegate(Some(ProtocolObject::from_ref(self)));
 
-        let sidebar_width = f64::from(preferences::SETTINGS_SIDEBAR_WIDTH);
-        let initial_sidebar_width = size.width * SIDEBAR_FRACTION;
-        let sidebar_rect = NSRect::new(
-            NSPoint::ZERO,
-            NSSize::new(initial_sidebar_width, size.height),
-        );
+        let sidebar_rect = NSRect::new(NSPoint::ZERO, NSSize::new(0.0, SHEET_SIZE.height));
         let navigation = settings_table(sidebar_rect, NSTableViewStyle::Inset, 30.0, mtm);
         navigation.setAllowsEmptySelection(false);
         unsafe {
@@ -554,80 +497,38 @@ impl SettingsWindow {
         sidebar_scroll.setHasVerticalScroller(true);
         sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
-        let sidebar_controller = NSViewController::new(mtm);
-        sidebar_controller.setView(&sidebar_scroll);
-        let sidebar = NSSplitViewItem::sidebarWithViewController(&sidebar_controller);
-        sidebar.setMinimumThickness(160.0);
-        sidebar.setMaximumThickness(sidebar_width);
-        sidebar.setPreferredThicknessFraction(SIDEBAR_FRACTION);
-        sidebar.setCanCollapseFromWindowResize(false);
-        sidebar.setCollapseBehavior(
-            NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView,
-        );
-
-        let compact = shrimply_components_appkit::menu::popup(NSRect::ZERO, false, mtm);
-        for (index, page) in self.categories().iter().enumerate() {
-            let name = string(&page["label"]);
-            compact.addItemWithTitle(&NSString::from_str(name));
-            compact
-                .itemAtIndex(index as isize)
-                .expect("category menu item")
-                .setImage(Some(&bundled_symbol(string(&page["icon"]), name)));
-        }
-        unsafe {
-            compact.setTarget(Some(self));
-            compact.setAction(Some(sel!(selectSettingsPage:)));
-        }
-        compact.setAccessibilityLabel(Some(&NSString::from_str(&text(
-            preferences::SETTINGS_TITLE,
-        ))));
-        // Swift passes ownership of a retained NSHostingView to this AppKit window.
         let form = unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
             .expect("create native Settings form");
-        let split = NSSplitViewController::new(mtm);
-        split.splitView().setVertical(true);
-        split
-            .splitView()
-            .setDividerStyle(NSSplitViewDividerStyle::Thin);
-        split.addSplitViewItem(&sidebar);
-        split.addSplitViewItem(&super::layout::split_item(&form, mtm));
-        split.view().setFrame(NSRect::new(NSPoint::ZERO, size));
-        window.setContentViewController(Some(&split));
-        split
-            .splitView()
-            .setPosition_ofDividerAtIndex(initial_sidebar_width, 0);
-        split.view().layoutSubtreeIfNeeded();
-        navigation.sizeLastColumnToFit();
+        let owner = Weak::new(self);
+        let done = ActionButton::new(
+            &text("Done"),
+            move || {
+                if let Some(owner) = owner.load() {
+                    let window = &owner.ivars().layout.get().expect("settings layout").window;
+                    if let Some(parent) = window.sheetParent()
+                        && window.makeFirstResponder(None)
+                    {
+                        parent.endSheet(window);
+                    }
+                }
+            },
+            mtm,
+        );
+        unsafe {
+            shrimply_settings_layout(
+                Retained::as_ptr(&window),
+                Retained::as_ptr(&sidebar_scroll),
+                Retained::as_ptr(&form),
+                search
+                    .as_deref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
+                done.view(),
+            );
+        }
         Layout {
             window,
-            sidebar,
             navigation,
-            compact,
             form,
-            search,
-        }
-    }
-
-    fn resize_navigation(&self) {
-        if let Some(layout) = self.ivars().layout.get() {
-            let wide =
-                layout.window.frame().size.width >= f64::from(preferences::SETTINGS_WIDE_WIDTH);
-            if layout.sidebar.isCollapsed() == wide {
-                layout.sidebar.setCollapsed(!wide);
-                layout.window.setTitleVisibility(if wide {
-                    NSWindowTitleVisibility::Visible
-                } else {
-                    NSWindowTitleVisibility::Hidden
-                });
-                if let Some(item) = layout.window.toolbar().and_then(|toolbar| {
-                    toolbar
-                        .items()
-                        .iter()
-                        .find(|item| &*item.itemIdentifier() == ns_string!("SettingsPage"))
-                }) {
-                    item.setHidden(wide);
-                }
-            }
         }
     }
 
@@ -844,7 +745,6 @@ impl SettingsWindow {
                 false,
             );
         }
-        layout.compact.selectItemAtIndex(index as isize);
         self.ivars().displayed.replace(page.clone());
         let previous_lists = self.ivars().lists.take();
         let focused = layout.window.firstResponder().and_then(|view| {

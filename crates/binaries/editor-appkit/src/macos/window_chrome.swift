@@ -12,7 +12,7 @@ enum WindowRole: Int32 {
         case .about:
             [.titled, .closable, .fullSizeContentView]
         case .settings:
-            [.titled, .closable, .resizable, .fullSizeContentView]
+            [.titled, .fullSizeContentView]
         case .sheet:
             [.titled]
         }
@@ -58,7 +58,14 @@ func makeWindow(_ role: WindowRole, title: String, size: NSSize, minimum: NSSize
     case .editor:
         window.tabbingMode = .disallowed
         window.titleVisibility = .hidden
-    case .settings, .sheet:
+    case .settings:
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        for control in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(control)?.isHidden = true
+        }
+    case .sheet:
         break
     }
     return window
@@ -80,9 +87,7 @@ public func installToolbar(
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         toolbar.centeredItemIdentifiers = [NSToolbarItem.Identifier("project-title")]
-    case .settings:
-        toolbar = NSToolbar(identifier: "Settings")
-    case .about, .sheet:
+    case .settings, .about, .sheet:
         return
     }
     if let owner {

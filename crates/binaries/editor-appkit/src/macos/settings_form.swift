@@ -2,6 +2,79 @@ import AppKit
 import SwiftUI
 
 @MainActor
+@_cdecl("shrimply_settings_layout")
+public func layoutSettings(
+    _ windowPointer: UnsafeRawPointer, _ navigationPointer: UnsafeRawPointer,
+    _ formPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer?, _ donePointer: UnsafeRawPointer
+) {
+    let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
+    let navigation = Unmanaged<NSScrollView>.fromOpaque(navigationPointer).takeUnretainedValue()
+    let form = Unmanaged<NSView>.fromOpaque(formPointer).takeUnretainedValue()
+    let done = Unmanaged<NSButton>.fromOpaque(donePointer).takeUnretainedValue()
+    let content = NSView(frame: window.contentView!.bounds)
+    let sidebar = NSVisualEffectView()
+    sidebar.material = .sidebar
+    sidebar.blendingMode = .withinWindow
+    sidebar.state = .active
+    let divider = NSBox()
+    divider.boxType = .separator
+    let footer = NSBox()
+    footer.boxType = .separator
+    for view in [sidebar, divider, form, footer, done] {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(view)
+    }
+    navigation.translatesAutoresizingMaskIntoConstraints = false
+    sidebar.addSubview(navigation)
+
+    let margin: CGFloat = 20
+    var formTop = content.topAnchor
+    var formTopInset: CGFloat = 0
+    if let searchPointer {
+        let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
+        search.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(search)
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: content.topAnchor, constant: margin),
+            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
+            search.widthAnchor.constraint(equalToConstant: 220),
+        ])
+        formTop = search.bottomAnchor
+        formTopInset = 8
+    }
+
+    done.controlSize = .large
+    done.keyEquivalent = "\r"
+    window.contentView = content
+    window.defaultButtonCell = done.cell as? NSButtonCell
+    NSLayoutConstraint.activate([
+        sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+        sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        sidebar.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.30),
+        navigation.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+        navigation.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+        navigation.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 12),
+        navigation.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
+        divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+        divider.topAnchor.constraint(equalTo: content.topAnchor),
+        divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        divider.widthAnchor.constraint(equalToConstant: 1),
+        form.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+        form.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        form.topAnchor.constraint(equalTo: formTop, constant: formTopInset),
+        form.bottomAnchor.constraint(equalTo: footer.topAnchor),
+        footer.leadingAnchor.constraint(equalTo: form.leadingAnchor),
+        footer.trailingAnchor.constraint(equalTo: form.trailingAnchor),
+        footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -64),
+        footer.heightAnchor.constraint(equalToConstant: 1),
+        done.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
+        done.centerYAnchor.constraint(equalTo: footer.bottomAnchor, constant: 32),
+        done.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+    ])
+}
+
+@MainActor
 @_cdecl("shrimply_settings_form_create")
 public func createSettingsForm() -> UnsafeMutableRawPointer {
     let host = NSHostingView(rootView: SettingsForm())

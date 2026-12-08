@@ -1178,7 +1178,7 @@ impl ActionButton {
         button
     }
 
-    fn symbol_with_action(
+    pub fn symbol_with_action(
         name: &str,
         label: &str,
         on_action: impl Fn(&objc2_app_kit::NSControl) + 'static,

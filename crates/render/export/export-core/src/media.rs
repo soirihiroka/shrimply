@@ -1,6 +1,6 @@
 use crate::{
     audio,
-    job::ProgressCallback,
+    job::{Job, ProgressCallback},
     output,
     video::{
         self, ExportProgress,
@@ -16,7 +16,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
+
+pub struct Completion {
+    pub path: PathBuf,
+    pub title: String,
+}
 
 pub enum Request {
     Video(Configuration),
@@ -72,7 +78,7 @@ impl Request {
         }
     }
 
-    pub fn kind(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             Self::Video(_) => "video",
             Self::Audio(_) => "audio",
@@ -98,7 +104,53 @@ impl Request {
         }
     }
 
-    pub fn write(
+    pub fn start(
+        self,
+        project: Project,
+        selected_audio: Option<Project>,
+        path: PathBuf,
+        video: impl FnOnce(
+            Project,
+            Configuration,
+            Arc<AtomicBool>,
+            &mut ProgressCallback<'_>,
+        ) -> Result<(), String>
+        + Send
+        + 'static,
+    ) -> Result<Job<Completion>, String> {
+        Job::spawn(
+            move |cancelled, progress| {
+                let started = Instant::now();
+                let path = output::ensure_extension(path, self.extension());
+                crate::ensure_output_is_not_an_asset(&project, &path)?;
+                let project = match &self {
+                    Self::Audio(_) => selected_audio.unwrap_or(project),
+                    _ => project,
+                };
+                let kind = self.kind();
+                let path = self
+                    .write(project, path, cancelled, progress, video)?
+                    .into_iter()
+                    .next()
+                    .ok_or("The export produced no files.")?;
+                let title = match kind {
+                    "video" => shrimply_i18n::text_args(
+                        "Video exported in %{duration}",
+                        &[(
+                            "duration",
+                            crate::time_format::human_duration(started.elapsed()),
+                        )],
+                    ),
+                    "audio" => shrimply_i18n::text("Audio exported").into_owned(),
+                    _ => shrimply_i18n::text("Subtitles exported").into_owned(),
+                };
+                Ok(Completion { path, title })
+            },
+            || {},
+        )
+    }
+
+    fn write(
         self,
         project: Project,
         path: PathBuf,
@@ -111,7 +163,6 @@ impl Request {
             &mut ProgressCallback<'_>,
         ) -> Result<(), String>,
     ) -> Result<Vec<PathBuf>, String> {
-        let path = output::ensure_extension(path, self.extension());
         match self {
             Self::Video(mut configuration) => {
                 configuration.common.path = path.clone();

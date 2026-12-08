@@ -6,15 +6,16 @@ use objc2_app_kit::{
 };
 use objc2_foundation::ns_string;
 use shrimply_components_appkit::{column_append, column_stack};
-use shrimply_export_core::job::{Job, Outcome, Update};
-use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
+use shrimply_export_core::{
+    job::{Job, Outcome, Update},
+    media::Completion,
+};
+use std::sync::atomic::Ordering;
 
 pub(super) struct MediaExport {
-    job: Job<Vec<PathBuf>>,
+    job: Job<Completion>,
     alert: Retained<NSAlert>,
     progress: Vec<(Retained<NSTextField>, Retained<NSProgressIndicator>)>,
-    pub destination: PathBuf,
-    pub started: Instant,
 }
 
 impl CanvasView {
@@ -22,8 +23,7 @@ impl CanvasView {
         &self,
         slot: &RefCell<Option<MediaExport>>,
         alert: Retained<NSAlert>,
-        destination: PathBuf,
-        job: Job<Vec<PathBuf>>,
+        job: Job<Completion>,
     ) {
         alert.addButtonWithTitle(ns_string!("Cancel"));
         let cancelled = job.cancellation_flag();
@@ -36,8 +36,6 @@ impl CanvasView {
             job,
             alert: alert.clone(),
             progress: Vec::new(),
-            destination,
-            started: Instant::now(),
         }));
         alert.beginSheetModalForWindow_completionHandler(
             &self.window().expect("canvas must be attached"),
@@ -48,7 +46,7 @@ impl CanvasView {
 
 pub(super) fn poll_export(
     slot: &RefCell<Option<MediaExport>>,
-) -> Result<Option<MediaExport>, String> {
+) -> Result<Option<Completion>, String> {
     let outcome = {
         let mut active = slot.borrow_mut();
         let Some(task) = active.as_mut() else {
@@ -108,18 +106,12 @@ pub(super) fn poll_export(
             None => return Ok(None),
         }
     };
-    let mut task = slot.borrow_mut().take().expect("export is active");
+    let task = slot.borrow_mut().take().expect("export is active");
     if let Some(parent) = task.alert.window().sheetParent() {
         parent.endSheet_returnCode(&task.alert.window(), NSModalResponseStop);
     }
     match outcome {
-        Outcome::Complete(paths) => {
-            task.destination = paths
-                .into_iter()
-                .next()
-                .ok_or("The export produced no files.")?;
-            Ok(Some(task))
-        }
+        Outcome::Complete(completion) => Ok(Some(completion)),
         Outcome::Cancelled => Ok(None),
         Outcome::Failed(error) => Err(error),
     }

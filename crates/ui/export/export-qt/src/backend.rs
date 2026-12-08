@@ -9,11 +9,13 @@ use shrimply_export_core::{
     job::{Job, Outcome, Update},
     video::settings,
 };
-use shrimply_export_core::{media::Request, output, project, time_format};
+use shrimply_export_core::{
+    media::{Completion, Request},
+    output, project,
+};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct Context {
@@ -41,12 +43,6 @@ fn context() -> Context {
             .clone()
             .expect("Qt export requires a ready editor session")
     })
-}
-
-struct Completion {
-    paths: Vec<PathBuf>,
-    elapsed: Duration,
-    kind: &'static str,
 }
 
 #[cxx_qt::bridge]
@@ -192,31 +188,18 @@ impl qobject::ExportBackend {
             gpu_host_memory_gib: preferences.gpu_host_memory_gib,
         };
         self.as_mut().begin_job(
-            Job::spawn(
-                move |cancelled, progress| {
-                    let started = Instant::now();
-                    let kind = request.kind();
-                    let paths = request.write(
+            request.start(
+                project,
+                None,
+                path,
+                move |project, configuration, cancelled, progress| {
+                    video::export_project(
                         project,
-                        path,
+                        video::configure(configuration, resources),
                         cancelled,
                         progress,
-                        |project, configuration, cancelled, progress| {
-                            video::export_project(
-                                project,
-                                video::configure(configuration, resources),
-                                cancelled,
-                                progress,
-                            )
-                        },
-                    )?;
-                    Ok(Completion {
-                        paths,
-                        elapsed: started.elapsed(),
-                        kind,
-                    })
+                    )
                 },
-                || {},
             ),
             title,
         )
@@ -312,21 +295,9 @@ impl qobject::ExportBackend {
         self.as_mut().rust_mut().get_mut().job = None;
         self.as_mut().set_busy(false);
         match result {
-            Outcome::Complete(Completion {
-                paths,
-                elapsed,
-                kind,
-            }) => {
-                self.as_mut().rust_mut().get_mut().last_output = paths.into_iter().next();
-                let message = match kind {
-                    "video" => shrimply_i18n_qt::text_args(
-                        "Video exported in %{duration}",
-                        &[("duration", time_format::human_duration(elapsed))],
-                    ),
-                    "audio" => shrimply_i18n_qt::text("Audio exported"),
-                    _ => shrimply_i18n_qt::text("Subtitles exported"),
-                };
-                self.as_mut().succeeded(message);
+            Outcome::Complete(completion) => {
+                self.as_mut().rust_mut().get_mut().last_output = Some(completion.path);
+                self.as_mut().succeeded(QString::from(completion.title));
             }
             Outcome::Cancelled => self.as_mut().canceled(),
             Outcome::Failed(error) => self.as_mut().failed(

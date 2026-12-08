@@ -13,7 +13,7 @@ use shrimply_editor_state::preferences;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub fn build_export_button(
     window: &adw::ApplicationWindow,
@@ -234,11 +234,6 @@ pub fn open_export_page(
                 maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: preferences.gpu_host_memory_gib,
             };
-            let selected = if matches!(&request, Request::Audio(_)) {
-                selected_audio.clone()
-            } else {
-                None
-            };
             let label = request.title();
             let picker = gtk::FileDialog::builder()
                 .title(tr!(label).as_ref())
@@ -248,6 +243,7 @@ pub fn open_export_page(
                 ))
                 .build();
             let parent_for_result = parent.clone();
+            let selected_audio = selected_audio.clone();
             shrimply_components_gtk::file_picker::save(
                 label,
                 &picker,
@@ -264,20 +260,38 @@ pub fn open_export_page(
                         );
                         return;
                     };
-                    let path = output::ensure_extension(path, request.extension());
-                    let project = if let Some(selected) = selected {
-                        if let Err(error) = shrimply_export_core::ensure_output_is_not_an_asset(
-                            &project_snapshot,
-                            &path,
-                        ) {
-                            show_export_error(&parent_for_result, "Could not export", &error);
-                            return;
-                        }
-                        selected
-                    } else {
-                        project_snapshot
-                    };
-                    start_export(&parent_for_result, project, request, path, resources);
+                    let job = request.start(
+                        project_snapshot,
+                        selected_audio,
+                        path,
+                        move |project, configuration, cancelled, progress| {
+                            video::export_project(
+                                project,
+                                video::configure(configuration, resources),
+                                cancelled,
+                                progress,
+                            )
+                        },
+                    );
+                    let dialog_parent = parent_for_result.clone();
+                    present_export_job(
+                        &parent_for_result,
+                        label,
+                        job,
+                        move |outcome| match outcome {
+                            Outcome::Complete(completion) => {
+                                shrimply_components_gtk::export_feedback::show_export_finished(
+                                    &dialog_parent,
+                                    &completion.title,
+                                    &completion.path,
+                                );
+                            }
+                            Outcome::Failed(error) => {
+                                show_export_error(&dialog_parent, "Could not export", &error);
+                            }
+                            Outcome::Cancelled => {}
+                        },
+                    );
                 },
             );
             if let Some(dialog) = dialog.upgrade() {
@@ -286,57 +300,6 @@ pub fn open_export_page(
         }
     });
     dialog.present(Some(parent.upcast_ref::<gtk::Widget>()));
-}
-
-fn start_export(
-    parent: &adw::ApplicationWindow,
-    project: project::Project,
-    request: Request,
-    path: std::path::PathBuf,
-    resources: video::RenderResourceConfig,
-) {
-    let title = request.title();
-    let kind = request.kind();
-    let job = Job::spawn(
-        move |cancelled, progress| {
-            request.write(
-                project,
-                path,
-                cancelled,
-                progress,
-                |project, configuration, cancelled, progress| {
-                    video::export_project(
-                        project,
-                        video::configure(configuration, resources),
-                        cancelled,
-                        progress,
-                    )
-                },
-            )
-        },
-        || {},
-    );
-    let started = Instant::now();
-    let dialog_parent = parent.clone();
-    present_export_job(parent, title, job, move |outcome| match outcome {
-        Outcome::Complete(paths) => {
-            let title = match kind {
-                "video" => shrimply_components_gtk::i18n::text_args(
-                    "Video exported in %{duration}",
-                    &[("duration", time_format::human_duration(started.elapsed()))],
-                ),
-                "audio" => tr!("Audio exported").into_owned(),
-                _ => tr!("Subtitles exported").into_owned(),
-            };
-            shrimply_components_gtk::export_feedback::show_export_finished(
-                &dialog_parent,
-                &title,
-                &paths[0],
-            );
-        }
-        Outcome::Failed(error) => show_export_error(&dialog_parent, "Could not export", &error),
-        Outcome::Cancelled => {}
-    });
 }
 
 pub fn present_export_job<T: Send + 'static>(
