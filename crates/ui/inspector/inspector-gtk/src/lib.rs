@@ -55,20 +55,30 @@ type KeyframeGraphViewStates =
     Rc<RefCell<HashMap<String, shrimply_components_gtk::ui::SharedFrameGraphState>>>;
 pub(crate) type InspectedItem = ItemAddress;
 
-#[derive(Clone)]
 struct InspectorState {
     core: shrimply_inspector_core::InspectorController,
+    project: Rc<RefCell<Project>>,
+    player_state: SharedPlayerState,
     project_settings_only: bool,
-    listener_scope: Rc<RefCell<Rc<()>>>,
     keyframe_graph_views: KeyframeGraphViewStates,
     fallback_focus: gtk::Widget,
-    rebuild_pending: Rc<Cell<bool>>,
+    refresh_pending: Cell<bool>,
+    refresh: Rc<dyn Fn()>,
+    content: glib::WeakRef<gtk::Box>,
+    category_bar: glib::WeakRef<gtk::Box>,
+    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
     list_state: Rc<RefCell<shrimply_inspector_core::list::InspectorListState>>,
     preferences: SharedPreferences,
     preview_focus: SharedPreviewFocus,
-    active_inspector: Rc<RefCell<Option<InspectorTarget>>>,
+    active_inspector: RefCell<Option<InspectorTarget>>,
+    mounted: RefCell<Option<MountedInspector>>,
     media_properties: Rc<glib::WeakRef<gtk::Popover>>,
     ebi_drafts: ebi::Drafts,
+}
+
+enum MountedInspector {
+    Document(list::DocumentView),
+    MediaBin(shrimply_inspector_ffi::InspectorDocument),
 }
 
 #[derive(Clone)]
@@ -93,6 +103,13 @@ pub(crate) struct InspectorContext {
 }
 
 impl InspectorContext {
+    fn with_listener_scope(&self) -> Self {
+        Self {
+            listener_scope: Rc::new(()),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn keyframe_graph_state(
         &self,
         scope: impl Into<String>,
@@ -150,20 +167,6 @@ pub fn new(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let category_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
     category_bar.set_visible(false);
-    let state = InspectorState {
-        core,
-        project_settings_only: project_dialog,
-        listener_scope: Rc::new(RefCell::new(Rc::new(()))),
-        keyframe_graph_views: Rc::new(RefCell::new(HashMap::new())),
-        fallback_focus,
-        rebuild_pending: Rc::new(Cell::new(false)),
-        list_state: Default::default(),
-        preferences,
-        preview_focus,
-        active_inspector: Default::default(),
-        media_properties: Default::default(),
-        ebi_drafts: Default::default(),
-    };
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&content)
         .hexpand(true)
@@ -174,95 +177,85 @@ pub fn new(
     layout.append(&category_bar);
     layout.append(&scrolled);
 
+    let state = Rc::new_cyclic(|weak: &std::rc::Weak<InspectorState>| {
+        let weak = weak.clone();
+        InspectorState {
+            core,
+            project,
+            player_state: player_state.clone(),
+            project_settings_only: project_dialog,
+            keyframe_graph_views: Default::default(),
+            fallback_focus,
+            refresh_pending: Cell::new(false),
+            refresh: Rc::new(move || {
+                if let Some(state) = weak.upgrade() {
+                    queue_refresh(&state);
+                }
+            }),
+            content: content.downgrade(),
+            category_bar: category_bar.downgrade(),
+            scrolled: scrolled.downgrade(),
+            list_state: Default::default(),
+            preferences,
+            preview_focus,
+            active_inspector: Default::default(),
+            mounted: Default::default(),
+            media_properties: Default::default(),
+            ebi_drafts: Default::default(),
+        }
+    });
+    let live_view = state.clone();
+    layout.connect_map(move |_| (live_view.refresh)());
+
     if !project_dialog {
-        let selection_content = content.clone();
-        let selection_category_bar = category_bar.clone();
-        let selection_scrolled = scrolled.clone();
-        let selection_project = project.clone();
-        let selection_player_state = player_state.clone();
-        let selection_inspector_state = state.clone();
-        selection_state::connect_named(
-            &selection_state,
-            "inspector selection rebuild",
-            move || {
-                queue_rebuild(
-                    &selection_content,
-                    &selection_category_bar,
-                    &selection_scrolled,
-                    &selection_project,
-                    &selection_player_state,
-                    &selection_inspector_state,
-                );
+        let refresh = state.refresh.clone();
+        selection_state::connect_named(&selection_state, "inspector selection", move || refresh());
+
+        let alive = Rc::downgrade(&state);
+        let refresh = state.refresh.clone();
+        player_state::connect_while_alive_named(
+            &player_state,
+            "inspector project change",
+            move || alive.upgrade().is_some(),
+            move |event| {
+                if matches!(event, player_state::PlayerEvent::Project(change) if change.inspector) {
+                    refresh();
+                }
             },
         );
 
-        let project_content = content.clone();
-        let project_category_bar = category_bar.clone();
-        let project_scrolled = scrolled.clone();
-        let project_for_listener = project.clone();
-        let project_player_state = player_state.clone();
-        let project_inspector_state = state.clone();
-        player_state::connect_named(&player_state, "inspector project rebuild", move |event| {
-            let crate::player_state::PlayerEvent::Project(change) = event else {
-                return;
-            };
-            if !change.inspector {
-                return;
-            }
-            queue_rebuild(
-                &project_content,
-                &project_category_bar,
-                &project_scrolled,
-                &project_for_listener,
-                &project_player_state,
-                &project_inspector_state,
-            );
-        });
-
         let poll_layout = layout.downgrade();
-        let poll_content = content.downgrade();
-        let poll_category_bar = category_bar.downgrade();
-        let poll_scrolled = scrolled.downgrade();
-        let poll_project = project.clone();
-        let poll_player_state = player_state.clone();
-        let poll_state = state.clone();
+        let poll_state = Rc::downgrade(&state);
         let mut pending_dependencies = false;
+        let mut live_telemetry = None;
         glib::timeout_add_local(shrimply_inspector_ffi::POLL_INTERVAL, move || {
-            let (Some(layout), Some(content), Some(category_bar), Some(scrolled)) = (
-                poll_layout.upgrade(),
-                poll_content.upgrade(),
-                poll_category_bar.upgrade(),
-                poll_scrolled.upgrade(),
-            ) else {
+            let (Some(layout), Some(state)) = (poll_layout.upgrade(), poll_state.upgrade()) else {
                 return glib::ControlFlow::Break;
             };
-            if let Some(Err(error)) = poll_state.core.poll_bin_import() {
+            if let Some(Err(error)) = state.core.poll_bin_import() {
                 shrimply_components_gtk::toast::show_confirmation_text_for_widget(&layout, &error);
             }
-            pending_dependencies |= shrimply_inspector_ffi::poll(&poll_state.core);
+            pending_dependencies |= shrimply_inspector_ffi::poll(&state.core);
+            if layout.is_mapped() {
+                let telemetry = match state.active_inspector.borrow().as_ref() {
+                    Some(InspectorTarget::Item(item)) => {
+                        let id = item.item_id();
+                        Some((id, shrimply_editor_state::live_state::telemetry(id)))
+                    }
+                    _ => None,
+                };
+                pending_dependencies |= live_telemetry != telemetry;
+                live_telemetry = telemetry;
+            }
             if layout.is_mapped() && pending_dependencies {
                 pending_dependencies = false;
-                queue_rebuild(
-                    &content,
-                    &category_bar,
-                    &scrolled,
-                    &poll_project,
-                    &poll_player_state,
-                    &poll_state,
-                );
+                (state.refresh)();
             }
             glib::ControlFlow::Continue
         });
     }
 
-    rebuild(
-        &content,
-        &category_bar,
-        &scrolled,
-        &project,
-        &player_state,
-        &state,
-    );
+    reconcile(&content, &category_bar, &scrolled, &state);
 
     layout.upcast()
 }
@@ -283,44 +276,32 @@ fn activate_project_google_fonts(
     });
 }
 
-fn queue_rebuild(
-    content: &gtk::Box,
-    category_bar: &gtk::Box,
-    scrolled: &gtk::ScrolledWindow,
-    project: &Rc<RefCell<Project>>,
-    player_state: &SharedPlayerState,
-    state: &InspectorState,
-) {
-    if state.rebuild_pending.replace(true) {
+fn queue_refresh(state: &Rc<InspectorState>) {
+    if state.refresh_pending.replace(true) {
         return;
     }
-    let content = content.clone();
-    let category_bar = category_bar.clone();
-    let scrolled = scrolled.clone();
-    let project = project.clone();
-    let player_state = player_state.clone();
-    let state = state.clone();
+    let state = Rc::downgrade(state);
     let refresh = move || {
-        if content.root().is_some() {
+        let Some(state) = state.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if let (Some(content), Some(category_bar), Some(scrolled)) = (
+            state.content.upgrade(),
+            state.category_bar.upgrade(),
+            state.scrolled.upgrade(),
+        ) && content.root().is_some()
+        {
             if state.core.control_edit_active()
                 || (state.active_inspector.borrow().as_ref() == Some(&state.core.target())
-                    && (state.media_properties.upgrade().is_some()
-                        || inspector_focus(&content)
-                            .is_some_and(|focus| focus.has_css_class(ebi::CODE_SURFACE_CLASS))))
+                    && state.media_properties.upgrade().is_some())
             {
                 return glib::ControlFlow::Continue;
             }
-            *state.listener_scope.borrow_mut() = Rc::new(());
-            rebuild(
-                &content,
-                &category_bar,
-                &scrolled,
-                &project,
-                &player_state,
-                &state,
-            );
+            state.refresh_pending.set(false);
+            reconcile(&content, &category_bar, &scrolled, &state);
+        } else {
+            state.refresh_pending.set(false);
         }
-        state.rebuild_pending.set(false);
         glib::ControlFlow::Break
     };
     glib::idle_add_local_once(move || {
@@ -337,39 +318,37 @@ fn inspector_focus(content: &gtk::Box) -> Option<gtk::Widget> {
         .and_then(|window| GtkWindowExt::focus(&window))
 }
 
-fn rebuild(
+fn reconcile(
     content: &gtk::Box,
     category_bar: &gtk::Box,
     scrolled: &gtk::ScrolledWindow,
-    project: &Rc<RefCell<Project>>,
-    player_state: &SharedPlayerState,
     state: &InspectorState,
 ) {
-    let scoped_listeners = state.listener_scope.borrow().clone();
-    if let Some(active) = state.active_inspector.borrow().as_ref() {
-        let value = scrolled.vadjustment().value();
-        state
-            .list_state
-            .borrow_mut()
-            .set_scroll_position(active, value);
-    }
-    if inspector_focus(content)
-        .is_some_and(|focus| focus.is_ancestor(content) || focus.is_ancestor(category_bar))
-    {
-        state.fallback_focus.grab_focus();
-    }
-    while let Some(child) = content.first_child() {
-        content.remove(&child);
-    }
-    while let Some(child) = category_bar.first_child() {
-        category_bar.remove(&child);
-    }
-    category_bar.set_visible(false);
-
     state.core.retain_analysis_transitions();
     let target = state.core.target();
-    let scroll_value = state.list_state.borrow().scroll_position(&target);
-    *state.active_inspector.borrow_mut() = Some(target.clone());
+    let switched = state.active_inspector.borrow().as_ref() != Some(&target);
+    if switched {
+        if let Some(active) = state.active_inspector.borrow().as_ref() {
+            state
+                .list_state
+                .borrow_mut()
+                .set_scroll_position(active, scrolled.vadjustment().value());
+        }
+        if inspector_focus(content)
+            .is_some_and(|focus| focus.is_ancestor(content) || focus.is_ancestor(category_bar))
+        {
+            state.fallback_focus.grab_focus();
+        }
+        while let Some(child) = content.first_child() {
+            content.remove(&child);
+        }
+        while let Some(child) = category_bar.first_child() {
+            category_bar.remove(&child);
+        }
+        category_bar.set_visible(false);
+        state.mounted.borrow_mut().take();
+        *state.active_inspector.borrow_mut() = Some(target.clone());
+    }
     let selected_item = match &target {
         InspectorTarget::Item(item) | InspectorTarget::Transition { item, .. } => {
             Some(item.clone())
@@ -378,7 +357,7 @@ fn rebuild(
     };
     let focused_preview = preview_focus::snapshot(&state.preview_focus);
     let (preview_item, keep_focus) = if let InspectorTarget::Item(item) = &target {
-        let project = project.borrow();
+        let project = state.project.borrow();
         project
             .video_item(item)
             .map(|video| {
@@ -403,39 +382,15 @@ fn rebuild(
 
     let context = InspectorContext {
         inspector_core: state.core.clone(),
-        project: project.clone(),
-        player_state: player_state.clone(),
+        project: state.project.clone(),
+        player_state: state.player_state.clone(),
         selected_item,
         preferences: state.preferences.clone(),
         preview_focus: state.preview_focus.clone(),
         preview_item,
         keyframe_graph_views: state.keyframe_graph_views.clone(),
-        listener_scope: scoped_listeners,
-        refresh: {
-            let content = content.downgrade();
-            let category_bar = category_bar.downgrade();
-            let scrolled = scrolled.downgrade();
-            let project = project.clone();
-            let player_state = player_state.clone();
-            let state = state.clone();
-            Rc::new(move || {
-                let (Some(content), Some(category_bar), Some(scrolled)) = (
-                    content.upgrade(),
-                    category_bar.upgrade(),
-                    scrolled.upgrade(),
-                ) else {
-                    return;
-                };
-                queue_rebuild(
-                    &content,
-                    &category_bar,
-                    &scrolled,
-                    &project,
-                    &player_state,
-                    &state,
-                )
-            })
-        },
+        listener_scope: Rc::new(()),
+        refresh: state.refresh.clone(),
         list_target: target,
         list_state: state.list_state.clone(),
         media_properties: state.media_properties.clone(),
@@ -458,13 +413,40 @@ fn rebuild(
             });
         }
     }
-    for widget in list::render_document(document, &context, control::section) {
-        content.append(&widget);
+    let mut mounted = state.mounted.borrow_mut();
+    if let Some((actions, files)) = document.media_bin() {
+        if !matches!(&*mounted, Some(MountedInspector::MediaBin(previous)) if *previous == document)
+        {
+            while let Some(child) = content.first_child() {
+                content.remove(&child);
+            }
+            while let Some(child) = category_bar.first_child() {
+                category_bar.remove(&child);
+            }
+            content.append(&control::media_bin(actions, files, &context));
+            *mounted = Some(MountedInspector::MediaBin(document));
+        }
+    } else if let Some(MountedInspector::Document(view)) = mounted.as_mut() {
+        view.reconcile(document, &context);
+    } else {
+        let mut view = list::DocumentView::new();
+        view.reconcile(document, &context);
+        view.connect_category_changed(&context);
+        content.append(view.widget());
+        *mounted = Some(MountedInspector::Document(view));
     }
-    let scrolled = scrolled.clone();
-    glib::idle_add_local_once(move || {
-        let adjustment = scrolled.vadjustment();
-        let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
-        adjustment.set_value(scroll_value.clamp(adjustment.lower(), max));
-    });
+    if switched {
+        let scroll_value = state
+            .list_state
+            .borrow()
+            .scroll_position(&context.list_target);
+        let scrolled = scrolled.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(scrolled) = scrolled.upgrade() {
+                let adjustment = scrolled.vadjustment();
+                let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+                adjustment.set_value(scroll_value.clamp(adjustment.lower(), max));
+            }
+        });
+    }
 }
