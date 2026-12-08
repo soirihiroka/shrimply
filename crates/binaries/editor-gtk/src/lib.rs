@@ -413,6 +413,24 @@ fn build_ui(
     window.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
     window.set_content(Some(&toasts));
 
+    use preferences::shortcuts::Command;
+    for (command, toggle) in [
+        (Command::Inspector, &inspector_toggle),
+        (Command::Timeline, &timeline_toggle),
+    ] {
+        let toggle = toggle.downgrade();
+        header_menu::add_action(window, command.id(), move || {
+            if let Some(toggle) = toggle.upgrade() {
+                toggle.set_active(!toggle.is_active());
+            }
+        });
+    }
+    let preview = video_player.downgrade();
+    header_menu::add_action(window, Command::Fullscreen.id(), move || {
+        if let Some(preview) = preview.upgrade() {
+            let _ = preview.activate_action("viewer.fullscreen", None);
+        }
+    });
     header_menu::add(&header_bar, window, &toasts, session);
     window.present();
     video_player.grab_focus();
@@ -1085,9 +1103,9 @@ fn header_bar(
             let toolbar = adw::ToolbarView::new();
             let pages = gtk::Stack::builder().vhomogeneous(false).build();
             let info = inspector::project_info(session.project.clone(), &session.player_state);
-            pages.add_named(&content, Some("settings"));
-            pages.add_named(&info, Some("info"));
-            let mut tabs = vec![("settings", "Settings"), ("info", "Info")];
+            pages.add_named(&content, Some(inspector::SETTINGS_PAGE.0));
+            pages.add_named(&info, Some(inspector::INFO_PAGE.0));
+            let mut tabs = vec![inspector::SETTINGS_PAGE, inspector::INFO_PAGE];
             if history_supported
                 && let Ok(Some(workspace)) =
                     shrimply_project_service::SharedWorkspace::open(&project::active_project_path())

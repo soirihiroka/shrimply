@@ -8,6 +8,7 @@ mod expression;
 pub(crate) mod layered;
 mod media_file;
 mod value;
+pub(super) use value::vector2_picker;
 
 pub(super) fn media_bin(
     actions: &[InspectorControl],

@@ -3,6 +3,10 @@ use shrimply_components_nori::{
     canvas::vec2,
     input::{TouchChange, TouchPhase},
 };
+use shrimply_preferences_core::{
+    SharedPreferences,
+    shortcuts::{self, Chord, Command, Keymap, Modifiers, Platform, Scope},
+};
 use shrimply_timeline_nori::{
     scene::{Event, KeyAction, PointerButton, TimelineModifiers},
     view::{TimelineScrollEvent, TimelineScrollInput},
@@ -29,8 +33,8 @@ pub enum Input {
     Graph(usize, GraphInput),
     Scene(Event),
     Key(KeyAction),
-    TogglePlaying,
-    AdvancePlaybackSpeed,
+    Shortcut(Chord),
+    Playback(Command),
     History {
         redo: bool,
     },
@@ -44,7 +48,7 @@ pub enum Input {
     },
     PreviewKey {
         event: shrimply_preview_interaction_nori::surface::KeyboardEvent,
-        character: Option<char>,
+        chord: Option<Chord>,
     },
     PreviewPen {
         phase: u8,
@@ -75,6 +79,7 @@ pub struct Viewport {
 
 #[derive(Default)]
 pub struct Queue {
+    pub shortcuts: Keymap,
     pub external_drag: Option<(
         Option<shrimply_timeline_nori::external_content::ExternalDrop>,
         panko::Vec2,
@@ -281,15 +286,6 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
             ALT_LEFT | ALT_RIGHT => Key::Alt,
             _ => character.map_or(Key::Unknown, Key::Character),
         };
-        let character = match key {
-            Key::Backspace => Some('\u{8}'),
-            Key::Delete => Some('\u{7f}'),
-            Key::Escape => Some('\u{1b}'),
-            Key::Enter => Some('\n'),
-            Key::Space => Some(' '),
-            Key::Tab => Some('\t'),
-            _ => character,
-        };
         let modifiers = preview_modifiers(detail as u32);
         return Some(Input::PreviewKey {
             event: KeyboardEvent {
@@ -302,7 +298,7 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
                 repeat: extra != 0.0,
                 modifiers,
             },
-            character,
+            chord: android_chord(x as i32, y as u32, detail as u32),
         });
     }
     if kind == 19.0 {
@@ -377,8 +373,11 @@ pub fn decode(values: &[f32], surface: usize) -> Option<Input> {
             })
         }
         8.0 => {
-            let key = char::from_u32(detail as u32).expect("native key character");
-            return key_input(key, modifiers.ctrl, modifiers.shift);
+            if x as i32 == 111 {
+                // KEYCODE_ESCAPE
+                return Some(Input::Key(KeyAction::Cancel));
+            }
+            return android_chord(x as i32, detail as u32, flags as u32).map(Input::Shortcut);
         }
         9.0 => Event::Leave,
         10.0 => Event::ContextMenu {
@@ -405,14 +404,53 @@ pub fn preview_modifiers(flags: u32) -> shrimply_preview_interaction_nori::surfa
     modifiers
 }
 
-pub fn key_input(key: char, control: bool, shift: bool) -> Option<Input> {
-    Some(match (key.to_ascii_lowercase(), control) {
-        (' ', _) => Input::TogglePlaying,
-        ('l', _) => Input::AdvancePlaybackSpeed,
-        ('z', true) => Input::History { redo: shift },
-        ('y', true) => Input::History { redo: true },
-        _ => Input::Key(KeyAction::from_key(key, control, shift)?),
-    })
+pub fn android_chord(key_code: i32, character: u32, flags: u32) -> Option<Chord> {
+    let key = match key_code {
+        19 => shortcuts::UP, // KEYCODE_DPAD_UP
+        20 => shortcuts::DOWN,
+        21 => shortcuts::LEFT,
+        22 => shortcuts::RIGHT,
+        62 => ' ',     // KEYCODE_SPACE
+        67 => '\u{8}', // KEYCODE_DEL
+        92 => shortcuts::PAGE_UP,
+        93 => shortcuts::PAGE_DOWN,
+        112 => '\u{7f}', // KEYCODE_FORWARD_DEL
+        122 => shortcuts::HOME,
+        123 => shortcuts::END,
+        131..=142 => char::from_u32(shortcuts::F1 as u32 + (key_code - 131) as u32)?,
+        _ => char::from_u32(character)?,
+    };
+    use shrimply_preview_interaction_nori::surface::Modifiers as NativeModifiers;
+    let modifiers = preview_modifiers(flags);
+    Chord::new(
+        key,
+        Modifiers {
+            primary: modifiers.contains(NativeModifiers::CONTROL),
+            secondary: modifiers.contains(NativeModifiers::META),
+            alt: modifiers.contains(NativeModifiers::ALT),
+            shift: modifiers.contains(NativeModifiers::SHIFT),
+        },
+    )
+}
+
+pub fn resolve_shortcut(
+    preferences: &SharedPreferences,
+    chord: Chord,
+    scope: Scope,
+) -> Option<Command> {
+    shortcuts::resolve(preferences, scope, Platform::Android, chord)
+}
+
+pub fn key_input(command: Command) -> Input {
+    let scope = command.scope();
+    match scope {
+        Scope::Editor => Input::History {
+            redo: command == Command::Redo,
+        },
+        Scope::Playback => Input::Playback(command),
+        Scope::Timeline => Input::Key(KeyAction::from_shortcut(command)),
+        Scope::Preview => unreachable!("preview shortcuts write to native clipboard"),
+    }
 }
 
 fn touch_changes(values: &[f32], offset: f32) -> Vec<TouchChange> {

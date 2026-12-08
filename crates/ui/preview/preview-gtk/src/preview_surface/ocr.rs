@@ -108,7 +108,7 @@ impl PreviewController {
 }
 
 impl ProviderDispatch<'_> {
-    fn copy_ocr_selection(self) -> bool {
+    pub(super) fn copy_ocr_selection(self) -> bool {
         let state = self.state.borrow();
         if let Some(text) = state
             .surface
@@ -119,11 +119,5 @@ impl ProviderDispatch<'_> {
             return true;
         }
         false
-    }
-
-    pub(super) fn ocr_key(self, event: KeyboardEvent) -> bool {
-        matches!(event.key, Key::Character('c' | 'C'))
-            && event.modifiers == Modifiers::CONTROL
-            && self.copy_ocr_selection()
     }
 }

@@ -1,12 +1,12 @@
-use super::layout::{BUTTON_SIZE, TOOLBAR_WIDTH, button, stack};
+use super::layout::{BUTTON_SIZE, TOOLBAR_WIDTH, button};
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSBox, NSBoxType, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSLayoutPriorityDefaultLow, NSStackView, NSStackViewDistribution, NSView,
+    NSLayoutPriorityDefaultLow, NSStackView, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect};
-use shrimply_components_appkit::{EffectRole, EffectView};
+use shrimply_components_appkit::{EffectRole, EffectView, column_stack, row_stack};
 use shrimply_timeline_nori::TimelineTool;
 
 // Match the GTK timeline's tool rail, track labels, ruler, and audio-meter widths.
@@ -90,8 +90,7 @@ pub fn build(
         imports.clone(),
         mtm,
     );
-    let tools = stack(true, mtm);
-    tools.setSpacing(TOOL_GAP);
+    let tools = column_stack(TOOL_GAP, mtm);
     tools.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
     tools.setEdgeInsets(NSEdgeInsets {
         top: TOOL_GAP,
@@ -119,8 +118,7 @@ pub fn build(
                 .setActive(true);
             tools.addArrangedSubview(&divider);
         }
-        let buttons = stack(true, mtm);
-        buttons.setSpacing(TOOL_GAP);
+        let buttons = column_stack(TOOL_GAP, mtm);
         buttons.setEdgeInsets(NSEdgeInsets {
             top: TOOL_GAP,
             left: TOOL_GAP,
@@ -192,10 +190,8 @@ pub fn build(
         meter: meter_container.clone(),
         meter_width,
     });
-    let timeline = stack(false, mtm);
+    let timeline = row_stack(0.0, mtm);
     timeline.setDetachesHiddenViews(false);
-    timeline.setDistribution(NSStackViewDistribution::Fill);
-    timeline.setSpacing(0.0);
     for axis in [
         NSLayoutConstraintOrientation::Horizontal,
         NSLayoutConstraintOrientation::Vertical,

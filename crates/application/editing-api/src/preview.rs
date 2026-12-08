@@ -198,6 +198,7 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
         if matches!(
             operation,
             EditOperation::InsertFiles(_)
+                | EditOperation::AddMediaBinFiles(_)
                 | EditOperation::ReplaceClipSource(_)
                 | EditOperation::InsertTts(_)
                 | EditOperation::InsertProjectEbi(_)
@@ -252,6 +253,9 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
                         }
                     }
                 }
+            }
+            if let EditOperation::AddMediaBinFiles(request) = operation {
+                edit::validate_media_bin_sources(&request.sources)?;
             }
             deferred.push(json!({"index":index,"operation":operation,"reason":"media inspection, conversion, or generation requires execution"}));
             continue;

@@ -290,13 +290,10 @@ fn player(
     layout.set_vexpand(true);
     layout.append(&controls_host);
     layout.append(&playbar_controls);
-    let toggle_state = player_state.clone();
-    let speed_state = player_state.clone();
-    playback_shortcuts::attach_space_play_toggle(
-        &layout,
-        move || player_state::toggle_playing(&toggle_state),
-        move || player_state::step_playback_speed_forward(&speed_state),
-    );
+    playback_shortcuts::attach(&layout, Some(preferences.clone()), {
+        let player = player_state.clone();
+        move |command| shrimply_editor_state::shortcuts::playback(&player, command)
+    });
 
     let preview_area = gtk::Overlay::new();
     preview_area.set_width_request(shrimply_components_gtk::layout::MIN_PREVIEW_WIDTH as i32);
@@ -380,7 +377,7 @@ fn player(
                 controls: playbar_controls,
                 side_controls,
                 left_bar,
-                button: fullscreen_button,
+                button: fullscreen_button.clone(),
                 video_surface: video_surface.clone(),
                 preferences,
             },
@@ -404,6 +401,16 @@ fn player(
     });
     let actions = gio::SimpleActionGroup::new();
     actions.add_action(&clear_text);
+    if !read_only {
+        let fullscreen = gio::SimpleAction::new("fullscreen", None);
+        let button = fullscreen_button.downgrade();
+        fullscreen.connect_activate(move |_, _| {
+            if let Some(button) = button.upgrade() {
+                button.emit_clicked();
+            }
+        });
+        actions.add_action(&fullscreen);
+    }
     preview_area.insert_action_group("viewer", Some(&actions));
     preview_area
 }
@@ -512,7 +519,7 @@ fn attach_preview_context_menu(
                 }
             });
             actions.add_action(&create);
-            show_preview_menu(&area, (x, y, touch), &menu, &actions);
+            show_preview_menu(&area, (x, y, touch), &menu, &actions, &preferences);
             return;
         }
         for item in preview_toolbar::context_menu(&preferences, true) {
@@ -637,7 +644,7 @@ fn attach_preview_context_menu(
         });
         actions.add_action(&save);
 
-        show_preview_menu(&area, (x, y, touch), &menu, &actions);
+        show_preview_menu(&area, (x, y, touch), &menu, &actions, &preferences);
     });
     let actions = gio::SimpleActionGroup::new();
     actions.add_action(&open);
@@ -662,6 +669,7 @@ fn show_preview_menu(
     (x, y, touch): (f64, f64, bool),
     menu: &gio::Menu,
     actions: &gio::SimpleActionGroup,
+    preferences: &preferences_store::SharedPreferences,
 ) {
     if shrimply_components_gtk::layout::menu_uses_bottom_sheet(if touch {
         "touch"
@@ -689,24 +697,25 @@ fn show_preview_menu(
         1,
     )));
     if actions.has_action("copy-text") {
-        let controller = gtk::ShortcutController::new();
+        let controller = gtk::EventControllerKey::new();
+        controller.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = popover.downgrade();
-        let copy = gtk::CallbackAction::new(move |widget, _| {
-            widget
-                .activate_action("preview.copy-text", None)
-                .expect("OCR copy action is installed");
-            if let Some(popover) = weak.upgrade() {
+        let preferences = preferences.clone();
+        controller.connect_key_pressed(move |_, key, _, flags| {
+            use preferences_store::shortcuts::{self, Command, Platform, Scope};
+            if shrimply_components_gtk::shortcuts::chord(key, flags).is_some_and(|chord| {
+                shortcuts::resolve(&preferences, Scope::Preview, Platform::Gtk, chord)
+                    == Some(Command::CopyPreviewText)
+            }) && let Some(popover) = weak.upgrade()
+            {
+                popover
+                    .activate_action("preview.copy-text", None)
+                    .expect("OCR copy action is installed");
                 popover.popdown();
+                return glib::Propagation::Stop;
             }
-            glib::Propagation::Stop
+            glib::Propagation::Proceed
         });
-        controller.add_shortcut(gtk::Shortcut::new(
-            Some(gtk::KeyvalTrigger::new(
-                gdk::Key::c,
-                gdk::ModifierType::CONTROL_MASK,
-            )),
-            Some(copy),
-        ));
         popover.add_controller(controller);
     }
     shrimply_components_gtk::ui::unparent_on_close(&popover);

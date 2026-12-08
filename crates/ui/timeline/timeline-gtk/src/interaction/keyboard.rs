@@ -1,4 +1,5 @@
 use super::*;
+use preferences_store::shortcuts::{self, Platform, Scope};
 use shrimply_timeline_nori::scene::KeyAction;
 
 pub(super) fn add_controller(
@@ -12,27 +13,17 @@ pub(super) fn add_controller(
     let controller = gtk::EventControllerKey::new();
     let area_for_key = area.clone();
     controller.connect_key_pressed(move |_, key, _, state| {
-        if key == gdk::Key::Escape {
-            runtime.borrow_mut().scene.pointer_cancelled();
-            area_for_key.queue_render();
-            return glib::Propagation::Stop;
-        }
-        if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) {
-            return glib::Propagation::Proceed;
-        }
-        let character = match key {
-            gdk::Key::BackSpace => Some('\u{8}'),
-            gdk::Key::Delete => Some('\u{7f}'),
-            _ => key.to_unicode(),
-        };
-        let Some(action) = character.and_then(|key| {
-            KeyAction::from_key(
-                key,
-                state.contains(gdk::ModifierType::CONTROL_MASK),
-                state.contains(gdk::ModifierType::SHIFT_MASK),
-            )
-        }) else {
-            return glib::Propagation::Proceed;
+        let action = if key == gdk::Key::Escape {
+            KeyAction::Cancel
+        } else {
+            let Some(command) =
+                shrimply_components_gtk::shortcuts::chord(key, state).and_then(|chord| {
+                    shortcuts::resolve(&preferences, Scope::Timeline, Platform::Gtk, chord)
+                })
+            else {
+                return glib::Propagation::Proceed;
+            };
+            KeyAction::from_shortcut(command)
         };
         let result = runtime.borrow_mut().scene.key_action(action);
         context_actions::handle_action_result(

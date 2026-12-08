@@ -1491,6 +1491,9 @@ impl qobject::ProjectSettingsBackend {
             CanvasSize { width, height },
             fraction_new(fps_numerator, fps_denominator),
         );
+        if self.rust().settings.original == settings.original {
+            return;
+        }
         self.as_mut().rust_mut().settings = settings;
         self.as_mut().set_frame_rate_count(
             i32::try_from(

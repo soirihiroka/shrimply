@@ -36,21 +36,32 @@ fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Point
 
 pub const EXPRESSION_FORMAT_ACTION: &str = "expression-editor.format";
 
-pub fn activate_code_editor_history(
+pub fn activate_code_editor_history_command(widget: &impl IsA<gtk::Widget>, redo: bool) -> bool {
+    widget
+        .activate_action(
+            if redo {
+                "expression-editor.redo"
+            } else {
+                "expression-editor.undo"
+            },
+            None,
+        )
+        .is_ok()
+}
+
+fn activate_code_editor_history(
     widget: &impl IsA<gtk::Widget>,
     key: gdk::Key,
     modifiers: gdk::ModifierType,
 ) -> bool {
-    let control = gdk::ModifierType::CONTROL_MASK;
-    let shift = gdk::ModifierType::SHIFT_MASK;
-    let modifiers = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
-    let action = match key {
-        gdk::Key::z | gdk::Key::Z if modifiers == control => "expression-editor.undo",
-        gdk::Key::z | gdk::Key::Z if modifiers == control | shift => "expression-editor.redo",
-        gdk::Key::y | gdk::Key::Y if modifiers == control => "expression-editor.redo",
-        _ => return false,
-    };
-    widget.activate_action(action, None).is_ok()
+    use shrimply_preferences_core::shortcuts::{Command, Keymap, Platform, Scope};
+    match crate::shortcuts::chord(key, modifiers)
+        .and_then(|chord| Keymap::default().find(Scope::Editor, Platform::Gtk, chord))
+    {
+        Some(Command::Undo) => activate_code_editor_history_command(widget, false),
+        Some(Command::Redo) => activate_code_editor_history_command(widget, true),
+        _ => false,
+    }
 }
 
 pub fn code_editor_surface(

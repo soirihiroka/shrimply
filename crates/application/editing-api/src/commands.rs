@@ -72,6 +72,13 @@ pub static COMMANDS: &[Command] = &[
         false
     ),
     command!(
+        "add_media_bin_files",
+        "project media-bin add",
+        "Copy images and other local files into the project's Media Bin and return their project-relative paths without inserting timeline clips",
+        AddMediaBinFilesRequest,
+        false
+    ),
+    command!(
         "move_project_file",
         "project files move",
         "Move a project text file to an unused path",

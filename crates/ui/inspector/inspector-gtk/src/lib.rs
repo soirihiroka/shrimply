@@ -16,6 +16,7 @@ mod project;
 mod section;
 
 pub use shrimply_inspector_core::INSPECTOR_MIN_WIDTH;
+pub use shrimply_inspector_core::project::{INFO_PAGE, SETTINGS_PAGE};
 
 pub fn font_family_selector(
     selected: &shrimply_project_document::project::FontFamily,
@@ -378,13 +379,9 @@ fn reconcile(
     };
     let mut document = InspectorState::inspector_document(&state.core);
     if state.project_settings_only {
-        for category in &mut document.categories {
-            category.items.retain(|item| {
-                matches!(item, shrimply_inspector_ffi::InspectorListItem::Flat(section)
-                    if section.controls.iter().any(|control|
-                        control.kind == shrimply_inspector_core::ControlKind::ProjectSettings))
-            });
-        }
+        document
+            .categories
+            .retain(|category| category.key == SETTINGS_PAGE.0);
     }
     let mut mounted = state.mounted.borrow_mut();
     if let Some((actions, files)) = document.media_bin() {

@@ -27,7 +27,7 @@ mod tag_pill;
 
 pub use activity_indicator::ActivityIndicator;
 pub use code_editor_surface::{
-    EXPRESSION_FORMAT_ACTION, activate_code_editor_history, code_editor_surface,
+    EXPRESSION_FORMAT_ACTION, activate_code_editor_history_command, code_editor_surface,
 };
 pub use color_picker::{
     ColorPicker, ColorPickerBuilder, ColorPickerHandle, ColorPickerParts, WeakColorPickerHandle,
@@ -48,7 +48,8 @@ pub use modifier_menu::{
 };
 pub use multiline_text_input::{MultilineTextInput, MultilineTextInputBuilder};
 pub use number_picker::{
-    Number2Picker, Number3Picker, NumberPicker, NumberPickerHandle, number_field_row,
+    Number2Picker, Number2PickerParts, Number3Picker, NumberPicker, NumberPickerHandle,
+    number_field_row,
 };
 pub use pointer_lock::PointerLock;
 pub use progress_button::{ProgressButton, ProgressButtonState};
