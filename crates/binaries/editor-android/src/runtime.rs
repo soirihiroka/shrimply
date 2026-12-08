@@ -414,10 +414,6 @@ impl Runtime {
                 let font = shrimply_preferences_core::snapshot(&self.backend.preferences)
                     .default_text_font_family;
                 if font != previous_font {
-                    self.inspector = self
-                        .inspector
-                        .take()
-                        .map(|controller| controller.with_default_text_font(font));
                     self.inspector_stamp = None;
                 }
                 Ok(schema)
@@ -786,36 +782,16 @@ impl Runtime {
             self.timeline = self.backend.shared_project().map(|project| {
                 let selection = self.backend.selection.clone();
                 let clipboard = shrimply_property_transfer::new_clipboard();
-                self.inspector = Some(
+                use shrimply_inspector_ffi::InspectorHost;
+                self.inspector = Some(Self::configure_inspector(
                     shrimply_inspector_core::InspectorController::new(
                         project.clone(),
                         self.player.clone(),
                         selection.clone(),
                     )
-                    .with_analysis_backend({
-                        #[cfg(target_os = "android")]
-                        {
-                            shrimply_inspector_core::InspectorAnalysisBackend::default()
-                                .camera(shrimply_preview_render_vulkan::analysis::camera)
-                                .transparent_fill(
-                                    shrimply_preview_render_vulkan::analysis::transparent_fill,
-                                )
-                                .visual_cache_images(
-                                    shrimply_preview_render_vulkan::modifier_cache::bake,
-                                )
-                        }
-                        #[cfg(not(target_os = "android"))]
-                        {
-                            Default::default()
-                        }
-                    })
-                    .with_property_clipboard(clipboard.clone())
-                    .with_preferences(self.backend.preferences.clone())
-                    .with_default_text_font(
-                        shrimply_preferences_core::snapshot(&self.backend.preferences)
-                            .default_text_font_family,
-                    ),
-                );
+                    .with_property_clipboard(clipboard.clone()),
+                    self.backend.preferences.clone(),
+                ));
                 self.project_inspector = self
                     .inspector
                     .clone()

@@ -5,7 +5,10 @@ use ebi_core::cache::Cache;
 pub use ebi_core::reflection::Declaration;
 pub use ebi_core::{Diagnostic, ReflectedInput, Type, Unit, Value, math, reflection::Schema};
 pub use ebi_runtime::{Observation, Snapshot, ebi_lang};
-use shrimply_project_document::project::{ProjectSources, VideoItem, VideoItemContent};
+use shrimply_project_document::{
+    project::{CanvasSize, ProjectSources, VideoItem, VideoItemContent},
+    source_events::ClipContext,
+};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -160,7 +163,8 @@ pub struct Discovery {
     path: PathBuf,
     viewport: Viewport,
     files: Option<ProjectSources>,
-    inputs: Arc<Mutex<BTreeMap<String, serde_json::Value>>>,
+    inputs: Arc<Mutex<ClipContext>>,
+    publication: Arc<super::events::Publication>,
     notify: std::sync::mpsc::SyncSender<()>,
     result: Arc<Mutex<Result<Option<Arc<Observation>>, String>>>,
 }
@@ -174,12 +178,16 @@ impl Discovery {
         viewport: Viewport,
         files: Option<&ProjectSources>,
     ) -> Result<Self, String> {
-        let VideoItemContent::Ebi(settings) = &item.content else {
-            return Err("reflection discovery requires a Ebi clip".into());
+        let canvas = CanvasSize {
+            width: viewport.width,
+            height: viewport.height,
         };
+        let clip = ClipContext::for_item(item, canvas)
+            .ok_or("reflection discovery requires a Ebi clip")?;
         let path = item.source_path().to_owned();
         let files = super::managed_files(item, files)?.cloned();
-        let inputs = Arc::new(Mutex::new(settings.parameters.clone()));
+        let inputs = Arc::new(Mutex::new(clip));
+        let publication = Arc::new(super::events::Publication::default());
         let result = Arc::new(Mutex::new(Ok(None)));
         let (notify, receiver) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -189,33 +197,35 @@ impl Discovery {
                 let files = files.clone();
                 let viewport = viewport.clone();
                 let inputs = inputs.clone();
+                let publication = publication.clone();
                 let result = result.clone();
                 move || {
-                    let runtime = (|| {
-                        let runtime = super::open_runtime(&path, files.as_ref(), viewport)?;
-                        let current_inputs = inputs
-                            .lock()
-                            .expect("Ebi inspector inputs poisoned")
-                            .clone();
-                        runtime.set_inputs(current_inputs)?;
-                        Ok::<_, String>(runtime)
-                    })();
-                    let runtime = match runtime {
+                    let runtime = match super::open_runtime(&path, files.as_ref(), viewport) {
                         Ok(runtime) => runtime,
                         Err(error) => {
                             *result.lock().expect("Ebi inspector result poisoned") = Err(error);
                             return;
                         }
                     };
+                    let configure = || {
+                        let clip = inputs
+                            .lock()
+                            .expect("Ebi inspector inputs poisoned")
+                            .clone();
+                        runtime.set_time_extent(Some(clip.time_extent().seconds))?;
+                        runtime.set_inputs(clip.parameters().clone())?;
+                        publication.configure_clip(clip, runtime.snapshot().requested_inputs);
+                        Ok::<_, String>(())
+                    };
+                    if let Err(error) = configure() {
+                        *result.lock().expect("Ebi inspector result poisoned") = Err(error);
+                        return;
+                    }
                     *result.lock().expect("Ebi inspector result poisoned") =
                         Ok(Some(Arc::new(runtime.observe())));
                     while receiver.recv().is_ok() {
                         while receiver.try_recv().is_ok() {}
-                        let current_inputs = inputs
-                            .lock()
-                            .expect("Ebi inspector inputs poisoned")
-                            .clone();
-                        if let Err(error) = runtime.set_inputs(current_inputs) {
+                        if let Err(error) = configure() {
                             *result.lock().expect("Ebi inspector result poisoned") = Err(error);
                             return;
                         }
@@ -229,6 +239,7 @@ impl Discovery {
             viewport,
             files,
             inputs,
+            publication,
             notify,
             result,
         })
@@ -248,15 +259,17 @@ impl Discovery {
             && &self.viewport == viewport
             && super::managed_files(item, files).is_ok_and(|files| files == self.files.as_ref())
     }
-    pub fn set_inputs(
-        &self,
-        parameters: &BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), String> {
+    pub fn configure(&self, item: &VideoItem) -> Result<(), String> {
         let mut inputs = self.inputs.lock().expect("Ebi inspector inputs poisoned");
-        if &*inputs == parameters {
+        let canvas = CanvasSize {
+            width: self.viewport.width,
+            height: self.viewport.height,
+        };
+        if inputs.matches(item, canvas) {
             return Ok(());
         }
-        inputs.clone_from(parameters);
+        *inputs = ClipContext::for_item(item, canvas)
+            .ok_or("reflection discovery requires a Ebi clip")?;
         drop(inputs);
         match self.notify.try_send(()) {
             Ok(()) | Err(std::sync::mpsc::TrySendError::Full(())) => Ok(()),
@@ -270,6 +283,14 @@ impl Discovery {
             .lock()
             .expect("Ebi inspector result poisoned")
             .clone()
+    }
+
+    pub fn snapshot(&self) -> Result<Option<Snapshot>, String> {
+        Ok(self.observation()?.map(|observation| {
+            let state = observation.snapshot();
+            self.publication.update(&state);
+            state
+        }))
     }
 }
 

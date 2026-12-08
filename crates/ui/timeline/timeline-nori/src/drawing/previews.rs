@@ -198,7 +198,13 @@ pub fn draw_dragged_group(
                 {
                     draw_video_item(
                         draw.painter,
-                        preview_video_marker(source, start, end, PreviewTimeMode::Move),
+                        preview_video_marker(
+                            source,
+                            project.canvas_size,
+                            start,
+                            end,
+                            PreviewTimeMode::Move,
+                        ),
                         video_item_icon(&source.content),
                         draw.timeline_x,
                         y,
@@ -287,6 +293,7 @@ pub fn draw_folded_new_track_preview(
             draw.painter,
             preview_video_marker(
                 source,
+                project.canvas_size,
                 preview.target_start,
                 preview.target_end,
                 PreviewTimeMode::Move,
@@ -563,7 +570,13 @@ pub fn draw_resize_drag(
                 {
                     draw_video_item(
                         draw.painter,
-                        preview_video_marker(source, start, end, PreviewTimeMode::Resize),
+                        preview_video_marker(
+                            source,
+                            project.canvas_size,
+                            start,
+                            end,
+                            PreviewTimeMode::Resize,
+                        ),
                         video_item_icon(&source.content),
                         draw.timeline_x,
                         y,

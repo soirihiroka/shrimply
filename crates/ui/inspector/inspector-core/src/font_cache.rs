@@ -104,10 +104,6 @@ pub struct ProjectFontActivation {
 }
 
 impl ProjectFontActivation {
-    pub async fn wait(self) -> bool {
-        self.receiver.recv().await.is_ok()
-    }
-
     pub fn finished(&self) -> bool {
         match self.receiver.try_recv() {
             Ok(()) | Err(async_channel::TryRecvError::Closed) => true,

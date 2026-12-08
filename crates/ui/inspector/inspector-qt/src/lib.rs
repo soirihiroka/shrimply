@@ -11,13 +11,17 @@ mod value_backend;
 
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::{preferences::SharedPreferences, preview_focus::SharedPreviewFocus};
-use shrimply_inspector_core::{ControlKind, InspectorController, InspectorTarget};
+use shrimply_inspector_core::{
+    ControlKind, InspectorAnalysisBackend, InspectorController, InspectorTarget,
+};
+use shrimply_inspector_ffi::InspectorHost;
 use shrimply_project_document::project::ItemAddress;
 use std::cell::{Cell, RefCell};
 
 use crate::item::InspectorAction;
 use crate::list::{InspectorDocument, PreviewItem};
 use action_controller::*;
+use backend::InspectorBackendRust;
 use timeline_controller::*;
 
 thread_local! {
@@ -25,7 +29,6 @@ thread_local! {
     static PROPERTY_CLIPBOARD: RefCell<Option<shrimply_property_transfer::SharedClipboard>> = const { RefCell::new(None) };
     static PREFERENCES: RefCell<Option<SharedPreferences>> = const { RefCell::new(None) };
     static PREVIEW_FOCUS: RefCell<Option<SharedPreviewFocus>> = const { RefCell::new(None) };
-    static PROJECT_FONTS: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>> = const { RefCell::new(None) };
     static FONT_BROWSER: RefCell<shrimply_inspector_core::font_selector::Browser> = RefCell::new(shrimply_inspector_core::font_selector::Browser::default());
     static PENDING_FONT_EDIT: RefCell<Option<PendingFontEdit>> = const { RefCell::new(None) };
     static CACHE_STATUSES: RefCell<shrimply_inspector_core::CacheStatusTracker<CacheKind>> = RefCell::new(shrimply_inspector_core::CacheStatusTracker::default());
@@ -62,25 +65,35 @@ pub fn init() {
     cxx_qt::init_qml_module!("dev.shrimply.inspector");
 }
 
+impl InspectorHost for InspectorBackendRust {
+    fn format_date(seconds: i64) -> Option<String> {
+        info::format_date(seconds)
+    }
+
+    fn analysis_backend() -> InspectorAnalysisBackend {
+        let backend = InspectorAnalysisBackend::default();
+        #[cfg(any(target_os = "linux", windows))]
+        let backend = backend
+            .camera(shrimply_preview_render_vulkan::analysis::camera)
+            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill);
+        backend
+    }
+}
+
 pub fn install(session: &EditorSession) {
-    let default_font =
-        shrimply_editor_state::preferences::snapshot(&session.preferences).default_text_font_family;
     CONTROLLER.with_borrow_mut(|controller| {
         assert!(controller.is_none(), "Qt inspector is already installed");
-        let core = InspectorController::new(
-            session.project.clone(),
-            session.player_state.clone(),
-            session.selection_state.clone(),
+        let core = InspectorBackendRust::configure_inspector(
+            InspectorController::new(
+                session.project.clone(),
+                session.player_state.clone(),
+                session.selection_state.clone(),
+            )
+            .with_property_clipboard(session.property_clipboard.clone()),
+            session.preferences.clone(),
         )
-        .with_default_text_font(default_font.clone())
-        .with_property_clipboard(session.property_clipboard.clone())
-        .with_preferences(session.preferences.clone());
-        #[cfg(any(target_os = "linux", windows))]
-        let core = core.with_analysis_backend(
-            shrimply_inspector_core::InspectorAnalysisBackend::default()
-                .camera(shrimply_preview_render_vulkan::analysis::camera)
-                .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill),
-        );
+        .with_project_fonts();
+        core.connect_document_refresh("Qt inspector", false, || true, mark_dirty);
         *controller = Some(core);
     });
     PROPERTY_CLIPBOARD.with_borrow_mut(|clipboard| {
@@ -104,27 +117,13 @@ pub fn install(session: &EditorSession) {
         );
         *preview_focus = Some(session.preview_focus.clone());
     });
-    PROJECT_FONTS.with_borrow_mut(|activation| {
-        *activation = shrimply_inspector_core::font_cache::activate_project_google_fonts(
-            &session.project.borrow(),
-            &default_font,
-        );
-    });
-    shrimply_timeline_edit::selection_state::connect_named(
-        &session.selection_state,
-        "Qt inspector selection",
-        mark_dirty,
-    );
     shrimply_editor_state::player_state::connect_named(
         &session.player_state,
         "Qt inspector project",
         |event| match event {
             shrimply_editor_state::player_state::PlayerEvent::State(_) => PLAYHEAD_DIRTY.set(true),
             shrimply_editor_state::player_state::PlayerEvent::Project(change)
-                if change.inspector =>
-            {
-                mark_dirty()
-            }
+                if change.inspector => {}
             shrimply_editor_state::player_state::PlayerEvent::Project(change)
                 if change.video && change.live_preview =>
             {
@@ -161,10 +160,8 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
 
 fn project_dialog_document() -> Option<InspectorDocument> {
     CONTROLLER.with_borrow(|controller| {
-        let snapshot = controller
-            .as_ref()?
-            .snapshot_for(InspectorTarget::Project, None);
-        let document = shrimply_inspector_ffi::basic(snapshot);
+        let controller = controller.as_ref()?.clone().for_project_dialog();
+        let document = InspectorBackendRust::inspector_document(&controller);
         Some(InspectorDocument {
             target: document.target,
             title: document.title,
@@ -179,12 +176,11 @@ pub fn poll_bin_import() -> Option<Result<(), String>> {
 }
 
 fn take_document() -> Option<InspectorDocument> {
-    receive_project_fonts();
     receive_cache_statuses();
     if CONTROLLER.with_borrow(|controller| {
         controller
             .as_ref()
-            .is_some_and(shrimply_inspector_ffi::poll)
+            .is_some_and(InspectorController::poll_document_dependencies)
     }) {
         mark_dirty();
     }
@@ -193,19 +189,7 @@ fn take_document() -> Option<InspectorDocument> {
     }
     CONTROLLER.with_borrow(|controller| {
         let controller = controller.as_ref()?;
-        let preferences = PREFERENCES.with_borrow(|preferences| {
-            shrimply_editor_state::preferences::snapshot(
-                preferences
-                    .as_ref()
-                    .expect("Qt inspector preferences are installed"),
-            )
-        });
-        let shared = shrimply_inspector_ffi::document(
-            controller,
-            info::format_date,
-            &preferences.compute_server_url,
-            &preferences.last_tts_model,
-        );
+        let shared = InspectorBackendRust::inspector_document(controller);
         let preview_item = match &shared.target {
             InspectorTarget::Item(address @ ItemAddress::Video { .. }) => Some(PreviewItem {
                 address: address.clone(),
@@ -223,24 +207,6 @@ fn take_document() -> Option<InspectorDocument> {
         validate_preview_focus(&document);
         Some(document)
     })
-}
-
-fn receive_project_fonts() {
-    let finished = PROJECT_FONTS.with_borrow(|activation| {
-        activation
-            .as_ref()
-            .is_some_and(shrimply_inspector_core::font_cache::ProjectFontActivation::finished)
-    });
-    if !finished {
-        return;
-    }
-    PROJECT_FONTS.with_borrow_mut(|activation| drop(activation.take()));
-    CONTROLLER.with_borrow(|controller| {
-        controller
-            .as_ref()
-            .expect("Qt inspector font activation completed before installation")
-            .refresh_video();
-    });
 }
 
 fn open_font_browser() -> bool {

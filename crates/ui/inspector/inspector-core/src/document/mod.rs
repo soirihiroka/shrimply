@@ -4,7 +4,10 @@ pub mod graph;
 mod layered;
 
 use serde_json::Value;
+use shrimply_editor_state::player_state::{self, PlayerEvent, PositionChange};
 use shrimply_project_document::project::ItemAddress;
+use shrimply_timeline_edit::selection_state;
+use std::rc::Rc;
 
 use crate::{ControlKind, InspectorCommit, InspectorControl, InspectorTarget};
 
@@ -72,46 +75,68 @@ impl InspectorToggleAction {
 }
 
 impl crate::InspectorController {
+    pub fn connect_document_refresh(
+        &self,
+        label: &'static str,
+        refresh_on_seek: bool,
+        host_alive: impl Fn() -> bool + Clone + 'static,
+        refresh: impl Fn() + Clone + 'static,
+    ) {
+        let scope = Rc::downgrade(&self.media_metadata);
+        let alive = move || scope.strong_count() != 0 && host_alive();
+        selection_state::connect_while_alive_named(
+            &self.selection_state,
+            label,
+            alive.clone(),
+            refresh.clone(),
+        );
+        player_state::connect_while_alive_named(&self.player_state, label, alive, move |event| {
+            if matches!(event, PlayerEvent::Project(change) if change.inspector)
+                || (refresh_on_seek
+                    && matches!(event, PlayerEvent::State(change)
+                        if matches!(change.position, Some(PositionChange::Seek | PositionChange::Step))))
+            {
+                refresh();
+            }
+        });
+    }
+
     pub fn poll_document_dependencies(&self) -> bool {
+        let fonts_ready = self
+            .project_fonts
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::font_cache::ProjectFontActivation::finished);
+        if fonts_ready {
+            self.project_fonts.take();
+            self.refresh_video();
+        }
         let pdf = crate::video::pdf::poll_pages();
         if pdf {
             self.normalize_pdf_page(&self.target())
                 .expect("PDF page normalization must succeed");
         }
-        let ebi = self.poll_ebi_parameters();
-        let blender = crate::video::blender::poll_metadata();
-        let manim_scenes = crate::manim_parameters::poll_scenes();
-        let media = self.media_metadata.borrow_mut().poll();
-        let image_sources = self.visual_sources.borrow_mut().poll();
-        let voices = self.voice_models.borrow_mut().poll();
-        let cameras = self.camera_models.borrow_mut().poll();
-        let analysis = self.poll_camera_analysis();
-        let sam2 = self.poll_sam2_analysis();
-        let tts = self.poll_tts();
-        let video_generation = self.poll_video_generation();
-        let fill = self.poll_transparent_fill_analysis();
-        let caches = self.poll_visual_caches();
-        let audio_caches = self.poll_audio_caches();
+        let mut changed = fonts_ready | pdf;
+        changed |= self.poll_ebi_parameters();
+        changed |= crate::video::blender::poll_metadata();
+        changed |= crate::manim_parameters::poll_scenes();
+        changed |= self.media_metadata.borrow_mut().poll();
+        changed |= self.visual_sources.borrow_mut().poll();
+        changed |= self.voice_models.borrow_mut().poll();
+        changed |= self.camera_models.borrow_mut().poll();
+        changed |= self.poll_camera_analysis();
+        changed |= self.poll_sam2_analysis();
+        changed |= self.poll_tts();
+        changed |= self.poll_video_generation();
+        changed |= self.poll_transparent_fill_analysis();
+        changed |= self.poll_visual_caches();
+        changed |= self.poll_audio_caches();
         let loading = self.audio_beat_detection_loading(&self.target());
-        let beats = self.beat_detection_loading.replace(loading) != loading;
-        pdf || ebi
-            || blender
-            || manim_scenes
-            || media
-            || image_sources
-            || voices
-            || cameras
-            || analysis
-            || sam2
-            || tts
-            || video_generation
-            || fill
-            || caches
-            || audio_caches
-            || beats
+        self.beat_detection_loading.replace(loading) != loading || changed
     }
 
     pub fn document_snapshot(&self, server_url: &str) -> crate::InspectorSnapshot {
+        self.retain_analysis_transitions();
         let camera_models = crate::camera_source::cached_tracking_models(server_url);
         let mut snapshot = self.snapshot_with_camera_models(camera_models.as_ref());
         if let Some(manim) = snapshot

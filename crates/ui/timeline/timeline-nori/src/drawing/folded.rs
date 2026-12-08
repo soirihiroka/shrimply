@@ -118,16 +118,16 @@ pub fn draw_expanded_video_tracks(
             {
                 continue;
             }
+            let events = if matches!(item.content, VideoItemContent::Ebi(_)) {
+                project.video_item(&address).and_then(|source| {
+                    shrimply_project_document::source_events::for_item(source, project.canvas_size)
+                })
+            } else {
+                None
+            };
             draw_video_item(
                 draw.painter,
-                NaturalEndMarker {
-                    start: item.start,
-                    end: item.end,
-                    position: video_natural_end_marker(item),
-                    repeat_interval: video_natural_end_interval(item),
-                    real_start: video_real_start(item),
-                    real_end: video_real_end(item),
-                },
+                super::source_events::marker(item, events.as_deref()),
                 if sequence_expanded {
                     Icon("folder-open-symbolic")
                 } else {
@@ -143,7 +143,7 @@ pub fn draw_expanded_video_tracks(
                 item,
                 rect(item_x, y, item_width, TRACK_HEIGHT),
             );
-            super::source_events::draw(draw, project, item, &address, y);
+            super::source_events::draw(draw, item, events.as_deref(), y);
             if !matches!(
                 item.content,
                 VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)

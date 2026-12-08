@@ -41,6 +41,11 @@ pub struct SelectionState {
 impl SelectionState {
     fn selection_changed(&mut self) -> Vec<SelectionListener> {
         self.performance_inspector = false;
+        self.active_listeners()
+    }
+
+    fn active_listeners(&mut self) -> Vec<SelectionListener> {
+        self.listeners.retain(SelectionListener::is_alive);
         self.listeners.clone()
     }
 }
@@ -49,6 +54,13 @@ impl SelectionState {
 struct SelectionListener {
     label: &'static str,
     callback: Rc<dyn Fn()>,
+    alive: Option<Rc<dyn Fn() -> bool>>,
+}
+
+impl SelectionListener {
+    fn is_alive(&self) -> bool {
+        self.alive.as_ref().is_none_or(|alive| alive())
+    }
 }
 
 /// Selection data for cancelling an interaction; subscriptions remain live.
@@ -99,6 +111,20 @@ pub fn connect_named(
     state.borrow_mut().listeners.push(SelectionListener {
         label,
         callback: Rc::new(listener),
+        alive: None,
+    });
+}
+
+pub fn connect_while_alive_named(
+    state: &SharedSelectionState,
+    label: &'static str,
+    alive: impl Fn() -> bool + 'static,
+    listener: impl Fn() + 'static,
+) {
+    state.borrow_mut().listeners.push(SelectionListener {
+        label,
+        callback: Rc::new(listener),
+        alive: Some(Rc::new(alive)),
     });
 }
 
@@ -119,7 +145,7 @@ pub fn set_performance_inspector(state: &SharedSelectionState, visible: bool) {
             return;
         }
         state.performance_inspector = visible;
-        state.listeners.clone()
+        state.active_listeners()
     };
     notify_listeners(listeners);
 }
@@ -671,7 +697,7 @@ pub fn set_selected_gap_address(
 }
 
 fn notify_listeners(listeners: Vec<SelectionListener>) {
-    for listener in listeners {
+    for listener in listeners.into_iter().filter(SelectionListener::is_alive) {
         shrimply_process_reporting::crash::set_context(format!(
             "selection listener begin {}",
             listener.label

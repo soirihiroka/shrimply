@@ -385,6 +385,7 @@ fn ebi_info(
             canvas_size,
             shrimply_project_document::source_events::Events {
                 duration,
+                natural_duration: report.natural_duration().map(|seconds| Time { seconds }),
                 index: report.event_index.clone(),
             },
         );

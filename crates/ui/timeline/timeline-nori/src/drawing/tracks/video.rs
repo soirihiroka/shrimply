@@ -76,19 +76,16 @@ pub fn draw(
             let selected = is_item_selected(selected_items, key.kind, track_index, index);
             if !dragged && !resizing {
                 if item_width >= MIN_DETAILED_ITEM_WIDTH {
+                    let events = shrimply_project_document::source_events::for_item(
+                        item,
+                        project.canvas_size,
+                    );
                     let sequence_expanded =
                         matches!(item.content, VideoItemContent::FoldedSequence(_))
                             && folded_sequence::expanded(project, &[item.id]);
                     draw_video_item(
                         painter,
-                        NaturalEndMarker {
-                            start: item.start,
-                            end: item.end,
-                            position: video_natural_end_marker(item),
-                            repeat_interval: video_natural_end_interval(item),
-                            real_start: video_real_start(item),
-                            real_end: video_real_end(item),
-                        },
+                        super::super::source_events::marker(item, events.as_deref()),
                         if sequence_expanded {
                             Icon("folder-open-symbolic")
                         } else {
@@ -116,7 +113,7 @@ pub fn draw(
                             Color::RED4.alpha_multiply(0.45),
                         );
                     }
-                    super::super::source_events::draw(draw, project, item, &address, y);
+                    super::super::source_events::draw(draw, item, events.as_deref(), y);
                     if !matches!(
                         item.content,
                         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
@@ -179,6 +176,7 @@ pub fn draw(
                     painter,
                     preview_video_marker(
                         source,
+                        project.canvas_size,
                         preview.target_start,
                         preview.target_end,
                         PreviewTimeMode::Move,
