@@ -687,7 +687,7 @@ impl SettingsWindow {
         if *self.ivars().search_results.borrow() != *results {
             self.ivars().search_results.replace(results.clone());
             navigation.setAllowsEmptySelection(true);
-            navigation.deselectAll(None);
+            navigation.selectRowIndexes_byExtendingSelection(&NSIndexSet::new(), false);
             navigation.setRowHeight(if searching {
                 RESULT_ROW_HEIGHT
             } else {
