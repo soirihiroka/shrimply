@@ -156,13 +156,6 @@ impl CanvasView {
     }
 
     fn preview_key_event(&self, event: KeyboardEvent) -> bool {
-        if event.state == KeyState::Pressed
-            && event.key == Key::Character('c')
-            && event.modifiers == Modifiers::META
-            && self.copy_preview_text()
-        {
-            return true;
-        }
         if let Err(error) = self.prepare_preview() {
             self.show_error(&error);
             return true;

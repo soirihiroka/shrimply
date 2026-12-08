@@ -13,6 +13,7 @@ mod menus;
 mod project_chrome;
 mod save;
 pub mod settings;
+mod shortcuts;
 mod timeline;
 mod transport;
 mod trust;
@@ -21,7 +22,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn, NSApplication,
+    NSAlertSecondButtonReturn, NSAlertThirdButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation,
     NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarItem,
@@ -55,6 +56,7 @@ struct EditorIvars {
     fullscreen_preview: Cell<bool>,
     fullscreen: RefCell<fullscreen::State>,
     settings: OnceCell<Retained<settings::SettingsWindow>>,
+    shortcut_settings: OnceCell<Retained<settings::SettingsWindow>>,
     project_title: OnceCell<project_chrome::Title>,
     project_settings: RefCell<Option<(Retained<NSWindow>, shrimply_inspector_appkit::Inspector)>>,
 
@@ -555,10 +557,14 @@ impl Editor {
     }
 
     fn show_shortcuts(&self) {
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(ns_string!("Keyboard Shortcuts"));
-        alert.setInformativeText(ns_string!("⌘1  Toggle Inspector\n⌘2  Toggle Timeline\n⌃⌘F  Fullscreen Preview\n⌘W  Close Window\n⌘Q  Quit\n\nSpace  Play / Pause"));
-        alert.runModal();
+        let window = self.ivars().window.get().expect("window created");
+        self.ivars()
+            .shortcut_settings
+            .get_or_init(|| {
+                let session = self.ivars().session.get().expect("project loaded");
+                settings::SettingsWindow::new_shortcuts(self.mtm(), session.preferences.clone())
+            })
+            .present(window);
     }
 
     fn project_history(&self, redo: bool) {
@@ -731,6 +737,7 @@ pub fn run(path: &Path) -> Result<bool, ()> {
         fullscreen_preview: Cell::new(false),
         fullscreen: RefCell::new(fullscreen::State::default()),
         settings: OnceCell::new(),
+        shortcut_settings: OnceCell::new(),
         project_title: OnceCell::new(),
         project_settings: RefCell::new(None),
         event_monitor: OnceCell::new(),

@@ -285,12 +285,11 @@ DesktopWindow {
 
                 Action {
                     text: backend.translate("Export")
-                    shortcut: "Ctrl+E"
                     enabled: !exportWindow.busy
                     onTriggered: exportWindow.openExport()
                 }
                 MenuSeparator {}
-                Action { text: backend.translate("Quit"); shortcut: StandardKey.Quit; onTriggered: Qt.quit() }
+                Action { text: backend.translate("Quit"); onTriggered: Qt.quit() }
             }
 
             AdaptiveMenu {
@@ -318,7 +317,6 @@ DesktopWindow {
                 }
                 Action {
                     text: backend.translate("Fullscreen Preview")
-                    shortcut: "F11"
                     checkable: true
                     Binding on checked { value: window.fullscreenPreview }
                     onTriggered: window.setPreviewFullscreen(!window.fullscreenPreview)
@@ -345,14 +343,55 @@ DesktopWindow {
         }
     ]
 
-    Shortcut { sequence: StandardKey.Save; enabled: backend.ready; onActivated: backend.save() }
-    Shortcut { sequence: StandardKey.SaveAs; enabled: backend.ready; onActivated: Qt.callLater(backend.showSaveAsDialog) }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: backend.ready; onActivated: backend.undo() }
-    Shortcut { sequences: [StandardKey.Redo]; enabled: backend.ready; onActivated: backend.redo() }
-    Shortcut { sequence: StandardKey.Preferences; enabled: backend.ready; onActivated: preferencesWindow.openPreferences() }
+    property var shortcutCommands: []
+    property var shortcutSequences: ({})
+    function refreshShortcuts() {
+        if (!backend.ready)
+            return
+        const commands = JSON.parse(backend.shortcutBindings())
+        if (!shortcutCommands.length)
+            shortcutCommands = commands
+        const sequences = ({})
+        for (const command of commands)
+            sequences[command.id] = command.sequences
+        shortcutSequences = sequences
+    }
+
+    Repeater {
+        model: window.shortcutCommands
+        Item {
+            id: binding
+            required property var modelData
+            Shortcut {
+                sequences: window.shortcutSequences[binding.modelData.id] || []
+                enabled: backend.ready && (binding.modelData.scope === "editor"
+                    || previewLoader.item?.activeFocus || timelineLoader.item?.activeFocus)
+                autoRepeat: binding.modelData.scope === "playback"
+                onActivated: {
+                    const id = binding.modelData.id
+                    if (binding.modelData.scope === "playback") {
+                        backend.playbackShortcut(id)
+                    } else {
+                        switch (id) {
+                        case "export": if (!exportWindow.busy) exportWindow.openExport(); break
+                        case "toggle-inspector": backend.toggleInspector(); break
+                        case "toggle-timeline": backend.toggleTimeline(); break
+                        case "fullscreen-preview": window.setPreviewFullscreen(!window.fullscreenPreview); break
+                        case "close": window.close(); break
+                        case "quit": Qt.quit(); break
+                        default: Qt.callLater(backend.activateProjectMenu, id)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Connections {
         target: backend
+        function onReadyChanged() { window.refreshShortcuts() }
+        function onShortcutsChanged() { window.refreshShortcuts() }
+        function onProjectShortcutsRequested() { shortcutsWindow.openPreferences() }
         function onProjectPreferencesRequested() { preferencesWindow.openPreferences() }
         function onProjectAboutRequested() { aboutWindow.openAbout() }
     }
@@ -421,6 +460,15 @@ DesktopWindow {
         id: preferencesWindow
         backend: backend
         owner: window
+    }
+
+    PreferencesWindow {
+        id: shortcutsWindow
+        backend: backend
+        owner: window
+        documentProvider: () => backend.shortcutDocument()
+        commandHandler: command => backend.applyShortcutSettings(command)
+        chordRecorder: (key, modifiers) => backend.recordShortcut(key, modifiers)
     }
 
     Timer {
@@ -1446,9 +1494,6 @@ DesktopWindow {
         buttons: MessageDialog.Close
     }
 
-    Shortcut { sequence: "Space"; enabled: backend.ready; onActivated: backend.togglePlaying() }
-    Shortcut { sequence: "Left"; enabled: backend.ready; onActivated: backend.stepFrame(-1) }
-    Shortcut { sequence: "Right"; enabled: backend.ready; onActivated: backend.stepFrame(1) }
     Shortcut {
         sequence: "Escape"
         enabled: window.fullscreenPreview

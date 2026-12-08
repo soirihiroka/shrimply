@@ -6,16 +6,17 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBezelStyle,
     NSButton, NSButtonType, NSCellImagePosition, NSColor, NSControl, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSImage,
-    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPasteboard,
-    NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSSplitViewItemCollapseBehavior, NSStackView,
-    NSStepper, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
-    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewGridLineStyle, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextAlignment,
-    NSTextField, NSTextFieldBezelStyle, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarItem,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindow,
-    NSWindowDelegate, NSWindowOrderingMode, NSWindowTitleVisibility, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent,
+    NSEventMask, NSFont, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton,
+    NSScrollView, NSSearchField, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSStackView, NSStepper, NSTableColumn,
+    NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewGridLineStyle, NSTableViewRowSizeStyle,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldBezelStyle, NSTextView, NSToolbar,
+    NSToolbarDelegate, NSToolbarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
+    NSViewController, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowTitleVisibility,
+    NSWorkspace,
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{
@@ -29,20 +30,14 @@ use shrimply_components_appkit::{
     ActionButton, ColorPicker, StringChoice, StringSelector, Switch, bundled_symbol, column_append,
     column_stack, row_stack, table_cell,
 };
-use shrimply_editor_state::preferences::{self, PreferenceId, PreferencePage, SharedPreferences};
+use shrimply_editor_state::preferences::{self, PreferenceId, SharedPreferences};
 use shrimply_i18n::text;
 use shrimply_settings_ffi::Preferences;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 
 const SIDEBAR_FRACTION: f64 = 0.22;
-
-fn settings_toolbar_items() -> Retained<NSArray<NSString>> {
-    NSArray::from_slice(&[
-        unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier },
-        ns_string!("SettingsPage"),
-    ])
-}
 
 type FormParts = NSArray<AnyObject>;
 
@@ -68,6 +63,7 @@ struct Layout {
     navigation: Retained<NSTableView>,
     compact: Retained<NSPopUpButton>,
     form: Retained<NSView>,
+    search: Option<Retained<NSSearchField>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,6 +131,8 @@ pub struct PreferencesIvars {
     store: SharedPreferences,
     settings: RefCell<Preferences>,
     layout: OnceCell<Layout>,
+    categories: OnceCell<Vec<Value>>,
+    search_model: OnceCell<Value>,
     selected: Cell<usize>,
     displayed: RefCell<Value>,
     lists: RefCell<Vec<SettingsList>>,
@@ -178,25 +176,28 @@ define_class!(
     unsafe impl NSToolbarDelegate for SettingsWindow {
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
         fn toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            settings_toolbar_items()
+            self.toolbar_identifiers()
         }
 
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed_toolbar_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            settings_toolbar_items()
+            self.toolbar_identifiers()
         }
 
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
         fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSString, _inserting: bool) -> Option<Retained<NSToolbarItem>> {
-            self.ivars().layout.get()
-                .filter(|_| identifier == ns_string!("SettingsPage"))
-                .map(|layout| {
-                    let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
-                    item.setView(Some(&layout.compact));
-                    item.setAutovalidates(false);
-                    item.setHidden(!layout.sidebar.isCollapsed());
-                    item
-                })
+            let layout = self.ivars().layout.get()?;
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
+            if identifier == ns_string!("SettingsSearch") {
+                item.setView(Some(layout.search.as_deref()?.as_ref()));
+            } else if identifier == ns_string!("SettingsPage") {
+                item.setView(Some(&layout.compact));
+                item.setHidden(!layout.sidebar.isCollapsed());
+            } else {
+                return None;
+            }
+            item.setAutovalidates(false);
+            Some(item)
         }
     }
 
@@ -206,7 +207,7 @@ define_class!(
         #[unsafe(method(numberOfRowsInTableView:))]
         fn number_of_rows(&self, table: &NSTableView) -> isize {
             if self.is_sidebar(table) {
-                return PreferencePage::ALL.len() as isize;
+                return self.categories().len() as isize;
             }
             self.ivars().lists.borrow().iter()
                 .find(|list| &*list.table == table)
@@ -219,7 +220,7 @@ define_class!(
         fn table_row(&self, table: &NSTableView, _column: Option<&NSTableColumn>, row: isize) -> Option<Retained<NSView>> {
             usize::try_from(row).ok().and_then(|index| {
                 if self.is_sidebar(table) {
-                    return PreferencePage::ALL.get(index).map(|page| sidebar_row(*page, self.mtm()));
+                    return self.categories().get(index).map(|page| sidebar_row(page, self.mtm()));
                 }
                 let lists = self.ivars().lists.borrow();
                 let list = lists.iter().find(|list| &*list.table == table)?;
@@ -294,6 +295,20 @@ define_class!(
             }
         }
 
+        #[unsafe(method(searchCategories:))]
+        fn search_categories(&self, sender: &NSSearchField) {
+            let search = self.ivars().search_model.get().expect("category search");
+            let mut command = search["command"].clone();
+            let query = sender.stringValue().to_string();
+            if !query.is_empty()
+                && let Some(index) = self.categories().iter().position(|page| page["id"] == search["results_page"])
+            {
+                self.ivars().selected.set(index);
+            }
+            command["query"] = json!(query);
+            self.apply(&command);
+        }
+
         #[unsafe(method(setSettingsNumber:))]
         fn set_settings_number(&self, sender: &NSControl) {
             let id = PreferenceId::ALL[sender.tag() as usize];
@@ -359,10 +374,32 @@ define_class!(
 
 impl SettingsWindow {
     pub fn new(mtm: MainThreadMarker, store: Option<SharedPreferences>) -> Retained<Self> {
+        Self::with_document(
+            mtm,
+            store.unwrap_or_else(preferences::open_with_defaults),
+            Preferences::default(),
+        )
+    }
+
+    pub(super) fn new_shortcuts(mtm: MainThreadMarker, store: SharedPreferences) -> Retained<Self> {
+        Self::with_document(
+            mtm,
+            store,
+            Preferences::for_shortcuts(preferences::shortcuts::Platform::AppKit),
+        )
+    }
+
+    fn with_document(
+        mtm: MainThreadMarker,
+        store: SharedPreferences,
+        settings: Preferences,
+    ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PreferencesIvars {
-            store: store.unwrap_or_else(preferences::open_with_defaults),
-            settings: RefCell::new(Preferences::default()),
+            store,
+            settings: RefCell::new(settings),
             layout: OnceCell::new(),
+            categories: OnceCell::new(),
+            search_model: OnceCell::new(),
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
             lists: RefCell::new(Vec::new()),
@@ -439,12 +476,56 @@ impl SettingsWindow {
         }
     }
 
+    fn toolbar_identifiers(&self) -> Retained<NSArray<NSString>> {
+        let separator = unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier };
+        let mut items = vec![separator, ns_string!("SettingsPage")];
+        if self.ivars().search_model.get().is_some() {
+            items.push(ns_string!("SettingsSearch"));
+        }
+        NSArray::from_slice(&items)
+    }
+
+    fn categories(&self) -> &[Value] {
+        self.ivars()
+            .categories
+            .get()
+            .expect("category settings document")
+    }
+
     fn build(&self) -> Layout {
         let mtm = self.mtm();
+        let document = self
+            .ivars()
+            .settings
+            .borrow_mut()
+            .snapshot(&self.ivars().store);
+        self.ivars()
+            .categories
+            .set(items(&document["controls"]).to_vec())
+            .expect("set settings categories once");
+        let search = document["search"]["placeholder"]
+            .as_str()
+            .map(|placeholder| {
+                self.ivars()
+                    .search_model
+                    .set(document["search"].clone())
+                    .expect("set search once");
+                let search = NSSearchField::initWithFrame(
+                    NSSearchField::alloc(mtm),
+                    NSRect::new(NSPoint::ZERO, NSSize::new(200.0, 26.0)),
+                );
+                search.setPlaceholderString(Some(&NSString::from_str(placeholder)));
+                search.setSendsSearchStringImmediately(true);
+                unsafe {
+                    search.setTarget(Some(self));
+                    search.setAction(Some(sel!(searchCategories:)));
+                }
+                search
+            });
         let size = NSSize::new(810.0, 600.0);
         let window = chrome::window(
             chrome::WindowRole::Settings,
-            &text(preferences::SETTINGS_TITLE),
+            string(&document["title"]),
             size,
             NSSize::new(460.0, 390.0),
             mtm,
@@ -480,13 +561,13 @@ impl SettingsWindow {
         );
 
         let compact = shrimply_components_appkit::menu::popup(NSRect::ZERO, false, mtm);
-        for (index, page) in PreferencePage::ALL.into_iter().enumerate() {
-            let name = text(page.title());
-            compact.addItemWithTitle(&NSString::from_str(&name));
+        for (index, page) in self.categories().iter().enumerate() {
+            let name = string(&page["label"]);
+            compact.addItemWithTitle(&NSString::from_str(name));
             compact
                 .itemAtIndex(index as isize)
                 .expect("category menu item")
-                .setImage(Some(&bundled_symbol(page.icon(), &name)));
+                .setImage(Some(&bundled_symbol(string(&page["icon"]), name)));
         }
         unsafe {
             compact.setTarget(Some(self));
@@ -518,6 +599,7 @@ impl SettingsWindow {
             navigation,
             compact,
             form,
+            search,
         }
     }
 
@@ -743,11 +825,8 @@ impl SettingsWindow {
             self.update_editor(false, status["error"].as_str());
         }
         let index = self.ivars().selected.get();
-        let id = format!("preferences:{}", PreferencePage::ALL[index].id());
-        let page = items(&document["controls"])
-            .iter()
-            .find(|page| page["id"] == id)
-            .expect("shared settings page");
+        let page = &items(&document["controls"])[index];
+        let id = string(&page["id"]);
         if *self.ivars().displayed.borrow() == *page {
             return;
         }
@@ -772,6 +851,9 @@ impl SettingsWindow {
         });
         let sections: Vec<Retained<FormParts>> = items(&page["controls"])
             .iter()
+            .filter(|section| {
+                !items(&section["controls"]).is_empty() || section["header_action"].is_object()
+            })
             .map(|section| {
                 let title = NSString::from_str(if section["label"] == page["label"] {
                     ""
@@ -804,7 +886,7 @@ impl SettingsWindow {
             })
             .collect();
         let sections = NSArray::from_retained_slice(&sections);
-        let page = NSString::from_str(&id);
+        let page = NSString::from_str(id);
         // Both sides run on the main thread; Swift retains the snapshot's views and strings.
         unsafe {
             shrimply_settings_form_update(
@@ -1076,11 +1158,15 @@ impl SettingsWindow {
     }
 
     fn command_button(&self, control: &Value) -> ActionButton {
-        let command = control["command"].clone();
+        let action = control.clone();
         let weak = Weak::new(self);
         let activate = move || {
             if let Some(settings) = weak.load() {
-                settings.apply(&command);
+                if action["choices"].is_array() {
+                    settings.show_action_dialog(&action);
+                } else {
+                    settings.apply(&action["command"]);
+                }
             }
         };
         let label = string(&control["label"]);
@@ -1129,7 +1215,10 @@ impl SettingsWindow {
             picker.view().setEnabled(enabled);
             return settings_row(title, subtitle, Some(picker.view().as_ref()));
         }
-        let button_title = if id.is_none() {
+        let shortcut = editor["shortcut"] == true;
+        let button_title = if shortcut {
+            display.into()
+        } else if id.is_none() {
             title.into()
         } else {
             text(if display.is_empty() {
@@ -1149,7 +1238,9 @@ impl SettingsWindow {
             mtm,
         );
         button.view().setEnabled(enabled);
-        let (label, subtitle) = if id.is_some() {
+        let (label, subtitle) = if shortcut {
+            (title, subtitle)
+        } else if id.is_some() {
             (
                 title,
                 if display.is_empty() {
@@ -1225,6 +1316,10 @@ impl SettingsWindow {
     }
 
     fn edit(&self, editor: &Value) {
+        if editor["shortcut"] == true {
+            self.edit_shortcut(editor);
+            return;
+        }
         let form = &self.ivars().layout.get().expect("settings layout").form;
         self.ivars()
             .editor_command
@@ -1240,6 +1335,80 @@ impl SettingsWindow {
         if editor["discovery"].is_object() {
             self.apply(&editor["discovery"]);
         }
+    }
+
+    fn edit_shortcut(&self, editor: &Value) {
+        use preferences::shortcuts::Platform;
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(string(&editor["title"])));
+        alert.setInformativeText(&NSString::from_str(string(&editor["instruction"])));
+        let apply = alert.addButtonWithTitle(&NSString::from_str(string(&editor["confirm_label"])));
+        apply.setEnabled(false);
+        alert.addButtonWithTitle(&NSString::from_str(string(&editor["cancel_label"])));
+        for action in ["clear", "reset"] {
+            let button =
+                alert.addButtonWithTitle(&NSString::from_str(string(&editor[action]["label"])));
+            button.setEnabled(editor[action]["enabled"] == true);
+        }
+        let recorded = Rc::new(Cell::new(None));
+        let handler = RcBlock::new({
+            let alert = Weak::new(&*alert);
+            let recorded = recorded.clone();
+            move |event: std::ptr::NonNull<NSEvent>| {
+                let Some(alert) = alert.load() else {
+                    return event.as_ptr();
+                };
+                let key = unsafe { event.as_ref() };
+                if key
+                    .window(alert.mtm())
+                    .is_none_or(|window| window != alert.window())
+                    || key.charactersIgnoringModifiers().is_some_and(|value| {
+                        matches!(
+                            value.to_string().as_str(),
+                            "\u{1b}" | "\r" | "\n" | "\t" | "\u{19}"
+                        )
+                    })
+                {
+                    return event.as_ptr();
+                }
+                if let Some(chord) = super::shortcuts::chord(key) {
+                    recorded.set(Some(chord));
+                    alert.setInformativeText(&NSString::from_str(&chord.label(Platform::AppKit)));
+                    apply.setEnabled(true);
+                }
+                std::ptr::null_mut()
+            }
+        });
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
+        }
+        .expect("install shortcut recorder");
+        loop {
+            let command = match alert.runModal() - NSAlertFirstButtonReturn {
+                0 => {
+                    let Some(chord) = recorded.get() else { break };
+                    let mut command = editor["command"].clone();
+                    command["chord"] = json!(chord.to_string());
+                    command
+                }
+                2 => editor["clear"]["command"].clone(),
+                3 => editor["reset"]["command"].clone(),
+                _ => break,
+            };
+            let result = self
+                .ivars()
+                .settings
+                .borrow_mut()
+                .apply(&self.ivars().store, &command);
+            match result {
+                Ok(document) => {
+                    self.render(&document);
+                    break;
+                }
+                Err(error) => alert.setInformativeText(&NSString::from_str(&error)),
+            }
+        }
+        unsafe { NSEvent::removeMonitor(&monitor) };
     }
 
     fn update_editor(&self, pending: bool, message: Option<&str>) {
@@ -1369,7 +1538,7 @@ fn settings_table(
     table
 }
 
-fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> {
+fn sidebar_row(page: &Value, mtm: MainThreadMarker) -> Retained<NSView> {
     const TILE_SIZE: f64 = 20.0;
     const TILE_RADIUS: f64 = 5.0;
     const GLYPH_INSET: f64 = 3.0;
@@ -1384,7 +1553,7 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
     gradient.setCornerRadius(TILE_RADIUS);
     gradient.setCornerCurve(unsafe { kCACornerCurveContinuous });
     gradient.setMasksToBounds(true);
-    let rgb = u32::from_str_radix(&page.color()[1..], 16).expect("settings color");
+    let rgb = u32::from_str_radix(&string(&page["color"])[1..], 16).expect("settings color");
     let base = NSColor::colorWithDeviceRed_green_blue_alpha(
         f64::from((rgb >> 16) & 255) / 255.0,
         f64::from((rgb >> 8) & 255) / 255.0,
@@ -1424,8 +1593,8 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
     layer.setShadowRadius(1.5);
     layer.setShadowOffset(NSSize::new(0.0, -1.0));
     layer.addSublayer(&gradient);
-    let title = text(page.title());
-    let glyph = bundled_symbol(page.icon(), &title);
+    let title = string(&page["label"]);
+    let glyph = bundled_symbol(string(&page["icon"]), title);
     let image = NSImageView::imageViewWithImage(&glyph, mtm);
     image.setContentTintColor(Some(&NSColor::whiteColor()));
     let glyph_size = TILE_SIZE - 2.0 * GLYPH_INSET;
@@ -1443,7 +1612,7 @@ fn sidebar_row(page: PreferencePage, mtm: MainThreadMarker) -> Retained<NSView> 
         .setActive(true);
 
     let row = row_stack(8.0, mtm);
-    let label = settings_label(&title, mtm);
+    let label = settings_label(title, mtm);
     row.addArrangedSubview(&tile);
     row.addArrangedSubview(&label);
     table_cell(&row, &label, 2.0, mtm).into_super()

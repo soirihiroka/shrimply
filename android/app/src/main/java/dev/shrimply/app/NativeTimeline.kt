@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
@@ -41,6 +42,7 @@ internal object NativeTimeline {
     external fun visible(handle: Long, role: Int, visible: Boolean)
     external fun resize(handle: Long, role: Int, width: Int, height: Int)
     external fun active(handle: Long, active: Boolean)
+    external fun recordShortcut(key: Int, character: Int, modifiers: Int): String
     external fun input(handle: Long, role: Int, batch: FloatArray): Boolean
     external fun dragOver(handle: Long, payload: String, x: Float, y: Float, files: Boolean)
     external fun destroy(handle: Long)
@@ -158,3 +160,10 @@ internal class TimelineSession(context: Context, stress: Boolean, benchmark: Boo
         executor.shutdown()
     }
 }
+
+internal fun KeyEvent.shortcutModifiers(): Int =
+    (if (isShiftPressed) 4 else 0) or (if (isCtrlPressed) 8 else 0) or
+        (if (isAltPressed) 16 else 0) or (if (isMetaPressed) 32 else 0)
+
+internal fun KeyEvent.shortcutCharacter(): Int =
+    getUnicodeChar(metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK).inv())

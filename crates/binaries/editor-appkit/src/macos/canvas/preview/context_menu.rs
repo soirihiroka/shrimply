@@ -5,7 +5,7 @@ use objc2_foundation::{NSNumber, NSString, ns_string};
 use shrimply_preview_render_core::playback::toolbar::{self, ContextRequest};
 
 impl CanvasView {
-    pub(super) fn copy_preview_text(&self) -> bool {
+    pub(in crate::macos::canvas) fn copy_preview_text(&self) -> bool {
         let content = self.ivars().content.borrow();
         let Content::Preview(state) = &*content else {
             return false;

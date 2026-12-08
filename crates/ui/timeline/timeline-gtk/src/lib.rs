@@ -89,13 +89,10 @@ pub fn new(
         .vexpand(false)
         .build();
     area.set_focusable(true);
-    let toggle_state = player_state.clone();
-    let speed_state = player_state.clone();
-    playback_shortcuts::attach_space_play_toggle(
-        &area,
-        move || player_state::toggle_playing(&toggle_state),
-        move || player_state::step_playback_speed_forward(&speed_state),
-    );
+    playback_shortcuts::attach(&area, Some(preferences.clone()), {
+        let player = player_state.clone();
+        move |command| shrimply_editor_state::shortcuts::playback(&player, command)
+    });
 
     let runtime = Rc::new(RefCell::new(TimelineRuntime::new(
         project.clone(),

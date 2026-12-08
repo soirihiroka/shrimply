@@ -22,22 +22,25 @@ pub struct TrackDeletion {
 }
 
 impl KeyAction {
-    /// Shared key bindings; native adapters supply their platform shortcut modifier.
-    pub fn from_key(key: char, shortcut: bool, shift: bool) -> Option<Self> {
-        Some(match (key.to_ascii_lowercase(), shortcut) {
-            ('\u{1b}', _) => Self::Cancel,
-            ('c', true) => Self::Copy,
-            ('x', true) => Self::Cut,
-            ('v', true) if shift => Self::ReplaceProperties,
-            ('v', true) => Self::Paste,
-            ('g', true) if shift => Self::Ungroup,
-            ('g', true) => Self::Group,
-            ('s', false) => Self::Split { select_left: shift },
-            ('q', false) => Self::RippleTrim,
-            ('z', false) => Self::ToggleZoom,
-            ('d' | '\u{7f}' | '\u{8}' | '\u{f728}', false) => Self::Delete { ripple: shift },
-            _ => return None,
-        })
+    pub fn from_shortcut(command: shrimply_preferences_core::shortcuts::Command) -> Self {
+        use shrimply_preferences_core::shortcuts::Command;
+        match command {
+            Command::Copy => Self::Copy,
+            Command::Cut => Self::Cut,
+            Command::Paste => Self::Paste,
+            Command::ReplaceProperties => Self::ReplaceProperties,
+            Command::Group => Self::Group,
+            Command::Ungroup => Self::Ungroup,
+            Command::Split | Command::SplitLeft => Self::Split {
+                select_left: command == Command::SplitLeft,
+            },
+            Command::RippleTrim => Self::RippleTrim,
+            Command::Delete | Command::RippleCut => Self::Delete {
+                ripple: command == Command::RippleCut,
+            },
+            Command::Zoom => Self::ToggleZoom,
+            _ => unreachable!("timeline shortcut"),
+        }
     }
 }
 

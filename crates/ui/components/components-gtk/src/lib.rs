@@ -20,6 +20,7 @@ pub mod project_open;
 pub mod project_save;
 pub mod project_settings;
 pub mod resource_pipeline;
+pub mod shortcuts;
 pub mod toast;
 pub mod touch;
 pub mod ui;
