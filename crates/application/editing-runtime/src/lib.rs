@@ -339,6 +339,7 @@ fn start_session(
                 Err("editing API client canceled the request".to_string())
             } else {
                 match work.command {
+                    BridgeCommand::ProjectName => Ok(json!(project.borrow().name)),
                     BridgeCommand::Execute(call) => {
                         execute::call(
                             execute::Context {
@@ -485,6 +486,13 @@ impl EditingRpc {
                 "editing command sent to the wrong RPC",
             ));
         }
+        let result = self.submit(command, presence).await?;
+        shrimply_rpc::encode(&result)
+            .map(|msgpack| Response::new(editing_rpc::Reply { msgpack }))
+            .map_err(|error| Status::internal(error.to_string()))
+    }
+
+    async fn submit(&self, command: BridgeCommand, presence: bool) -> Result<Value, Status> {
         let queue = if presence {
             &self.presence_sender
         } else {
@@ -509,12 +517,9 @@ impl EditingRpc {
                 .map_err(|_| Status::unavailable("editing API executor dropped the response"))?
                 .map_err(Status::failed_precondition)
         };
-        let result = tokio::time::timeout(EDIT_EXECUTION_TIMEOUT, execute)
+        tokio::time::timeout(EDIT_EXECUTION_TIMEOUT, execute)
             .await
-            .map_err(|_| Status::deadline_exceeded("editing API response timed out"))??;
-        shrimply_rpc::encode(&result)
-            .map(|msgpack| Response::new(editing_rpc::Reply { msgpack }))
-            .map_err(|error| Status::internal(error.to_string()))
+            .map_err(|_| Status::deadline_exceeded("editing API response timed out"))?
     }
 }
 
@@ -550,9 +555,25 @@ impl EditingService for EditingRpc {
         &self,
         request: Request<editing_rpc::Project>,
     ) -> Result<Response<editing_rpc::Ready>, Status> {
-        self.verify_path(&request.into_inner().path)?;
+        let path = request.into_inner().path;
+        let (project_path, project_name) = if path.is_empty() {
+            let name = tokio::time::timeout(
+                Duration::from_secs(1),
+                self.submit(BridgeCommand::ProjectName, false),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|value| value.as_str().map(str::to_owned));
+            (Some(self.project_path.to_string()), name)
+        } else {
+            self.verify_path(&path)?;
+            (None, None)
+        };
         Ok(Response::new(editing_rpc::Ready {
             mode: "headless".into(),
+            project_path,
+            project_name,
         }))
     }
 

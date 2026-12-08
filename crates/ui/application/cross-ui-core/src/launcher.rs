@@ -3,6 +3,7 @@ use shrimply_editing_runtime::attached::BuildVersion;
 pub use shrimply_editing_runtime::attached::restart_local_service;
 use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
 use shrimply_project_document::project;
+use shrimply_project_service::catalog::search;
 pub use shrimply_project_service::catalog::{
     ProjectCatalog, ProjectEntry, ProjectSource, list as load_projects, local_catalog,
 };
@@ -142,7 +143,7 @@ impl Launcher {
     }
 
     pub fn set_search(&mut self, query: &str) {
-        self.query = query.trim().to_lowercase();
+        self.query = query.to_owned();
         self.refresh_visible();
     }
 
@@ -160,6 +161,7 @@ impl Launcher {
     }
 
     fn refresh_visible(&mut self) {
+        let matches = search(&self.query);
         self.visible = self
             .projects
             .iter()
@@ -171,7 +173,7 @@ impl Launcher {
                         .as_ref()
                         .map_or(LOCAL_SOURCE, |link| link.server.as_str())
                         == self.source)
-                    && project.matches(&self.query))
+                    && matches(project))
                 .then_some(index)
             })
             .collect();

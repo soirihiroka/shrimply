@@ -203,6 +203,7 @@ pub struct SessionState {
 #[serde(rename_all = "snake_case", tag = "command", content = "payload")]
 pub enum BridgeCommand {
     Snapshot,
+    ProjectName,
     FlushCheckpoint,
     ReloadCheckpoint,
     Execute(ApiCall),
@@ -227,6 +228,19 @@ pub struct ProjectLoginRequest {
     /// Account name. Supply the password through standard input or SHRIMPLY_PROJECT_SERVER_PASSWORD.
     pub username: String,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListProjectsRequest {
+    /// Project server base URL. Omit to search recent local projects and configured servers.
+    pub server: Option<String>,
+    /// Case-insensitive substring, matched using the launcher search.
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListSessionsRequest {}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

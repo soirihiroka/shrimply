@@ -1,7 +1,9 @@
 use std::{
     ffi::OsString,
+    fs,
     mem::{size_of, size_of_val},
     os::windows::io::AsRawHandle,
+    path::PathBuf,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -81,6 +83,7 @@ pub async fn connect(path: &Path, owner_pid: u32) -> Result<Channel, tonic::tran
 
 pub struct Listener {
     name: OsString,
+    path: PathBuf,
     security: Vec<u16>,
     next: NamedPipeServer,
 }
@@ -94,8 +97,12 @@ impl Listener {
             .chain([0])
             .collect();
         let next = create_pipe(&name, &security, true)?;
+        // Publish the endpoint in the runtime directory used for session discovery.
+        fs::create_dir_all(path.parent().expect("editing runtime directory"))?;
+        fs::File::create(path)?;
         Ok(Self {
             name,
+            path: path.to_owned(),
             security,
             next,
         })
@@ -108,6 +115,12 @@ impl Listener {
             let connected = std::mem::replace(&mut listener.next, next);
             Ok(Some((Pipe(connected), listener)))
         })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
     }
 }
 
