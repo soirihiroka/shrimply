@@ -74,8 +74,10 @@ internal fun ProjectApp(
     val event by timeline.snapshot
     val status = event.optJSONObject("status") ?: JSONObject()
     val project = status.optJSONObject("project")
+    val projectPath = project?.getString("path")
+    val localProjectPath = projectPath.takeUnless { project?.optBoolean("remote") == true }
     val workspaceState = rememberSaveableStateHolder()
-    val workspaceKey = project?.getString("path") ?: "launcher"
+    val workspaceKey = projectPath ?: "launcher"
     DisposableEffect(workspaceKey) { onDispose { workspaceState.removeState(workspaceKey) } }
     val playback = event.optJSONObject("playback") ?: JSONObject()
     val scope = rememberCoroutineScope()
@@ -179,9 +181,9 @@ internal fun ProjectApp(
         catch (failure: Exception) { files.cancelOpen(); throw failure }
     }
     suspend fun closeProject() {
-        val path = project?.getString("path") ?: return
+        if (projectPath == null) return
         timeline.request("save")
-        files.flush(path)
+        localProjectPath?.let { files.flush(it) }
         timeline.request("close")
     }
     suspend fun requestOpen(path: String, reconciled: Boolean = false) {
@@ -207,18 +209,17 @@ internal fun ProjectApp(
         openFolder.launch(null)
     }
     val exportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null && project != null) action {
-            val path = project.getString("path")
-            if (!project.optBoolean("remote")) {
-                timeline.request("export", "project_path" to path)
-                files.exportTree(path, uri) { file -> scope.launch { progress = file } }
+        if (uri != null && projectPath != null) action {
+            if (localProjectPath != null) {
+                timeline.request("export", "project_path" to localProjectPath)
+                files.exportTree(localProjectPath, uri) { file -> scope.launch { progress = file } }
             } else {
                 val folder = withContext(Dispatchers.IO) {
                     java.nio.file.Files.createTempDirectory(files.projectDirectory().toPath(), "export-").toFile()
                 }
                 try {
-                    val copy = File(folder, File(path).name).absolutePath
-                    timeline.request("export", "project_path" to path, "path" to copy)
+                    val copy = File(folder, File(projectPath).name).absolutePath
+                    timeline.request("export", "project_path" to projectPath, "path" to copy)
                     files.exportTree(copy, uri) { file -> scope.launch { progress = file } }
                 } finally {
                     withContext(Dispatchers.IO) { folder.deleteRecursively() }
@@ -330,8 +331,8 @@ internal fun ProjectApp(
     LaunchedEffect(status.optString("watch_error")) {
         status.optString("watch_error").takeIf { it.isNotEmpty() && it != "null" }?.let { error = it }
     }
-    DisposableEffect(project?.optString("path")) {
-        val owner = files.attach(project?.optString("path")) { error = it }
+    DisposableEffect(localProjectPath) {
+        val owner = files.attach(localProjectPath) { error = it }
         onDispose { files.detach(owner) }
     }
     BackHandler(project != null && !busy) { action { closeProject() } }
@@ -380,7 +381,7 @@ internal fun ProjectApp(
                         "" -> Unit
                         "new-project" -> showCreateProject()
                         "open-project" -> showOpenProject()
-                        "flush" -> files.flush(path)
+                        "flush" -> localProjectPath?.let { files.flush(it) }
                         "save-as" -> exportFolder.launch(null)
                         "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
                         "show_preferences" -> openSettings()
