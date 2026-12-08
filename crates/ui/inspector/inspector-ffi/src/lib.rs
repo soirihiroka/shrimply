@@ -468,7 +468,11 @@ fn document(
     remembered_tts_model: &str,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
-    let media = controller.document_metadata(snapshot.media.as_ref(), format_date);
+    let media = if snapshot.target == InspectorTarget::Project {
+        None
+    } else {
+        controller.document_metadata(snapshot.media.as_ref(), format_date)
+    };
     let source = snapshot.media.as_ref().map_or(
         shrimply_inspector_core::info::SourceMetadata::None,
         |media| media.selected,

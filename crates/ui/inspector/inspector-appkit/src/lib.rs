@@ -142,18 +142,6 @@ impl Inspector {
         let controller = if project_dialog {
             controller.for_project_dialog()
         } else {
-            let dirty = Rc::downgrade(&dirty);
-            let scope = dirty.clone();
-            controller.connect_document_refresh(
-                "AppKit inspector",
-                true,
-                move || scope.strong_count() != 0,
-                move || {
-                    if let Some(dirty) = dirty.upgrade() {
-                        dirty.set(true);
-                    }
-                },
-            );
             controller.with_project_fonts()
         };
         let state = Rc::new(State {
@@ -177,6 +165,20 @@ impl Inspector {
             media_drop: RefCell::new(Weak::default()),
             media_selection: Default::default(),
         });
+        if !project_dialog {
+            let scope = Rc::downgrade(&state);
+            let view = scope.clone();
+            state.controller.connect_document_refresh(
+                "AppKit inspector",
+                true,
+                move || scope.strong_count() != 0,
+                move || {
+                    if let Some(view) = view.upgrade() {
+                        view.dirty.set(true);
+                    }
+                },
+            );
+        }
         shrimply_editor_state::preferences::connect(&preferences, {
             let state = Rc::downgrade(&state);
             move |preferences| {
