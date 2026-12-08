@@ -511,8 +511,10 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                                 .flatten();
                         pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
                     }
-                    VideoEvent::Clear { revision, .. } => {
-                        pipeline.on_clear(*revision);
+                    VideoEvent::Clear {
+                        position, revision, ..
+                    } => {
+                        pipeline.on_clear(*position, *revision);
                     }
                     _ => {}
                 }
@@ -565,15 +567,16 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 VideoCommand::Render { position, accuracy },
             );
         }
-        if let Some(ocr_update) = step.ocr {
-            with_surface(&mut |surface| match ocr_update {
-                pipeline::OcrUpdate::Reset => surface.reset_text(),
-                pipeline::OcrUpdate::Started => surface.begin_text_recognition(),
-                pipeline::OcrUpdate::Finished {
+        let mut ocr_update = step.ocr;
+        if ocr_update.is_some() {
+            with_surface(&mut |surface| match ocr_update.take() {
+                Some(pipeline::OcrUpdate::Reset) => surface.reset_text(),
+                Some(pipeline::OcrUpdate::Started) => surface.begin_text_recognition(),
+                Some(pipeline::OcrUpdate::Finished {
                     position,
                     revision,
                     result,
-                } => surface.finish_text_recognition(
+                }) => surface.finish_text_recognition(
                     ocr::Frame {
                         position,
                         revision,
@@ -581,6 +584,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     },
                     result,
                 ),
+                None => {}
             });
         }
         let text_changed = self.inner.text_toolbar.replace(text) != text;
