@@ -135,6 +135,11 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Verify Ebi timeline timing and script scrolling
+        if: matrix.platform == 'linux'
+        run: |
+          nix develop .#gtk --accept-flake-config --command make test ARGS="-p shrimply-visual-core -p shrimply-project-document ebi_event"
+          nix develop .#gtk --accept-flake-config --command make test ARGS="-p shrimply-code-editor-ffi --test wrap_probe"
       - name: Check
         run: ${{ matrix.command }}
 
