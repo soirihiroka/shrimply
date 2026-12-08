@@ -41,12 +41,14 @@ pub(in crate::drawing) fn draw_audio_item_into(
     waveform_columns: &mut [f32],
 ) {
     let waveform = if waveform::supports(item) {
-        if let Some(visible) = draw.waveform_demand {
-            visible.borrow_mut().insert(item.id);
-        }
         match draw.waveforms.get(&item.id) {
             Some(value) => WaveformState::Loaded(value.as_ref()),
-            None => WaveformState::Loading,
+            None => {
+                if let Some(visible) = draw.waveform_demand {
+                    visible.borrow_mut().insert(item.id);
+                }
+                WaveformState::Loading
+            }
         }
     } else {
         WaveformState::Loaded(None)

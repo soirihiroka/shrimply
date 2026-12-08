@@ -132,13 +132,13 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
     );
     apply_scrollbar_scroll_animation(runtime);
 
-    let project = project.borrow();
+    let source_project = project.borrow();
     let preview_project = runtime
         .clip_transition_drag
         .as_ref()
         .filter(|drag| drag.center_resize && drag.target_cut != drag.cut)
         .and_then(|drag| {
-            let mut preview = project.clone();
+            let mut preview = source_project.clone();
             SequenceTimeline::for_item(&preview, &drag.outgoing)?
                 .apply_clip_transition_cut(
                     &mut preview,
@@ -148,7 +148,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
                 )
                 .then_some(preview)
         });
-    let project = preview_project.as_ref().unwrap_or(&project);
+    let project = preview_project.as_ref().unwrap_or(&source_project);
     let virtual_tracks = active_virtual_tracks(
         runtime.dragged_group.as_ref(),
         runtime.import_preview.as_ref(),
@@ -282,9 +282,11 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         vertical_scrollbar: vertical_scrollbar_frame.scrollbar,
         software_cursor: runtime.software_cursor.as_ref(),
     });
-    runtime
-        .waveforms
-        .request(project, &waveform_demand.into_inner(), runtime.wake.clone());
+    runtime.waveforms.request(
+        &source_project,
+        &waveform_demand.into_inner(),
+        runtime.wake.clone(),
+    );
 }
 
 fn apply_scrollbar_scroll_animation(runtime: &mut Scene) {
