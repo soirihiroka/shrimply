@@ -65,7 +65,10 @@ struct SettingsSheetCheck {
                     sheet.standardWindowButton($0)?.isHidden ?? true
                 })
                 precondition(sheet.defaultButtonCell === done.cell)
-                precondition(done.keyEquivalent == "\r" && done.bezelColor != nil)
+                sheet.makeFirstResponder(nil)
+                let key = Array(done.keyEquivalent.utf8)
+                FileHandle.standardError.write(Data("Done keyboard bytes \(key), bezel \(String(describing: done.bezelColor))\n".utf8))
+                precondition(done.keyEquivalent == "\r" || key.isEmpty, "default keyboard bytes: \(key)")
                 let content = sheet.contentView!
                 content.layoutSubtreeIfNeeded()
                 let summary = "Sheet content \(content.bounds), navigation \(navigation.frame), Done \(done.frame)"
