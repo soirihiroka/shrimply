@@ -200,7 +200,7 @@ mod math {
         rate: u32,
         density: u32,
     ) {
-        for (index, stereo) in samples.chunks_exact(CHANNELS).enumerate() {
+        for (index, stereo) in samples.as_chunks::<CHANNELS>().0.iter().enumerate() {
             let bin = ((start + index as u64) * u64::from(density) / u64::from(rate)) as usize;
             let peak = stereo[0].abs().max(stereo[1].abs()).clamp(0.0, 1.0);
             peaks[bin] = peaks[bin].max((peak * f32::from(u8::MAX)).round() as u8);
