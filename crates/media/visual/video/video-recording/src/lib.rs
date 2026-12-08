@@ -331,3 +331,6 @@ fn remove_incomplete_recording(path: &std::path::Path) {
         }
     }
 }
+
+#[cfg(feature = "stream")]
+pub mod baseline;
