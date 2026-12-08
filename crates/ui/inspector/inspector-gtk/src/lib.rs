@@ -48,7 +48,8 @@ use crate::selection_state::SharedSelectionState;
 use gtk::glib;
 use gtk::prelude::*;
 use shrimply_editor_state::preferences::SharedPreferences;
-use shrimply_inspector_core::InspectorTarget;
+use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController, InspectorTarget};
+use shrimply_inspector_ffi::InspectorHost;
 use shrimply_project_document::project::{ItemAddress, Project};
 
 type KeyframeGraphViewStates =
@@ -74,6 +75,21 @@ struct InspectorState {
     mounted: RefCell<Option<MountedInspector>>,
     media_properties: Rc<glib::WeakRef<gtk::Popover>>,
     ebi_drafts: ebi::Drafts,
+}
+
+impl InspectorHost for InspectorState {
+    fn format_date(seconds: i64) -> Option<String> {
+        info::format_date(seconds)
+    }
+
+    fn analysis_backend() -> InspectorAnalysisBackend {
+        let backend = InspectorAnalysisBackend::default();
+        #[cfg(target_os = "linux")]
+        let backend = backend
+            .camera(shrimply_preview_render_vulkan::analysis::camera)
+            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill);
+        backend
+    }
 }
 
 enum MountedInspector {
@@ -140,30 +156,16 @@ pub fn new(
 ) -> gtk::Widget {
     let project_dialog = preview_focus.is_none();
     let preview_focus = preview_focus.unwrap_or_else(preview_focus::new);
-    let default_font =
-        shrimply_editor_state::preferences::snapshot(&preferences).default_text_font_family;
-    let core = shrimply_inspector_core::InspectorController::new(
-        project.clone(),
-        player_state.clone(),
-        selection_state.clone(),
-    )
-    .with_default_text_font(default_font.clone())
-    .with_property_clipboard(property_clipboard.clone())
-    .with_preferences(preferences.clone());
+    let core = InspectorState::configure_inspector(
+        InspectorController::new(project.clone(), player_state.clone(), selection_state)
+            .with_property_clipboard(property_clipboard),
+        preferences.clone(),
+    );
     let core = if project_dialog {
         core.for_project_dialog()
     } else {
-        core
+        core.with_project_fonts()
     };
-    #[cfg(target_os = "linux")]
-    let core = core.with_analysis_backend(
-        shrimply_inspector_core::InspectorAnalysisBackend::default()
-            .camera(shrimply_preview_render_vulkan::analysis::camera)
-            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill),
-    );
-    if !project_dialog {
-        activate_project_google_fonts(&project.borrow(), &default_font, &core);
-    }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let category_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
     category_bar.set_visible(false);
@@ -209,20 +211,9 @@ pub fn new(
 
     if !project_dialog {
         let refresh = state.refresh.clone();
-        selection_state::connect_named(&selection_state, "inspector selection", move || refresh());
-
-        let alive = Rc::downgrade(&state);
-        let refresh = state.refresh.clone();
-        player_state::connect_while_alive_named(
-            &player_state,
-            "inspector project change",
-            move || alive.upgrade().is_some(),
-            move |event| {
-                if matches!(event, player_state::PlayerEvent::Project(change) if change.inspector) {
-                    refresh();
-                }
-            },
-        );
+        state
+            .core
+            .connect_document_refresh("GTK inspector", false, move || refresh());
 
         let poll_layout = layout.downgrade();
         let poll_state = Rc::downgrade(&state);
@@ -235,7 +226,7 @@ pub fn new(
             if let Some(Err(error)) = state.core.poll_bin_import() {
                 shrimply_components_gtk::toast::show_confirmation_text_for_widget(&layout, &error);
             }
-            pending_dependencies |= shrimply_inspector_ffi::poll(&state.core);
+            pending_dependencies |= state.core.poll_document_dependencies();
             if layout.is_mapped() {
                 let telemetry = match state.active_inspector.borrow().as_ref() {
                     Some(InspectorTarget::Item(item)) => {
@@ -259,22 +250,6 @@ pub fn new(
     reconcile(&content, &category_bar, &scrolled, &state);
 
     layout.upcast()
-}
-
-fn activate_project_google_fonts(
-    project: &Project,
-    default_font: &shrimply_project_document::project::FontFamily,
-    controller: &shrimply_inspector_core::InspectorController,
-) {
-    let Some(activation) = font_cache::activate_project_google_fonts(project, default_font) else {
-        return;
-    };
-    let controller = controller.clone();
-    glib::spawn_future_local(async move {
-        if activation.wait().await {
-            controller.refresh_video();
-        }
-    });
 }
 
 fn queue_refresh(state: &Rc<InspectorState>) {
@@ -325,7 +300,6 @@ fn reconcile(
     scrolled: &gtk::ScrolledWindow,
     state: &InspectorState,
 ) {
-    state.core.retain_analysis_transitions();
     let target = state.core.target();
     let switched = state.active_inspector.borrow().as_ref() != Some(&target);
     if switched {
@@ -398,13 +372,7 @@ fn reconcile(
         category_bar: category_bar.clone(),
         ebi_drafts: state.ebi_drafts.clone(),
     };
-    let preferences = shrimply_editor_state::preferences::snapshot(&state.preferences);
-    let mut document = shrimply_inspector_ffi::document(
-        &state.core,
-        info::format_date,
-        &preferences.compute_server_url,
-        &preferences.last_tts_model,
-    );
+    let mut document = InspectorState::inspector_document(&state.core);
     if state.project_settings_only {
         for category in &mut document.categories {
             category.items.retain(|item| {

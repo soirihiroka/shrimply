@@ -1,7 +1,30 @@
 use super::Runtime;
 use serde_json::Value;
-use shrimply_inspector_ffi as document;
+use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController};
+use shrimply_inspector_ffi::{self as document, InspectorHost};
 use shrimply_player_core as player;
+
+impl InspectorHost for Runtime {
+    #[cfg(target_os = "android")]
+    fn format_date(seconds: i64) -> Option<String> {
+        crate::localization::format_date(seconds)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn format_date(_: i64) -> Option<String> {
+        None
+    }
+
+    fn analysis_backend() -> InspectorAnalysisBackend {
+        let backend = InspectorAnalysisBackend::default();
+        #[cfg(target_os = "android")]
+        let backend = backend
+            .camera(shrimply_preview_render_vulkan::analysis::camera)
+            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill)
+            .visual_cache_images(shrimply_preview_render_vulkan::modifier_cache::bake);
+        backend
+    }
+}
 
 impl Runtime {
     pub(super) fn project_settings_dialog(&mut self, request: &Value) -> Result<Value, String> {
@@ -9,7 +32,7 @@ impl Runtime {
             .project_inspector
             .clone()
             .ok_or("Open a project first")?;
-        let build = || document::document(&controller, |_| None, "", "");
+        let build = || Self::inspector_document(&controller);
         if request["close"] == true {
             self.project_settings_interaction.cancel(&controller)?;
             self.project_settings_interaction.clear();
@@ -131,7 +154,10 @@ impl Runtime {
         }
         self.inspector_polled_at = std::time::Instant::now();
         let revision = player::snapshot(&self.player).revision;
-        let mut changed = self.inspector.as_ref().is_some_and(document::poll);
+        let mut changed = self
+            .inspector
+            .as_ref()
+            .is_some_and(InspectorController::poll_document_dependencies);
         if let Some(result) = self
             .inspector
             .as_ref()
@@ -204,17 +230,7 @@ impl Runtime {
         if self.inspector_stamp.as_ref() == Some(&stamp) {
             return;
         }
-        let preferences = shrimply_preferences_core::snapshot(&self.backend.preferences);
-        #[cfg(target_os = "android")]
-        let format_date = crate::localization::format_date;
-        #[cfg(not(target_os = "android"))]
-        let format_date: fn(i64) -> Option<String> = |_| None;
-        let next = document::document(
-            controller,
-            format_date,
-            &preferences.compute_server_url,
-            &preferences.last_tts_model,
-        );
+        let next = Self::inspector_document(controller);
         if let Some((_, files)) = next.media_bin() {
             self.media_bin_selection
                 .retain(files.iter().map(|file| file.path.as_str()));

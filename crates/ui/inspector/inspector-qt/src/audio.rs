@@ -296,9 +296,9 @@ impl tts_qobject::TtsEditorBackend {
 
     pub fn poll(mut self: Pin<&mut Self>) {
         if super::CONTROLLER.with_borrow(|controller| {
-            controller
-                .as_ref()
-                .is_some_and(shrimply_inspector_ffi::poll)
+            controller.as_ref().is_some_and(
+                shrimply_inspector_core::InspectorController::poll_document_dependencies,
+            )
         }) {
             super::mark_dirty();
         }

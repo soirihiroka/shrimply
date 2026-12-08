@@ -26,7 +26,7 @@ use shrimply_components_appkit::{
 use shrimply_editor_state::player_state;
 use shrimply_inspector_core::{InspectorController, InspectorSection, InspectorTarget};
 use shrimply_inspector_ffi::{
-    InspectorDocument, InspectorItem, InspectorListItem, MediaBinSelection,
+    InspectorDocument, InspectorHost, InspectorItem, InspectorListItem, MediaBinSelection,
 };
 use shrimply_project_document::project::Project;
 use shrimply_timeline_edit::selection_state;
@@ -60,7 +60,19 @@ struct State {
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
     media_drop: RefCell<Weak<media_drop::MediaDrop>>,
     media_selection: Rc<RefCell<MediaBinSelection>>,
-    font_activation: RefCell<Option<shrimply_inspector_core::font_cache::ProjectFontActivation>>,
+}
+
+impl InspectorHost for State {
+    fn format_date(seconds: i64) -> Option<String> {
+        info::format_date(seconds)
+    }
+
+    fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend {
+        shrimply_inspector_core::InspectorAnalysisBackend::default()
+            .camera(shrimply_preview_render_metal::camera_reconstruction::analyze)
+            .transparent_fill(shrimply_preview_render_metal::transparent_fill_analysis::analyze)
+            .visual_cache(shrimply_preview_render_metal::modifier_cache::bake)
+    }
 }
 
 struct CardBody {
@@ -121,60 +133,22 @@ impl Inspector {
         let project_dialog = preview_focus.is_none();
         let preview_focus = preview_focus.unwrap_or_else(shrimply_editor_state::preview_focus::new);
         let dirty = Rc::new(Cell::new(true));
-        if !project_dialog {
-            selection_state::connect_named(&selection, "AppKit inspector selection", {
-                let dirty = dirty.clone();
-                move || dirty.set(true)
-            });
-            player_state::connect_named(&player, "AppKit inspector project", {
-                let dirty = dirty.clone();
-                move |event| {
-                    if matches!(
-                        event,
-                        player_state::PlayerEvent::Project(player_state::ProjectChange {
-                            inspector: true,
-                            ..
-                        })
-                    ) || matches!(
-                        event,
-                        player_state::PlayerEvent::State(player_state::StateChange {
-                            position: Some(
-                                player_state::PositionChange::Seek
-                                    | player_state::PositionChange::Step
-                            ),
-                            ..
-                        })
-                    ) {
-                        dirty.set(true);
-                    }
-                }
-            });
-        }
         let snapshot = shrimply_editor_state::preferences::snapshot(&preferences);
-        let font_activation = (!project_dialog)
-            .then(|| {
-                shrimply_inspector_core::font_cache::activate_project_google_fonts(
-                    &project.borrow(),
-                    &snapshot.default_text_font_family,
-                )
-            })
-            .flatten();
-        let controller = InspectorController::new(project, player.clone(), selection)
-            .with_default_text_font(snapshot.default_text_font_family)
-            .with_property_clipboard(clipboard)
-            .with_preferences(preferences.clone())
-            .with_analysis_backend(
-                shrimply_inspector_core::InspectorAnalysisBackend::default()
-                    .camera(shrimply_preview_render_metal::camera_reconstruction::analyze)
-                    .transparent_fill(
-                        shrimply_preview_render_metal::transparent_fill_analysis::analyze,
-                    )
-                    .visual_cache(shrimply_preview_render_metal::modifier_cache::bake),
-            );
+        let controller = State::configure_inspector(
+            InspectorController::new(project, player.clone(), selection)
+                .with_property_clipboard(clipboard),
+            preferences.clone(),
+        );
         let controller = if project_dialog {
             controller.for_project_dialog()
         } else {
-            controller
+            let dirty = Rc::downgrade(&dirty);
+            controller.connect_document_refresh("AppKit inspector", true, move || {
+                if let Some(dirty) = dirty.upgrade() {
+                    dirty.set(true);
+                }
+            });
+            controller.with_project_fonts()
         };
         let state = Rc::new(State {
             #[cfg(debug_assertions)]
@@ -196,7 +170,6 @@ impl Inspector {
             visible_scroll: Rc::new(RefCell::new(None)),
             media_drop: RefCell::new(Weak::default()),
             media_selection: Default::default(),
-            font_activation: RefCell::new(font_activation),
         });
         shrimply_editor_state::preferences::connect(&preferences, {
             let state = Rc::downgrade(&state);
@@ -207,9 +180,6 @@ impl Inspector {
                 if *state.server_url.borrow() != preferences.compute_server_url {
                     state.server_url.replace(preferences.compute_server_url);
                 }
-                state
-                    .controller
-                    .set_default_text_font(preferences.default_text_font_family);
                 state.dirty.set(true);
             }
         });
@@ -234,17 +204,7 @@ impl Inspector {
     }
 
     pub fn poll(&self, mtm: MainThreadMarker) -> Vec<String> {
-        if self
-            .state
-            .font_activation
-            .borrow()
-            .as_ref()
-            .is_some_and(|fonts| fonts.finished())
-        {
-            self.state.font_activation.take();
-            self.state.controller.refresh_video();
-        }
-        if shrimply_inspector_ffi::poll(&self.state.controller) {
+        if self.state.controller.poll_document_dependencies() {
             self.state.dirty.set(true);
         }
         let errors = shrimply_inspector_core::manim_parameters::take_scene_errors();
@@ -314,12 +274,7 @@ impl State {
             self.dirty.set(true);
             return;
         }
-        let document = shrimply_inspector_ffi::document(
-            &self.controller,
-            info::format_date,
-            &self.server_url.borrow(),
-            &shrimply_editor_state::preferences::snapshot(&self.preferences).last_tts_model,
-        );
+        let document = Self::inspector_document(&self.controller);
         if !self.force_rebuild.replace(false) {
             if self.visible_document.borrow().as_ref() == Some(&document) {
                 return;

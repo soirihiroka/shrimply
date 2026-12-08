@@ -7,7 +7,7 @@ use shrimply_inspector_core::{
     ControlKind,
     video::ebi_inspection::{Inspection, Source},
 };
-use shrimply_inspector_ffi::{InspectorDocument, InspectorItem, InspectorListItem};
+use shrimply_inspector_ffi::{CategoryIcon, InspectorDocument, InspectorItem, InspectorListItem};
 use shrimply_project_document::project::ItemAddress;
 
 use super::InspectorContext;
@@ -44,6 +44,84 @@ struct CategoryView {
     items: KeyedBox<ItemKey, ItemView>,
 }
 
+struct CategoryModel {
+    tab: CategoryTab,
+    items: Vec<(ItemKey, ItemModel)>,
+}
+
+impl CategoryModel {
+    fn from_document(document: InspectorDocument) -> Vec<Self> {
+        let mut categories = document
+            .categories
+            .into_iter()
+            .map(|category| {
+                let inspection = document
+                    .ebi
+                    .as_ref()
+                    .filter(|_| category.icon == CategoryIcon::Info);
+                let tab = CategoryTab {
+                    key: category.key,
+                    label: if inspection.is_some() {
+                        "Inspect"
+                    } else {
+                        category.label
+                    },
+                    icon: category.icon.symbolic_name(),
+                };
+                let mut items = Vec::with_capacity(category.items.len());
+                if let Some(inspection) = inspection {
+                    items.push((ItemKey::Inspect, ItemModel::Inspect(inspection.clone())));
+                }
+                let mut flat = 0;
+                for mut item in category.items {
+                    let key = match &mut item {
+                        InspectorListItem::Item(item) => {
+                            ItemKey::Card(item.presentation.key.clone())
+                        }
+                        InspectorListItem::Flat(section) => {
+                            if inspection.is_some() {
+                                section
+                                    .controls
+                                    .retain(|control| control.kind != ControlKind::FileLocation);
+                            }
+                            let key = ItemKey::Flat(flat);
+                            flat += 1;
+                            key
+                        }
+                    };
+                    items.push((key, ItemModel::Item(item)));
+                }
+                CategoryModel { tab, items }
+            })
+            .collect::<Vec<_>>();
+        if let Some(inspection) = document.ebi {
+            categories.insert(1, inspection.source.into());
+        }
+        categories
+    }
+}
+
+impl From<Source> for CategoryModel {
+    fn from(source: Source) -> Self {
+        let revision = if let Source::External(asset) = &source {
+            asset
+                .snapshot()
+                .ok()
+                .map(|snapshot| (snapshot.revision(), snapshot.bound_reader_identity()))
+        } else {
+            None
+        };
+        Self {
+            tab: CategoryTab {
+                key: "code",
+                label: "Code",
+                icon: "code-symbolic",
+            },
+            items: vec![(ItemKey::Code, ItemModel::Code(source, revision))],
+        }
+    }
+}
+
 pub(super) struct DocumentView {
     stack: gtk::Stack,
     categories: Vec<CategoryView>,
@@ -71,36 +149,7 @@ impl DocumentView {
 
     pub(super) fn reconcile(&mut self, document: InspectorDocument, context: &InspectorContext) {
         assert_eq!(document.target, context.list_target);
-        let ebi = document.ebi;
-        let mut categories = document
-            .categories
-            .into_iter()
-            .map(|category| {
-                let tab = CategoryTab {
-                    key: category.key,
-                    label: if ebi.is_some() && category.key == "info" {
-                        "Inspect"
-                    } else {
-                        category.label
-                    },
-                    icon: category.icon.symbolic_name(),
-                };
-                (tab, category.items)
-            })
-            .collect::<Vec<_>>();
-        if ebi.is_some() {
-            categories.insert(
-                1,
-                (
-                    CategoryTab {
-                        key: "code",
-                        label: "Code",
-                        icon: "code-symbolic",
-                    },
-                    Vec::new(),
-                ),
-            );
-        }
+        let categories = CategoryModel::from_document(document);
 
         let remembered = context
             .list_state
@@ -111,7 +160,7 @@ impl DocumentView {
             .categories
             .iter()
             .map(|page| &page.tab)
-            .eq(categories.iter().map(|(tab, _)| tab));
+            .eq(categories.iter().map(|page| &page.tab));
         if pages_changed {
             if let Some(binding) = self.tab_binding.take() {
                 binding.unbind();
@@ -121,46 +170,7 @@ impl DocumentView {
             }
         }
         let mut previous = std::mem::take(&mut self.categories);
-        for (tab, mut rows) in categories {
-            let mut items = Vec::new();
-            if let Some(ebi) = &ebi {
-                match tab.key {
-                    "code" => {
-                        let source = &ebi.source;
-                        let revision = match source {
-                            Source::External(asset) => asset.snapshot().ok().map(|snapshot| {
-                                (snapshot.revision(), snapshot.bound_reader_identity())
-                            }),
-                            _ => None,
-                        };
-                        items.push((ItemKey::Code, ItemModel::Code(source.clone(), revision)));
-                    }
-                    "info" => {
-                        items.push((ItemKey::Inspect, ItemModel::Inspect(ebi.clone())));
-                        for item in &mut rows {
-                            if let InspectorListItem::Flat(section) = item {
-                                section
-                                    .controls
-                                    .retain(|control| control.kind != ControlKind::FileLocation);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let mut flat = 0;
-            items.extend(rows.into_iter().map(|item| {
-                let key = match &item {
-                    InspectorListItem::Item(item) => ItemKey::Card(item.presentation.key.clone()),
-                    InspectorListItem::Flat(_) => {
-                        let key = ItemKey::Flat(flat);
-                        flat += 1;
-                        key
-                    }
-                };
-                (key, ItemModel::Item(item))
-            }));
-
+        for CategoryModel { tab, items } in categories {
             let mut page =
                 if let Some(index) = previous.iter().position(|page| page.tab.key == tab.key) {
                     let mut page = previous.remove(index);

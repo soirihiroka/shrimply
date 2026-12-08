@@ -24,6 +24,31 @@ pub use video::inspector_item as video_item;
 
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
+pub trait InspectorHost {
+    fn format_date(seconds: i64) -> Option<String>;
+
+    fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend;
+
+    fn configure_inspector(
+        controller: InspectorController,
+        preferences: shrimply_preferences_core::SharedPreferences,
+    ) -> InspectorController {
+        controller
+            .with_preferences(preferences)
+            .with_analysis_backend(Self::analysis_backend())
+    }
+
+    fn inspector_document(controller: &InspectorController) -> InspectorDocument {
+        let preferences = shrimply_preferences_core::snapshot(controller.preferences());
+        document(
+            controller,
+            Self::format_date,
+            &preferences.compute_server_url,
+            &preferences.last_tts_model,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct InspectorDocument {
     pub target: InspectorTarget,
@@ -436,11 +461,7 @@ pub fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
     }
 }
 
-pub fn poll(controller: &InspectorController) -> bool {
-    controller.poll_document_dependencies()
-}
-
-pub fn document(
+fn document(
     controller: &InspectorController,
     format_date: fn(i64) -> Option<String>,
     server_url: &str,
