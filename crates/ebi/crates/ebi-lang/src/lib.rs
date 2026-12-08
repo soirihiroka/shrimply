@@ -265,6 +265,9 @@ impl Prepared {
             .expect("prepared root has a temporal receipt")
             .natural_extent()
     }
+    pub fn natural_duration(&self) -> Option<ebi_core::Fraction> {
+        natural_duration(&self.temporal_layout)
+    }
     /// Infinite and parent-sized sources keep their own clock while the host crops a window.
     pub fn source_extent(&self) -> Option<ebi_core::Fraction> {
         bounded_source_extent(&self.temporal_layout, self.animation.duration)
@@ -369,12 +372,21 @@ fn bounded_source_extent(
     layout: &[ebi_core::plan::Receipt],
     duration: ebi_core::Fraction,
 ) -> Option<ebi_core::Fraction> {
+    natural_duration(layout).map(|_| duration)
+}
+
+fn natural_duration(layout: &[ebi_core::plan::Receipt]) -> Option<ebi_core::Fraction> {
     let root = layout
         .first()
         .expect("prepared root has a temporal receipt");
-    (root.requested != ebi_core::plan::TimeDimension::MatchParent
-        && root.natural_extent() != ebi_core::plan::Extent::Infinite)
-        .then_some(duration)
+    match root.natural_extent() {
+        ebi_core::plan::Extent::Finite(duration)
+            if root.requested != ebi_core::plan::TimeDimension::MatchParent =>
+        {
+            Some(duration)
+        }
+        _ => None,
+    }
 }
 
 fn layout_time_map(
@@ -430,6 +442,10 @@ pub struct DurationReport {
     pub performance: Vec<PerformanceWarning>,
 }
 impl DurationReport {
+    pub fn natural_duration(&self) -> Option<ebi_core::Fraction> {
+        natural_duration(&self.temporal_layout)
+    }
+
     pub fn from_prepared(prepared: Prepared) -> Result<Self, Diagnostic> {
         let animation = prepared.animation;
         let frames = ebi_core::math::frame_count(animation.duration, animation.rate)

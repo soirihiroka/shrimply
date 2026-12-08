@@ -595,6 +595,7 @@ pub fn run_gpu_worker<C, F>(
                             compositor
                                 .request_project_frame(update.invalidation.invalidates_audio());
                         }
+                        compositor.scene().refresh_ebi_sources(&project);
                         request = None;
                         needs_analysis = true;
                     }
