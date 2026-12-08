@@ -1,6 +1,14 @@
 use panko_core::{BigFraction, fraction_from_f64};
 pub use panko_media::*;
 
+pub fn clip_speed_fraction(multiplier: f64) -> panko_core::Fraction {
+    panko_core::fraction_snapped(
+        multiplier,
+        panko_core::FRACTION_ZERO,
+        fraction_from_f64(crate::scene::ClipSpeedAdjustment::STEP),
+    )
+}
+
 pub fn toggle_timeline_zoom(
     view: &mut crate::TimelineViewState,
     duration: Time,

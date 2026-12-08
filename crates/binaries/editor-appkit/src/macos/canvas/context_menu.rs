@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSTextView, NSWorkspace,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSString, NSURL, ns_string};
+use shrimply_timeline_nori::scene::ClipSpeedAdjustment;
 use shrimply_timeline_nori::{ContextMenuEntry, ContextMenuRequest, TIMELINE_CLIPBOARD_MARKER};
 use std::sync::mpsc::{self, TryRecvError};
 
@@ -119,11 +120,7 @@ impl CanvasView {
                             ),
                         );
                         let label = NSTextField::labelWithString(
-                            &NSString::from_str(&format!(
-                                "{}{}",
-                                shrimply_i18n::text(control.label()),
-                                if control.mixed() { " — Mixed" } else { "" }
-                            )),
+                            &NSString::from_str(shrimply_i18n::text(control.label()).as_ref()),
                             self.mtm(),
                         );
                         label.setFrame(NSRect::new(
@@ -267,6 +264,7 @@ impl CanvasView {
                 }
                 Err("The clipboard does not contain copied timeline items or media files".into())
             }
+            ContextMenuRequest::AdjustClipSpeed => self.show_clip_speed_dialog(),
             ContextMenuRequest::ShowInFolder => {
                 let path = {
                     let content = self.ivars().content.borrow();
@@ -323,6 +321,86 @@ impl CanvasView {
             ContextMenuRequest::RemoveSilences => self.remove_silences(),
             ContextMenuRequest::GenerateSpeech => self.generate_speech(),
         }
+    }
+
+    fn show_clip_speed_dialog(&self) -> Result<(), String> {
+        let adjustment = match &*self.ivars().content.borrow() {
+            Content::Timeline(scene) => scene.clip_speed_adjustment()?,
+            _ => return Err("Timeline is closed".into()),
+        };
+        let window = self.window().ok_or("Timeline window is closed")?;
+        let mtm = self.mtm();
+        const WIDTH: f64 = 440.0;
+        let accessory = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(WIDTH, MENU_LABEL_HEIGHT + MENU_SLIDER_HEIGHT),
+            ),
+        );
+        let value = NSTextField::labelWithString(
+            &NSString::from_str(&format!("{:.2}×", adjustment.multiplier)),
+            mtm,
+        );
+        value.setFrame(NSRect::new(
+            NSPoint::new(0.0, MENU_SLIDER_HEIGHT),
+            NSSize::new(WIDTH, MENU_LABEL_HEIGHT),
+        ));
+        let slider = unsafe { NSSlider::sliderWithTarget_action(None, None, mtm) };
+        slider.setFrame(NSRect::new(
+            NSPoint::ZERO,
+            NSSize::new(WIDTH, MENU_SLIDER_HEIGHT),
+        ));
+        slider.setMinValue(ClipSpeedAdjustment::MINIMUM);
+        slider.setMaxValue(ClipSpeedAdjustment::MAXIMUM);
+        slider.setDoubleValue(adjustment.multiplier);
+        slider.setAltIncrementValue(ClipSpeedAdjustment::STEP);
+        slider.setContinuous(true);
+        shrimply_components_appkit::attach_control(
+            &slider,
+            {
+                let value = value.clone();
+                move |control| {
+                    value.setStringValue(&NSString::from_str(&format!(
+                        "{:.2}×",
+                        control.doubleValue()
+                    )));
+                }
+            },
+            mtm,
+        );
+        accessory.addSubview(&value);
+        accessory.addSubview(&slider);
+
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(shrimply_i18n::text("Speed").as_ref()));
+        if adjustment.mixed {
+            alert.setInformativeText(&NSString::from_str(
+                shrimply_i18n::text("Selected clips have different speeds.").as_ref(),
+            ));
+        }
+        alert.setAccessoryView(Some(&accessory));
+        alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Apply").as_ref()));
+        alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Cancel").as_ref()));
+        let canvas = objc2::rc::Weak::new(self);
+        let completion = RcBlock::new(move |response| {
+            if response != NSAlertFirstButtonReturn {
+                return;
+            }
+            let Some(canvas) = canvas.load() else { return };
+            let result = match &mut *canvas.ivars().content.borrow_mut() {
+                Content::Timeline(scene) => {
+                    scene.apply_clip_speed(&adjustment, slider.doubleValue())
+                }
+                _ => return,
+            };
+            if let Err(error) = result {
+                canvas.show_error(&error);
+            }
+            canvas.update_tracking();
+        });
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&completion));
+        Ok(())
     }
 
     fn remove_silences(&self) -> Result<(), String> {

@@ -36,6 +36,7 @@ public:
     Q_INVOKABLE void confirmTrackRemux(bool remux);
     Q_INVOKABLE void confirmSourceDeletion(bool remove);
     Q_INVOKABLE void setContextMenuControl(int index, qreal value);
+    Q_INVOKABLE void finishClipSpeedDialog(bool apply, qreal multiplier);
     Q_INVOKABLE void saveContextFrame(const QUrl &url);
     Q_INVOKABLE void deleteContextFoldedTrack();
 
@@ -43,6 +44,8 @@ signals:
     void timelineLayoutChanged();
     void contextMenuItemsChanged();
     void contextMenuRequested(qreal x, qreal y, bool bottomSheet);
+    void clipSpeedDialogRequested(qreal multiplier, qreal minimum, qreal maximum, qreal step,
+                                  bool mixed);
     void trackAddMenuItemsChanged();
     void trackAddMenuRequested(qreal x, qreal y, bool bottomSheet);
     void trackImportRequested();

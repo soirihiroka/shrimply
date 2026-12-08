@@ -132,8 +132,16 @@ extern "C" double shrimply_qt_timeline_context_menu_value(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_minimum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_maximum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_step(std::size_t index);
-extern "C" bool shrimply_qt_timeline_context_menu_mixed(std::size_t index);
 extern "C" void shrimply_qt_timeline_set_context_menu_control(std::size_t index, double value);
+struct ClipSpeedDialogValues {
+    double multiplier;
+    double minimum;
+    double maximum;
+    double step;
+    bool mixed;
+};
+extern "C" ClipSpeedDialogValues shrimply_qt_clip_speed_dialog_values();
+extern "C" void shrimply_qt_finish_clip_speed_dialog(bool apply, double multiplier);
 extern "C" std::uint8_t shrimply_qt_timeline_key(std::uint32_t key, std::uint32_t modifiers, bool cancel);
 extern "C" bool shrimply_qt_preview_copy_shortcut(std::uint32_t key, std::uint32_t modifiers);
 extern "C" std::uint8_t shrimply_qt_timeline_activate_context_menu_item(std::size_t index);
@@ -641,7 +649,6 @@ QVariantList TimelineSurface::contextMenuItems() const {
         item.insert(QStringLiteral("minimum"), shrimply_qt_timeline_context_menu_minimum(index));
         item.insert(QStringLiteral("maximum"), shrimply_qt_timeline_context_menu_maximum(index));
         item.insert(QStringLiteral("step"), shrimply_qt_timeline_context_menu_step(index));
-        item.insert(QStringLiteral("mixed"), shrimply_qt_timeline_context_menu_mixed(index));
         items.append(item);
     }
     return items;
@@ -782,7 +789,11 @@ void TimelineSurface::activateContextMenuItem(int index) {
     const std::uint8_t result =
         shrimply_qt_timeline_activate_context_menu_item(static_cast<std::size_t>(index));
     handleActionResult(result);
-    emit contextMenuItemsChanged();
+}
+
+void TimelineSurface::finishClipSpeedDialog(bool apply, qreal multiplier) {
+    shrimply_qt_finish_clip_speed_dialog(apply, multiplier);
+    update();
 }
 
 void TimelineSurface::keyPressEvent(QKeyEvent *event) {
@@ -824,6 +835,10 @@ void TimelineSurface::handleActionResult(std::uint8_t result) {
         shrimply_qt_timeline_paste_clipboard_text(
             reinterpret_cast<const std::uint8_t *>(text.constData()),
             static_cast<std::size_t>(text.size()));
+    } else if (result == 8) {
+        const auto values = shrimply_qt_clip_speed_dialog_values();
+        emit clipSpeedDialogRequested(values.multiplier, values.minimum, values.maximum,
+                                      values.step, values.mixed);
     }
     emit contextMenuItemsChanged();
     update();

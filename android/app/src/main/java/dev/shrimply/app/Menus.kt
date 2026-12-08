@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -276,6 +277,34 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         command(request.getJSONObject("command").getString("op"), arguments)
     }
     if (clipboardRequest != null) return
+    menu.optJSONObject("clip_speed")?.let { adjustment ->
+        var value by remember(menu.getLong("serial")) {
+            mutableFloatStateOf(adjustment.getDouble("multiplier").toFloat())
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth(),
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            title = { Text(tr("Speed")) },
+            text = {
+                Column {
+                    if (adjustment.getBoolean("mixed")) Text(tr("Selected clips have different speeds."))
+                    Text("%.2f×".format(value))
+                    Slider(
+                        value, { value = it }, enabled = enabled,
+                        valueRange = adjustment.getDouble("minimum").toFloat()..adjustment.getDouble("maximum").toFloat(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = enabled, onClick = { command("context_apply_speed", arrayOf("value" to value)) }) {
+                    Text(tr("Apply"))
+                }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text(tr("Cancel")) } },
+        )
+        return
+    }
     val bottomSheet = remember(menu.getLong("serial")) { menu.getBoolean("bottom_sheet") }
     val sections = menu.getJSONArray("sections")
     val activate: (JSONObject) -> Unit = { entry -> command("context_action", arrayOf("action" to entry.getString("action"))) }

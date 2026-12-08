@@ -1,11 +1,24 @@
 use super::*;
-use crate::project::{ItemAddress, ItemMut, TrackMut};
+use crate::project::{ItemAddress, ItemMut, ItemRef, TrackMut};
 use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
 
 /// Captures the copied items and destination before an asynchronous native clipboard read.
 pub struct ClipboardPaste {
     clipboard: Option<TimelineClipboard>,
     scope: project::SequenceScopeId,
+}
+
+/// The clips and initial value captured when the speed dialog opens.
+pub struct ClipSpeedAdjustment {
+    clips: Vec<ItemAddress>,
+    pub multiplier: f64,
+    pub mixed: bool,
+}
+
+impl ClipSpeedAdjustment {
+    pub const MINIMUM: f64 = 0.25;
+    pub const MAXIMUM: f64 = 4.0;
+    pub const STEP: f64 = 0.01;
 }
 
 impl Scene {
@@ -317,52 +330,81 @@ impl Scene {
         if !value.is_finite() || value < control.minimum() || value > control.maximum() {
             return Err("Context-menu value is out of range".into());
         }
-        if !self.context.menu.sections.iter().flatten().any(|entry| matches!(entry, ContextMenuEntry::Control(existing) if std::mem::discriminant(existing) == std::mem::discriminant(&control))) {
+        if !self
+            .context
+            .menu
+            .sections
+            .iter()
+            .flatten()
+            .any(|entry| matches!(entry, ContextMenuEntry::Control(_)))
+        {
             return Err("Context-menu control is unavailable".into());
         }
         self.validate_context()?;
         let mut edited = self.project.borrow().clone();
-        let mut changed = false;
-        let message = match control {
-            ContextMenuControl::PlaybackSpeed { .. } => {
-                let speed = panko_core::fraction_snapped(
-                    math::playback_speed_from_scale_position(value),
-                    panko_core::FRACTION_ZERO,
-                    Fraction::new(1_u64, 100_u64),
-                );
-                for address in &self.context.selected {
-                    match edited.item_mut(address) {
-                        Some(ItemMut::Video(item)) if item.playback_speed != speed => {
-                            item.playback_speed = speed;
-                            changed = true;
-                        }
-                        Some(ItemMut::Audio(item)) if item.playback_speed != speed => {
-                            item.playback_speed = speed;
-                            changed = true;
-                        }
-                        _ => {}
-                    }
-                }
-                "selected-item-speed"
-            }
-            ContextMenuControl::AudioTrackGain { .. } => {
-                let track = self
-                    .context
-                    .track
-                    .as_ref()
-                    .ok_or("No audio track is selected")?;
-                let Some(TrackMut::Audio(track)) = edited.track_mut(track) else {
-                    return Err("Audio track no longer exists".into());
-                };
-                let gain = value as f32;
-                changed = track.gain_db != gain;
-                track.gain_db = gain;
-                "audio-track-gain"
-            }
+        let track = self
+            .context
+            .track
+            .as_ref()
+            .ok_or("No audio track is selected")?;
+        let Some(TrackMut::Audio(track)) = edited.track_mut(track) else {
+            return Err("Audio track no longer exists".into());
         };
-        if !changed {
+        let gain = value as f32;
+        if track.gain_db == gain {
             return Ok(());
         }
-        self.commit_context_edit(edited, message, None)
+        track.gain_db = gain;
+        self.commit_context_edit(edited, "audio-track-gain", None)
+    }
+
+    pub fn clip_speed_adjustment(&self) -> Result<ClipSpeedAdjustment, String> {
+        let project = self.project.borrow();
+        let mut clips = Vec::new();
+        let mut first = None;
+        let mut mixed = false;
+        for address in &self.context.selected {
+            let speed = match project.item(address) {
+                Some(ItemRef::Video(item)) => item.playback_speed,
+                Some(ItemRef::Audio(item)) => item.playback_speed,
+                _ => continue,
+            };
+            let speed = project::playback_speed_or_default(speed);
+            mixed |= speed != *first.get_or_insert(speed);
+            clips.push(address.clone());
+        }
+        let multiplier = project::fraction_as_f64(first.ok_or("No audio or video clips selected")?)
+            .clamp(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM);
+        Ok(ClipSpeedAdjustment {
+            clips,
+            multiplier,
+            mixed,
+        })
+    }
+
+    pub fn apply_clip_speed(
+        &mut self,
+        adjustment: &ClipSpeedAdjustment,
+        multiplier: f64,
+    ) -> Result<(), String> {
+        if !(ClipSpeedAdjustment::MINIMUM..=ClipSpeedAdjustment::MAXIMUM).contains(&multiplier) {
+            return Err("Clip speed is out of range".into());
+        }
+        let speed = math::clip_speed_fraction(multiplier);
+        let mut edited = self.project.borrow().clone();
+        let mut changed = false;
+        for address in &adjustment.clips {
+            let current = match edited.item_mut(address) {
+                Some(ItemMut::Video(item)) => &mut item.playback_speed,
+                Some(ItemMut::Audio(item)) => &mut item.playback_speed,
+                _ => return Err("A clip was removed while the speed dialog was open".into()),
+            };
+            changed |= *current != speed;
+            *current = speed;
+        }
+        if changed {
+            self.commit_context_edit(edited, "selected-item-speed", None)?;
+        }
+        Ok(())
     }
 }

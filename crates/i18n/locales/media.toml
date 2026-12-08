@@ -2438,6 +2438,23 @@ id = "Tambah Track Audio"
 pl = "Dodaj ścieżkę audio"
 ar = "إضافة مسار صوت"
 
+["Selected clips have different speeds."]
+en = "Selected clips have different speeds."
+es = "Los clips seleccionados tienen velocidades diferentes."
+fr = "Les clips sélectionnés ont des vitesses différentes."
+de = "Die ausgewählten Clips haben unterschiedliche Geschwindigkeiten."
+ja = "選択したクリップの速度は異なります。"
+zh-CN = "所选片段的速度不同。"
+zh-TW = "所選片段的速度不同。"
+ko = "선택한 클립의 속도가 서로 다릅니다."
+ru = "У выбранных клипов разная скорость."
+pt = "Os clipes selecionados têm velocidades diferentes."
+tr = "Seçili kliplerin hızları farklı."
+it = "Le clip selezionate hanno velocità diverse."
+id = "Klip yang dipilih memiliki kecepatan berbeda."
+pl = "Wybrane klipy mają różne szybkości."
+ar = "سرعات المقاطع المحددة مختلفة."
+
 ["Gain Offset"]
 en = "Gain Offset"
 es = "Desplazamiento de ganancia"

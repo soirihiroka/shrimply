@@ -1149,7 +1149,8 @@ DesktopWindow {
                     roleValue: 1
                     delegate: MenuItem {
                         required property var modelData
-                        text: backend.translate(modelData.label)
+                        text: modelData.label === "Speed" || modelData.label === "Paste"
+                            ? backend.translate(modelData.label) : modelData.label
                         icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                         icon.color: highlighted ? palette.highlightedText : palette.buttonText
                         onTriggered: timelineLoader.item.activateTrackAddMenuItem(modelData.index)
@@ -1185,7 +1186,7 @@ DesktopWindow {
                     roleValue: 1
                     delegate: MenuItem {
                         required property var modelData
-                        text: modelData.label
+                        text: backend.translate(modelData.label)
                         enabled: modelData.enabled
                         checkable: modelData.checkable
                         checked: modelData.checked
@@ -1204,10 +1205,6 @@ DesktopWindow {
                 }
                 DelegateChoice {
                     roleValue: 3
-                    delegate: timelineContextControl
-                }
-                DelegateChoice {
-                    roleValue: 4
                     delegate: timelineContextControl
                 }
             }
@@ -1230,8 +1227,7 @@ DesktopWindow {
         MenuItem {
             id: controlItem
             required property var modelData
-            property bool mixed: modelData.mixed
-            property real currentValue: mixed ? 0 : modelData.value
+            property real currentValue: modelData.value
             implicitWidth: 300
             implicitHeight: controlLayout.implicitHeight + 16
 
@@ -1241,11 +1237,7 @@ DesktopWindow {
 
                 Label {
                     Layout.fillWidth: true
-                    text: modelData.label + (controlItem.mixed
-                        ? backend.translate(" — Mixed")
-                        : modelData.kind === 3
-                            ? " — " + Number(Math.pow(2, controlItem.currentValue).toFixed(2)) + "×"
-                            : " — " + Number(controlItem.currentValue.toFixed(1)) + " dB")
+                    text: modelData.label + " — " + Number(controlItem.currentValue.toFixed(1)) + " dB"
                 }
 
                 Slider {
@@ -1255,7 +1247,6 @@ DesktopWindow {
                     stepSize: modelData.step
                     value: controlItem.currentValue
                     onMoved: {
-                        controlItem.mixed = false
                         controlItem.currentValue = value
                         timelineLoader.item.setContextMenuControl(modelData.index, value)
                     }
@@ -1270,6 +1261,15 @@ DesktopWindow {
             timelineContextAnchor.x = x
             timelineContextAnchor.y = y
             timelineContextMenu.present(timelineContextAnchor, bottomSheet)
+        }
+        function onClipSpeedDialogRequested(multiplier, minimum, maximum, step, mixed) {
+            timelineContextMenu.close()
+            clipSpeedSlider.from = minimum
+            clipSpeedSlider.to = maximum
+            clipSpeedSlider.stepSize = step
+            clipSpeedSlider.value = multiplier
+            clipSpeedDialog.mixed = mixed
+            clipSpeedDialog.open()
         }
         function onTrackAddMenuRequested(x, y, bottomSheet) {
             timelineTrackAddAnchor.x = x
@@ -1312,6 +1312,51 @@ DesktopWindow {
         id: timelineContextError
         title: backend.translate("Timeline Action Failed")
         buttons: MessageDialog.Ok
+    }
+
+    Dialog {
+        id: clipSpeedDialog
+        property bool mixed: false
+        title: backend.translate("Speed")
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 32)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onOpened: clipSpeedSlider.forceActiveFocus()
+        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedSlider.value)
+        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, clipSpeedSlider.value)
+
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                visible: clipSpeedDialog.mixed
+                text: backend.translate("Selected clips have different speeds.")
+                wrapMode: Text.Wrap
+            }
+            Label {
+                text: clipSpeedSlider.value.toLocaleString(Qt.locale(), "f", 2) + "×"
+            }
+            Slider {
+                id: clipSpeedSlider
+                Layout.fillWidth: true
+                Accessible.name: clipSpeedDialog.title
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: backend.translate("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                text: backend.translate("Apply")
+                highlighted: true
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            onRejected: clipSpeedDialog.reject()
+            onAccepted: clipSpeedDialog.accept()
+        }
     }
 
     Dialog {

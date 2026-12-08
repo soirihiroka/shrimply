@@ -1,5 +1,5 @@
 pub use shrimply_timeline_nori::external_content::ExternalDrop;
-pub use shrimply_timeline_nori::scene::KeyAction;
+pub use shrimply_timeline_nori::scene::{ClipSpeedAdjustment, KeyAction};
 mod timeline;
 pub use timeline::{RenderedVideoFrame, ToolkitPointerButton, ToolkitTimeline, TrackFileImport};
 

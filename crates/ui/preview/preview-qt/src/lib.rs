@@ -24,7 +24,7 @@ use std::rc::Rc;
 use panko::Color;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_timeline_qt::{
-    ContextMenuControl, ContextMenuRequest, ExternalDrop, RenderedVideoFrame,
+    ClipSpeedAdjustment, ContextMenuControl, ContextMenuRequest, ExternalDrop, RenderedVideoFrame,
     TIMELINE_CLIPBOARD_MARKER, ToolkitPointerButton, ToolkitTimeline, TrackFileImport,
 };
 #[cfg(target_os = "linux")]
@@ -46,6 +46,7 @@ struct Surfaces {
     context_frame: Option<RenderedVideoFrame>,
     context_open_path: String,
     context_delete_clip_count: usize,
+    clip_speed_adjustment: Option<ClipSpeedAdjustment>,
     context_action_error: String,
     preview: ToolkitPreview,
     audio_meter: GlAudioMeter,
@@ -95,6 +96,7 @@ pub fn install(session: &EditorSession) -> Result<(), String> {
             context_frame: None,
             context_open_path: String::new(),
             context_delete_clip_count: 0,
+            clip_speed_adjustment: None,
             context_action_error: String::new(),
             preview,
             audio_meter,
@@ -867,12 +869,7 @@ pub extern "C" fn shrimply_qt_timeline_context_menu_kind(index: usize) -> u8 {
             .map_or(0, |entry| match entry {
                 shrimply_timeline_qt::MenuEntry::Action(_) => 1,
                 shrimply_timeline_qt::MenuEntry::Separator => 2,
-                shrimply_timeline_qt::MenuEntry::Control(ContextMenuControl::PlaybackSpeed {
-                    ..
-                }) => 3,
-                shrimply_timeline_qt::MenuEntry::Control(ContextMenuControl::AudioTrackGain {
-                    ..
-                }) => 4,
+                shrimply_timeline_qt::MenuEntry::Control(_) => 3,
             })
     })
 }
@@ -959,16 +956,6 @@ pub extern "C" fn shrimply_qt_timeline_context_menu_step(index: usize) -> f64 {
             .as_ref()
             .and_then(|surfaces| surfaces.timeline_menu.control(index))
             .map_or(0.0, ContextMenuControl::step)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_context_menu_mixed(index: usize) -> bool {
-    SURFACES.with_borrow(|surfaces| {
-        surfaces
-            .as_ref()
-            .and_then(|surfaces| surfaces.timeline_menu.control(index))
-            .is_some_and(ContextMenuControl::mixed)
     })
 }
 
@@ -1087,6 +1074,18 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
         }
         Some(ContextMenuRequest::SetTimelineClipboardMarker) => return 6,
         Some(ContextMenuRequest::PasteFromClipboard) => return 7,
+        Some(ContextMenuRequest::AdjustClipSpeed) => {
+            return match surfaces.timeline.clip_speed_adjustment() {
+                Ok(adjustment) => {
+                    surfaces.clip_speed_adjustment = Some(adjustment);
+                    8
+                }
+                Err(error) => {
+                    surfaces.context_action_error = error;
+                    3
+                }
+            };
+        }
         Some(request) => {
             surfaces.context_action_error =
                 format!("{request:?} is not implemented by the Qt timeline adapter");
@@ -1103,6 +1102,50 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
             3
         }
     }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ClipSpeedDialogValues {
+    multiplier: f64,
+    minimum: f64,
+    maximum: f64,
+    step: f64,
+    mixed: bool,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_clip_speed_dialog_values() -> ClipSpeedDialogValues {
+    SURFACES.with_borrow(|surfaces| {
+        surfaces
+            .as_ref()
+            .and_then(|surfaces| surfaces.clip_speed_adjustment.as_ref())
+            .map_or_else(ClipSpeedDialogValues::default, |adjustment| {
+                ClipSpeedDialogValues {
+                    multiplier: adjustment.multiplier,
+                    minimum: ClipSpeedAdjustment::MINIMUM,
+                    maximum: ClipSpeedAdjustment::MAXIMUM,
+                    step: ClipSpeedAdjustment::STEP,
+                    mixed: adjustment.mixed,
+                }
+            })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_finish_clip_speed_dialog(apply: bool, multiplier: f64) {
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return;
+        };
+        if let Some(adjustment) = surfaces.clip_speed_adjustment.take()
+            && apply
+            && let Err(error) = surfaces.timeline.apply_clip_speed(&adjustment, multiplier)
+        {
+            surfaces.context_action_error = error;
+            surfaces.timeline_error_pending = true;
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

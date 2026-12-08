@@ -222,14 +222,6 @@ pub fn milliseconds_f32_to_nanoseconds(milliseconds: f32) -> u64 {
     (milliseconds.max(0.0) * 1_000_000.0).round() as u64
 }
 
-pub fn playback_speed_scale_position(speed: f64) -> f64 {
-    speed.clamp(0.25, 4.0).log2()
-}
-
-pub fn playback_speed_from_scale_position(position: f64) -> f64 {
-    2.0_f64.powf(position)
-}
-
 pub fn is_pixel_aligned_translation(matrix: panko::Mat3) -> bool {
     const EPSILON: f32 = 0.000_1;
     let values = matrix.to_cols_array();

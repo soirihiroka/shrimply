@@ -14,6 +14,7 @@ pub enum ContextMenuAction {
     Copy,
     Cut,
     Paste,
+    AdjustClipSpeed,
     ReplaceProperties,
     PasteModifiers,
     ShowInFolder,
@@ -49,6 +50,7 @@ pub enum VideoFrameSelection {
 pub enum ContextMenuRequest {
     SetTimelineClipboardMarker,
     PasteFromClipboard,
+    AdjustClipSpeed,
     CopyFrame(VideoFrameSelection),
     SaveFrame(VideoFrameSelection),
     ShowInFolder,
@@ -79,6 +81,7 @@ impl ContextMenuAction {
             Self::Copy => "copy",
             Self::Cut => "cut",
             Self::Paste => "paste",
+            Self::AdjustClipSpeed => "adjust-clip-speed",
             Self::ReplaceProperties => "replace-properties",
             Self::PasteModifiers => "paste-modifiers",
             Self::ShowInFolder => "show-folder",
@@ -120,6 +123,7 @@ impl ContextMenuAction {
             Self::Copy => "Copy",
             Self::Cut => "Cut",
             Self::Paste => "Paste",
+            Self::AdjustClipSpeed => "Speed",
             Self::ReplaceProperties => "Replace Properties",
             Self::PasteModifiers => "Paste Modifiers",
             Self::ShowInFolder => "Show in Folder",
@@ -183,28 +187,24 @@ impl ContextMenuItem {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ContextMenuControl {
-    PlaybackSpeed { position: f64, mixed: bool },
     AudioTrackGain { db: f32 },
 }
 
 impl ContextMenuControl {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PlaybackSpeed { .. } => "Speed",
             Self::AudioTrackGain { .. } => "Gain Offset",
         }
     }
 
     pub fn value(self) -> f64 {
         match self {
-            Self::PlaybackSpeed { position, .. } => position,
             Self::AudioTrackGain { db } => f64::from(db),
         }
     }
 
     pub const fn minimum(self) -> f64 {
         match self {
-            Self::PlaybackSpeed { .. } => -2.0,
             Self::AudioTrackGain { .. } => {
                 shrimply_project_document::AUDIO_TRACK_GAIN_MIN_DB as f64
             }
@@ -213,7 +213,6 @@ impl ContextMenuControl {
 
     pub const fn maximum(self) -> f64 {
         match self {
-            Self::PlaybackSpeed { .. } => 2.0,
             Self::AudioTrackGain { .. } => {
                 shrimply_project_document::AUDIO_TRACK_GAIN_MAX_DB as f64
             }
@@ -222,13 +221,8 @@ impl ContextMenuControl {
 
     pub const fn step(self) -> f64 {
         match self {
-            Self::PlaybackSpeed { .. } => 0.05,
             Self::AudioTrackGain { .. } => 0.5,
         }
-    }
-
-    pub const fn mixed(self) -> bool {
-        matches!(self, Self::PlaybackSpeed { mixed: true, .. })
     }
 }
 
@@ -282,7 +276,7 @@ pub struct ItemMenuContext {
     pub foldable: bool,
     pub unlinkable_folder: bool,
     pub folder: bool,
-    pub playback_speed: Option<ContextMenuControl>,
+    pub can_adjust_speed: bool,
     pub enable_beat_detection: bool,
     pub can_remove_silences: bool,
 }
@@ -292,7 +286,6 @@ pub fn item_context_menu(context: ItemMenuContext) -> ContextMenu {
         ContextMenuItem::new(ContextMenuAction::InspectProperties),
         ContextMenuItem::new(ContextMenuAction::Copy),
         ContextMenuItem::new(ContextMenuAction::Cut),
-        ContextMenuItem::new(ContextMenuAction::Paste),
     ])];
     if matches!(
         context.kind,
@@ -330,8 +323,10 @@ pub fn item_context_menu(context: ItemMenuContext) -> ContextMenu {
     if !sequence.is_empty() {
         sections.push(actions(&sequence));
     }
-    if let Some(control) = context.playback_speed {
-        sections.push(vec![ContextMenuEntry::Control(control)]);
+    if context.can_adjust_speed {
+        sections.push(actions(&[ContextMenuItem::new(
+            ContextMenuAction::AdjustClipSpeed,
+        )]));
     }
     let item_actions = match context.kind {
         ContextItemKind::Comment => Vec::new(),

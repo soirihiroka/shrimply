@@ -17,7 +17,7 @@ const ANIMATION_FRAME_INTERVAL: std::time::Duration =
     std::time::Duration::from_nanos(1_000_000_000 / 60);
 
 mod context_edits;
-pub use context_edits::ClipboardPaste;
+pub use context_edits::{ClipSpeedAdjustment, ClipboardPaste};
 mod context_menu;
 pub use context_menu::TimelineContextTarget;
 mod keyboard;

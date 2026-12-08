@@ -339,6 +339,7 @@ impl Runtime {
                     | "inspector_file"
                     | "context_action"
                     | "context_control"
+                    | "context_apply_speed"
                     | "context_delete"
                     | "context_clipboard"
                     | "record_audio"
@@ -379,8 +380,12 @@ impl Runtime {
                 }
             }
             "framegraph_action" => self.graph_request(request),
-            "context_action" | "context_control" | "context_delete" | "context_dismiss"
-            | "context_clipboard" => self.context_request(request),
+            "context_action"
+            | "context_control"
+            | "context_delete"
+            | "context_dismiss"
+            | "context_clipboard"
+            | "context_apply_speed" => self.context_request(request),
             "performance" | "performance_clear" | "performance_copy" => Ok(
                 shrimply_inspector_ffi::remote::performance_request(operation),
             ),

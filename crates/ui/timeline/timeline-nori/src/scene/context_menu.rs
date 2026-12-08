@@ -309,18 +309,6 @@ impl Scene {
                         can_paste_modifiers,
                     })
                 } else {
-                    let speeds = selected
-                        .iter()
-                        .filter_map(|address| match project.item(address) {
-                            Some(ItemRef::Video(item)) => {
-                                Some(project::playback_speed_or_default(item.playback_speed))
-                            }
-                            Some(ItemRef::Audio(item)) => {
-                                Some(project::playback_speed_or_default(item.playback_speed))
-                            }
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
                     crate::item_context_menu(ItemMenuContext {
                         kind: match address.kind() {
                             ItemKind::Comment => ContextItemKind::Comment,
@@ -338,13 +326,8 @@ impl Scene {
                         unlinkable_folder: folder
                             && items::item_address_group_id(&project, &address).is_some(),
                         folder,
-                        playback_speed: speeds.first().map(|first| {
-                            ContextMenuControl::PlaybackSpeed {
-                                position: math::playback_speed_scale_position(
-                                    project::fraction_as_f64(*first),
-                                ),
-                                mixed: speeds.iter().any(|speed| speed != first),
-                            }
+                        can_adjust_speed: selected.iter().any(|address| {
+                            matches!(address.kind(), ItemKind::Audio | ItemKind::Video)
                         }),
                         enable_beat_detection: selected.iter().any(|address| {
                             project
@@ -391,6 +374,17 @@ impl Scene {
                 }
                 self.context.menu = crate::empty_track_context_menu();
             }
+        }
+        let paste = ContextMenuEntry::Action(ContextMenuItem::new(ContextMenuAction::Paste));
+        if self
+            .context
+            .menu
+            .actions()
+            .any(|item| item.action == ContextMenuAction::Cut)
+        {
+            self.context.menu.sections[0].push(paste);
+        } else {
+            self.context.menu.sections.insert(0, vec![paste]);
         }
         self.context.selected = selection_state::selected_item_addresses(&self.selection, &project);
         self.context.tracks = selection_state::selected_track_addresses(&self.selection, &project);
@@ -587,6 +581,7 @@ impl Scene {
                 Some(R::SetTimelineClipboardMarker)
             }
             A::Paste => Some(R::PasteFromClipboard),
+            A::AdjustClipSpeed => Some(R::AdjustClipSpeed),
             A::ShowInFolder => Some(R::ShowInFolder),
             A::CopyFrame | A::SaveFrame => {
                 let selection = if self.context.track.is_some() {
