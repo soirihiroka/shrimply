@@ -1,14 +1,10 @@
 mod highlight;
 mod math;
 
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver, TryRecvError},
-};
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use panko::{Color, Vec2};
-use shrimply_compute_client::{CancellationToken, ocr};
+use shrimply_compute_client::ocr;
 use shrimply_preview_provider_nori::{Paint, PreviewCanvas, PreviewViewport, drawing};
 use shrimply_project_document::project::Time;
 use unicode_segmentation::UnicodeSegmentation;
@@ -20,13 +16,10 @@ const HIGHLIGHT_ALPHA: f32 = 0.42;
 const HANDLE_RADIUS: f32 = 7.0;
 const HANDLE_TOUCH_RADIUS: f32 = 22.0;
 
-pub type Capture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
-
 pub struct Frame {
     pub position: Time,
     pub revision: u64,
     pub latest_revision: Rc<Cell<u64>>,
-    pub capture: Capture,
 }
 
 impl Frame {
@@ -39,29 +32,16 @@ impl Frame {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub enabled: bool,
-    pub frame: Option<Frame>,
+    frame: Option<Frame>,
     recognition: Recognition,
-    server: String,
 }
 
 #[derive(Default)]
 enum Recognition {
     #[default]
     Waiting,
-    Pending(Request),
+    Recognizing,
     Done(Result<Selection, String>),
-}
-
-struct Request {
-    cancellation: CancellationToken,
-    reply: Receiver<Result<Vec<ocr::Line>, String>>,
-}
-
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.cancellation.cancel();
-    }
 }
 
 pub enum Status<'a> {
@@ -74,43 +54,27 @@ pub enum Status<'a> {
 
 impl State {
     pub fn reset(&mut self) -> bool {
+        self.frame = None;
         !matches!(std::mem::take(&mut self.recognition), Recognition::Waiting)
     }
 
-    pub fn poll(&mut self, clock: Clock, server: &str) -> bool {
-        let Some(frame) = self.frame.as_ref().filter(|frame| frame.current(clock)) else {
-            return self.reset();
-        };
-        if !self.enabled {
-            return self.reset();
-        }
-        if self.server != server {
-            self.server.clear();
-            self.server.push_str(server);
-            self.recognition = Recognition::Waiting;
-        }
-        self.recognition = match &self.recognition {
-            Recognition::Waiting => match start(server, frame.capture.clone()) {
-                Ok(request) => Recognition::Pending(request),
-                Err(error) => Recognition::Done(Err(error)),
-            },
-            Recognition::Pending(request) => {
-                let outcome = match request.reply.try_recv() {
-                    Ok(lines) => lines.map(Selection::new),
-                    Err(TryRecvError::Empty) => return false,
-                    Err(TryRecvError::Disconnected) => Err("Preview OCR worker stopped".into()),
-                };
-                Recognition::Done(outcome)
-            }
-            Recognition::Done(_) => return false,
-        };
-        true
+    pub fn begin(&mut self) -> bool {
+        self.frame = None;
+        !matches!(
+            std::mem::replace(&mut self.recognition, Recognition::Recognizing),
+            Recognition::Recognizing
+        )
+    }
+
+    pub fn finish(&mut self, frame: Frame, outcome: Result<Vec<ocr::Line>, String>) {
+        self.frame = Some(frame);
+        self.recognition = Recognition::Done(outcome.map(Selection::new));
     }
 
     pub fn status(&self) -> Status<'_> {
         match &self.recognition {
             Recognition::Waiting => Status::Waiting,
-            Recognition::Pending(_) => Status::Recognizing,
+            Recognition::Recognizing => Status::Recognizing,
             Recognition::Done(Ok(selection)) if selection.lines.is_empty() => Status::Empty,
             Recognition::Done(Ok(_)) => Status::Ready,
             Recognition::Done(Err(error)) => Status::Error(error),
@@ -144,28 +108,6 @@ impl State {
             false
         }
     }
-}
-
-fn start(server: &str, capture: Capture) -> Result<Request, String> {
-    let server = server.to_owned();
-    let cancellation = CancellationToken::new(&server)?;
-    let worker_cancellation = cancellation.clone();
-    let (send, reply) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("preview-ocr".into())
-        .spawn(move || {
-            if worker_cancellation.is_cancelled() {
-                return;
-            }
-            let recognized =
-                capture().and_then(|png| ocr::recognize(&server, &worker_cancellation, png));
-            let _ = send.send(recognized);
-        })
-        .map_err(|error| format!("Could not start preview OCR: {error}"))?;
-    Ok(Request {
-        cancellation,
-        reply,
-    })
 }
 
 type Caret = (usize, usize);

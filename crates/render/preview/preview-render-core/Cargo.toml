@@ -8,6 +8,8 @@ serde.workspace = true
 serde_json.workspace = true
 ika = { workspace = true, features = ["media"] }
 shrimply-profiling.workspace = true
+shrimply-dependency-queue.workspace = true
+shrimply-compute-client.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-playback-performance.workspace = true

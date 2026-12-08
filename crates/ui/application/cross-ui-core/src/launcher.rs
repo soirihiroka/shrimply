@@ -6,6 +6,7 @@ use shrimply_project_document::project;
 pub use shrimply_project_service::catalog::{
     ProjectCatalog, ProjectEntry, ProjectSource, list as load_projects, local_catalog,
 };
+use shrimply_project_service::catalog::search;
 use shrimply_project_types::CanvasSize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -142,7 +143,7 @@ impl Launcher {
     }
 
     pub fn set_search(&mut self, query: &str) {
-        self.query = query.trim().to_lowercase();
+        self.query = query.to_owned();
         self.refresh_visible();
     }
 
@@ -160,6 +161,7 @@ impl Launcher {
     }
 
     fn refresh_visible(&mut self) {
+        let matches = search(&self.query);
         self.visible = self
             .projects
             .iter()
@@ -171,7 +173,7 @@ impl Launcher {
                         .as_ref()
                         .map_or(LOCAL_SOURCE, |link| link.server.as_str())
                         == self.source)
-                    && project.matches(&self.query))
+                    && matches(project))
                 .then_some(index)
             })
             .collect();

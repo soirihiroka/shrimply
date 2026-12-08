@@ -2,29 +2,28 @@ use super::*;
 use crate::ocr::{Frame, Selection, Status};
 
 impl Surface {
-    pub fn set_ocr_enabled(&mut self, enabled: bool) {
-        if self.text.enabled != enabled {
-            self.text.enabled = enabled;
-            self.reset_text();
-        }
-    }
-
-    pub fn set_text_frame(&mut self, frame: Option<Frame>) {
-        self.text.frame = frame;
-        self.reset_text();
-    }
-
     pub fn reset_text(&mut self) {
         self.core.frame_pending |= self.text.reset();
         self.suppress_text_press();
     }
 
-    pub fn poll_text(&mut self, clock: Clock, server: &str) {
+    pub fn begin_text_recognition(&mut self) {
         self.sync_text_selection();
-        if self.text.poll(clock, server) {
+        if self.text.begin() {
             self.core.frame_pending = true;
             self.suppress_text_press();
         }
+    }
+
+    pub fn finish_text_recognition(
+        &mut self,
+        frame: Frame,
+        outcome: Result<Vec<shrimply_compute_client::ocr::Line>, String>,
+    ) {
+        self.sync_text_selection();
+        self.text.finish(frame, outcome);
+        self.core.frame_pending = true;
+        self.suppress_text_press();
     }
 
     pub fn text_status(&self) -> Status<'_> {
@@ -37,7 +36,7 @@ impl Surface {
             .is_some_and(|state| selection_state::has_selected_items(&state))
     }
 
-    pub(super) fn sync_text_selection(&mut self) {
+    pub fn sync_text_selection(&mut self) {
         if self.text_selection_blocked() {
             self.clear_text_selection();
         }

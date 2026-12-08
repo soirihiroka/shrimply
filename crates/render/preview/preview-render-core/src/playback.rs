@@ -1,3 +1,4 @@
+mod pipeline;
 pub mod toolbar;
 
 use crate::{
@@ -24,11 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shrimply_preview_provider_nori::accuracy::{FINAL_PREVIEW_DELAY, LOCAL_SCRUB_WINDOW_SECONDS};
-const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
+use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
 const OCR_SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
-type SettledRender = (Instant, u64, Time, CompositeAccuracy);
-pub type TextCapture = ocr::Capture;
+pub use pipeline::TextCapture;
 
 pub trait PreviewFrameCapture {
     fn text_capture(&self) -> Option<TextCapture>;
@@ -81,10 +80,7 @@ struct State<F> {
     toolbar: RefCell<toolbar::Toolbar>,
     expected_revision: Cell<u64>,
     latest_revision: Rc<Cell<u64>>,
-    settled: RefCell<Option<SettledRender>>,
-    retry: RefCell<Option<(Instant, Time)>>,
-    generation: Cell<u64>,
-    generation_completed: Cell<bool>,
+    pipeline: RefCell<pipeline::Pipeline>,
     stopped: Cell<bool>,
     visible: Cell<bool>,
     preferences: preferences_store::SharedPreferences,
@@ -155,6 +151,7 @@ impl<F> Clone for PreviewMedia<F> {
 
 impl<F> Drop for State<F> {
     fn drop(&mut self) {
+        self.pipeline.borrow_mut().clear();
         if !self.stopped.replace(true) {
             send(&self.video_tx, VideoCommand::Stop);
         }
@@ -196,10 +193,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 toolbar: RefCell::default(),
                 expected_revision: Cell::new(snapshot.revision),
                 latest_revision: Rc::new(Cell::new(snapshot.revision)),
-                settled: RefCell::new(None),
-                retry: RefCell::new(None),
-                generation: Cell::new(0),
-                generation_completed: Cell::new(false),
+                pipeline: RefCell::new(pipeline::Pipeline::default()),
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
                 preferences: preferences.clone(),
@@ -246,12 +240,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 false,
             ),
         );
-        send(
-            &media.inner.video_tx,
-            VideoCommand::Render {
-                position: snapshot.position,
-                accuracy: CompositeAccuracy::FULLY_ACCURATE,
-            },
+        media.schedule_render(
+            snapshot.position,
+            snapshot.revision,
+            CompositeAccuracy::FULLY_ACCURATE,
+            snapshot.playing,
         );
         media
     }
@@ -381,7 +374,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         &self,
         mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
     ) -> PreviewMediaUpdate<F> {
-        self.poll_deferred_renders();
         let mut update = PreviewMediaUpdate {
             visual: None,
             toolbar_changed: false,
@@ -390,6 +382,8 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         };
         let mut render_loading = None;
         let mut elapsed = None;
+        let mut loading_position = None;
+        let mut render_error = false;
         loop {
             let event = match self.inner.video_rx.borrow().try_recv() {
                 Ok(event) => event,
@@ -412,10 +406,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 {
                     render_loading = Some(show_spinner);
                     elapsed = Some(render_elapsed);
-                    let mut retry = self.inner.retry.borrow_mut();
-                    if retry.is_none() {
-                        *retry = Some((Instant::now() + SETTLED_RENDER_RETRY_DELAY, position));
-                    }
+                    loading_position = Some(position);
                 }
                 event @ VideoEvent::Frame {
                     revision,
@@ -428,11 +419,8 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
-                    if revision >= self.inner.latest_revision.get() {
-                        self.inner.generation_completed.set(true);
-                    }
                     if settled {
-                        self.inner.retry.borrow_mut().take();
+                        loading_position = None;
                     }
                     render_loading = Some(!settled);
                     elapsed = Some(render_elapsed);
@@ -452,10 +440,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
-                    if revision >= self.inner.latest_revision.get() {
-                        self.inner.generation_completed.set(true);
-                    }
-                    self.inner.retry.borrow_mut().take();
+                    loading_position = None;
                     render_loading = Some(false);
                     elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
@@ -469,8 +454,8 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 ),
                 VideoEvent::Error(error) => {
                     tracing::error!(%error, "video compositor error");
-                    self.inner.generation_completed.set(true);
                     render_loading = Some(false);
+                    render_error = true;
                     update.errors.push(error);
                 }
                 _ => {}
@@ -507,29 +492,41 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     }
                     _ => false,
                 };
-                if accepted {
-                    let frame = match event {
-                        VideoEvent::Frame {
-                            frame,
-                            position,
-                            revision,
-                            settled: true,
-                            excluded_item_id: None,
-                            ..
-                        } => frame.text_capture().map(|capture| ocr::Frame {
-                            position: *position,
-                            revision: *revision,
-                            latest_revision: self.inner.latest_revision.clone(),
-                            capture,
-                        }),
-                        _ => None,
-                    };
-                    surface.set_text_frame(frame);
-                }
             });
-            if !accepted {
+            if accepted {
+                let mut pipeline = self.inner.pipeline.borrow_mut();
+                match event {
+                    VideoEvent::Frame {
+                        frame,
+                        position,
+                        revision,
+                        excluded_item_id,
+                        accuracy,
+                        settled,
+                        ..
+                    } => {
+                        let capture = (excluded_item_id.is_none()
+                            && accuracy.content_accurate()
+                            && *settled)
+                            .then(|| frame.text_capture())
+                            .flatten();
+                        pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
+                    }
+                    VideoEvent::Clear { revision, .. } => {
+                        pipeline.on_clear(*revision);
+                    }
+                    _ => {}
+                }
+            } else {
                 update.visual = None;
             }
+        }
+        let now = Instant::now();
+        if let Some(position) = loading_position {
+            self.inner.pipeline.borrow_mut().on_loading(position, now);
+        }
+        if render_error {
+            self.inner.pipeline.borrow_mut().on_error();
         }
         self.flush_live_base(&mut with_surface);
         let player = player_state::snapshot(&self.inner.player_state);
@@ -537,24 +534,54 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             enabled: self.inner.text_selection_enabled.get(),
             ..Default::default()
         };
-        {
+        let mut editing = false;
+        with_surface(&mut |surface| {
+            surface.sync_text_selection();
+            editing = surface.editing();
+        });
+        let still = !player.playing
+            && !player.scrubbing
+            && !editing
+            && !shrimply_project_document::project::provisional_gesture_active();
+        let step = {
             let mut server = self.inner.compute_server.borrow_mut();
             server.poll();
             text.available = server.available;
-            with_surface(&mut |surface| {
-                surface.set_ocr_enabled(text.available && text.enabled);
-                surface.poll_text(
-                    Clock {
-                        revision: player.revision,
-                        position: player.position,
-                        moving: player.playing
-                            || player.scrubbing
-                            || !self.inner.visible.get()
-                            || !server.available,
+            let mut pipeline = self.inner.pipeline.borrow_mut();
+            let step = pipeline.poll(pipeline::Environment {
+                now,
+                visible: self.inner.visible.get(),
+                position: player.position,
+                revision: self.inner.latest_revision.get(),
+                still,
+                ocr_enabled: text.available && text.enabled,
+                server_url: &server.url,
+            });
+            text.recognizing = pipeline.recognizing();
+            step
+        };
+        if let Some((position, accuracy)) = step.render {
+            send(
+                &self.inner.video_tx,
+                VideoCommand::Render { position, accuracy },
+            );
+        }
+        if let Some(ocr_update) = step.ocr {
+            with_surface(&mut |surface| match ocr_update {
+                pipeline::OcrUpdate::Reset => surface.reset_text(),
+                pipeline::OcrUpdate::Started => surface.begin_text_recognition(),
+                pipeline::OcrUpdate::Finished {
+                    position,
+                    revision,
+                    result,
+                } => surface.finish_text_recognition(
+                    ocr::Frame {
+                        position,
+                        revision,
+                        latest_revision: self.inner.latest_revision.clone(),
                     },
-                    &server.url,
-                );
-                text.recognizing = matches!(surface.text_status(), ocr::Status::Recognizing);
+                    result,
+                ),
             });
         }
         let text_changed = self.inner.text_toolbar.replace(text) != text;
@@ -587,6 +614,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
     }
 
     pub fn stop(&self) {
+        self.inner.pipeline.borrow_mut().clear();
         if !self.inner.stopped.replace(true) {
             send(&self.inner.video_tx, VideoCommand::Stop);
         }
@@ -597,19 +625,42 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         if self.inner.visible.replace(visible) == visible {
             return;
         }
-        self.inner.settled.borrow_mut().take();
-        self.inner.retry.borrow_mut().take();
-        self.request_current_frame();
+        if visible {
+            self.request_current_frame();
+        } else {
+            self.inner.pipeline.borrow_mut().clear();
+        }
     }
 
     fn request_current_frame(&self) {
         if self.inner.visible.get() && !self.inner.stopped.get() {
+            let snapshot = player_state::snapshot(&self.inner.player_state);
+            self.schedule_render(
+                snapshot.position,
+                self.inner.latest_revision.get(),
+                CompositeAccuracy::FULLY_ACCURATE,
+                snapshot.playing,
+            );
+        }
+    }
+
+    fn schedule_render(
+        &self,
+        position: Time,
+        revision: u64,
+        accuracy: CompositeAccuracy,
+        playing: bool,
+    ) {
+        if let Some((position, accuracy)) = self.inner.pipeline.borrow_mut().schedule(
+            position,
+            revision,
+            accuracy,
+            playing,
+            Instant::now(),
+        ) {
             send(
                 &self.inner.video_tx,
-                VideoCommand::Render {
-                    position: player_state::snapshot(&self.inner.player_state).position,
-                    accuracy: CompositeAccuracy::FULLY_ACCURATE,
-                },
+                VideoCommand::Render { position, accuracy },
             );
         }
     }
@@ -618,60 +669,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         if !self.inner.visible.get() {
             return None;
         }
-        let now = Instant::now();
-        [
-            self.inner
-                .generation_completed
-                .get()
-                .then(|| {
-                    self.inner
-                        .settled
-                        .borrow()
-                        .filter(|(_, generation, ..)| *generation == self.inner.generation.get())
-                        .map(|(deadline, ..)| deadline)
-                })
-                .flatten(),
-            self.inner.retry.borrow().map(|(deadline, _)| deadline),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|deadline| deadline.saturating_duration_since(now))
-        .min()
-    }
-
-    fn poll_deferred_renders(&self) {
-        if !self.inner.visible.get() {
-            return;
-        }
-        let settled = *self.inner.settled.borrow();
-        if let Some((deadline, generation, position, accuracy)) = settled
-            && self.inner.generation_completed.get()
-            && Instant::now() >= deadline
-        {
-            self.inner.settled.borrow_mut().take();
-            if self.inner.generation.get() == generation {
-                send(
-                    &self.inner.video_tx,
-                    VideoCommand::Render { position, accuracy },
-                );
-            }
-        }
-        let retry = *self.inner.retry.borrow();
-        if let Some((deadline, position)) = retry
-            && Instant::now() >= deadline
-        {
-            self.inner.retry.borrow_mut().take();
-            let snapshot = player_state::snapshot(&self.inner.player_state);
-            if !snapshot.playing && snapshot.position == position {
-                send(
-                    &self.inner.video_tx,
-                    VideoCommand::Render {
-                        position,
-                        accuracy: CompositeAccuracy::FULLY_ACCURATE,
-                    },
-                );
-            }
-        }
+        self.inner.pipeline.borrow().next_update(Instant::now())
     }
 
     fn connect(&self) {
@@ -787,31 +785,12 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     } else {
                         CompositeAccuracy::FULLY_ACCURATE
                     };
-                    let generation = media.inner.generation.get().wrapping_add(1);
-                    media.inner.generation.set(generation);
-                    media.inner.generation_completed.set(false);
-                    send(
-                        &media.inner.video_tx,
-                        VideoCommand::Render {
-                            position: snapshot.position,
-                            accuracy,
-                        },
+                    media.schedule_render(
+                        snapshot.position,
+                        media.inner.latest_revision.get(),
+                        accuracy,
+                        snapshot.playing,
                     );
-                    if !accuracy.content_accurate() && !snapshot.playing {
-                        let final_accuracy = if accuracy.local_scrub() {
-                            CompositeAccuracy::LOCAL_FULLY_ACCURATE
-                        } else {
-                            CompositeAccuracy::FULLY_ACCURATE
-                        };
-                        *media.inner.settled.borrow_mut() = Some((
-                            Instant::now() + FINAL_PREVIEW_DELAY,
-                            generation,
-                            snapshot.position,
-                            final_accuracy,
-                        ));
-                    } else {
-                        media.inner.settled.borrow_mut().take();
-                    }
                 }
                 if position_changed || playing_changed {
                     last_position.set(snapshot.position);

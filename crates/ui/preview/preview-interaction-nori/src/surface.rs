@@ -812,6 +812,12 @@ impl Surface {
             || self.navigation.active()
     }
 
+    pub fn editing(&self) -> bool {
+        self.core.sequence == PointerSequence::Active
+            || self.core.live_base_pending
+            || self.core.live_base_in_flight.is_some()
+    }
+
     pub fn take_live_base_request(&mut self) -> bool {
         self.core.take_live_base_request()
     }

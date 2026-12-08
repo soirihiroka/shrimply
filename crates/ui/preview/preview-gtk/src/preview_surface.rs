@@ -210,16 +210,22 @@ impl PreviewController {
             area.make_current();
             let mut state = unrealize_state.borrow_mut();
             state.ebi_inspector.dismiss();
+            state.media.set_visible(false);
             state.surface.reset_text();
             state.frame = None;
             if let Some(mut renderer) = state.renderer.take() {
                 renderer.destroy();
             }
         });
+        let map_state = state.clone();
+        area.connect_map(move |_| {
+            map_state.borrow().media.set_visible(true);
+        });
         let unmap_state = state.clone();
         area.connect_unmap(move |area| {
             let mut state = unmap_state.borrow_mut();
             state.ebi_inspector.dismiss();
+            state.media.set_visible(false);
             state.surface.reset_text();
             area.set_cursor_from_name(None);
         });
@@ -267,7 +273,6 @@ impl PreviewController {
         }
         let preference_area = area.downgrade();
         let preference_state = Rc::downgrade(&state);
-        let compute_url = RefCell::new(preference.compute_server_url);
         preferences_store::connect(&preferences, move |preference| {
             let (Some(preference_area), Some(preference_state)) =
                 (preference_area.upgrade(), preference_state.upgrade())
@@ -276,12 +281,6 @@ impl PreviewController {
             };
             let mut state = preference_state.borrow_mut();
             state.ebi_inspector.dismiss();
-            if *compute_url.borrow() != preference.compute_server_url {
-                compute_url
-                    .borrow_mut()
-                    .clone_from(&preference.compute_server_url);
-                state.surface.reset_text();
-            }
             state.zoom_pan_enabled = preference.preview_zoom_pan_enabled;
             if !state.zoom_pan_enabled {
                 preference_area.set_cursor_from_name(None);
