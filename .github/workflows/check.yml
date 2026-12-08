@@ -55,6 +55,7 @@ jobs:
       contents: write
     timeout-minutes: ${{ matrix.timeout || 360 }}
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '2' }}
     steps:
       - uses: actions/checkout@v7
