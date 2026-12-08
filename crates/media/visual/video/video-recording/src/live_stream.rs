@@ -76,7 +76,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "hevc_nvenc",
             codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::BGRZ,
+            pixel: Pixel::YUV420P,
         },
         EncoderCandidate {
             name: "hevc_videotoolbox",
@@ -102,7 +102,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "h264_nvenc",
             codec: LiveVideoCodec::H264,
-            pixel: Pixel::BGRZ,
+            pixel: Pixel::YUV420P,
         },
         EncoderCandidate {
             name: "h264_videotoolbox",
@@ -515,7 +515,6 @@ mod codec_impl {
             }
             match candidate.name {
                 "hevc_nvenc" | "h264_nvenc" => {
-                    options.set("rgb_mode", "yuv420");
                     options.set("preset", "p1");
                     options.set("tune", "ull");
                     options.set("rc", "cbr");
