@@ -116,7 +116,7 @@ pub struct SessionUpdate {
 }
 
 pub struct EditorSession {
-    editing: RefCell<attached::Editor>,
+    editing: RefCell<Option<attached::Editor>>,
     pub project: Rc<RefCell<Project>>,
     pub player_state: player_state::SharedPlayerState,
     pub playback_performance: shrimply_playback_performance::SharedCollector,
@@ -132,7 +132,8 @@ pub struct EditorSession {
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
     sync_error: RefCell<Option<String>>,
-    live_coordinator: RefCell<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>,
+    live_coordinator:
+        RefCell<Option<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>>,
 }
 
 impl EditorSession {
@@ -249,15 +250,15 @@ impl EditorSession {
             RefCell::new((project.name.clone(), project.tags.clone()))
         };
         let selection_state = selection_state::new();
-        let editing = RefCell::new(attached::Editor::new(
+        let editing = attached::Editor::new(
             &project::active_project_path(),
             project.clone(),
             player_state.clone(),
             selection_state.clone(),
             forced,
-        )?);
+        )?;
         Ok(Self {
-            editing,
+            editing: RefCell::new(Some(editing)),
             project,
             player_state,
             playback_performance,
@@ -273,15 +274,18 @@ impl EditorSession {
             project_metadata,
             title_dirty,
             sync_error: RefCell::new(None),
-            live_coordinator: RefCell::new(
+            live_coordinator: RefCell::new(Some(
                 shrimply_editing_runtime::live_recording::LiveRecordingCoordinator::new(),
-            ),
+            )),
         })
     }
 
     pub fn poll(&self) -> SessionUpdate {
         let version_notice = {
             let editing = self.editing.borrow();
+            let Some(editing) = editing.as_ref() else {
+                return SessionUpdate::default();
+            };
             let notice = editing.poll();
             let error = editing.sync_error();
             let mut current_error = self.sync_error.borrow_mut();
@@ -293,11 +297,14 @@ impl EditorSession {
         };
         project::poll_commit_status();
         player_state::tick(&self.player_state);
-        self.live_coordinator.borrow_mut().poll(
-            &self.project,
-            &self.player_state,
-            &self.selection_state,
-        );
+        let streaming_video = {
+            let mut coordinator = self.live_coordinator.borrow_mut();
+            let coordinator = coordinator
+                .as_mut()
+                .expect("active editor has a live coordinator");
+            coordinator.poll(&self.project, &self.player_state, &self.selection_state);
+            coordinator.is_streaming_video()
+        };
         let audio_playback_stopped = self.audio_player.take_failure();
         if audio_playback_stopped.is_some() {
             player_state::set_playing(&self.player_state, false);
@@ -368,7 +375,7 @@ impl EditorSession {
             recording_error: shrimply_editor_state::live_state::take_recording_error(),
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
-            streaming_video: self.live_coordinator.borrow().is_streaming_video(),
+            streaming_video,
         }
     }
 
@@ -388,6 +395,15 @@ impl EditorSession {
 
     pub fn save(&self) -> Result<(), String> {
         project::save()
+    }
+
+    pub fn close(&self) -> Result<(), String> {
+        project::shutdown_history()?;
+        self.live_coordinator.borrow_mut().take();
+        self.editing.borrow_mut().take();
+        self.audio_player.stop();
+        project::clear_project_file_locks();
+        Ok(())
     }
 
     pub fn save_as(&self, path: PathBuf) -> Result<PathBuf, String> {
@@ -414,7 +430,7 @@ impl EditorSession {
         project::shutdown_history()?;
         activate_project_session(&path, &candidate);
         *self.project.borrow_mut() = candidate;
-        self.editing.replace(editing);
+        self.editing.replace(Some(editing));
         player_state::set_collaborators(&self.player_state, Vec::new());
         let project = self.project.borrow();
         if let Err(error) = shrimply_project_service::catalog::register(&path, &project) {

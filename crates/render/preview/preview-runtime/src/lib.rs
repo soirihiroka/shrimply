@@ -16,6 +16,8 @@ pub mod gtk;
 pub mod renderer;
 
 pub use shrimply_preview_render_vulkan::worker::Frame;
+#[cfg(target_os = "linux")]
+pub use shrimply_preview_render_vulkan::worker::spawn_snapshot_worker;
 pub type VideoEvent = shrimply_preview_render_core::worker::VideoEvent<Frame>;
 pub type PreviewMedia = shrimply_preview_render_core::playback::PreviewMedia<Frame>;
 pub type PreviewMediaUpdate = shrimply_preview_render_core::playback::PreviewMediaUpdate<Frame>;
