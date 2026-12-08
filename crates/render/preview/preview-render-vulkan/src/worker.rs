@@ -146,7 +146,26 @@ pub fn spawn_worker(
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
 ) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
-    let (sender, events, channels) = channels(observer, wake);
+    spawn(project, config, observer, wake, true)
+}
+
+pub fn spawn_snapshot_worker(
+    project: Project,
+    config: RenderResourceConfig,
+    observer: Option<PlaybackRenderObserver>,
+) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+    spawn(project, config, observer, None, false)
+}
+
+fn spawn(
+    project: Project,
+    config: RenderResourceConfig,
+    observer: Option<PlaybackRenderObserver>,
+    wake: Option<Wake>,
+    live_inputs: bool,
+) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+    let (sender, events, mut channels) = channels(observer, wake);
+    channels.live_inputs = live_inputs;
     std::thread::spawn(move || worker::<Frame>(project, config, channels));
     (sender, events)
 }

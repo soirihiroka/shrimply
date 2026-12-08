@@ -179,7 +179,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         let resource_config = RenderResourceConfig {
             maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
             gpu_host_memory_gib: preference.gpu_host_memory_gib,
-            live_inputs: !read_only,
         };
         let performance_observer = playback_performance.clone();
         let observer = Arc::new(move |event| {
@@ -232,7 +231,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             let config = RenderResourceConfig {
                 maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: preference.gpu_host_memory_gib,
-                live_inputs: !read_only,
             };
             if configured_resources.replace(config) != config {
                 send(&media.video_tx, VideoCommand::ConfigureResources(config));

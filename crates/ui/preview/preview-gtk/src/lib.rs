@@ -131,7 +131,11 @@ fn player(
         playback_performance.clone(),
         preferences.clone(),
         read_only,
-        shrimply_preview_runtime::spawn_worker,
+        if read_only {
+            shrimply_preview_runtime::spawn_snapshot_worker
+        } else {
+            shrimply_preview_runtime::spawn_worker
+        },
     );
     let video_surface = PreviewController::new(
         project.clone(),

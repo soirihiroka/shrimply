@@ -1,0 +1,25 @@
+{
+  "scopeName": "source.lua",
+  "patterns": [
+    { "name": "comment.block.lua", "begin": "--\\[(=*)\\[", "end": "\\]\\1\\]" },
+    { "name": "comment.line.lua", "match": "--.*$" },
+    { "name": "string.long.lua", "begin": "\\[(=*)\\[", "end": "\\]\\1\\]" },
+    {
+      "name": "string.quoted.lua",
+      "begin": "(['\"])",
+      "end": "\\1",
+      "patterns": [{ "match": "\\\\." }]
+    },
+    {
+      "name": "keyword.control.lua",
+      "match": "\\b(?:and|break|do|else|elseif|end|for|function|goto|if|in|local|not|or|repeat|return|then|until|while)\\b"
+    },
+    { "name": "constant.language.lua", "match": "\\b(?:false|nil|true)\\b" },
+    {
+      "name": "constant.numeric.lua",
+      "match": "(?<!\\w)(?:0[xX](?:[0-9a-fA-F]+(?:\\.(?!\\.)[0-9a-fA-F]*)?|\\.[0-9a-fA-F]+)(?:[pP][+-]?\\d+)?|(?:\\d+(?:\\.(?!\\.)\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)(?!\\w)"
+    },
+    { "name": "keyword.operator.lua", "match": "\\.\\.\\.?|//|<<|>>|[=~<>]=|[+*/%^#&|~<>=-]" },
+    { "name": "entity.name.function.lua", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:[('\"{]|\\[=*\\[))" }
+  ]
+}

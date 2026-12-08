@@ -115,7 +115,7 @@ pub fn run(project_path: PathBuf) -> glib::ExitCode {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Shrimply started");
 
     let app = adw::Application::new(
-        Some("dev.shrimply.Shrimply.Editor"),
+        Some("dev.shrimply.Shrimply"),
         gio::ApplicationFlags::NON_UNIQUE,
     );
 
@@ -325,7 +325,19 @@ fn build_ui(
     let notification_id = format!("live-video-{}", std::process::id());
     window.connect_close_request({
         let notification_id = notification_id.clone();
+        let session = session.clone();
         move |window| {
+            // Focus and unmap handlers finish pending edits before the session shuts down.
+            gtk::prelude::RootExt::set_focus(window, None::<&gtk::Widget>);
+            window.set_visible(false);
+            if let Err(error) = session.close() {
+                window.present();
+                let alert = adw::AlertDialog::new(Some(tr!("Save failed").as_ref()), Some(&error));
+                alert.add_responses_i18n(&[("close", "Close")]);
+                alert.set_close_response("close");
+                alert.present(Some(window));
+                return glib::Propagation::Stop;
+            }
             if let Some(app) = window.application() {
                 app.withdraw_notification(&notification_id);
             }
@@ -337,7 +349,10 @@ fn build_ui(
     let streaming_banner = streaming.downgrade();
     // Frame callbacks stop when minimized; the editing API must keep processing requests.
     glib::timeout_add_local(SESSION_POLL_INTERVAL, move || {
-        let Some(polling_window) = polling_window.upgrade() else {
+        let Some(polling_window) = polling_window
+            .upgrade()
+            .filter(|window| window.application().is_some())
+        else {
             return glib::ControlFlow::Break;
         };
         shrimply_preferences_gtk::poll_copilot();
