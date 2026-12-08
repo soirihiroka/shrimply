@@ -11,7 +11,10 @@ use shrimply_inspector_core::{
 };
 use shrimply_inspector_ffi::control::{self as shared, TimelineToggle};
 
-use crate::{InspectorContext, player_state, section::InspectorSection};
+use crate::{
+    InspectorContext, player_state,
+    section::{InspectorSection, UpdateControl},
+};
 
 pub(super) fn fraction(
     section: &InspectorSection,
@@ -19,18 +22,21 @@ pub(super) fn fraction(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    let [numerator, denominator] = control.components.as_slice() else {
-        panic!("fraction control needs exact components");
+    let fraction_value = |control: &InspectorControl| {
+        let [numerator, denominator] = control.components.as_slice() else {
+            panic!("fraction control needs exact components");
+        };
+        format!("{numerator}/{denominator}")
+            .parse()
+            .expect("valid exact fraction presentation")
     };
-    let value = format!("{numerator}/{denominator}")
-        .parse()
-        .expect("valid exact fraction presentation");
     let controller = context.inspector_core.clone();
     let target = target.clone();
     let commit_controller = controller.clone();
     let commit_target = target.clone();
     let commit_control = control.clone();
-    let mut picker = NumberPicker::fraction_builder(value)
+    let refresh = context.refresh.clone();
+    let mut picker = NumberPicker::fraction_builder(fraction_value(&control))
         .minimum(control.number.minimum)
         .maximum(control.number.maximum)
         .drag_step(control.number.drag_step)
@@ -54,13 +60,17 @@ pub(super) fn fraction(
         })
         .on_commit(move |_| {
             report(commit_controller.commit_basic_control(&commit_target, &commit_control));
+            refresh();
         })
-        .build();
-    picker.set_sensitive(editable);
+        .build_with_handle();
+    picker.widget.set_sensitive(editable);
     if !tooltip.is_empty() {
-        picker.set_tooltip_text(Some(tr!(&tooltip).as_ref()));
+        picker.widget.set_tooltip_text(Some(tr!(&tooltip).as_ref()));
     }
-    section.add_control_row(&label, &picker);
+    section.add_control_row(&label, &picker.widget);
+    section.update.replace(Some(Box::new(move |control| {
+        picker.handle.set_fraction(fraction_value(control));
+    })));
 }
 
 pub(super) fn number(
@@ -69,12 +79,13 @@ pub(super) fn number(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    let current = control.value.parse().expect("numeric layered presentation");
+    let current = number_value(&control);
     let controller = context.inspector_core.clone();
     let edit_target = target.clone();
     let commit_controller = controller.clone();
     let commit_target = target.clone();
     let commit_control = control.clone();
+    let refresh = context.refresh.clone();
     let update_control = control.clone();
     let mut builder = NumberPicker::builder(current)
         .minimum(control.number.minimum)
@@ -107,6 +118,7 @@ pub(super) fn number(
         })
         .on_commit(move |_| {
             report(commit_controller.commit_basic_control(&commit_target, &commit_control));
+            refresh();
         })
         .build_with_handle();
 
@@ -116,61 +128,105 @@ pub(super) fn number(
     }
     if control.kind == ControlKind::Number {
         section.add_control_row(&control.label, &picker.widget);
+        section.update.replace(Some(Box::new(move |control| {
+            picker.handle.set_f64(number_value(control));
+        })));
         return;
     }
     let display_controller = context.inspector_core.clone();
     let display_target = target.clone();
-    let display_control = control.clone();
+    let model = Rc::new(RefCell::new(control.clone()));
+    let display_control = model.clone();
     let display = picker.handle.downgrade();
+    let sync = Rc::new(move |control: &InspectorControl, snapshot: bool| {
+        let Some(display) = display.upgrade() else {
+            return;
+        };
+        let evaluated =
+            if control.automatic != Some(true) && (!snapshot || control.layered.expression) {
+                display_controller
+                    .control_scalar_expression_output(&display_target, control)
+                    .ok()
+            } else {
+                None
+            };
+        if let Some(value) = evaluated {
+            display.set_f64(control.display_number(value.value));
+        } else if snapshot {
+            display.set_f64(number_value(control));
+        }
+    });
+    let sync_playhead = sync.clone();
     let alive = Rc::downgrade(&context.listener_scope);
     player_state::connect_while_alive_named(
         &context.player_state,
         "native scalar display",
         move || alive.upgrade().is_some(),
-        move |_| {
-            if let Some(display) = display.upgrade()
-                && let Ok(value) = display_controller
-                    .control_scalar_expression_output(&display_target, &display_control)
-            {
-                display.set_f64(display_control.display_number(value.value));
-            }
-        },
+        move |_| sync_playhead(&display_control.borrow(), false),
     );
-    section.add_wide_control(&wrap(context, target, control, picker.widget));
+    sync(&control, true);
+    let (widget, automatic) = wrap(context, target, control, picker.widget);
+    section.add_wide_control(&widget);
+    section.update.replace(Some(Box::new(move |control| {
+        model.borrow_mut().clone_from(control);
+        sync(control, true);
+        if let Some(automatic) = &automatic {
+            automatic(control);
+        }
+    })));
 }
 
-pub(crate) fn wrap(
+fn number_value(control: &InspectorControl) -> f64 {
+    control.value.parse().expect("numeric presentation")
+}
+
+pub(super) fn wrap(
     context: &InspectorContext,
     target: &InspectorTarget,
     control: InspectorControl,
     editor: gtk::Widget,
-) -> gtk::Widget {
+) -> (gtk::Widget, Option<UpdateControl>) {
     let state = LayeredPropertyController::default();
     state.set_keyframes(control.layered.keyframes);
     state.set_expression(control.layered.expression);
     let automatic = TimelineToggle::Automatic;
-    let editor = if let Some(model) = automatic.presentation(&control) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let auto = gtk::ToggleButton::new();
-        auto.set_icon_name(model.icon);
-        let label = tr!(model.name);
-        auto.set_tooltip_text(Some(label.as_ref()));
-        auto.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
-        auto.set_active(model.selected);
-        auto.set_sensitive(model.enabled);
-        let controller = context.inspector_core.clone();
-        let target = target.clone();
-        let control = control.clone();
-        auto.connect_toggled(move |button| {
-            report(automatic.apply(&controller, &target, &control, button.is_active()));
-        });
-        row.append(&auto);
-        editor.set_hexpand(true);
-        row.append(&editor);
-        row.upcast()
-    } else {
-        editor
-    };
+    let (editor, update): (_, Option<UpdateControl>) =
+        if let Some(model) = automatic.presentation(&control) {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let auto = gtk::ToggleButton::new();
+            auto.set_icon_name(model.icon);
+            let label = tr!(model.name);
+            auto.set_tooltip_text(Some(label.as_ref()));
+            auto.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
+            auto.set_active(model.selected);
+            auto.set_sensitive(model.enabled);
+            let controller = context.inspector_core.clone();
+            let target = target.clone();
+            let control = control.clone();
+            let refresh = context.refresh.clone();
+            let handler = auto.connect_toggled(move |button| {
+                if !report(automatic.apply(&controller, &target, &control, button.is_active())) {
+                    refresh();
+                }
+            });
+            row.append(&auto);
+            editor.set_hexpand(true);
+            row.append(&editor);
+            let update = Box::new(move |control: &InspectorControl| {
+                let model = automatic.presentation(control).expect("automatic control");
+                if auto.is_active() != model.selected {
+                    auto.block_signal(&handler);
+                    auto.set_active(model.selected);
+                    auto.unblock_signal(&handler);
+                }
+                if auto.icon_name().as_deref() != Some(model.icon) {
+                    auto.set_icon_name(model.icon);
+                }
+            });
+            (row.upcast(), Some(update as UpdateControl))
+        } else {
+            (editor, None)
+        };
     let mut property =
         InspectorLayeredProperty::builder(tr!(&control.label).as_ref(), &editor, state);
     if shared::stacked_editor(&control) {
@@ -188,7 +244,7 @@ pub(crate) fn wrap(
     let keyframe_control = control.clone();
     let expression_controller = context.inspector_core.clone();
     let expression_target = target.clone();
-    property
+    let widget = property
         .on_keyframes_changed(move |enabled| {
             report(TimelineToggle::Keyframes.apply(
                 &keyframe_controller,
@@ -207,7 +263,8 @@ pub(crate) fn wrap(
         })
         .build()
         .widget()
-        .clone()
+        .clone();
+    (widget, update)
 }
 
 fn graph(
@@ -360,9 +417,6 @@ fn graph(
         "native inspector graph",
         move || alive.upgrade().is_some(),
         move |event| {
-            if !refreshed.graph_area().is_mapped() {
-                return;
-            }
             if matches!(event, player_state::PlayerEvent::State(_)) {
                 if let Ok(time) = controller.current_keyframe_time(&target) {
                     refreshed.set_playhead(time);

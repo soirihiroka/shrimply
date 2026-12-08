@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../crates/ebi/web/playground-markup";
 import { bindings, playground } from "./ebi-web";
-import { grammarLanguages, highlightCode, shellLanguages } from "./highlight";
+import { highlightCode } from "./highlight";
 import { movedPages, pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
 
@@ -20,7 +20,6 @@ const playgroundModes = new Map<string, PlaygroundMode>([
   ["ebi-demo", "expression"],
   ["ebi-demo-open", "animation"],
 ]);
-const highlighted = new Set(["ebi", ...playgroundModes.keys(), ...shellLanguages, ...grammarLanguages, "javascript", "json", "python"]);
 
 export async function renderSite() {
   const files = new Set(Array.from(new Bun.Glob("**/*").scanSync(source), (file) => file.replaceAll(sep, "/")));
@@ -51,7 +50,7 @@ export async function renderSite() {
             const commands = text.match(/^\$ (?:flatpak|brew) install .+$/gm);
             installCommands = commands?.map((command) => command.slice(2)).join("\n");
           }
-          codeBlocks.push({ code: text, language: info?.language ?? "" });
+          codeBlocks.push({ code: text, language: info?.language?.toLowerCase() ?? "" });
           return text + "\n";
         },
         html: () => "",
@@ -72,15 +71,21 @@ export async function renderSite() {
           element(element) {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
-            if (!highlighted.has(block.language)) return;
-            const mode = playgroundModes.get(block.language);
-            const html = highlightCode(block.code, mode ? "ebi" : block.language);
+            const { code, language } = block;
+            if (!language || language === "text" || language === "plain") return;
+            const mode = playgroundModes.get(language);
+            let html: string;
+            try {
+              html = highlightCode(code, mode ? "ebi" : language);
+            } catch (cause) {
+              throw new Error(`Could not highlight ${language} in ${file}`, { cause });
+            }
             if (mode) {
               const active = mode !== "animation" || animationCount++ === 0;
-              const widget = playgroundMarkup(block.code, mode, html, active);
+              const widget = playgroundMarkup(code, mode, html, active);
               element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
             } else {
-              element.setInnerContent(`<code class="language-${block.language}">${html}</code>`, { html: true });
+              element.setInnerContent(`<code class="language-${Bun.escapeHTML(language)}">${html}</code>`, { html: true });
             }
           },
         })

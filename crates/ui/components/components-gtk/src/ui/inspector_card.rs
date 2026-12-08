@@ -116,6 +116,14 @@ impl InspectorCard {
         &self.root
     }
 
+    pub fn clear_header_actions(&self) {
+        for container in [&self.before_reset, &self.after_reset] {
+            while let Some(child) = container.first_child() {
+                container.remove(&child);
+            }
+        }
+    }
+
     pub fn append_before_reset(&self, child: &impl IsA<gtk::Widget>) {
         self.before_reset.append(child);
     }

@@ -21,6 +21,11 @@ input, or `--json` for a structured result.
 $ printf 'let price = 12\nprice * 3\n' | ebi run -
 36
 $ ebi repl
+```
+
+At the Ebi prompt, enter expressions or define functions.
+
+```ebi-repl
 > let price = 12
 > fn triple(value: Number): Number {
 ...     return value * 3

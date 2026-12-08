@@ -634,7 +634,7 @@ pre {
 .code-block > .copy-code .copy-code-status { inset-inline-end: .45rem; }
 .copy-code-status:empty { opacity: 0; }
 .syntax-prompt::before {
-  content: "$ ";
+  content: attr(data-prompt);
   color: var(--muted);
   user-select: none;
 }

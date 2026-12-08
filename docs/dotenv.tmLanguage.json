@@ -1,0 +1,44 @@
+{
+  "scopeName": "source.dotenv",
+  "patterns": [
+    { "name": "comment.line.dotenv", "match": "^[ \\t]*#.*" },
+    {
+      "begin": "^[ \\t]*(?:(export)[ \\t]+)?([A-Za-z_][\\w.-]*)(?:[ \\t]*([=:])|(?=[ \\t]+#|[ \\t]*$))",
+      "beginCaptures": {
+        "1": { "name": "keyword.export.dotenv" },
+        "2": { "name": "property.key.dotenv" },
+        "3": { "name": "operator.assignment.dotenv" }
+      },
+      "end": "$",
+      "patterns": [
+        {
+          "name": "string.quoted.single.dotenv",
+          "begin": "\\G[ \\t]*'",
+          "end": "'",
+          "patterns": [{ "match": "\\\\'" }]
+        },
+        {
+          "name": "string.quoted.double.dotenv",
+          "begin": "\\G[ \\t]*\"",
+          "end": "\"",
+          "patterns": [{ "match": "\\\\." }, { "include": "#interpolation" }]
+        },
+        {
+          "name": "string.unquoted.dotenv",
+          "begin": "\\G(?![ \\t]+#)[ \\t]*(?=[^ \\t\\r\\n'\"])",
+          "end": "(?=[ \\t]+#|$)",
+          "patterns": [{ "include": "#interpolation" }]
+        },
+        { "name": "comment.line.dotenv", "match": "#.*$" }
+      ]
+    }
+  ],
+  "repository": {
+    "interpolation": {
+      "patterns": [
+        { "match": "\\$\\$" },
+        { "name": "variable.other.dotenv", "match": "\\$(?:\\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+?][^}\\r\\n]*)?\\}|[A-Za-z_][A-Za-z0-9_]*)" }
+      ]
+    }
+  }
+}

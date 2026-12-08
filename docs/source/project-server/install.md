@@ -5,7 +5,7 @@
 Create `project-server.env` with a username and password. This account has
 access to all projects on the server.
 
-```text
+```dotenv
 SHRIMPLY_PROJECT_SERVER_USERNAME=editor
 SHRIMPLY_PROJECT_SERVER_PASSWORD=replace-with-a-strong-password
 ```

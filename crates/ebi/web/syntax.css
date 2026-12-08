@@ -1,7 +1,7 @@
 .syntax-comment { color: var(--muted); font-style: italic; }
-.syntax-keyword, .syntax-storage, .syntax-operator { color: light-dark(#813d9c, #dc8add); }
-.syntax-function, .syntax-tag, .syntax-entity, .syntax-support { color: light-dark(#1a5fb4, #99c1f1); }
-.syntax-variable, .syntax-property { color: light-dark(#176c64, #95ddd0); }
+.syntax-keyword, .syntax-storage, .syntax-operator, .syntax-attribute { color: light-dark(#813d9c, #dc8add); }
+.syntax-function, .syntax-tag, .syntax-entity, .syntax-support, .syntax-label { color: light-dark(#1a5fb4, #99c1f1); }
+.syntax-variable, .syntax-property, .syntax-field { color: light-dark(#176c64, #95ddd0); }
 .syntax-type { color: light-dark(#9b366e, #f1a7cf); }
 .syntax-string { color: light-dark(#187247, #8ff0a4); }
-.syntax-number, .syntax-constant { color: light-dark(#984900, #ffbe6f); }
+.syntax-number, .syntax-constant, .syntax-boolean { color: light-dark(#984900, #ffbe6f); }

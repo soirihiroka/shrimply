@@ -2,214 +2,392 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::InspectorCard;
-use shrimply_inspector_core::ControlKind;
+use shrimply_components_gtk::ui::{InspectorCard, KeyedBox};
+use shrimply_inspector_core::{
+    ControlKind,
+    video::ebi_inspection::{Inspection, Source},
+};
+use shrimply_inspector_ffi::{InspectorDocument, InspectorItem, InspectorListItem};
 use shrimply_project_document::project::ItemAddress;
 
 use super::InspectorContext;
-use super::item::{HeaderAction, HeaderButtonToggle, HeaderToggle, InspectorListItem};
-use crate::item::PreviewFocusTarget;
+use super::item::{
+    Header, HeaderAction, HeaderButtonToggle, HeaderModel, HeaderToggle, PreviewFocusTarget,
+};
+use super::section::SectionView;
 use crate::preview_focus::{self, FocusedPreview};
 
-pub(super) struct InspectorCategory {
-    pub(super) key: &'static str,
-    pub(super) label: &'static str,
-    pub(super) icon: &'static str,
-    pub(super) items: Vec<InspectorListItem>,
+#[derive(PartialEq)]
+struct CategoryTab {
+    key: &'static str,
+    label: &'static str,
+    icon: &'static str,
 }
 
-pub(super) fn render_document(
-    document: shrimply_inspector_ffi::InspectorDocument,
-    context: &InspectorContext,
-    controls: super::item::RenderControls,
-) -> Vec<gtk::Widget> {
-    assert_eq!(
-        document.target, context.list_target,
-        "inspector target changed during rendering"
-    );
-    if let Some((actions, files)) = document.media_bin() {
-        return vec![super::control::media_bin(actions, files, context)];
-    }
-    let ebi = document.ebi;
-    let mut categories = document.categories;
-    if ebi.is_some()
-        && let Some(playback) = categories
-            .iter_mut()
-            .find(|category| category.key == "playback")
-    {
-        let controls = std::mem::take(&mut playback.items);
-        if let Some(visual) = categories
-            .iter_mut()
-            .find(|category| category.key == "visual")
-        {
-            visual.items.extend(controls);
+impl CategoryTab {
+    fn new(category: &shrimply_inspector_ffi::InspectorCategory, ebi: bool) -> Self {
+        let (label, icon) = match (ebi, category.key) {
+            (true, "playback") => ("Code", "code-symbolic"),
+            (true, "visual") => ("Options", category.icon.symbolic_name()),
+            (true, "info") => ("Inspect", category.icon.symbolic_name()),
+            _ => (category.label, category.icon.symbolic_name()),
+        };
+        Self {
+            key: category.key,
+            label,
+            icon,
         }
     }
-    let categories = categories
-        .into_iter()
-        .map(|category| {
-            if let Some(ebi) = &ebi
-                && category.key == "playback"
+}
+
+#[derive(PartialEq)]
+enum ItemModel {
+    Item(InspectorListItem),
+    Code(Source, Option<(u64, Option<usize>)>),
+    Inspect(Inspection),
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum ItemKey {
+    Card(String),
+    Flat(usize),
+    Code,
+    Inspect,
+}
+
+struct CategoryView {
+    tab: CategoryTab,
+    items: KeyedBox<ItemKey, ItemView>,
+}
+
+pub(super) struct DocumentView {
+    stack: gtk::Stack,
+    categories: Vec<CategoryView>,
+    tab_binding: Option<gtk::glib::Binding>,
+}
+
+impl DocumentView {
+    pub(super) fn new() -> Self {
+        let stack = gtk::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        Self {
+            stack,
+            categories: Vec::new(),
+            tab_binding: None,
+        }
+    }
+
+    pub(super) fn widget(&self) -> &gtk::Stack {
+        &self.stack
+    }
+
+    pub(super) fn reconcile(&mut self, document: InspectorDocument, context: &InspectorContext) {
+        assert_eq!(document.target, context.list_target);
+        let ebi = document.ebi;
+        let mut categories = document.categories;
+        if ebi.is_some()
+            && let Some(playback) = categories
+                .iter_mut()
+                .find(|category| category.key == "playback")
+        {
+            let controls = std::mem::take(&mut playback.items);
+            if let Some(visual) = categories
+                .iter_mut()
+                .find(|category| category.key == "visual")
             {
-                return InspectorCategory {
-                    key: category.key,
-                    label: "Code",
-                    icon: "code-symbolic",
-                    items: vec![InspectorListItem::Flat(super::ebi::code(
-                        context,
-                        ebi.source.clone(),
-                    ))],
-                };
+                visual.items.extend(controls);
             }
-            let inspection = ebi.as_ref().filter(|_| category.key == "info");
-            let mut category = InspectorCategory {
-                key: category.key,
-                label: category.label,
-                icon: category.icon.symbolic_name(),
-                items: category
-                    .items
-                    .into_iter()
-                    .map(|item| match item {
-                        shrimply_inspector_ffi::InspectorListItem::Item(item) => {
-                            InspectorListItem::Item(Box::new(super::item::DocumentItem::new(
-                                *item, context, controls,
-                            )))
-                        }
-                        shrimply_inspector_ffi::InspectorListItem::Flat(mut section) => {
-                            if inspection.is_some() {
+        }
+
+        let remembered = context
+            .list_state
+            .borrow()
+            .active_category(&context.list_target)
+            .map(str::to_owned);
+        let tabs = categories
+            .iter()
+            .map(|category| CategoryTab::new(category, ebi.is_some()))
+            .collect::<Vec<_>>();
+        let pages_changed = !self.categories.iter().map(|page| &page.tab).eq(&tabs);
+        if pages_changed {
+            if let Some(binding) = self.tab_binding.take() {
+                binding.unbind();
+            }
+            while let Some(child) = context.category_bar.first_child() {
+                context.category_bar.remove(&child);
+            }
+        }
+        let mut previous = std::mem::take(&mut self.categories);
+        for (mut category, tab) in categories.into_iter().zip(tabs) {
+            let mut items = Vec::new();
+            if let Some(ebi) = &ebi {
+                match category.key {
+                    "playback" => {
+                        let source = &ebi.source;
+                        let revision = match source {
+                            Source::External(asset) => asset.snapshot().ok().map(|snapshot| {
+                                (snapshot.revision(), snapshot.bound_reader_identity())
+                            }),
+                            _ => None,
+                        };
+                        items.push((ItemKey::Code, ItemModel::Code(source.clone(), revision)));
+                    }
+                    "info" => {
+                        items.push((ItemKey::Inspect, ItemModel::Inspect(ebi.clone())));
+                        for item in &mut category.items {
+                            if let InspectorListItem::Flat(section) = item {
                                 section
                                     .controls
                                     .retain(|control| control.kind != ControlKind::FileLocation);
                             }
-                            let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                            for widget in controls(&section, context) {
-                                content.append(&widget);
-                            }
-                            InspectorListItem::Flat(content.upcast())
                         }
-                    })
-                    .collect(),
-            };
-            if ebi.is_some() && category.key == "visual" {
-                category.label = "Options";
+                    }
+                    _ => {}
+                }
             }
-            if let Some(ebi) = inspection {
-                category.label = "Inspect";
-                category.items.insert(
-                    0,
-                    InspectorListItem::Flat(super::ebi::inspect(context, ebi)),
-                );
-            }
-            category
-        })
-        .collect();
-    render_categories(categories, context)
-}
+            let mut flat = 0;
+            items.extend(category.items.into_iter().map(|item| {
+                let key = match &item {
+                    InspectorListItem::Item(item) => ItemKey::Card(item.presentation.key.clone()),
+                    InspectorListItem::Flat(_) => {
+                        let key = ItemKey::Flat(flat);
+                        flat += 1;
+                        key
+                    }
+                };
+                (key, ItemModel::Item(item))
+            }));
 
-pub(super) fn render_categories(
-    categories: Vec<InspectorCategory>,
-    context: &InspectorContext,
-) -> Vec<gtk::Widget> {
-    let stack = gtk::Stack::builder()
-        .hexpand(true)
-        .vexpand(true)
-        .hhomogeneous(false)
-        .vhomogeneous(false)
-        .build();
-
-    let active = {
-        let state = context.list_state.borrow();
-        let remembered = state.active_category(&context.list_target);
-        categories
-            .iter()
-            .position(|category| remembered == Some(category.key))
-            .unwrap_or_default() as u32
-    };
-
-    let toggles = categories
-        .into_iter()
-        .enumerate()
-        .map(|(index, category)| {
-            stack.add_named(&render_list(category.items, context), Some(category.key));
-            if index as u32 == active {
-                stack.set_visible_child_name(category.key);
-            }
-            let label = tr!(category.label);
-            adw::Toggle::builder()
-                .name(category.key)
-                .label(label.as_ref())
-                .tooltip(label.as_ref())
-                .icon_name(category.icon)
-                .build()
-        })
-        .collect::<Vec<_>>();
-    let show_categories = toggles.len() > 1;
-    let selector = shrimply_components_gtk::ui::stack_tabs(&stack, toggles);
-    let target = context.list_target.clone();
-    let list_state = context.list_state.clone();
-    stack.connect_visible_child_name_notify(move |stack| {
-        if let Some(category) = stack.visible_child_name() {
-            list_state
-                .borrow_mut()
-                .set_active_category(&target, &category);
+            let mut page =
+                if let Some(index) = previous.iter().position(|page| page.tab.key == tab.key) {
+                    let mut page = previous.remove(index);
+                    page.tab = tab;
+                    page
+                } else {
+                    let items = KeyedBox::new(gtk::Orientation::Vertical, 8);
+                    let list = items.widget();
+                    list.set_margin_top(4);
+                    list.set_margin_bottom(16);
+                    list.set_margin_start(16);
+                    list.set_margin_end(16);
+                    self.stack.add_named(list, Some(tab.key));
+                    CategoryView { tab, items }
+                };
+            page.items.reconcile(
+                items,
+                |view, model| view.update(model, context),
+                |model| ItemView::build(model, context),
+            );
+            self.categories.push(page);
         }
-    });
-
-    context.category_bar.append(&selector);
-    context.category_bar.set_visible(show_categories);
-    vec![stack.upcast()]
-}
-
-fn render_list(items: Vec<InspectorListItem>, context: &InspectorContext) -> gtk::Box {
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    list.set_margin_top(4);
-    list.set_margin_bottom(16);
-    list.set_margin_start(16);
-    list.set_margin_end(16);
-
-    for item in items {
-        match item {
-            InspectorListItem::Item(item) => {
-                let expanded = context
-                    .list_state
-                    .borrow()
-                    .expanded(&context.list_target, item.key());
-
-                let list_state = context.list_state.clone();
-                let target = context.list_target.clone();
-                let key = item.key().to_string();
-                let reset = item.reset(context);
-                let card = InspectorCard::with_expansion(
-                    tr!(item.title()).as_ref(),
-                    expanded,
-                    reset,
-                    move |expanded| {
-                        list_state
-                            .borrow_mut()
-                            .set_expanded(&target, &key, expanded);
-                    },
-                );
-                add_preview_focus(card.root(), item.key(), item.preview_target(), context);
-
-                if let Some(toggle) = item.toggle() {
-                    card.append_before_reset(&toggle_widget(toggle));
-                }
-                if let Some(toggle) = item.button_toggle() {
-                    card.append_before_reset(&button_toggle_widget(toggle));
-                }
-                for action in item.actions() {
-                    card.append_after_reset(&action_widget(action));
-                }
-                for control in item.controls(context) {
-                    card.append(&control);
-                }
-                list.append(card.widget());
+        for removed in previous {
+            self.stack.remove(removed.items.widget());
+        }
+        if pages_changed {
+            if let Some(page) = self
+                .categories
+                .iter()
+                .find(|page| remembered.as_deref() == Some(page.tab.key))
+                .or_else(|| self.categories.first())
+            {
+                self.stack.set_visible_child_name(page.tab.key);
             }
-            InspectorListItem::Flat(widget) => list.append(&widget),
+            self.update_tabs(context);
         }
     }
 
-    list
+    pub(super) fn connect_category_changed(&self, context: &InspectorContext) {
+        let target = context.list_target.clone();
+        let list_state = context.list_state.clone();
+        self.stack.connect_visible_child_name_notify(move |stack| {
+            if let Some(category) = stack.visible_child_name() {
+                list_state
+                    .borrow_mut()
+                    .set_active_category(&target, &category);
+            }
+        });
+    }
+
+    fn update_tabs(&mut self, context: &InspectorContext) {
+        let toggles = self
+            .categories
+            .iter()
+            .map(|page| {
+                let tab = &page.tab;
+                let label = tr!(tab.label);
+                adw::Toggle::builder()
+                    .name(tab.key)
+                    .label(label.as_ref())
+                    .tooltip(label.as_ref())
+                    .icon_name(tab.icon)
+                    .build()
+            })
+            .collect::<Vec<_>>();
+        let show_categories = toggles.len() > 1;
+        let (selector, binding) =
+            shrimply_components_gtk::ui::bind_stack_tabs(&self.stack, toggles);
+        self.tab_binding = Some(binding);
+        context.category_bar.append(&selector);
+        context.category_bar.set_visible(show_categories);
+    }
+}
+
+enum ItemView {
+    Card(Box<CardView>),
+    Flat(SectionView),
+    Custom(ItemModel, Option<gtk::EventControllerFocus>),
+}
+
+impl ItemView {
+    fn build(model: ItemModel, context: &InspectorContext) -> (gtk::Widget, Self) {
+        match model {
+            ItemModel::Item(InspectorListItem::Item(model)) => {
+                let context = context.with_listener_scope();
+                let key = model.presentation.key.clone();
+                let expanded = context
+                    .list_state
+                    .borrow()
+                    .expanded(&context.list_target, &key);
+                let list_state = context.list_state.clone();
+                let target = context.list_target.clone();
+                let header_model = HeaderModel::from(model.as_ref());
+                let header = Header::new(&header_model, &context);
+                let card = InspectorCard::with_expansion(
+                    tr!(&model.presentation.title).as_ref(),
+                    expanded,
+                    header.reset.clone(),
+                    move |expanded| {
+                        list_state
+                            .borrow_mut()
+                            .set_expanded(&target, &key, expanded)
+                    },
+                );
+                add_preview_focus(
+                    card.root(),
+                    &model.presentation.key,
+                    model.presentation.preview_target,
+                    &context,
+                );
+                let actions = append_header(&card, header);
+                let mut section = SectionView::new();
+                section.reconcile(&model.section, &context);
+                card.append(section.widget());
+                let widget = card.widget().clone();
+                (
+                    widget,
+                    Self::Card(Box::new(CardView {
+                        header_model,
+                        card,
+                        section,
+                        actions,
+                        _listener_scope: context.listener_scope,
+                    })),
+                )
+            }
+            ItemModel::Item(InspectorListItem::Flat(model)) => {
+                let mut section = SectionView::new();
+                section.reconcile(&model, context);
+                (section.widget().clone().upcast(), Self::Flat(section))
+            }
+            model => {
+                let widget = match &model {
+                    ItemModel::Code(source, _) => super::ebi::code(context, source.clone()),
+                    ItemModel::Inspect(inspection) => super::ebi::inspect(context, inspection),
+                    ItemModel::Item(_) => unreachable!("ordinary inspector item"),
+                };
+                let focus = matches!(model, ItemModel::Code(_, _)).then(|| {
+                    let focus = gtk::EventControllerFocus::new();
+                    let refresh = context.refresh.clone();
+                    focus.connect_leave(move |_| refresh());
+                    widget.add_controller(focus.clone());
+                    focus
+                });
+                (widget, Self::Custom(model, focus))
+            }
+        }
+    }
+
+    fn update(&mut self, model: &ItemModel, context: &InspectorContext) -> bool {
+        match (self, model) {
+            (Self::Card(card), ItemModel::Item(InspectorListItem::Item(model))) => {
+                card.update(model, context)
+            }
+            (Self::Flat(section), ItemModel::Item(InspectorListItem::Flat(model))) => {
+                section.reconcile(model, context);
+                true
+            }
+            (Self::Custom(previous, focus), model) => {
+                &*previous == model
+                    || focus
+                        .as_ref()
+                        .is_some_and(gtk::EventControllerFocus::contains_focus)
+            }
+            _ => false,
+        }
+    }
+}
+
+struct CardView {
+    header_model: HeaderModel,
+    card: InspectorCard,
+    section: SectionView,
+    actions: Vec<gtk::Button>,
+    _listener_scope: Rc<()>,
+}
+
+impl CardView {
+    fn update(&mut self, model: &InspectorItem, context: &InspectorContext) -> bool {
+        let old = &self.header_model;
+        if old.presentation != model.presentation || old.reset != model.reset {
+            return false;
+        }
+        if old.toggle != model.toggle
+            || old.button_toggle != model.button_toggle
+            || old.actions.len() != model.actions.len()
+            || old
+                .actions
+                .iter()
+                .zip(&model.actions)
+                .any(|(old, next)| old.activate != next.activate)
+        {
+            self.card.clear_header_actions();
+            self.actions =
+                append_header(&self.card, Header::new(&HeaderModel::from(model), context));
+        } else {
+            for ((old, new), button) in old.actions.iter().zip(&model.actions).zip(&self.actions) {
+                if old != new {
+                    button.set_icon_name(new.icon);
+                    button.set_tooltip_text(Some(tr!(new.tooltip).as_ref()));
+                    button.set_sensitive(new.sensitive);
+                }
+            }
+        }
+        self.section.reconcile(&model.section, context);
+        self.header_model = HeaderModel::from(model);
+        true
+    }
+}
+
+fn append_header(card: &InspectorCard, header: Header) -> Vec<gtk::Button> {
+    if let Some(toggle) = &header.toggle {
+        card.append_before_reset(&toggle_widget(toggle));
+    }
+    if let Some(toggle) = &header.button_toggle {
+        card.append_before_reset(&button_toggle_widget(toggle));
+    }
+    header
+        .actions
+        .iter()
+        .map(|action| {
+            let button = action_widget(action);
+            card.append_after_reset(&button);
+            button
+        })
+        .collect()
 }
 
 fn add_preview_focus(
