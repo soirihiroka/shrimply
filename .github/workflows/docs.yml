@@ -71,7 +71,7 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'soirihiroka/shrimply' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    if: github.repository == 'soirihiroka/shrimply'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -136,26 +136,3 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: documentation
-          path: docs/build
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-
-      - name: Upload to Cloudflare Pages
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_SEND_METRICS: "false"
-        run: |
-          bunx wrangler@4.169.1 pages deploy docs/build \
-            --project-name=shrimply --branch=main --commit-hash="$GITHUB_SHA"
