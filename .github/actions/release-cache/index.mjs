@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  appendFileSync, createReadStream, createWriteStream, globSync, mkdirSync,
-  mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+  appendFileSync, createReadStream, createWriteStream, existsSync, globSync,
+  mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -23,33 +23,57 @@ const releaseTag = 'ci-build-cache';
 const releaseName = 'CI build cache';
 const releases = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/releases`;
 const partSize = 1900 * 1024 * 1024;
-const uploadConnectionErrors = new Set([
-  'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET',
+const staleIncompleteAgeMs = 60 * 60 * 1000;
+const transientConnectionErrors = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE',
+  'ERR_STREAM_PREMATURE_CLOSE', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
 ]);
+const isTransientError = (error) => Boolean(
+  error?.unavailable
+  || transientConnectionErrors.has(error?.code)
+  || transientConnectionErrors.has(error?.cause?.code)
+  || error?.cause?.errors?.some((inner) => isTransientError(inner)),
+);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const keyHash = hash(key);
 const prefixHash = prefix && hash(prefix);
 const label = Buffer.byteLength(key) <= 240 ? key : `sha256:${keyHash}:${prefixHash}`;
 let scratch;
 
-async function request(url, options = {}) {
+async function request(url, { retry, ...options } = {}) {
   const method = options.method ?? 'GET';
+  const retryable = retry ?? (method === 'GET' || method === 'DELETE');
   for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...options.headers,
-      },
-    });
+    let response;
+    try {
+      response = await fetch(url, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...options.headers,
+        },
+      });
+    } catch (error) {
+      if (isTransientError(error)) {
+        Object.assign(error, { unavailable: true });
+        if (retryable && attempt < 2) {
+          await delay(1000 * (attempt + 1));
+          continue;
+        }
+      }
+      throw error;
+    }
     if (response.ok || (method === 'DELETE' && response.status === 404)) return response;
-    const unavailable = response.status === 408 || response.status >= 500;
-    if (method === 'GET' && unavailable && attempt < 2) {
+    const unavailable = response.status === 408 || response.status === 429 || response.status >= 500;
+    if (retryable && unavailable && attempt < 2) {
+      const retryAfter = Number(response.headers.get('retry-after'));
       await response.body?.cancel().catch(() => {});
-      await delay(1000 * (attempt + 1));
+      await delay(Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 30_000)
+        : 1000 * (attempt + 1));
       continue;
     }
     const details = await response.json().catch(() => null);
@@ -112,19 +136,32 @@ function snapshots(assets) {
 }
 
 async function download(asset, destination, append = false) {
-  const response = await request(`${releases}/assets/${asset.id}`, {
-    headers: { Accept: 'application/octet-stream' },
-  });
-  const digest = createHash('sha256');
-  const verify = async function* (stream) {
-    for await (const bytes of stream) {
-      digest.update(bytes);
-      yield bytes;
+  const startSize = append && existsSync(destination) ? statSync(destination).size : 0;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await request(`${releases}/assets/${asset.id}`, {
+        retry: false,
+        headers: { Accept: 'application/octet-stream' },
+      });
+      const digest = createHash('sha256');
+      const verify = async function* (stream) {
+        for await (const bytes of stream) {
+          digest.update(bytes);
+          yield bytes;
+        }
+      };
+      await pipeline(response.body, verify, createWriteStream(destination, { flags: append ? 'a' : 'w' }));
+      if (`sha256:${digest.digest('hex')}` !== asset.digest) {
+        throw Object.assign(new Error(`Invalid digest for ${asset.name}`), { unavailable: true });
+      }
+      return;
+    } catch (error) {
+      if (existsSync(destination)) truncateSync(destination, startSize);
+      const unavailable = isTransientError(error);
+      if (!unavailable || attempt === 3) throw Object.assign(error, { unavailable });
+      console.log(`Retrying ${asset.name} download after ${error.cause?.code ?? error.code ?? error.message}`);
+      await delay(1000 * attempt);
     }
-  };
-  await pipeline(response.body, verify, createWriteStream(destination, { flags: append ? 'a' : 'w' }));
-  if (`sha256:${digest.digest('hex')}` !== asset.digest) {
-    throw new Error(`Invalid digest for ${asset.name}`);
   }
 }
 
@@ -160,14 +197,14 @@ async function upload(draft, file, name, label = '') {
       return await response.json();
     } catch (error) {
       body.destroy();
-      const unavailable = error.unavailable || uploadConnectionErrors.has(error.cause?.code);
+      const unavailable = isTransientError(error);
       if (!unavailable && error.status !== 422) throw error;
       const asset = (await listAssets(draft, true)).find((entry) => entry.name === name);
       if (asset?.state === 'uploaded' && asset.size === size && (asset.label ?? '') === label) return asset;
       if (asset?.state === 'starter') await removeAsset(asset);
-      else if (!unavailable) throw error;
+      else if (asset || !unavailable) throw error;
       if (attempt === 3) throw Object.assign(error, { unavailable });
-      console.log(`Retrying ${name} upload after ${error.cause?.code ?? error.message}`);
+      console.log(`Retrying ${name} upload after ${error.cause?.code ?? error.code ?? error.message}`);
       await delay(1000 * attempt);
     }
   }
@@ -177,49 +214,117 @@ async function removeAsset(asset) {
   await request(`${releases}/assets/${asset.id}`, { method: 'DELETE' });
 }
 
-async function runArchive(sourceCommand, destinationCommand) {
+const earlyCloseErrors = new Set(['EPIPE', 'EOF', 'ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE']);
+
+async function runArchive(sourceCommand, destinationCommand, allowTrailingInput = false) {
   const source = spawn(...sourceCommand, { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
   const destination = spawn(...destinationCommand, { cwd: root, stdio: ['pipe', 'inherit', 'inherit'] });
-  const complete = (child) => new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${child.spawnfile} exited with code ${code}`));
-    });
+  let sourceError = null;
+  let destinationError = null;
+  let pipeError = null;
+  let killedSource = false;
+  let killedDestination = false;
+  const stopSource = () => {
+    killedSource = true;
+    source.stdout.unpipe(destination.stdin);
+    source.stdout.destroy();
+    source.kill();
+  };
+  const stopDestination = () => {
+    killedDestination = true;
+    destination.stdin.destroy();
+    destination.kill();
+  };
+  const complete = (child) => new Promise((resolve) => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      resolve(error);
+    };
+    child.once('error', finish);
+    child.once('close', (code, signal) => finish(
+      code === 0 ? null : new Error(`${child.spawnfile} exited with ${signal ? `signal ${signal}` : `code ${code}`}`),
+    ));
   });
-  const results = await Promise.allSettled([
-    complete(source), complete(destination), pipeline(source.stdout, destination.stdin),
-  ]);
-  const failure = results.find((result) => result.status === 'rejected');
-  if (failure) throw failure.reason;
+  const sourceDone = complete(source).then((error) => {
+    sourceError = error;
+    if (error && !killedSource) stopDestination();
+  });
+  const destinationDone = complete(destination).then((error) => {
+    destinationError = error;
+    if (error && !killedDestination) stopSource();
+  });
+  const onDestinationStop = (error) => {
+    if (allowTrailingInput && (!error || earlyCloseErrors.has(error.code))) {
+      source.stdout.unpipe(destination.stdin);
+      source.stdout.resume();
+      return;
+    }
+    if (!pipeError) pipeError = new Error(error?.message ?? `${destination.spawnfile} closed stdin prematurely`);
+    destination.stdin.destroy();
+    stopSource();
+  };
+  destination.stdin.on('error', onDestinationStop);
+  destination.stdin.on('close', () => {
+    if (!source.stdout.readableEnded) onDestinationStop(null);
+  });
+  source.stdout.on('error', (error) => {
+    if (!pipeError) pipeError = new Error(error.message);
+    stopDestination();
+  });
+  source.stdout.pipe(destination.stdin);
+  await Promise.all([sourceDone, destinationDone]);
+  const primary = (!killedDestination && destinationError)
+    || (!killedSource && sourceError)
+    || destinationError
+    || sourceError
+    || pipeError;
+  if (primary) throw primary;
 }
 
 async function restore(assets) {
   const entries = snapshots(assets);
-  const exact = entries.find((entry) => entry.key === key || entry.key?.startsWith(`sha256:${keyHash}:`));
-  const snapshot = exact ?? (prefix && entries.find((entry) => prefix === '*' ||
-    entry.key?.startsWith(prefix) ||
-    (entry.key?.startsWith('sha256:') && entry.key.endsWith(`:${prefixHash}`))));
-  if (!snapshot) {
+  const isExact = (entry) => entry.key === key || entry.key?.startsWith(`sha256:${keyHash}:`);
+  const isPrefix = (entry) => Boolean(prefix) && (prefix === '*'
+    || entry.key?.startsWith(prefix)
+    || (entry.key?.startsWith('sha256:') && entry.key.endsWith(`:${prefixHash}`)));
+  const candidates = [
+    ...entries.filter(isExact),
+    ...entries.filter((entry) => !isExact(entry) && isPrefix(entry)),
+  ];
+  if (!candidates.length) {
     console.log(`No ${scope} cache for ${key}`);
     return false;
   }
 
   const archive = join(scratch, 'cache.tar.zst');
-  try {
-    const parts = snapshot.parts ? await archiveParts(snapshot, assets) : [snapshot.asset];
-    for (const part of parts) await download(part, archive, true);
-  } catch (error) {
-    console.log(`::warning::Could not download ${scope} cache: ${error.message}`);
-    return false;
+  for (const snapshot of candidates) {
+    rmSync(archive, { force: true });
+    try {
+      const parts = snapshot.parts ? await archiveParts(snapshot, assets) : [snapshot.asset];
+      for (const part of parts) await download(part, archive, true);
+    } catch (error) {
+      console.log(`::warning::Could not download ${scope} cache ${snapshot.asset.name}: ${error.message}`);
+      continue;
+    }
+    const rootExisted = existsSync(root);
+    mkdirSync(root, { recursive: true });
+    try {
+      await runArchive(['zstd', ['-qdc', archive]], ['tar', ['-xf', '-']], true);
+    } catch (error) {
+      if (!rootExisted) rmSync(root, { recursive: true, force: true });
+      console.log(`::warning::Could not extract ${scope} cache ${snapshot.asset.name}: ${error.message}`);
+      continue;
+    }
+    console.log(`Restored ${scope} cache ${snapshot.key} (${statSync(archive).size} bytes)`);
+    return isExact(snapshot);
   }
-  mkdirSync(root, { recursive: true });
-  await runArchive(['zstd', ['-qdc', archive]], ['tar', ['-xf', '-']]);
-  console.log(`Restored ${scope} cache ${snapshot.key} (${statSync(archive).size} bytes)`);
-  return Boolean(exact);
+  return false;
 }
 
-async function save(draft, assets) {
+async function save(draft, allAssets, listedAt) {
+  const assets = allAssets.filter((asset) => asset.state === 'uploaded');
   const entries = snapshots(assets);
 
   const paths = [...new Set(input('paths').split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
@@ -234,6 +339,7 @@ async function save(draft, assets) {
   const size = statSync(archive).size;
   const stem = `${scope}--${keyHash.slice(0, 24)}-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${randomUUID()}`;
   const uploaded = [];
+  let manifestAttempted = false;
   try {
     if (size < 2 * 1024 * 1024 * 1024) {
       await upload(draft, archive, `${stem}.tar.zst`, label);
@@ -245,26 +351,59 @@ async function save(draft, assets) {
         uploaded.push(await upload(draft, part, `${stem}--part-${uploaded.length}.zst`));
       }
       writeFileSync(part, JSON.stringify(uploaded.map((asset) => asset.id)));
+      manifestAttempted = true;
       await upload(draft, part, `${stem}.json`, label);
     }
   } catch (error) {
     if (!uploaded.length) throw error;
-    // Preserve the parts if GitHub committed the manifest before the upload failed.
-    const saved = (await listAssets(draft)).some((asset) => asset.name === `${stem}.json`);
-    if (!saved) {
-      await Promise.allSettled(uploaded.map(removeAsset));
+    // Preserve parts if the manifest may have been committed.
+    const current = manifestAttempted ? await listAssets(draft).catch(() => null) : [];
+    if (!current?.some((asset) => asset.name === `${stem}.json`)) {
+      if (current) await Promise.allSettled(uploaded.map(removeAsset));
       throw error;
     }
   }
   console.log(`Saved ${scope} cache ${key} (${size} bytes)`);
 
+  const prunedIds = new Set();
   for (const older of entries.slice(1)) {
     try {
-      const parts = older.parts ? await archiveParts(older, assets) : [];
+      const parts = older.parts
+        ? assets.filter((asset) => asset.name.startsWith(`${older.asset.name.slice(0, -5)}--part-`))
+        : [];
       await removeAsset(older.asset);
-      for (const part of parts) await removeAsset(part);
+      prunedIds.add(older.asset.id);
+      for (const part of parts) {
+        await removeAsset(part);
+        prunedIds.add(part.id);
+      }
     } catch (error) {
       console.log(`::warning::Could not prune ${older.asset.name}: ${error.message}`);
+    }
+  }
+
+  const manifestNames = new Set(assets.filter((asset) => asset.name.endsWith('.json')).map((asset) => asset.name));
+  const stemActivity = new Map();
+  for (const asset of allAssets) {
+    const partMatch = /^(.+)--part-\d+\.zst$/.exec(asset.name);
+    if (!partMatch) continue;
+    const updatedAt = Date.parse(asset.updated_at ?? asset.created_at ?? '');
+    if (Number.isFinite(updatedAt)) {
+      stemActivity.set(partMatch[1], Math.max(stemActivity.get(partMatch[1]) ?? -Infinity, updatedAt));
+    }
+  }
+  for (const asset of allAssets) {
+    if (prunedIds.has(asset.id) || !asset.name.startsWith(`${scope}--`)) continue;
+    const partMatch = /^(.+)--part-\d+\.zst$/.exec(asset.name);
+    if (asset.state !== 'starter' && (!partMatch || manifestNames.has(`${partMatch[1]}.json`))) continue;
+    const updatedAt = partMatch
+      ? stemActivity.get(partMatch[1])
+      : Date.parse(asset.updated_at ?? asset.created_at ?? '');
+    if (!Number.isFinite(updatedAt) || listedAt - updatedAt <= staleIncompleteAgeMs) continue;
+    try {
+      await removeAsset(asset);
+    } catch (error) {
+      console.log(`::warning::Could not prune stale ${asset.name}: ${error.message}`);
     }
   }
 }
@@ -289,8 +428,9 @@ async function main() {
   let unavailable = false;
   try {
     const draft = await getDraft(saving);
-    const assets = draft ? await listAssets(draft) : [];
-    if (saving) await save(draft, assets);
+    const listedAt = Date.now();
+    const assets = draft ? await listAssets(draft, saving) : [];
+    if (saving) await save(draft, assets, listedAt);
     else if (draft) hit = await restore(assets);
   } catch (error) {
     if (mode === 'save' || !error.unavailable) throw error;
