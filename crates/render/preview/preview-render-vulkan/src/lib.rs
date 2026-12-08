@@ -45,6 +45,7 @@ pub struct Rendered {
     pub height: u32,
     pub audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     pub loading: bool,
+    contains_live_input: bool,
     pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
     _submissions: Vec<Submission>,
 }
@@ -398,6 +399,7 @@ impl Compositor {
             height: size.1,
             audio_analysis: plan.audio_analysis,
             loading: plan.loading,
+            contains_live_input: plan.contains_live_input,
             accuracy: plan.accuracy,
             _submissions: submissions,
         })

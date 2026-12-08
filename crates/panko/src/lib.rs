@@ -476,24 +476,6 @@ impl Color<u8> {
         Self::new(channel(self.r), channel(self.g), channel(self.b), self.a)
     }
 
-    /// Average four packed colors, rounding each channel independently.
-    #[inline]
-    pub fn average_packed(samples: [[u8; 4]; 4]) -> Self {
-        const CHANNEL_MASK: u32 = 0x00ff_00ff;
-        const HALF: u32 = 0x0002_0002;
-        let packed = samples.map(u32::from_ne_bytes);
-        let even = packed
-            .into_iter()
-            .map(|pixel| pixel & CHANNEL_MASK)
-            .sum::<u32>();
-        let odd = packed
-            .into_iter()
-            .map(|pixel| (pixel >> 8) & CHANNEL_MASK)
-            .sum::<u32>();
-        let average = |sum: u32| ((sum + HALF) >> 2) & CHANNEL_MASK;
-        Self::from((average(even) | (average(odd) << 8)).to_ne_bytes())
-    }
-
     /// Convert premultiplied channels to straight alpha, retaining fully transparent bytes.
     #[inline]
     pub fn unpremultiply(self) -> Self {

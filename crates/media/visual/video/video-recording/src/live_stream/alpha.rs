@@ -3,6 +3,7 @@ use std::{collections::VecDeque, io::Write};
 use ffmpeg_next::{format::Pixel, frame::Video};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use panko::Color;
+use rayon::prelude::*;
 
 use super::{
     STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE,
@@ -61,44 +62,6 @@ impl Resizer {
         unpremultiply(&mut self.frame);
         Ok(&self.frame)
     }
-
-    pub(super) fn halve<'a>(
-        &mut self,
-        mut rows: impl Iterator<Item = &'a [u8]>,
-        premultiplied: bool,
-    ) -> &Video {
-        let width = self.frame.width() as usize * 4;
-        let height = self.frame.height() as usize;
-        let stride = self.frame.stride(0);
-        let associated = |bytes: &[u8]| {
-            let pixel: [u8; 4] = bytes.try_into().expect("packed RGBA pixel");
-            if premultiplied {
-                pixel
-            } else {
-                Color::from(pixel).premultiply().to_array()
-            }
-        };
-        for dst in self.frame.data_mut(0).chunks_mut(stride).take(height) {
-            let upper = rows.next().expect("validated upper source row");
-            let lower = rows.next().expect("validated lower source row");
-            for (dst, (upper, lower)) in dst[..width].as_chunks_mut::<4>().0.iter_mut().zip(
-                upper
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(lower.as_chunks::<8>().0),
-            ) {
-                let samples = [
-                    associated(&upper[..4]),
-                    associated(&upper[4..]),
-                    associated(&lower[..4]),
-                    associated(&lower[4..]),
-                ];
-                *dst = Color::average_packed(samples).unpremultiply().to_array();
-            }
-        }
-        &self.frame
-    }
 }
 
 pub(super) fn premultiply(frame: &mut Video) {
@@ -117,15 +80,21 @@ pub(super) fn unpremultiply(frame: &mut Video) {
     });
 }
 
-fn map_pixels(frame: &mut Video, mut map: impl FnMut(&mut [u8; 4])) {
+fn map_pixels(frame: &mut Video, map: impl Fn(&mut [u8; 4]) + Sync + Send) {
     let width = frame.width() as usize * 4;
     let height = frame.height() as usize;
     let stride = frame.stride(0);
-    for row in frame.data_mut(0).chunks_mut(stride).take(height) {
-        for pixel in row[..width].as_chunks_mut::<4>().0 {
-            map(pixel);
-        }
-    }
+    frame
+        .data_mut(0)
+        .par_chunks_mut(stride)
+        .take(height)
+        .for_each(|row| {
+            row[..width]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(&map);
+        });
 }
 
 pub(super) fn compress(frame: &Video) -> Result<Vec<u8>, String> {

@@ -16,12 +16,16 @@ pub struct Frame {
     pub height: u32,
     pub serial: u64,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
+    contains_live_input: bool,
 }
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
-    fn text_capture(&self) -> shrimply_preview_render_core::playback::TextCapture {
+    fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
+        if self.contains_live_input {
+            return None;
+        }
         let frame = self.clone();
-        Arc::new(move || frame.png())
+        Some(Arc::new(move || frame.png()))
     }
 }
 
@@ -79,6 +83,7 @@ impl PendingGpuFrame for PreviewFrame {
                 height,
                 serial,
                 ebi_sources,
+                contains_live_input: self.rendered.contains_live_input,
             },
             audio_analysis,
         )

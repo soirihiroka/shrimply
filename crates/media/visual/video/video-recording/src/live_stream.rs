@@ -339,22 +339,20 @@ mod codec_impl {
             };
             let input = (input_pixel, width, height);
             let shrink_alpha = with_alpha && (width, height) != self.output_dims;
-            let half_size =
-                shrink_alpha && (width, height) == (self.output_dims.0 * 2, self.output_dims.1 * 2);
             let premultiplied = format == PixelFormat::BgraPremultiplied;
-            let borrowed = if !with_alpha || (shrink_alpha && premultiplied && !half_size) {
+            let borrowed = if !with_alpha || (shrink_alpha && premultiplied) {
                 PackedFrame::from_padded_rows(input, stride, bytes)
             } else {
                 None
             };
-            if !half_size && borrowed.is_none() {
+            if borrowed.is_none() {
                 prepare_frame(&mut self.input_frame, input);
                 let dst_stride = self.input_frame.stride(0);
                 for (dst, src) in self
                     .input_frame
                     .data_mut(0)
                     .chunks_mut(dst_stride)
-                    .zip(rows.clone())
+                    .zip(rows)
                 {
                     dst[..src.len()].copy_from_slice(src);
                 }
@@ -380,11 +378,7 @@ mod codec_impl {
                     .alpha_resizer
                     .as_mut()
                     .expect("alpha resizer initialized");
-                let resized = if half_size {
-                    resizer.halve(rows, premultiplied)
-                } else {
-                    resizer.resize(input_frame)?
-                };
+                let resized = resizer.resize(input_frame)?;
                 (resized.into(), alpha::compress(resized)?)
             } else if with_alpha {
                 (input_frame, alpha::compress(&self.input_frame)?)

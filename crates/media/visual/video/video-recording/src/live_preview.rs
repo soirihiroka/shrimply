@@ -667,7 +667,7 @@ pub fn clear() {
     notify(wakers);
 }
 
-pub fn current_at(position: Time) -> Option<(Uuid, Arc<LivePreviewFrame>)> {
+pub fn active_at(position: Time) -> Option<(Uuid, Option<Arc<LivePreviewFrame>>)> {
     if !ENABLED.load(Ordering::Acquire) || !ACTIVE.load(Ordering::Acquire) {
         return None;
     }
@@ -676,7 +676,7 @@ pub fn current_at(position: Time) -> Option<(Uuid, Arc<LivePreviewFrame>)> {
     if position < active.start || active.stop_at.is_some_and(|stop| position >= stop) {
         return None;
     }
-    Some((active.track_id, active.frame.clone()?))
+    Some((active.track_id, active.frame.clone()))
 }
 
 fn build_frame(

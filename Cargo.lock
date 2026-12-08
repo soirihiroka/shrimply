@@ -10208,6 +10208,7 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "pipewire",
+ "rayon",
  "serde",
  "shrimply-asset",
  "shrimply-media-info",

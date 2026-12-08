@@ -68,6 +68,7 @@ pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
     pub(crate) texture: Retained<ProtocolObject<dyn MTLTexture>>,
     pub size: (u32, u32),
+    contains_live_input: bool,
 }
 
 // SAFETY: Constructed only after the composite, effects, and presentation blit
@@ -76,12 +77,15 @@ pub struct Frame {
 unsafe impl Send for Frame {}
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
-    fn text_capture(&self) -> shrimply_preview_render_core::playback::TextCapture {
+    fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
+        if self.contains_live_input {
+            return None;
+        }
         let frame = Mutex::new(self.clone());
-        Arc::new(move || {
+        Some(Arc::new(move || {
             let frame = frame.lock().expect("Metal preview capture poisoned");
             capture::rgba(&frame.buffer, frame.size)?.png()
-        })
+        }))
     }
 }
 
