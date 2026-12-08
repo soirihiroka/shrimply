@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::{InspectorContext, section::InspectorSection};
 use adw::prelude::*;
 use shrimply_components_gtk::tr;
-use shrimply_inspector_core::{ControlKind, ControlRowRole, InspectorControl, InspectorTarget};
+use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorTarget};
 mod expression;
 pub(crate) mod layered;
 mod media_file;
@@ -199,69 +199,6 @@ pub(super) fn media_bin(
     filter(&search.text());
     search.connect_search_changed(move |entry| filter(&entry.text()));
     content.upcast()
-}
-
-pub(super) fn section(
-    model: &shrimply_inspector_core::InspectorSection,
-    context: &InspectorContext,
-) -> Vec<gtk::Widget> {
-    let section = InspectorSection::controls();
-    let mut information: Option<adw::PreferencesGroup> = None;
-    let mut controls = model
-        .controls
-        .iter()
-        .filter(|control| control.visible)
-        .peekable();
-    while let Some(control) = controls.next() {
-        if let Some(group) = control.row_group {
-            information = None;
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let mut grouped = vec![control];
-            while controls
-                .peek()
-                .is_some_and(|control| control.row_group == Some(group))
-            {
-                grouped.push(controls.next().expect("matching grouped control"));
-            }
-            for control in grouped {
-                let native = InspectorSection::controls();
-                let mut control = control.clone();
-                let primary = control.row_role == ControlRowRole::Primary;
-                if control.row_role == ControlRowRole::Auxiliary {
-                    control.tooltip = control.label.clone();
-                    control.label.clear();
-                }
-                add_control(&native, context, &context.list_target, control);
-                let native = native.into_widget();
-                native.set_hexpand(primary);
-                row.append(&native);
-            }
-            section.add_wide_control(&row);
-            continue;
-        }
-        match control.kind {
-            ControlKind::InfoHeading => {
-                let group = adw::PreferencesGroup::builder()
-                    .title(tr!(&control.label).as_ref())
-                    .build();
-                section.add_wide_control(&group);
-                information = Some(group);
-            }
-            ControlKind::ReadOnly if control.preview_focus.is_none() => {
-                let group = information.get_or_insert_with(|| {
-                    let group = adw::PreferencesGroup::new();
-                    section.add_wide_control(&group);
-                    group
-                });
-                group.add(&super::info::property_row(&control.label, &control.value));
-            }
-            _ => {
-                information = None;
-                add_control(&section, context, &context.list_target, control.clone());
-            }
-        }
-    }
-    vec![section.into_widget()]
 }
 
 pub(super) fn add_control(

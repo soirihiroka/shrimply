@@ -237,9 +237,15 @@ impl NumberPickerBuilder {
             fallback: finite_fraction_or(value, FRACTION_ZERO),
         });
         let value = Rc::new(Cell::new(accepted_value(&config, value)));
-        let on_change: Rc<dyn Fn(Fraction)> = match on_change {
-            Some(callback) => Rc::from(callback),
-            None => Rc::new(|_| {}),
+        let pending_display = Rc::new(Cell::new(None));
+        let on_change: Rc<dyn Fn(Fraction)> = {
+            let pending_display = pending_display.clone();
+            Rc::new(move |value| {
+                pending_display.set(None);
+                if let Some(callback) = &on_change {
+                    callback(value);
+                }
+            })
         };
         let on_commit: Rc<dyn Fn(Fraction)> = match on_commit {
             Some(callback) => Rc::from(callback),
@@ -510,15 +516,26 @@ impl NumberPickerBuilder {
         }
         entry.add_controller(focus);
 
+        let handle = NumberPickerHandle {
+            value,
+            stack: stack.clone(),
+            label: value_label,
+            rotating_icon,
+            config,
+            pending_display,
+        };
+        let display_handle = handle.downgrade();
+        stack.connect_visible_child_name_notify(move |stack| {
+            if stack.visible_child_name().as_deref() == Some(DISPLAY_PAGE)
+                && let Some(handle) = display_handle.upgrade()
+                && let Some(value) = handle.pending_display.take()
+            {
+                set_handle_value(&handle, value);
+            }
+        });
         NumberPickerParts {
-            widget: stack.clone().upcast(),
-            handle: NumberPickerHandle {
-                value,
-                stack,
-                label: value_label,
-                rotating_icon,
-                config,
-            },
+            widget: stack.upcast(),
+            handle,
         }
     }
 }
@@ -535,6 +552,7 @@ pub struct NumberPickerHandle {
     label: gtk::Label,
     rotating_icon: Option<RotatingIcon>,
     config: Rc<NumberPickerConfig>,
+    pending_display: Rc<Cell<Option<Fraction>>>,
 }
 
 #[derive(Clone)]
@@ -544,6 +562,7 @@ pub struct WeakNumberPickerHandle {
     label: glib::WeakRef<gtk::Label>,
     rotating_icon: Option<RotatingIcon>,
     config: Rc<NumberPickerConfig>,
+    pending_display: Rc<Cell<Option<Fraction>>>,
 }
 
 #[derive(Clone)]
@@ -561,11 +580,20 @@ impl NumberPickerHandle {
             label: self.label.downgrade(),
             rotating_icon: self.rotating_icon.clone(),
             config: self.config.clone(),
+            pending_display: self.pending_display.clone(),
         }
     }
 
     pub fn set_f64(&self, value: f64) {
-        set_display_handle_value(self, fraction_from_f64(value));
+        self.set_fraction(fraction_from_f64(value));
+    }
+
+    pub fn set_fraction(&self, value: Fraction) {
+        if self.stack.visible_child_name().as_deref() == Some(ENTRY_PAGE) {
+            self.pending_display.set(Some(value));
+        } else {
+            set_handle_value(self, value);
+        }
     }
 
     pub fn widget_is_mapped(&self) -> bool {
@@ -581,6 +609,7 @@ impl WeakNumberPickerHandle {
             label: self.label.upgrade()?,
             rotating_icon: self.rotating_icon.clone(),
             config: self.config.clone(),
+            pending_display: self.pending_display.clone(),
         })
     }
 }
@@ -1148,9 +1177,10 @@ fn build_number_pair_row(
 
 fn set_handle_value(handle: &NumberPickerHandle, value: Fraction) -> Fraction {
     let value = accepted_value(&handle.config, value);
-    handle.value.set(value);
-    handle.label.set_text(&format_value(&handle.config, value));
-    update_rotating_icon(handle.rotating_icon.as_ref(), value);
+    if handle.value.replace(value) != value {
+        handle.label.set_text(&format_value(&handle.config, value));
+        update_rotating_icon(handle.rotating_icon.as_ref(), value);
+    }
     value
 }
 
@@ -1188,13 +1218,6 @@ fn install_rotating_icon_css(display: &gdk::Display) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     });
-}
-
-fn set_display_handle_value(handle: &NumberPickerHandle, value: Fraction) -> Fraction {
-    if handle.stack.visible_child_name().as_deref() == Some(ENTRY_PAGE) {
-        return handle.value.get();
-    }
-    set_handle_value(handle, value)
 }
 
 fn begin_edit(
@@ -1256,8 +1279,8 @@ fn commit_entry(
     {
         on_commit(value.get());
     }
-    entry.set_text(&format_value(config, value.get()));
     stack.set_visible_child_name(DISPLAY_PAGE);
+    entry.set_text(&format_value(config, value.get()));
     remove_outside_click(outside_click);
     tracing::trace!(
         "number_picker: commit_entry_done reason={reason} visible={:?}",

@@ -471,11 +471,7 @@ pub(super) fn vector(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    let values: Vec<f64> = control
-        .components
-        .iter()
-        .map(|value| value.parse().expect("vector component"))
-        .collect();
+    let values = vector_values(&control);
     let current = Rc::new(RefCell::new(values.clone()));
     let digits = control
         .number
@@ -564,6 +560,18 @@ pub(super) fn vector(
         }
         _ => panic!("vector presentation needs two or three components"),
     };
+    let update = Rc::new(move |values: Vec<f64>| {
+        for (handle, value) in handles.iter().zip(&values) {
+            if let Some(handle) = handle.upgrade() {
+                handle.set_f64(*value);
+            }
+        }
+        *current.borrow_mut() = values;
+    });
+    let snapshot_update = update.clone();
+    section.update.replace(Some(Box::new(move |control| {
+        snapshot_update(vector_values(control));
+    })));
     if matches!(
         control.kind,
         ControlKind::LayeredVector2 | ControlKind::LayeredVector3
@@ -586,20 +594,25 @@ pub(super) fn vector(
                         .map(|output| output.value.to_array().to_vec()),
                 };
                 if let Ok(values) = values {
-                    *current.borrow_mut() = values
-                        .iter()
-                        .map(|value| f64::from(*value) / control.store_multiplier)
-                        .collect();
-                    for (handle, value) in handles.iter().zip(values) {
-                        if let Some(handle) = handle.upgrade() {
-                            handle.set_f64(f64::from(value) / control.store_multiplier);
-                        }
-                    }
+                    update(
+                        values
+                            .into_iter()
+                            .map(|value| f64::from(value) / control.store_multiplier)
+                            .collect(),
+                    );
                 }
             },
         );
     }
     attach(section, context, target, control, widget);
+}
+
+fn vector_values(control: &InspectorControl) -> Vec<f64> {
+    control
+        .components
+        .iter()
+        .map(|value| value.parse().expect("vector component"))
+        .collect()
 }
 
 fn attach(
@@ -643,7 +656,7 @@ fn attach(
             | ControlKind::LayeredVector3
             | ControlKind::LayeredDrawing
     ) {
-        section.add_wide_control(&super::layered::wrap(context, target, control, editor));
+        section.add_wide_control(&super::layered::wrap(context, target, control, editor).0);
     } else {
         section.add_control_row(&control.label, &editor);
     }

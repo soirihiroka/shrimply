@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use gtk::prelude::*;
 pub(super) use shrimply_inspector_core::item::PreviewFocusTarget;
 use shrimply_inspector_core::item::{
     HeaderAction as SharedHeaderAction, HeaderButtonToggle as SharedHeaderButtonToggle,
@@ -13,40 +12,15 @@ pub(super) type HeaderAction = SharedHeaderAction<Rc<dyn Fn()>>;
 pub(super) type HeaderToggle = SharedHeaderToggle<Rc<dyn Fn(bool)>>;
 pub(super) type HeaderButtonToggle = SharedHeaderButtonToggle<Rc<dyn Fn(bool)>>;
 
-pub(super) trait InspectorItem {
-    fn key(&self) -> &str;
-    fn title(&self) -> &str;
-    fn controls(&self, context: &InspectorContext) -> Vec<gtk::Widget>;
-    fn reset(&self, context: &InspectorContext) -> Option<Rc<dyn Fn()>>;
-    fn actions(&self) -> &[HeaderAction];
-    fn toggle(&self) -> Option<&HeaderToggle>;
-    fn button_toggle(&self) -> Option<&HeaderButtonToggle>;
-    fn preview_target(&self) -> PreviewFocusTarget;
+pub(super) struct Header {
+    pub(super) reset: Option<Rc<dyn Fn()>>,
+    pub(super) actions: Vec<HeaderAction>,
+    pub(super) toggle: Option<HeaderToggle>,
+    pub(super) button_toggle: Option<HeaderButtonToggle>,
 }
 
-pub(super) enum InspectorListItem {
-    Item(Box<dyn InspectorItem>),
-    Flat(gtk::Widget),
-}
-
-pub(super) type RenderControls =
-    fn(&shrimply_inspector_core::InspectorSection, &InspectorContext) -> Vec<gtk::Widget>;
-
-pub(super) struct DocumentItem {
-    model: shrimply_inspector_ffi::InspectorItem,
-    render: RenderControls,
-    reset: Option<Rc<dyn Fn()>>,
-    actions: Vec<HeaderAction>,
-    toggle: Option<HeaderToggle>,
-    button_toggle: Option<HeaderButtonToggle>,
-}
-
-impl DocumentItem {
-    pub fn new(
-        model: shrimply_inspector_ffi::InspectorItem,
-        context: &InspectorContext,
-        render: RenderControls,
-    ) -> Self {
+impl Header {
+    pub fn new(model: &shrimply_inspector_ffi::InspectorItem, context: &InspectorContext) -> Self {
         let action = |action: shrimply_inspector_core::BasicInspectorAction| -> Rc<dyn Fn()> {
             let controller = context.inspector_core.clone();
             let target = context.list_target.clone();
@@ -112,39 +86,10 @@ impl DocumentItem {
             }
         });
         Self {
-            model,
-            render,
             reset,
             actions,
             toggle,
             button_toggle,
         }
-    }
-}
-
-impl InspectorItem for DocumentItem {
-    fn key(&self) -> &str {
-        &self.model.presentation.key
-    }
-    fn title(&self) -> &str {
-        &self.model.presentation.title
-    }
-    fn controls(&self, context: &InspectorContext) -> Vec<gtk::Widget> {
-        (self.render)(&self.model.section, context)
-    }
-    fn reset(&self, _context: &InspectorContext) -> Option<Rc<dyn Fn()>> {
-        self.reset.clone()
-    }
-    fn actions(&self) -> &[HeaderAction] {
-        &self.actions
-    }
-    fn toggle(&self) -> Option<&HeaderToggle> {
-        self.toggle.as_ref()
-    }
-    fn button_toggle(&self) -> Option<&HeaderButtonToggle> {
-        self.button_toggle.as_ref()
-    }
-    fn preview_target(&self) -> PreviewFocusTarget {
-        self.model.presentation.preview_target
     }
 }
