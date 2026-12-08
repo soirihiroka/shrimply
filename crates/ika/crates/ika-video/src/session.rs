@@ -92,6 +92,20 @@ enum Session {
     Vendor(Box<crate::vendor::VendorSession>),
 }
 
+pub fn braw_uses_sdk_sidecar(source: &AssetSnapshot) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        !source.asset().has_bound_reader()
+            && source.path().with_extension("sidecar").is_file()
+            && crate::vendor::worker_provider("braw").is_some()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = source;
+        false
+    }
+}
+
 impl VideoDecoderSession {
     pub fn open_vendor(
         source: &AssetSnapshot,

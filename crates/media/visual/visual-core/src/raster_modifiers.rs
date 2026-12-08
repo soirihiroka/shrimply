@@ -330,6 +330,16 @@ pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Option<Arc<CubeLut>>, 
     Ok(lut.map(Arc::new))
 }
 
+pub fn embedded_braw_lut_for_grade(
+    source: &shrimply_asset::Asset,
+) -> Result<Option<Arc<CubeLut>>, String> {
+    let source = source.snapshot()?;
+    if ika::video::braw_uses_sdk_sidecar(&source) {
+        return Ok(None);
+    }
+    embedded_braw_lut(source)
+}
+
 fn operation(
     effect: &RasterModifierEffect,
     source: &shrimply_asset::Asset,
@@ -433,7 +443,7 @@ fn operation(
                         Default::default(),
                         Default::default(),
                         Default::default(),
-                        embedded_braw_lut(source.snapshot()?)?,
+                        embedded_braw_lut_for_grade(source).ok().flatten(),
                     )
                 } else {
                     (

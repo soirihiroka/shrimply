@@ -151,6 +151,12 @@ fn worker_executable(codec: &str) -> Option<PathBuf> {
     worker
 }
 
+pub(crate) fn worker_provider(codec: &str) -> Option<(PathBuf, PathBuf)> {
+    let executable = worker_executable(codec)?;
+    let provider = provider_path(&executable, codec)?;
+    provider.is_file().then_some((executable, provider))
+}
+
 impl VendorSession {
     pub(crate) fn open(
         source: &AssetSnapshot,
@@ -182,9 +188,7 @@ impl VendorSession {
             .path()
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("r3d"))
-            && worker_executable("r3d-cuda")
-                .and_then(|path| provider_path(&path, "r3d-cuda"))
-                .is_some_and(|path| path.is_file());
+            && worker_provider("r3d-cuda").is_some();
         if !has_cuda_provider {
             return self;
         }
@@ -240,13 +244,10 @@ impl VendorSession {
         } else {
             codec
         };
-        let Some(executable) = worker_executable(&codec) else {
+        let Some((executable, provider)) = worker_provider(&codec) else {
             return Ok(None);
         };
-        let Some(provider) = provider_path(&executable, &codec) else {
-            return Ok(None);
-        };
-        if track != 0 || source.asset().has_bound_reader() || !provider.is_file() {
+        if track != 0 || source.asset().has_bound_reader() {
             return Ok(None);
         }
         source.verify_current()?;
