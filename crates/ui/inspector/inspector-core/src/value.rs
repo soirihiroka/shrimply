@@ -1,4 +1,5 @@
 use serde_json::Value;
+use shrimply_editing_api::inspector::replace_field;
 use shrimply_project_document::project::{
     ItemAddress, TagEdit, VideoStabilizationMethod, edit_tags,
 };
@@ -99,13 +100,7 @@ impl InspectorController {
             |root| {
                 let mut changed = false;
                 for (path, replacement) in replacements {
-                    let current = root
-                        .pointer_mut(path)
-                        .ok_or_else(|| format!("inspector field is no longer available: {path}"))?;
-                    if current != replacement {
-                        *current = replacement.clone();
-                        changed = true;
-                    }
+                    changed |= replace_field(root, path, replacement.clone())?;
                 }
                 Ok(changed)
             },
@@ -332,19 +327,7 @@ impl InspectorController {
             duration_path(path),
             refresh,
             commit,
-            |value| {
-                let current = match path {
-                    "" => value,
-                    _ => value
-                        .pointer_mut(path)
-                        .ok_or_else(|| format!("inspector field is no longer available: {path}"))?,
-                };
-                if *current == replacement {
-                    return Ok(false);
-                }
-                *current = replacement;
-                Ok(true)
-            },
+            |value| replace_field(value, path, replacement),
         )
     }
 }

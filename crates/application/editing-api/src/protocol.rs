@@ -88,6 +88,30 @@ pub struct ProjectSettingsRequest {
     pub fps: Option<ExactFraction>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetInspectorRequest {
+    /// Clip UUID from clips list. With neither ID, inspect the project.
+    pub item_id: Option<Uuid>,
+    /// Track UUID from tracks list.
+    pub track_id: Option<Uuid>,
+    /// Property ID from inspector get. Omit to list properties.
+    pub property_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInspectorRequest {
+    /// Clip UUID from clips list. With neither ID, edit the project.
+    pub item_id: Option<Uuid>,
+    /// Track UUID from tracks list.
+    pub track_id: Option<Uuid>,
+    /// Writable property ID from inspector get.
+    pub property_id: String,
+    /// JSON value in the property's storage units, or @FILE.
+    pub value: Value,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SplitClipRequest {
@@ -1002,6 +1026,7 @@ pub struct CreateTrackRequest {
 #[strum_discriminants(derive(strum::EnumString), strum(serialize_all = "snake_case"))]
 pub enum EditOperation {
     SetProjectSettings(ProjectSettingsRequest),
+    SetInspector(SetInspectorRequest),
     SplitClip(SplitClipRequest),
     DuplicateClip(DuplicateClipRequest),
     ReorderTrack(ReorderTrackRequest),

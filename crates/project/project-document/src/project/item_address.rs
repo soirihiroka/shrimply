@@ -118,6 +118,8 @@ fn deserialize_root_item<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
 pub enum TrackRef<'a> {
     Comment(&'a CommentTrack),
     Caption(&'a CaptionTrack),

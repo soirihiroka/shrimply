@@ -562,7 +562,10 @@ fn asset_metadata(
     })
 }
 
-fn scope_tracks(project: &Project, scope: &ScopeRef) -> Result<Vec<TrackSummary>, String> {
+pub(crate) fn scope_tracks(
+    project: &Project,
+    scope: &ScopeRef,
+) -> Result<Vec<TrackSummary>, String> {
     let path = &scope.sequence_path;
     let mut tracks = Vec::new();
     if path.is_empty() {
@@ -621,7 +624,7 @@ fn track_summary(project: &Project, address: &TrackAddress) -> Result<TrackSumma
     })
 }
 
-fn concrete_scope_paths(project: &Project) -> Vec<Vec<Uuid>> {
+pub(crate) fn concrete_scope_paths(project: &Project) -> Vec<Vec<Uuid>> {
     fn video(
         project: &Project,
         tracks: &[shrimply_project_document::project::VisualTrack],

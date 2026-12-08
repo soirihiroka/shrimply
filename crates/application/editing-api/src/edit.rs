@@ -104,6 +104,7 @@ pub fn apply_non_import(
         .map_or(scope, |resolved| &resolved.logical);
     match operation {
         EditOperation::SetProjectSettings(request) => crate::extra::settings(project, request),
+        EditOperation::SetInspector(request) => crate::inspector::set(project, request),
         EditOperation::SplitClip(request) => crate::extra::split(project, request),
         EditOperation::DuplicateClip(request) => crate::extra::duplicate(project, request),
         EditOperation::ReorderTrack(request) => crate::extra::reorder(project, request),
@@ -581,7 +582,7 @@ fn create_caption_track(project: &mut Project, enabled: bool) -> Result<ModelTra
     })
 }
 
-fn set_properties(
+pub(crate) fn set_properties(
     project: &mut Project,
     request: &SetClipPropertiesRequest,
 ) -> Result<MutationResult, String> {
@@ -995,7 +996,7 @@ pub fn frame_with_offset(anchor: u64, offset: i64) -> Result<u64, String> {
     }
 }
 
-fn changed_track(project: &Project, id: Uuid) -> Result<MutationResult, String> {
+pub(crate) fn changed_track(project: &Project, id: Uuid) -> Result<MutationResult, String> {
     let track_ids = HashSet::from([id]);
     Ok(MutationResult {
         changed_item_ids: crate::query::presentations_for_tracks(project, &track_ids)?
@@ -1007,7 +1008,7 @@ fn changed_track(project: &Project, id: Uuid) -> Result<MutationResult, String> 
     })
 }
 
-fn changed(item_id: Uuid) -> MutationResult {
+pub(crate) fn changed(item_id: Uuid) -> MutationResult {
     MutationResult {
         changed_item_ids: vec![item_id],
         ..Default::default()

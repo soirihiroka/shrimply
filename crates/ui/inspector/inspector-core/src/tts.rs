@@ -385,16 +385,11 @@ impl InspectorController {
             return Err("TTS settings target is no longer an audio item".to_string());
         };
         let mut project = self.project.borrow_mut();
-        let item = project
-            .audio_item_mut(address)
-            .ok_or_else(|| "TTS settings item is no longer available".to_string())?;
-        let AudioSource::Tts(current) = &mut item.source else {
-            return Err("TTS settings item no longer uses text to speech".to_string());
-        };
-        if **current == settings {
+        let current = shrimply_editing_api::inspector::tts_settings_mut(&mut project, address)?;
+        if *current == settings {
             return Ok(());
         }
-        **current = settings;
+        *current = settings;
         if live {
             shrimply_project_document::project::commit_coalesced_edit(&project, "edit-tts");
         } else {
