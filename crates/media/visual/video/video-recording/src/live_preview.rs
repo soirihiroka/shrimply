@@ -720,6 +720,33 @@ fn store_quick_frame(capture: Option<u64>, frame: Option<Arc<LivePreviewFrame>>)
     notify(wakers);
 }
 
+#[cfg(feature = "stream")]
+pub(crate) fn packed_rows(
+    width: u32,
+    height: u32,
+    stride: i32,
+    bytes: &[u8],
+) -> Option<impl Iterator<Item = &[u8]> + Clone> {
+    let bottom_up = stride < 0;
+    let stride = stride.unsigned_abs() as usize;
+    let height = height as usize;
+    let row_bytes = (width as usize).checked_mul(BYTES_PER_PIXEL)?;
+    let required = stride
+        .checked_mul(height.checked_sub(1)?)?
+        .checked_add(row_bytes)?;
+    if row_bytes == 0 || stride < row_bytes || bytes.len() < required {
+        return None;
+    }
+    Some((0..height).map(move |row| {
+        let source = if bottom_up { height - 1 - row } else { row };
+        &bytes[source * stride..source * stride + row_bytes]
+    }))
+}
+
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
 pub(crate) fn convert_to_rgba(
     width: u32,
     height: u32,
@@ -727,43 +754,29 @@ pub(crate) fn convert_to_rgba(
     format: PixelFormat,
     bytes: &[u8],
 ) -> Option<Vec<u8>> {
-    let bottom_up = stride < 0;
-    let stride = stride.unsigned_abs() as usize;
-    let width_usize = width as usize;
-    let height_usize = height as usize;
-    let row_bytes = width_usize.checked_mul(BYTES_PER_PIXEL)?;
-    let required = stride
-        .checked_mul(height_usize.checked_sub(1)?)?
-        .checked_add(row_bytes)?;
-    if stride < row_bytes || bytes.len() < required {
-        return None;
-    }
-    let total = row_bytes.checked_mul(height_usize)?;
-    let mut rgba = vec![0_u8; total];
+    let rows = packed_rows(width, height, stride, bytes)?;
+    let total = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(BYTES_PER_PIXEL)?;
+    let mut rgba = Vec::with_capacity(total);
     let bgra = matches!(
         format,
         PixelFormat::Bgra | PixelFormat::BgraPremultiplied | PixelFormat::Bgrx
     );
-    for row in 0..height_usize {
-        let src_row = if bottom_up {
-            height_usize - 1 - row
-        } else {
-            row
-        };
-        let src = &bytes[src_row * stride..src_row * stride + row_bytes];
-        let dst = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
-        dst.copy_from_slice(src);
+    for row in rows {
+        let offset = rgba.len();
+        rgba.extend_from_slice(row);
         if format == PixelFormat::Rgba {
             continue;
         }
-        for pixel in dst.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+        for pixel in rgba[offset..].as_chunks_mut::<BYTES_PER_PIXEL>().0 {
             if bgra {
                 pixel.swap(0, 2);
             }
             if !format.has_alpha() {
                 pixel[3] = u8::MAX;
             }
-            if format == PixelFormat::BgraPremultiplied {
+            if format == PixelFormat::BgraPremultiplied && pixel[3] != u8::MAX {
                 *pixel = panko::Color::from(*pixel).unpremultiply().to_array();
             }
         }

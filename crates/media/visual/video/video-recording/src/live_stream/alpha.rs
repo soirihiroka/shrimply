@@ -39,18 +39,18 @@ impl PendingMasks {
 }
 
 pub(super) struct Resizer {
-    pub(super) input: (u32, u32),
+    pub(super) input: (Pixel, u32, u32),
     scaler: scaling::Context,
     frame: Video,
 }
 
 impl Resizer {
-    pub(super) fn new(input: (u32, u32), output: (u32, u32)) -> Result<Self, String> {
+    pub(super) fn new(input: (Pixel, u32, u32), output: (u32, u32)) -> Result<Self, String> {
         let scaler = scaling::Context::get(
-            Pixel::RGBA,
             input.0,
             input.1,
-            Pixel::RGBA,
+            input.2,
+            input.0,
             output.0,
             output.1,
             scaling::Flags::BILINEAR,
@@ -59,30 +59,42 @@ impl Resizer {
         Ok(Self {
             input,
             scaler,
-            frame: Video::new(Pixel::RGBA, output.0, output.1),
+            frame: Video::new(input.0, output.0, output.1),
         })
     }
 
-    pub(super) fn resize(&mut self, source: &mut Video) -> Result<&Video, String> {
+    pub(super) fn resize(
+        &mut self,
+        source: &mut Video,
+        premultiplied: bool,
+    ) -> Result<&mut Video, String> {
         // Filter associated color and alpha together to keep transparent edges clean.
-        map_pixels(source, |pixel| {
-            if pixel[3] != u8::MAX {
-                *pixel = Color::from_srgba(
-                    Color::<f32>::from(Color::from(*pixel))
-                        .premultiply()
-                        .to_array(),
-                )
-                .to_array();
-            }
-        });
+        if !premultiplied {
+            map_pixels(source, |pixel| {
+                if pixel[3] != u8::MAX {
+                    *pixel = Color::from_srgba(
+                        Color::<f32>::from(Color::from(*pixel))
+                            .premultiply()
+                            .to_array(),
+                    )
+                    .to_array();
+                }
+            });
+        }
         self.scaler
             .run(source, &mut self.frame)
             .map_err(|error| error.to_string())?;
-        map_pixels(&mut self.frame, |pixel| {
-            *pixel = Color::from(*pixel).unpremultiply().to_array();
-        });
-        Ok(&self.frame)
+        unpremultiply(&mut self.frame);
+        Ok(&mut self.frame)
     }
+}
+
+pub(super) fn unpremultiply(frame: &mut Video) {
+    map_pixels(frame, |pixel| {
+        if pixel[3] != u8::MAX {
+            *pixel = Color::from(*pixel).unpremultiply().to_array();
+        }
+    });
 }
 
 fn map_pixels(frame: &mut Video, mut map: impl FnMut(&mut [u8; 4])) {

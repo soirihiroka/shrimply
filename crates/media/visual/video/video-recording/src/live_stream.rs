@@ -43,7 +43,7 @@ mod codec_impl {
     #[cfg(target_os = "android")]
     use super::android::EncoderSurface;
     use super::*;
-    use crate::live_preview::{CapturedFrame, PixelFormat, convert_to_rgba};
+    use crate::live_preview::{CapturedFrame, PixelFormat, packed_rows};
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
 
@@ -76,7 +76,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "hevc_nvenc",
             codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::YUV420P,
+            pixel: Pixel::BGRZ,
         },
         EncoderCandidate {
             name: "hevc_videotoolbox",
@@ -102,7 +102,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "h264_nvenc",
             codec: LiveVideoCodec::H264,
-            pixel: Pixel::YUV420P,
+            pixel: Pixel::BGRZ,
         },
         EncoderCandidate {
             name: "h264_videotoolbox",
@@ -146,10 +146,9 @@ mod codec_impl {
         hardware: bool,
         encoder: codec::encoder::video::Encoder,
         scaler: Option<scaling::Context>,
-        input_dims: (u32, u32),
         output_dims: (u32, u32),
         pixel: Pixel,
-        rgba_frame: frame::Video,
+        input_frame: frame::Video,
         encoded_frame: frame::Video,
         alpha_resizer: Option<alpha::Resizer>,
         pending_masks: alpha::PendingMasks,
@@ -171,11 +170,6 @@ mod codec_impl {
             let fps = fps.unwrap_or(DEFAULT_STREAM_FPS).clamp(5, 60);
             let opened = open_best_encoder(out_w, out_h, fps, allow_hardware)?;
             let output_dims = (opened.encoder.width(), opened.encoder.height());
-            let encoded_frame = if opened.pixel == Pixel::MEDIACODEC {
-                frame::Video::empty()
-            } else {
-                frame::Video::new(opened.pixel, output_dims.0, output_dims.1)
-            };
             Ok(Self {
                 #[cfg(target_os = "android")]
                 surface: opened.surface,
@@ -185,11 +179,10 @@ mod codec_impl {
                 hardware: opened.hardware,
                 encoder: opened.encoder,
                 scaler: None,
-                input_dims: (0, 0),
                 output_dims,
                 pixel: opened.pixel,
-                rgba_frame: frame::Video::empty(),
-                encoded_frame,
+                input_frame: frame::Video::empty(),
+                encoded_frame: frame::Video::empty(),
                 alpha_resizer: None,
                 pending_masks: alpha::PendingMasks::default(),
                 fps: fps as u64,
@@ -221,15 +214,7 @@ mod codec_impl {
                     format,
                     bytes,
                     ..
-                } => {
-                    if *format == PixelFormat::Rgba && i64::from(*stride) == i64::from(*width) * 4 {
-                        self.encode_rgba((*width, *height), bytes, true, pts)
-                    } else {
-                        let rgba = convert_to_rgba(*width, *height, *stride, *format, bytes)
-                            .ok_or("Invalid live frame buffer")?;
-                        self.encode_rgba((*width, *height), &rgba, format.has_alpha(), pts)
-                    }
-                }
+                } => self.encode_pixels((*width, *height), *stride, *format, bytes, pts),
                 #[cfg(target_os = "android")]
                 CapturedFrame::Native {
                     width,
@@ -279,7 +264,13 @@ mod codec_impl {
             imported.wait()?;
             let rgba = uploader.readback(&buffer)?;
             if rotation == 0 {
-                return self.encode_rgba((width, height), &rgba, false, pts);
+                return self.encode_pixels(
+                    (width, height),
+                    width as i32 * 4,
+                    PixelFormat::Rgbx,
+                    &rgba,
+                    pts,
+                );
             }
             let (width, height) = (width as usize, height as usize);
             let (out_width, out_height) = if matches!(rotation, 90 | 270) {
@@ -299,90 +290,108 @@ mod codec_impl {
                 let offset = (sy * width + sx) * 4;
                 pixel.copy_from_slice(&rgba[offset..offset + 4]);
             }
-            self.encode_rgba((out_width as u32, out_height as u32), &oriented, false, pts)
+            self.encode_pixels(
+                (out_width as u32, out_height as u32),
+                out_width as i32 * 4,
+                PixelFormat::Rgbx,
+                &oriented,
+                pts,
+            )
         }
 
-        fn encode_rgba(
+        fn encode_pixels(
             &mut self,
             (width, height): (u32, u32),
-            rgba: &[u8],
-            capture_alpha: bool,
+            stride: i32,
+            format: PixelFormat,
+            bytes: &[u8],
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
-            let row_bytes = width as usize * 4;
-            let expected_bytes = row_bytes
-                .checked_mul(height as usize)
-                .ok_or("Live RGBA frame dimensions overflow")?;
-            let rgba = rgba
-                .get(..expected_bytes)
-                .ok_or("Live RGBA frame buffer is shorter than expected")?;
-            if self.input_dims != (width, height) {
-                self.rgba_frame = frame::Video::new(Pixel::RGBA, width, height);
-                self.input_dims = (width, height);
+            let rows =
+                packed_rows(width, height, stride, bytes).ok_or("Invalid live frame buffer")?;
+            let with_alpha = format.has_alpha()
+                && rows
+                    .clone()
+                    .any(|row| row[3..].iter().step_by(4).any(|&alpha| alpha != u8::MAX));
+            let input_pixel = match (format, with_alpha) {
+                (PixelFormat::Rgba, true) => Pixel::RGBA,
+                (PixelFormat::Rgba | PixelFormat::Rgbx, false) => Pixel::RGBZ,
+                (_, true) => Pixel::BGRA,
+                (_, false) => Pixel::BGRZ,
+            };
+            let input = (input_pixel, width, height);
+            prepare_frame(&mut self.input_frame, input);
+            let dst_stride = self.input_frame.stride(0);
+            for (dst, src) in self
+                .input_frame
+                .data_mut(0)
+                .chunks_mut(dst_stride)
+                .zip(rows)
+            {
+                dst[..src.len()].copy_from_slice(src);
             }
-            let dst_stride = self.rgba_frame.stride(0);
-            let dst = self.rgba_frame.data_mut(0);
-            for row in 0..height as usize {
-                let src = &rgba[row * row_bytes..(row + 1) * row_bytes];
-                dst[row * dst_stride..row * dst_stride + row_bytes].copy_from_slice(src);
-            }
-            let with_alpha = capture_alpha
-                && rgba
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| pixel[3] != u8::MAX);
-            let source = if with_alpha && self.input_dims != self.output_dims {
+            let premultiplied = format == PixelFormat::BgraPremultiplied;
+            let source = if with_alpha && (width, height) != self.output_dims {
                 if self
                     .alpha_resizer
                     .as_ref()
-                    .is_none_or(|resizer| resizer.input != self.input_dims)
+                    .is_none_or(|resizer| resizer.input != input)
                 {
-                    self.alpha_resizer =
-                        Some(alpha::Resizer::new(self.input_dims, self.output_dims)?);
+                    self.alpha_resizer = Some(alpha::Resizer::new(input, self.output_dims)?);
                 }
                 self.alpha_resizer
                     .as_mut()
                     .expect("alpha resizer initialized")
-                    .resize(&mut self.rgba_frame)?
+                    .resize(&mut self.input_frame, premultiplied)?
             } else {
-                &self.rgba_frame
+                if with_alpha && premultiplied {
+                    alpha::unpremultiply(&mut self.input_frame);
+                }
+                &mut self.input_frame
             };
             let alpha_zlib = if with_alpha {
                 alpha::compress(source)?
             } else {
                 Vec::new()
             };
-            if self.scaler.as_ref().is_none_or(|scaler| {
-                let input = scaler.input();
-                (input.width, input.height) != (source.width(), source.height())
-            }) {
-                self.scaler = Some(
-                    scaling::Context::get(
-                        Pixel::RGBA,
-                        source.width(),
-                        source.height(),
-                        self.pixel,
-                        self.output_dims.0,
-                        self.output_dims.1,
-                        scaling::Flags::BILINEAR,
-                    )
-                    .map_err(|e| e.to_string())?,
-                );
-            }
-            self.scaler
-                .as_mut()
-                .expect("scaler initialized")
-                .run(source, &mut self.encoded_frame)
-                .map_err(|e| e.to_string())?;
-            self.encoded_frame.set_pts(Some(pts));
-            self.encoded_frame.set_kind(if self.force_keyframe {
+            let source_format = (source.format(), source.width(), source.height());
+            let output_format = (self.pixel, self.output_dims.0, self.output_dims.1);
+            let encoded = if !with_alpha && source_format == output_format {
+                source
+            } else {
+                if self.scaler.as_ref().is_none_or(|scaler| {
+                    let input = scaler.input();
+                    (input.format, input.width, input.height) != source_format
+                }) {
+                    self.scaler = Some(
+                        scaling::Context::get(
+                            source_format.0,
+                            source_format.1,
+                            source_format.2,
+                            self.pixel,
+                            self.output_dims.0,
+                            self.output_dims.1,
+                            scaling::Flags::BILINEAR,
+                        )
+                        .map_err(|error| error.to_string())?,
+                    );
+                }
+                prepare_frame(&mut self.encoded_frame, output_format);
+                self.scaler
+                    .as_mut()
+                    .expect("scaler initialized")
+                    .run(source, &mut self.encoded_frame)
+                    .map_err(|error| error.to_string())?;
+                &mut self.encoded_frame
+            };
+            encoded.set_pts(Some(pts));
+            encoded.set_kind(if self.force_keyframe {
                 picture::Type::I
             } else {
                 picture::Type::None
             });
             self.encoder
-                .send_frame(&self.encoded_frame)
+                .send_frame(encoded)
                 .map_err(|e| e.to_string())?;
             self.pending_masks.insert(pts, alpha_zlib)?;
             self.last_pts = Some(pts);
@@ -418,6 +427,16 @@ mod codec_impl {
                 }
             }
             Ok(packets)
+        }
+    }
+
+    fn prepare_frame(frame: &mut frame::Video, (pixel, width, height): (Pixel, u32, u32)) {
+        // An encoder can retain its input. Allocate a replacement instead of
+        // copying pixels we are about to overwrite into a writable buffer.
+        if (frame.format(), frame.width(), frame.height()) != (pixel, width, height)
+            || unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_ptr()) } == 0
+        {
+            *frame = frame::Video::new(pixel, width, height);
         }
     }
 
@@ -496,6 +515,7 @@ mod codec_impl {
             }
             match candidate.name {
                 "hevc_nvenc" | "h264_nvenc" => {
+                    options.set("rgb_mode", "yuv420");
                     options.set("preset", "p1");
                     options.set("tune", "ull");
                     options.set("rc", "cbr");
