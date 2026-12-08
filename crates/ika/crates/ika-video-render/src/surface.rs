@@ -6,6 +6,11 @@ mod graphics;
 pub use graphics::{Layer, Sampling};
 
 const GPU_TIMEOUT_NS: u64 = 5_000_000_000;
+// The Android UI thread can wait for its renderer to acknowledge a hidden window.
+#[cfg(target_os = "android")]
+const SURFACE_ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000 / 60;
+#[cfg(not(target_os = "android"))]
+const SURFACE_ACQUIRE_TIMEOUT_NS: u64 = GPU_TIMEOUT_NS;
 
 #[derive(Default, PartialEq)]
 enum Retirement {
@@ -453,7 +458,7 @@ impl Renderer {
             let _stage = shrimply_profiling::measure("GPU / Surface acquire image");
             match self.swapchain_api.acquire_next_image(
                 self.swapchain,
-                GPU_TIMEOUT_NS,
+                SURFACE_ACQUIRE_TIMEOUT_NS,
                 self.acquired,
                 vk::Fence::null(),
             ) {
@@ -472,6 +477,7 @@ impl Renderer {
                     self.recreate = true;
                     None
                 }
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => None,
                 Err(error) => panic!("acquire native surface image ({error})"),
             }
         }
