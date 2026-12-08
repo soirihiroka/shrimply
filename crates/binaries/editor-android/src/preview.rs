@@ -94,7 +94,7 @@ pub(crate) struct Preview {
     native: Option<ika_video_render::Renderer>,
     slots: [Option<HardwareInput>; 2],
     active_slot: usize,
-    uploaded: Option<(u64, [u32; 2])>,
+    uploaded: Option<VideoBuffer>,
 }
 
 impl Preview {
@@ -119,6 +119,8 @@ impl Preview {
         });
         if let Some(video) = frame.video.as_ref() {
             self.upload_video(gpu, video)?;
+        } else {
+            self.uploaded = None;
         }
         let rect = overlay.map_or_else(
             || {
@@ -164,7 +166,9 @@ impl Preview {
                 frame.downsample,
             ) {
                 ImageSampling::Nearest => ImageSampling::Nearest,
-                ImageSampling::Linear | ImageSampling::Trilinear => ImageSampling::Linear,
+                ImageSampling::Linear | ImageSampling::Trilinear | ImageSampling::Bicubic => {
+                    ImageSampling::Linear
+                }
             };
             base.save();
             base.clip_rect(path_rect(logical_clip), Corners::Round(0.0));
@@ -200,8 +204,7 @@ impl Preview {
     }
 
     fn upload_video(&mut self, gpu: &GpuRenderer, video: &VideoBuffer) -> Result<(), String> {
-        let key = (video.buffer.address(), video.size);
-        if self.uploaded == Some(key) && self.slots[self.active_slot].is_some() {
+        if self.uploaded.as_ref() == Some(video) && self.slots[self.active_slot].is_some() {
             return Ok(());
         }
         let next = 1 - self.active_slot;
@@ -223,7 +226,7 @@ impl Preview {
             .wait()?;
         slot.acquire(gpu.device(), gpu.queue())?;
         self.active_slot = next;
-        self.uploaded = Some(key);
+        self.uploaded = Some(video.clone());
         Ok(())
     }
 }

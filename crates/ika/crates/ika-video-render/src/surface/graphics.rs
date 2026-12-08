@@ -370,7 +370,11 @@ impl Graphics {
                 let texture = layer.texture;
                 let view = texture.image_view()?;
                 self.sources.push(texture.clone());
-                let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                let layout = if texture.kind().exportable() {
+                    vk::ImageLayout::GENERAL
+                } else {
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                };
                 let sampler = match layer.sampling {
                     Sampling::Nearest => self.samplers[0],
                     Sampling::Linear => self.samplers[1],

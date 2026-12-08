@@ -39,15 +39,20 @@ pub fn set_disk_cache_directory(directory: PathBuf) {
     let _ = DISK_CACHE_DIRECTORY.set(directory);
 }
 
-fn google_font_disk_cache_path(url: &str) -> Option<PathBuf> {
-    let parsed = reqwest::Url::parse(url).ok()?;
-    if parsed.scheme() != "https"
-        || parsed.host_str() != Some("raw.githubusercontent.com")
-        || !parsed.path().starts_with("/google/fonts/main/")
-        || !(parsed.path().ends_with("/METADATA.pb")
+pub fn is_google_font_resource(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some("raw.githubusercontent.com")
+        && parsed.path().starts_with("/google/fonts/main/")
+        && (parsed.path().ends_with("/METADATA.pb")
             || parsed.path().ends_with(".ttf")
             || parsed.path().ends_with(".otf"))
-    {
+}
+
+fn google_font_disk_cache_path(url: &str) -> Option<PathBuf> {
+    if !is_google_font_resource(url) {
         return None;
     }
     let root = DISK_CACHE_DIRECTORY.get().cloned().or_else(|| {
@@ -110,6 +115,30 @@ fn store_disk_cached(url: &str, bytes: &[u8]) {
         if file.write_all(bytes).is_ok() {
             let _ = file.persist(&path);
         }
+    }
+}
+
+fn store_in_cache(
+    url: String,
+    slot: &Arc<Slot<Download>>,
+    retained: &mut Option<Arc<Download>>,
+    downloaded: &Arc<Download>,
+) {
+    *retained = Some(downloaded.clone());
+    let size = downloaded.bytes.len()
+        + 2 * url.len()
+        + downloaded.fingerprint.len()
+        + downloaded.content_type.as_ref().map_or(0, String::len)
+        + downloaded.etag.as_ref().map_or(0, String::len)
+        + downloaded.last_modified.as_ref().map_or(0, String::len)
+        + std::mem::size_of::<Download>()
+        + std::mem::size_of::<Slot<Download>>();
+    let mut cache = cache().lock().expect("HTTP asset cache poisoned");
+    if cache
+        .get(&url)
+        .is_some_and(|current| Arc::ptr_eq(&current, slot))
+    {
+        cache.insert(url, slot.clone(), size);
     }
 }
 
@@ -295,19 +324,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         return Ok(previous.clone());
     }
     if !refresh && let Some(cached) = load_disk_cached(&url, max_bytes) {
-        *retained = Some(cached.clone());
-        let size = cached.bytes.len()
-            + 2 * url.len()
-            + cached.fingerprint.len()
-            + std::mem::size_of::<Download>()
-            + std::mem::size_of::<Slot<Download>>();
-        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
-        if cache
-            .get(&url)
-            .is_some_and(|current| Arc::ptr_eq(&current, &slot))
-        {
-            cache.insert(url, slot.clone(), size);
-        }
+        store_in_cache(url, &slot, &mut retained, &cached);
         return Ok(cached);
     }
     let mut request = client.get(&url);
@@ -376,7 +393,6 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         if bytes.len() > max_bytes {
             return Err("remote asset exceeds its byte budget".into());
         }
-        store_disk_cached(&url, &bytes);
         Arc::new(Download {
             fingerprint: shrimply_resource_pipeline::fingerprint::digest(&bytes),
             bytes: Arc::new(bytes),
@@ -390,21 +406,10 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     if no_store {
         *retained = None;
     } else {
-        *retained = Some(downloaded.clone());
-        let size = downloaded.bytes.len()
-            + 2 * url.len()
-            + downloaded.content_type.as_ref().map_or(0, String::len)
-            + downloaded.etag.as_ref().map_or(0, String::len)
-            + downloaded.last_modified.as_ref().map_or(0, String::len)
-            + std::mem::size_of::<Download>()
-            + std::mem::size_of::<Slot<Download>>();
-        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
-        if cache
-            .get(&url)
-            .is_some_and(|current| Arc::ptr_eq(&current, &slot))
-        {
-            cache.insert(url, slot.clone(), size);
+        if status != reqwest::StatusCode::NOT_MODIFIED {
+            store_disk_cached(&url, &downloaded.bytes);
         }
+        store_in_cache(url, &slot, &mut retained, &downloaded);
     }
     Ok(downloaded)
 }

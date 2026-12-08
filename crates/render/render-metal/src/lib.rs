@@ -7,11 +7,12 @@ pub use video::{ImportedFrame, VideoToolboxFrames};
 use objc2::{msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBinding, MTLBindingType, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer,
-    MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDevice, MTLLibrary, MTLMathFloatingPointFunctions, MTLMathMode,
-    MTLOrigin, MTLPipelineOption, MTLPixelFormat, MTLResource, MTLResourceUsage, MTLSize,
-    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLBarrierScope, MTLBinding, MTLBindingType, MTLBlitCommandEncoder, MTLBuffer,
+    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLLibrary,
+    MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPipelineOption, MTLPixelFormat,
+    MTLResource, MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage,
 };
 use shrimply_render_core::Nv12LayerParams;
 use std::collections::HashMap;
@@ -554,6 +555,19 @@ impl Renderer {
         if stages.is_empty() {
             return Err("Metal compute batch is empty".into());
         }
+        // Prepare all argument buffers and pipelines before opening the encoder
+        // so an early `?` can never drop an unended MTLComputeCommandEncoder.
+        let mut prepared = Vec::with_capacity(stages.len());
+        for stage in stages {
+            let argument_buffer = self.upload(&stage.bytes)?;
+            let kernel = self.kernel(stage.layout.name)?;
+            prepared.push((
+                argument_buffer,
+                kernel.pipeline.clone(),
+                kernel.binding,
+                kernel.layout.group,
+            ));
+        }
         let command = self
             .context
             .queue
@@ -567,17 +581,21 @@ impl Renderer {
                 ProtocolObject::from_ref(&**buffer.metal());
             encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
         }
-        for stage in stages {
-            let argument_buffer = self.upload(&stage.bytes)?;
-            let kernel = self.kernel(stage.layout.name)?;
-            encoder.setComputePipelineState(&kernel.pipeline);
+        for (index, (argument_buffer, pipeline, binding, [x, y, z])) in
+            prepared.into_iter().enumerate()
+        {
+            if index > 0 {
+                // Bindless GPU addresses via useResource_usage are not hazard-tracked
+                // between dispatches by a serial Metal compute encoder.
+                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+            }
+            encoder.setComputePipelineState(&pipeline);
             unsafe {
-                encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
+                encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, binding);
             }
             let arg_resource: &ProtocolObject<dyn MTLResource> =
                 ProtocolObject::from_ref(&**argument_buffer.metal());
             encoder.useResource_usage(arg_resource, MTLResourceUsage::Read);
-            let [x, y, z] = kernel.layout.group;
             encoder.dispatchThreads_threadsPerThreadgroup(
                 MTLSize {
                     width: extent[0],

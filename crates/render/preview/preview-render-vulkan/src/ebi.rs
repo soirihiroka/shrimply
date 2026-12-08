@@ -1,5 +1,5 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
-use super::{Buffer, Compositor, Renderer, Scene, Submission};
+use super::{Buffer, Compositor, Renderer, Scene};
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
 use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
@@ -24,7 +24,6 @@ impl Compositor {
         &mut self,
         frame: &GeneratedFrame,
         bounded: bool,
-        submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
         if self.ebi_gpu.is_none() {
             self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
@@ -33,7 +32,7 @@ impl Compositor {
             .ebi_gpu
             .as_mut()
             .expect("initialized Ebi GPU output")
-            .render(&mut self.renderer, frame, bounded, submissions);
+            .render(&mut self.renderer, frame, bounded);
         if result.is_err() {
             self.ebi_gpu = None;
         }
@@ -59,13 +58,12 @@ impl Output {
         renderer: &mut Renderer,
         frame: &GeneratedFrame,
         bounded: bool,
-        submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
         let key = frame.canvas_key(bounded);
         if let Some(output) = self.canvases.get(key.as_ref()) {
             return Ok(output);
         }
-        let output = render_native(&mut self.native, renderer, frame, bounded, submissions)?;
+        let output = render_native(&mut self.native, renderer, frame, bounded)?;
         self.canvases.insert(key, &output, output.0.len());
         Ok(output)
     }
@@ -80,12 +78,9 @@ fn render_native(
     native: &mut Renderer,
     frame: &GeneratedFrame,
     bounded: bool,
-    submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region), String> {
     let (output, region) = output.render(frame, bounded)?;
-    let (buffer, submission) = native.import_rgba_hardware(&output.buffer)?;
-    submissions.push(submission);
-    Ok((buffer, region))
+    Ok((native.import_rgba_hardware(&output.buffer)?, region))
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -110,7 +105,6 @@ fn render_native(
     native: &mut Renderer,
     frame: &GeneratedFrame,
     bounded: bool,
-    _submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region), String> {
     use super::gpu::{ExternalImage, ImportedFrame};
     use shrimply_visual_frame::GpuFrame;

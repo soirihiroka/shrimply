@@ -275,7 +275,8 @@ fn run_project(
         };
         last_update = Instant::now();
         changed |= runtime.poll_inspector();
-        let mut request_mutated = false;
+        let mut readonly_request_changed = false;
+        let mut mutating_request = false;
         while let Some(next) = command {
             match next {
                 ProjectCommand::Request(request, source, response) => {
@@ -290,7 +291,6 @@ fn run_project(
                     if request["op"] == "native_palette" && result.is_ok() {
                         last_preview = None;
                     }
-                    changed = true;
                     let mutating = !matches!(
                         request["op"].as_str(),
                         Some(
@@ -303,8 +303,13 @@ fn run_project(
                                 | "export_destination"
                         )
                     );
-                    timeline_dirty |= mutating;
-                    request_mutated |= mutating;
+                    if mutating {
+                        mutating_request = true;
+                        changed = true;
+                        timeline_dirty = true;
+                    } else {
+                        readonly_request_changed = true;
+                    }
                     let _ = response.send(result);
                 }
                 ProjectCommand::Wake => {}
@@ -844,7 +849,8 @@ fn run_project(
             runtime.graph_dirty = false;
         }
         let mut preview_dirty =
-            reset || request_mutated || preview_surface_changed || preview_input || after != before;
+            reset || changed || mutating_request || preview_surface_changed || preview_input;
+        changed |= readonly_request_changed;
         if let Some(update) = runtime.poll_preview_media() {
             changed |= update.toolbar_changed;
             if let Some(event) = update.visual {
@@ -1107,8 +1113,6 @@ impl RenderState {
                     .as_ref()
                     .and_then(|preview| preview.source_frame),
             );
-        } else {
-            presenter.invalidate();
         }
         valid
     }

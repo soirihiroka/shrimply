@@ -1,12 +1,15 @@
 //! Driver-produced pipeline data, shared by renderers using this Vulkan device.
 use ash::vk;
 #[cfg(feature = "renderer")]
-use std::{collections::hash_map::DefaultHasher, fs, hash::Hasher, io::Read};
 use std::{
-    path::PathBuf,
-    sync::OnceLock,
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::Hasher,
+    io::Read,
+    sync::Mutex,
     time::{Duration, Instant},
 };
+use std::{path::PathBuf, sync::OnceLock};
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(feature = "renderer")]
@@ -167,9 +170,11 @@ impl Cache {
         self.dirty = false;
         self.last_saved = Some(Instant::now());
         let path = path.clone();
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
         let _ = std::thread::Builder::new()
             .name("shrimply-vk-cache".into())
             .spawn(move || {
+                let _guard = SAVE_LOCK.lock().expect("Vulkan pipeline cache save lock");
                 let mut hash = DefaultHasher::new();
                 hash.write(&bytes);
                 let data = [hash.finish().to_le_bytes().as_slice(), &bytes].concat();
@@ -178,9 +183,9 @@ impl Cache {
                     .ok_or_else(|| "Vulkan cache path requires a directory".to_owned())
                     .and_then(|parent| {
                         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                        let temporary = path.with_extension("tmp");
+                        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
                         fs::write(&temporary, data)
-                            .and_then(|_| fs::rename(temporary, &path))
+                            .and_then(|_| fs::rename(&temporary, &path))
                             .map_err(|error| error.to_string())
                     });
                 if let Err(error) = saved {

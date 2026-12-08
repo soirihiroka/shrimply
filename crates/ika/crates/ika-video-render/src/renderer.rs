@@ -1123,36 +1123,7 @@ impl Renderer {
         let output = self.buffer(source.len(), true, false)?;
         let command = self.command()?;
         unsafe {
-            self.device.raw.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[vk::MemoryBarrier::default()
-                    .src_access_mask(
-                        vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                    )
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
-                &[],
-                &[],
-            );
-            self.device.raw.cmd_copy_buffer(
-                command,
-                source.raw(),
-                output.raw(),
-                &[vk::BufferCopy::default().size(source.len() as u64)],
-            );
-            self.device.raw.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::HOST,
-                vk::DependencyFlags::empty(),
-                &[vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .dst_access_mask(vk::AccessFlags::HOST_READ)],
-                &[],
-                &[],
-            );
+            buffer::record_readback(&self.device, command, source, &output);
         }
         self.submit(command, vec![source.clone(), output.clone()])?
             .wait()?;

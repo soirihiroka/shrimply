@@ -149,6 +149,7 @@ pub(super) struct HardwareImage {
     sampler: Rc<Sampler>,
     set: vk::DescriptorSet,
     bytes: u64,
+    transfer_dst: bool,
     // Imported VkDeviceMemory retains the native AHardwareBuffer allocation;
     // only each submission's source lease keeps an ImageReader slot acquired.
 }
@@ -169,19 +170,20 @@ impl Drop for HardwareImage {
 }
 
 impl Renderer {
-    pub fn import_rgba_hardware(
-        &mut self,
-        buffer: &HardwareBuffer,
-    ) -> Result<(Buffer, Submission), String> {
+    pub fn import_rgba_hardware(&mut self, buffer: &HardwareBuffer) -> Result<Buffer, String> {
         let description = buffer.describe();
         let size = (description.width, description.height);
-        self.import_hardware_image(
+        let (output, submission) = self.import_hardware_image(
             buffer,
             size,
             [0, 0, size.0 as i32, size.1 as i32],
             // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
             Arc::new(()),
-        )
+        )?;
+        // Wait before returning so the caller's single reused HardwareOutput cannot
+        // be overwritten on WGPU while this Vulkan device is still sampling it.
+        submission.wait()?;
+        Ok(output)
     }
 
     /// Copy a composited RGBA8 buffer into an AHardwareBuffer and release it to
@@ -201,6 +203,9 @@ impl Renderer {
             return Err("Android hardware buffer dimensions do not match RGBA buffer".into());
         }
         let imported = self.hardware_image(target)?;
+        if !imported.transfer_dst {
+            return Err("Android hardware buffer does not support TRANSFER_DST on this GPU".into());
+        }
         let command = self.command()?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -214,10 +219,21 @@ impl Renderer {
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
-        let release = [vk::ImageMemoryBarrier::default()
+        // Transition layout in-family first so the subsequent QFO release and
+        // foreign acquire use identical oldLayout/newLayout (SHADER_READ_ONLY_OPTIMAL),
+        // and keep TRANSFER_WRITE as the release source access for foreign visibility.
+        let to_read_only = [vk::ImageMemoryBarrier::default()
             .image(imported.image)
             .subresource_range(range)
             .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+        let release = [vk::ImageMemoryBarrier::default()
+            .image(imported.image)
+            .subresource_range(range)
+            .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .src_queue_family_index(self.device.family)
             .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
@@ -257,6 +273,15 @@ impl Renderer {
             gpu.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &to_read_only,
+            );
+            gpu.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::DependencyFlags::empty(),
                 &[],
@@ -265,7 +290,10 @@ impl Renderer {
             );
         }
         let mut submission = self.submit(command, vec![source.clone()])?;
-        submission._native_images.push((imported, Arc::new(())));
+        submission._native_images.push(ImportedImage {
+            _allocation: imported,
+            _source: Arc::new(()),
+        });
         Ok(submission)
     }
 
@@ -433,6 +461,10 @@ impl Renderer {
             .get(&key)
             .expect("initialized hardware sampler")
             .clone();
+        let transfer_dst = key.format == vk::Format::R8G8B8A8_UNORM
+            && format
+                .format_features
+                .contains(vk::FormatFeatureFlags::TRANSFER_DST);
         let mut imported = HardwareImage {
             device: self.device.clone(),
             image: vk::Image::null(),
@@ -442,17 +474,14 @@ impl Renderer {
             sampler,
             set: vk::DescriptorSet::null(),
             bytes: properties.allocation_size,
+            transfer_dst,
         };
         let raw = &self.device.raw;
         let mut external = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
         let mut external_format =
             vk::ExternalFormatANDROID::default().external_format(key.external);
-        let usage = if key.format == vk::Format::R8G8B8A8_UNORM
-            && format
-                .format_features
-                .contains(vk::FormatFeatureFlags::TRANSFER_DST)
-        {
+        let usage = if transfer_dst {
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST
         } else {
             vk::ImageUsageFlags::SAMPLED

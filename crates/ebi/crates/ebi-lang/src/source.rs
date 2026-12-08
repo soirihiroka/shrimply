@@ -1,7 +1,7 @@
 use ebi_core::digest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_asset::remote::{
-    canonical_url, invalidate as invalidate_remote, is_url as is_remote,
+    canonical_url, invalidate as invalidate_remote, is_google_font_resource, is_url as is_remote,
 };
 use std::{
     collections::BTreeMap,
@@ -27,6 +27,7 @@ pub fn canonical_url(path: &str) -> Result<String, String> {
     Ok(url.into())
 }
 /// Internal Google Fonts catalog and face requests recognized by browser hosts.
+#[cfg(target_arch = "wasm32")]
 pub fn is_google_font_resource(path: &str) -> bool {
     let Ok(url) = url::Url::parse(path) else {
         return false;
@@ -175,6 +176,18 @@ impl Sources for TextSources {
             return remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone());
         }
         Err(format!("project text resource {path:?} does not exist"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
+        if is_google_font_resource(path) {
+            const MAX_BYTES: usize = 64 * 1024 * 1024;
+            let download = remote::load(path, MAX_BYTES)?;
+            return Ok((download.bytes.clone(), download.fingerprint.clone()));
+        }
+        let bytes = Arc::new(self.read(path)?);
+        let fingerprint = digest(&bytes);
+        Ok((bytes, fingerprint))
     }
 }
 

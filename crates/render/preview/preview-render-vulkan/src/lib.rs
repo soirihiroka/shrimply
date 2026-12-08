@@ -417,7 +417,7 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
-                    let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
+                    let (buffer, region) = self.render_generated(frame, bounded)?;
                     generated_region = bounded.then_some(region);
                     buffer
                 }

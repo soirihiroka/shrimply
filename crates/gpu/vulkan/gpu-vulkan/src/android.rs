@@ -177,66 +177,30 @@ impl HardwareOutput {
         if self.external != acquire {
             return Ok(());
         }
-        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or("Android render target device is unavailable")?;
-        let image = unsafe { self.texture.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or("Android render target is unavailable")?;
-        let family = hal.queue_family_index();
-        let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
         let render = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         let shared = vk::ImageLayout::GENERAL;
         let write = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
         let none = vk::AccessFlags::empty();
-        let (src, dst, old, new, read, write) = if acquire {
-            (foreign, family, shared, render, none, write)
+        let (old, new, src_access, dst_access) = if acquire {
+            (shared, render, none, write)
         } else {
-            (family, foreign, render, shared, write, none)
+            (render, shared, write, none)
         };
-        let barrier = [vk::ImageMemoryBarrier::default()
-            .src_queue_family_index(src)
-            .dst_queue_family_index(dst)
-            .old_layout(old)
-            .new_layout(new)
-            .src_access_mask(read)
-            .dst_access_mask(write)
-            .image(unsafe { image.raw_handle() })
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .level_count(1)
-                    .layer_count(1),
-            )];
-        let mut encoder = device.create_command_encoder(&Default::default());
-        unsafe {
-            encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|encoder| {
-                let encoder =
-                    encoder.ok_or("Android render target command encoder is unavailable")?;
-                hal.raw_device().cmd_pipeline_barrier(
-                    encoder.raw_handle(),
-                    vk::PipelineStageFlags::ALL_COMMANDS,
-                    vk::PipelineStageFlags::ALL_COMMANDS,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &barrier,
-                );
-                Ok::<_, String>(())
-            })?;
-        }
-        drop(image);
-        drop(hal);
-        let index = queue
-            .submit([encoder.finish()])
-            .ok_or("submit Android external image transfer")?;
+        transfer_hardware_image(
+            device,
+            queue,
+            &self.texture,
+            acquire,
+            QfoTransfer {
+                old_layout: old,
+                new_layout: new,
+                src_stage: vk::PipelineStageFlags::ALL_COMMANDS,
+                dst_stage: vk::PipelineStageFlags::ALL_COMMANDS,
+                src_access,
+                dst_access,
+            },
+        )?;
         self.external = !acquire;
-        if !acquire {
-            device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: Some(index),
-                    timeout: None,
-                })
-                .map_err(|error| format!("wait for Android GPU render target: {error}"))?;
-        }
         Ok(())
     }
 }
@@ -284,17 +248,9 @@ impl HardwareInput {
         if self.external != acquire {
             return Ok(());
         }
-        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or("Android GPU video device is unavailable")?;
-        let image = unsafe { self.texture.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or("Android GPU video texture is unavailable")?;
-        let family = hal.queue_family_index();
-        let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
         let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        let (src, dst, src_stage, dst_stage, src_access, dst_access) = if acquire {
+        let (src_stage, dst_stage, src_access, dst_access) = if acquire {
             (
-                foreign,
-                family,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
                 vk::AccessFlags::empty(),
@@ -302,58 +258,100 @@ impl HardwareInput {
             )
         } else {
             (
-                family,
-                foreign,
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::AccessFlags::SHADER_READ,
                 vk::AccessFlags::empty(),
             )
         };
-        let barrier = [vk::ImageMemoryBarrier::default()
-            .src_queue_family_index(src)
-            .dst_queue_family_index(dst)
-            .old_layout(layout)
-            .new_layout(layout)
-            .src_access_mask(src_access)
-            .dst_access_mask(dst_access)
-            .image(unsafe { image.raw_handle() })
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .level_count(1)
-                    .layer_count(1),
-            )];
-        let mut encoder = device.create_command_encoder(&Default::default());
-        unsafe {
-            encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|encoder| {
-                let encoder = encoder.ok_or("Android GPU video encoder is unavailable")?;
-                hal.raw_device().cmd_pipeline_barrier(
-                    encoder.raw_handle(),
-                    src_stage,
-                    dst_stage,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &barrier,
-                );
-                Ok::<_, String>(())
-            })?;
-        }
-        drop(image);
-        drop(hal);
-        let index = queue
-            .submit([encoder.finish()])
-            .ok_or("submit Android GPU video transfer")?;
+        transfer_hardware_image(
+            device,
+            queue,
+            &self.texture,
+            acquire,
+            QfoTransfer {
+                old_layout: layout,
+                new_layout: layout,
+                src_stage,
+                dst_stage,
+                src_access,
+                dst_access,
+            },
+        )?;
         self.external = !acquire;
-        if !acquire {
-            device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: Some(index),
-                    timeout: None,
-                })
-                .map_err(|error| format!("wait for Android GPU video release: {error}"))?;
-        }
         Ok(())
     }
+}
+
+struct QfoTransfer {
+    old_layout: vk::ImageLayout,
+    new_layout: vk::ImageLayout,
+    src_stage: vk::PipelineStageFlags,
+    dst_stage: vk::PipelineStageFlags,
+    src_access: vk::AccessFlags,
+    dst_access: vk::AccessFlags,
+}
+
+fn transfer_hardware_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    acquire: bool,
+    transfer: QfoTransfer,
+) -> Result<(), String> {
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+        .ok_or("Android GPU image device is unavailable")?;
+    let image = unsafe { texture.as_hal::<wgpu::hal::api::Vulkan>() }
+        .ok_or("Android GPU image texture is unavailable")?;
+    let family = hal.queue_family_index();
+    let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
+    let (src, dst) = if acquire {
+        (foreign, family)
+    } else {
+        (family, foreign)
+    };
+    let barrier = [vk::ImageMemoryBarrier::default()
+        .src_queue_family_index(src)
+        .dst_queue_family_index(dst)
+        .old_layout(transfer.old_layout)
+        .new_layout(transfer.new_layout)
+        .src_access_mask(transfer.src_access)
+        .dst_access_mask(transfer.dst_access)
+        .image(unsafe { image.raw_handle() })
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1),
+        )];
+    let mut encoder = device.create_command_encoder(&Default::default());
+    unsafe {
+        encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|encoder| {
+            let encoder = encoder.ok_or("Android GPU image command encoder is unavailable")?;
+            hal.raw_device().cmd_pipeline_barrier(
+                encoder.raw_handle(),
+                transfer.src_stage,
+                transfer.dst_stage,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barrier,
+            );
+            Ok::<_, String>(())
+        })?;
+    }
+    drop(image);
+    drop(hal);
+    let index = queue
+        .submit([encoder.finish()])
+        .ok_or("submit Android external image transfer")?;
+    if !acquire {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .map_err(|error| format!("wait for Android GPU image release: {error}"))?;
+    }
+    Ok(())
 }

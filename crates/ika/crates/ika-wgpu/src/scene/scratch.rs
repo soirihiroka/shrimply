@@ -62,7 +62,10 @@ impl Scratch {
         }
 
         let attachment = TextureUsages::RENDER_ATTACHMENT;
+        #[cfg(not(target_arch = "wasm32"))]
         let transient = attachment | TextureUsages::TRANSIENT_ATTACHMENT;
+        #[cfg(target_arch = "wasm32")]
+        let transient = attachment;
         let sampled = attachment | TextureUsages::TEXTURE_BINDING;
         let (label, format, samples, usage) = match kind {
             Kind::Readback => (

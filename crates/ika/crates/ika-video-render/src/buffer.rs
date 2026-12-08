@@ -245,11 +245,8 @@ impl Buffer {
         Ok(unsafe { std::slice::from_raw_parts(pointer, self.len()).to_vec() })
     }
 
-    /// Read back a device-local buffer with a single fence wait and no `vkQueueWaitIdle`.
+    /// Read back a buffer with a single fence wait and no `vkQueueWaitIdle`.
     pub fn readback(&self) -> Result<Vec<u8>, String> {
-        if self.0.mapped.is_some() {
-            return self.copy_bytes();
-        }
         let device = &self.0.device;
         let output = Buffer::new(device.clone(), self.len(), true, false)?;
         let pool = unsafe {
@@ -280,36 +277,7 @@ impl Buffer {
             }
             .map_err(|e| format!("begin Vulkan readback command: {e:?}"))?;
             unsafe {
-                device.raw.cmd_pipeline_barrier(
-                    command,
-                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(
-                            vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                        )
-                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
-                    &[],
-                    &[],
-                );
-                device.raw.cmd_copy_buffer(
-                    command,
-                    self.raw(),
-                    output.raw(),
-                    &[vk::BufferCopy::default().size(self.0.size)],
-                );
-                device.raw.cmd_pipeline_barrier(
-                    command,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
-                    &[],
-                    &[],
-                );
+                record_readback(device, command, self, &output);
                 device.raw.end_command_buffer(command)
             }
             .map_err(|e| format!("finish Vulkan readback command: {e:?}"))?;
@@ -337,6 +305,44 @@ impl Buffer {
             device.raw.destroy_command_pool(pool, None);
         }
         result
+    }
+}
+
+pub(crate) unsafe fn record_readback(
+    device: &Device,
+    command: vk::CommandBuffer,
+    source: &Buffer,
+    output: &Buffer,
+) {
+    unsafe {
+        device.raw.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+            &[],
+            &[],
+        );
+        device.raw.cmd_copy_buffer(
+            command,
+            source.raw(),
+            output.raw(),
+            &[vk::BufferCopy::default().size(source.len() as u64)],
+        );
+        device.raw.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::HOST,
+            vk::DependencyFlags::empty(),
+            &[vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::HOST_READ)],
+            &[],
+            &[],
+        );
     }
 }
 

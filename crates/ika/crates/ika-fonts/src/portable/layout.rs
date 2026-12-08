@@ -154,11 +154,10 @@ impl Context {
             )?;
             self.files += 1;
         }
-        if let Some((sans, monospace)) = DEFAULTS.get() {
+        if let Some((sans, _)) = DEFAULTS.get() {
             for (generic, family) in [
                 (GenericFamily::SystemUi, sans),
                 (GenericFamily::Serif, sans),
-                (GenericFamily::Monospace, monospace),
             ] {
                 if let Some(id) = usable_family_id(&mut self.fonts.collection, family) {
                     self.fonts
