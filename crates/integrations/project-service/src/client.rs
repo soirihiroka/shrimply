@@ -7,7 +7,10 @@ use std::{
     io::{self, SeekFrom},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -654,16 +657,19 @@ impl ProjectClient {
         let start = rpc::LiveUpload {
             packet: Some(Packet::Start(live_id(id, item_id, Some(publisher)))),
         };
-        let frames = stream::unfold((frames, sent_frame), |(mut frames, sent_frame)| async move {
-            let frame = frames.recv().await?;
-            sent_frame.store(true, Ordering::Release);
-            Some((
-                rpc::LiveUpload {
-                    packet: Some(Packet::Frame(frame)),
-                },
-                (frames, sent_frame),
-            ))
-        });
+        let frames = stream::unfold(
+            (frames, sent_frame),
+            |(mut frames, sent_frame)| async move {
+                let frame = frames.recv().await?;
+                sent_frame.store(true, Ordering::Release);
+                Some((
+                    rpc::LiveUpload {
+                        packet: Some(Packet::Frame(frame)),
+                    },
+                    (frames, sent_frame),
+                ))
+            },
+        );
         let request = self.request(stream::iter([start]).chain(frames))?;
         shrimply_rpc::client_runtime()
             .map_err(RequestError::Media)?

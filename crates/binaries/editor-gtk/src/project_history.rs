@@ -37,7 +37,9 @@ pub(super) fn page(
         let editor = editor.downgrade();
         move |more| {
             more.set_sensitive(false);
-            let Some(status_label) = status.upgrade() else { return };
+            let Some(status_label) = status.upgrade() else {
+                return;
+            };
             status_label.set_label(tr!("Loading history…").as_ref());
             status_label.set_visible(true);
             let workspace = workspace.clone();
@@ -76,7 +78,12 @@ pub(super) fn page(
                             let revision = entry.revision;
                             row.connect_activated(move |_| {
                                 if let Some(editor) = editor.upgrade() {
-                                    open_revision(&editor, workspace.clone(), revision, preferences.clone());
+                                    open_revision(
+                                        &editor,
+                                        workspace.clone(),
+                                        revision,
+                                        preferences.clone(),
+                                    );
                                 }
                             });
                             revisions.add(&row);
@@ -110,21 +117,25 @@ pub(super) fn page(
 }
 
 fn revision_title(revision: u64) -> String {
-    text_args("Revision %{revision}", &[("revision", revision.to_string())])
+    text_args(
+        "Revision %{revision}",
+        &[("revision", revision.to_string())],
+    )
 }
 
 fn revision_row(entry: &RevisionInfo) -> adw::ActionRow {
     let revision = revision_title(entry.revision);
-    let date = entry.created_at
-        .and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok())
-        .and_then(|date| date.format("%x %X").ok());
+    let date = entry
+        .created_at
+        .and_then(shrimply_inspector_gtk::format_date);
     let subtitle = if let Some(date) = date {
         format!("{revision} · {date}")
     } else {
         revision
     };
+    let label = tr!(&entry.label);
     let row = adw::ActionRow::builder()
-        .title(entry.name.as_deref().unwrap_or(&tr!(&entry.label)))
+        .title(entry.name.as_deref().unwrap_or(label.as_ref()))
         .subtitle(subtitle)
         .use_markup(false)
         .activatable(true)
@@ -140,7 +151,9 @@ fn open_revision(
     revision: u64,
     preferences: SharedPreferences,
 ) {
-    let Some(app) = editor.application() else { return };
+    let Some(app) = editor.application() else {
+        return;
+    };
     let revision_name = revision_title(revision);
     let window = adw::ApplicationWindow::builder()
         .application(&app)
@@ -148,7 +161,9 @@ fn open_revision(
         .default_width(super::LOADING_WINDOW_WIDTH)
         .default_height(super::LOADING_WINDOW_HEIGHT)
         .build();
-    window.set_content(Some(&super::project_loading_view_with_subtitle(&revision_name)));
+    window.set_content(Some(&super::project_loading_view_with_subtitle(
+        &revision_name,
+    )));
     window.present();
 
     let pending_window = window.downgrade();
@@ -156,7 +171,9 @@ fn open_revision(
         let result = gio::spawn_blocking(move || workspace.checkout_revision(revision))
             .await
             .expect("project checkout worker");
-        let Some(window) = pending_window.upgrade() else { return };
+        let Some(window) = pending_window.upgrade() else {
+            return;
+        };
         let result = result.and_then(|project| {
             let title = format!("{} — {revision_name}", project.name);
             let preview = shrimply_preview_gtk::snapshot(project, preferences)?;

@@ -49,7 +49,7 @@ pub(super) fn artwork(path: &std::path::Path, label: &str) -> Option<adw::Prefer
     Some(group)
 }
 
-pub(super) fn format_date(seconds: i64) -> Option<String> {
+pub fn format_date(seconds: i64) -> Option<String> {
     glib::DateTime::from_unix_local(seconds)
         .ok()
         .and_then(|date| date.format("%x %X").ok())

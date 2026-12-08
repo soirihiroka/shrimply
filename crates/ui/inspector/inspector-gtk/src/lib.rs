@@ -6,6 +6,7 @@ pub use project::project_info;
 pub(crate) use shrimply_inspector_core::font_cache;
 pub(crate) mod font_selector;
 mod info;
+pub use info::format_date;
 mod item;
 mod keyframe_graph;
 pub(crate) use shrimply_inspector_core::keyframe_model;

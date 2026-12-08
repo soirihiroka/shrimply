@@ -35,6 +35,7 @@ const DEFAULT_WINDOW_WIDTH: i32 = 1800;
 const DEFAULT_WINDOW_HEIGHT: i32 = 1100;
 use shrimply_components_core::layout::PANEL_ANIMATION_DURATION_MS;
 const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(16);
+const STREAMING_NOTIFICATION: &str = "Streaming live video";
 const LOADING_WINDOW_WIDTH: i32 = 800;
 const LOADING_WINDOW_HEIGHT: i32 = 600;
 const LOADING_SHRIMP_WIDTH: i32 = 160;
@@ -247,7 +248,10 @@ fn build_ui(
     layout.set_shrink_start_child(false);
     layout.set_shrink_end_child(false);
 
-    let (header_bar, title) = header_bar(window, &session);
+    let history_supported = !forced.iter().any(|mismatch| {
+        matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
+    });
+    let (header_bar, title) = header_bar(window, &session, history_supported);
     let inspector_toggle = gtk::ToggleButton::builder()
         .active(editor_layout.inspector_visible)
         .icon_name("dock-left-symbolic")
@@ -316,8 +320,18 @@ fn build_ui(
     header_bar.pack_start(&panel_toggles);
     shrimply_components_gtk::trust::handle_imports(window);
     let streaming = adw::Banner::builder()
-        .title(tr!("Streaming live video").as_ref())
+        .title(tr!(STREAMING_NOTIFICATION).as_ref())
         .build();
+    let notification_id = format!("live-video-{}", std::process::id());
+    window.connect_close_request({
+        let notification_id = notification_id.clone();
+        move |window| {
+            if let Some(app) = window.application() {
+                app.withdraw_notification(&notification_id);
+            }
+            glib::Propagation::Proceed
+        }
+    });
     let polling_session = session.clone();
     let polling_window = window.downgrade();
     let streaming_banner = streaming.downgrade();
@@ -332,6 +346,14 @@ fn build_ui(
             && banner.is_revealed() != update.streaming_video
         {
             banner.set_revealed(update.streaming_video);
+            if let Some(app) = polling_window.application() {
+                if update.streaming_video {
+                    let notification = gio::Notification::new(tr!(STREAMING_NOTIFICATION).as_ref());
+                    app.send_notification(Some(&notification_id), &notification);
+                } else {
+                    app.withdraw_notification(&notification_id);
+                }
+            }
         }
         let performance_active = polling_session.performance_inspector_active().to_variant();
         if performance.state().as_ref() != Some(&performance_active) {
@@ -953,6 +975,7 @@ impl TitleStatus {
 fn header_bar(
     window: &adw::ApplicationWindow,
     session: &Rc<EditorSession>,
+    history_supported: bool,
 ) -> (adw::HeaderBar, TitleStatus) {
     let title = gtk::Label::builder()
         .label(session.title().name.as_str())
@@ -1049,19 +1072,21 @@ fn header_bar(
             let info = inspector::project_info(session.project.clone(), &session.player_state);
             pages.add_named(&content, Some("settings"));
             pages.add_named(&info, Some("info"));
-            let mut tabs = vec![
-                ("settings", "Settings"),
-                ("info", "Info"),
-            ];
-            if let Ok(Some(workspace)) = shrimply_project_service::SharedWorkspace::open(
-                &project::active_project_path(),
-            ) {
-                let history = project_history::page(workspace, &window, session.preferences.clone());
+            let mut tabs = vec![("settings", "Settings"), ("info", "Info")];
+            if history_supported
+                && let Ok(Some(workspace)) =
+                    shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
+            {
+                let history =
+                    project_history::page(workspace, &window, session.preferences.clone());
                 pages.add_named(&history, Some("history"));
                 tabs.push(("history", "History"));
             }
             let toggles = tabs.into_iter().map(|(name, label)| {
-                adw::Toggle::builder().name(name).label(tr!(label).as_ref()).build()
+                adw::Toggle::builder()
+                    .name(name)
+                    .label(tr!(label).as_ref())
+                    .build()
             });
             let tabs = shrimply_components_gtk::ui::stack_tabs(&pages, toggles);
             tabs.set_margin_top(0);
