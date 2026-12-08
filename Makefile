@@ -498,3 +498,8 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
 .PHONY: gtk-components-showcase qt-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+
+.PHONY: live-stream-probe
+live-stream-probe: linux-ffmpeg
+	$(HOST_MEDIA_ENV) CARGO_PROFILE_RELEASE_LTO=false $(CARGO) build --locked --release -p shrimply-video-recording --example desktop_probe
+	$(FFMPEG_RUNTIME_ENV) $(CARGO_TARGET_DIR)/release/examples/desktop_probe
