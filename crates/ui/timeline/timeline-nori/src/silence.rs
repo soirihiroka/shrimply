@@ -169,12 +169,21 @@ impl Scene {
     pub fn remove_silences(&mut self, config: Config) -> Result<usize, String> {
         let config = config.validate()?;
         let ranges = {
-            let project = self.project.borrow();
+            let project = self.project.clone();
+            let project = project.borrow();
+            let selected_items = selected_timeline_items(&self.selection);
+            let selected_tracks = selected_timeline_tracks(&self.selection);
+            let items = analysis_audio_items(&project, &selected_items, &selected_tracks)
+                .into_iter()
+                .map(|key| &project.audio_tracks[key.track_index].items[key.item_index])
+                .filter(|item| waveform::supports(item))
+                .map(|item| item.id);
+            let waveforms = self.demand_waveforms(items);
             detect_ranges(
                 &project,
-                &self.waveforms,
-                &selected_timeline_items(&self.selection),
-                &selected_timeline_tracks(&self.selection),
+                waveforms,
+                &selected_items,
+                &selected_tracks,
                 waveform::chunks_per_second(project.fps),
                 config,
             )?
@@ -291,6 +300,9 @@ fn collect_selected_audio(
     let mut selected = Vec::new();
     for key in analysis_audio_items(project, selected_items, selected_tracks) {
         let item = project.audio_tracks[key.track_index].items[key.item_index].clone();
+        if !waveform::supports(&item) {
+            return Err(format!("Could not analyze {}", item.file.display()));
+        }
         let Some(waveform) = waveforms.get(&item.id) else {
             return Err(format!(
                 "Waveform is still loading for {}",
@@ -300,12 +312,6 @@ fn collect_selected_audio(
         let Some(waveform) = waveform.clone() else {
             return Err(format!("Could not analyze {}", item.file.display()));
         };
-        if waveform.has_pending() {
-            return Err(format!(
-                "Waveform is still loading for {}",
-                item.file.display()
-            ));
-        }
         selected.push(SelectedAudio { item, waveform });
     }
     if selected.is_empty() {
@@ -379,7 +385,7 @@ fn mixed_peak_at(selected: &[SelectedAudio], time: Time, chunks_per_second: u32)
             let local = time.saturating_sub(audio.item.start);
             let index = fraction_floor_i64(local.seconds * chunks)
                 .and_then(|index| usize::try_from(index).ok())?;
-            Some(f64::from(audio.waveform.peak(index)?) / f64::from(u8::MAX))
+            Some(f64::from(*audio.waveform.peaks.get(index)?) / f64::from(u8::MAX))
         })
         .sum()
 }

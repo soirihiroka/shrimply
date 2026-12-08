@@ -6,7 +6,6 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
-use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{AudioItem, AudioTrack, Project, Time};
 use shrimply_project_protocol::{
     LiveRecordingClip, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
@@ -715,7 +714,6 @@ async fn exercise() {
         .source_duration(Time::from_seconds(1))
         .file(PathBuf::from(format!("blobs/{}.wav", audio.digest)))
         .build();
-    let item_id = item.id.to_string();
     let mut document = Project {
         audio_tracks: vec![AudioTrack {
             items: vec![item],
@@ -734,7 +732,12 @@ async fn exercise() {
         vec![audio.digest],
     );
     alice.publish(authorized(&a, publication)).await.unwrap();
-    verify_waveforms(&mut bob, &b, &project, &document, &item_id).await;
+    let waveform = rpc::WaveformKey {
+        project: project.clone(),
+        key: fingerprint::digest(b"recorded clip waveform"),
+    };
+    let peaks = vec![0, 4, 12, 255, 24, 3, 0];
+    verify_waveform_upload(&mut alice, &a, &mut bob, &b, &waveform, &peaks).await;
 
     let restore = rpc::RevisionRestore {
         version: Some(history),
@@ -781,7 +784,27 @@ async fn exercise() {
             .revision,
         5
     );
-    verify_waveforms(&mut bob, &b, &project, &document, &item_id).await;
+    assert_eq!(
+        bob.get_waveform(authorized(&b, waveform.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+            .bins,
+        peaks,
+    );
+    assert_eq!(
+        bob.get_waveform(authorized(
+            &b,
+            rpc::WaveformKey {
+                project: other_project.clone(),
+                ..waveform.clone()
+            }
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound,
+    );
 
     alice
         .delete(authorized(&a, project_id.clone()))
@@ -844,66 +867,53 @@ fn wav_fixture() -> Vec<u8> {
     wav
 }
 
-async fn verify_waveforms(
-    client: &mut Client,
-    token: &str,
-    project: &str,
-    document: &Project,
-    item_id: &str,
+async fn verify_waveform_upload(
+    writer: &mut Client,
+    writer_token: &str,
+    reader: &mut Client,
+    reader_token: &str,
+    key: &rpc::WaveformKey,
+    peaks: &[u8],
 ) {
-    use shrimply_rpc::waveform::update::Event;
-
-    let mut request = rpc::WaveformRequest {
-        project: project.into(),
-        inputs: Some("stale".into()),
+    let upload = rpc::WaveformUpload {
+        key: Some(key.clone()),
+        bins: peaks.to_vec(),
     };
     assert_eq!(
-        client.waveforms(request.clone()).await.unwrap_err().code(),
-        Code::Unauthenticated,
-    );
-    assert_eq!(
-        client
-            .waveforms(authorized(token, request.clone()))
+        writer
+            .put_waveform(upload.clone())
             .await
             .unwrap_err()
             .code(),
-        Code::Aborted,
+        Code::Unauthenticated
     );
-    request.inputs = Some(waveform::input_signature(document));
-    let mut previous = None;
+    assert_eq!(
+        reader.get_waveform(key.clone()).await.unwrap_err().code(),
+        Code::Unauthenticated
+    );
+    assert_eq!(
+        reader
+            .get_waveform(authorized(reader_token, key.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound,
+    );
     for _ in 0..2 {
-        let mut updates = client
-            .waveforms(authorized(token, request.clone()))
+        writer
+            .put_waveform(authorized(writer_token, upload.clone()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reader
+            .get_waveform(authorized(reader_token, key.clone()))
             .await
             .unwrap()
-            .into_inner();
-        let update = updates.message().await.unwrap().unwrap();
-        assert_eq!(update.item, item_id);
-        let count = waveform::chunks_per_second(document.fps);
-        assert_eq!(update.event, Some(Event::Prepare(count)));
-        let mut peaks = Vec::new();
-        loop {
-            let update = updates.message().await.unwrap().unwrap();
-            assert_eq!(update.item, item_id);
-            match update.event {
-                Some(Event::Bins(bins)) => peaks.extend(bins.peaks),
-                Some(Event::Finish(true)) => break,
-                other => panic!("unexpected waveform update {other:?}"),
-            }
-        }
-        assert_eq!(peaks.len(), count as usize);
-        let audible = peaks.iter().filter(|&&peak| peak > 0).count();
-        // Resampling can leave silence at the source boundary.
-        assert!(
-            audible >= peaks.len() * 9 / 10,
-            "only {audible} audible peaks out of {count}"
-        );
-        if let Some(previous) = &previous {
-            assert_eq!(previous, &peaks);
-        }
-        previous = Some(peaks);
-        assert!(updates.message().await.unwrap().is_none());
-    }
+            .into_inner()
+            .bins,
+        peaks,
+    );
 }
 
 async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &str) {

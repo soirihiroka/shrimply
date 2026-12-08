@@ -32,6 +32,7 @@ pub fn draw_tracks(
     painter: &TimelinePainter,
     project: &Project,
     waveforms: &WaveformMap,
+    waveform_demand: &std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
     selected_items: &[ItemKey],
     selected_nested_items: &[crate::project::ItemAddress],
     folded_drag: Option<&folded_sequence::FoldedDrag>,
@@ -54,6 +55,7 @@ pub fn draw_tracks(
     let draw = TimelineDraw {
         painter,
         waveforms,
+        waveform_demand: Some(waveform_demand),
         timeline_x,
         timeline_width,
         waveform_chunks_per_second,

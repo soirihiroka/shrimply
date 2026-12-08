@@ -1,6 +1,7 @@
 use std::{path::Path, sync::mpsc, time::Instant};
 
 use shrimply_editing_api::protocol::SessionMesh;
+use shrimply_project_document::project::AssetOrigin;
 use shrimply_project_protocol::{LiveRecordingRequest, MeshHostDevices};
 use shrimply_project_service::{
     MediaCache, Presence, ProjectClient, RequestError, ServerVersion, SharedWorkspace,
@@ -282,11 +283,29 @@ impl Session {
                 revision,
                 project: Arc::new(before),
             };
+            let recordings: HashSet<_> = after
+                .audio_items()
+                .filter(|item| {
+                    !item.file.has_bound_reader()
+                        && (item.has_recorded_live_media()
+                            || item.file.project_path().is_some_and(|path| {
+                                matches!(after.asset_origin(path), AssetOrigin::Recording)
+                            }))
+                })
+                .map(|item| item.id)
+                .collect();
             let result = workspace
                 .publish(&client, head, after, &label, operation, &canceled)
                 .and_then(|(version, rewrites)| {
                     let mut project = Arc::unwrap_or_clone(version.project);
                     workspace.bind_media(&mut project, &client, &cache)?;
+                    if !recordings.is_empty() {
+                        waveforms::publish_recordings(
+                            &project,
+                            &recordings,
+                            (client.clone(), workspace.link().project_id),
+                        );
+                    }
                     Ok((version.revision, project, rewrites))
                 });
             let _ = sender.send_blocking(result);

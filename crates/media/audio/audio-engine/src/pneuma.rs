@@ -63,11 +63,24 @@ pub(crate) fn source(
             continue;
         }
         shrimply_profiling::increment("Pneuma cache / Miss");
+        let materialized;
+        let upload = if cumulative.len() == 1 && original.bound_reader_identity().is_some() {
+            materialized = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let filename = original
+                .path()
+                .file_name()
+                .ok_or("Missing voice source filename")?;
+            let path = materialized.path().join(filename);
+            original.copy_verified(fs::File::create(&path).map_err(|error| error.to_string())?)?;
+            path
+        } else {
+            input.clone()
+        };
         let cancellation = shrimply_compute_client::CancellationToken::new(&server_url)?;
         let converted = shrimply_compute_client::pneuma::convert(
             shrimply_compute_client::pneuma::ConvertRequest {
                 model: &voice_change.model,
-                input: &input,
+                input: &upload,
                 pitch_offset: voice_change
                     .pitch_offset
                     .clamp(PNEUMA_MIN_PITCH_OFFSET, PNEUMA_MAX_PITCH_OFFSET),

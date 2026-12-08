@@ -13,7 +13,6 @@ use std::{
         mpsc,
     },
 };
-use tokio_util::sync::CancellationToken;
 const ANIMATION_FRAME_INTERVAL: std::time::Duration =
     std::time::Duration::from_nanos(1_000_000_000 / 60);
 
@@ -31,6 +30,7 @@ mod track_import;
 pub use input::{Event, PointerButton, PointerState, Requests};
 pub mod pointer;
 mod scrolling;
+mod waveforms;
 pub use frame::Frame;
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 /// Native hosts supply a canvas and translate OS events; no GPU context is stored here.
@@ -111,7 +111,7 @@ pub struct Scene {
     import_preview: Option<TimelineImportPreview>,
     text_drop_preview: Option<crate::external_content::TextPreview>,
     cut_preview: Option<TimelineCut>,
-    pub waveforms: WaveformMap,
+    waveforms: waveforms::Waveforms,
     beats: BeatMap,
     pub snap_repository: crate::snapping::SnapRepo,
     snapping_cache: crate::snapping::Cache,
@@ -124,9 +124,6 @@ pub struct Scene {
     preferences: SharedPreferences,
     performance: crate::performance::State,
     beat_updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
-    waveform_updates: mpsc::Receiver<waveform::Update>,
-    waveform_loading: bool,
-    waveform_cancel: CancellationToken,
     beat_cancel: Arc<AtomicBool>,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
@@ -150,7 +147,7 @@ pub struct Scene {
 #[derive(Default)]
 struct MediaRefresh {
     redraw: Cell<bool>,
-    waveforms: Cell<Option<Instant>>,
+    waveforms: Cell<bool>,
     beats: Cell<bool>,
 }
 pub fn selected_timeline_items(selection_state: &SharedSelectionState) -> Vec<ItemKey> {
@@ -230,7 +227,6 @@ impl Scene {
         property_clipboard: shrimply_property_transfer::SharedClipboard,
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
-        let (_, waveform_updates) = mpsc::channel();
         let (_, beat_updates) = mpsc::channel();
         let playhead_visibility_requested = Rc::new(Cell::new(false));
         let visibility_alive = Rc::downgrade(&playhead_visibility_requested);
@@ -249,7 +245,7 @@ impl Scene {
         );
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
-            waveforms: Cell::new(Some(Instant::now() - WAVEFORM_RELOAD_DELAY)),
+            waveforms: Cell::new(false),
             beats: Cell::new(true),
         });
         let refresh_alive = Rc::downgrade(&media_refresh);
@@ -264,8 +260,12 @@ impl Scene {
                 };
                 request.redraw.set(true);
                 if let player_state::PlayerEvent::Project(change) = event {
-                    if change.audio_waveforms || change.frame_rate.is_some() {
-                        request.waveforms.set(Some(Instant::now()));
+                    if change.audio
+                        || change.audio_waveforms
+                        || change.frame_rate.is_some()
+                        || change.remote_media_reconnected
+                    {
+                        request.waveforms.set(true);
                     }
                     request
                         .beats
@@ -393,7 +393,7 @@ impl Scene {
             import_preview: None,
             text_drop_preview: None,
             cut_preview: None,
-            waveforms: WaveformMap::new(),
+            waveforms: waveforms::Waveforms::default(),
             beats: BeatMap::new(),
             snap_repository: crate::snapping::SnapRepo::default(),
             snapping_cache: crate::snapping::Cache::default(),
@@ -406,9 +406,6 @@ impl Scene {
             preferences,
             performance,
             beat_updates,
-            waveform_updates,
-            waveform_loading: false,
-            waveform_cancel: CancellationToken::new(),
             beat_cancel: Arc::new(AtomicBool::new(false)),
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
@@ -455,11 +452,6 @@ impl Scene {
         {
             return Some(std::time::Duration::ZERO);
         }
-        let delayed = self
-            .media_refresh
-            .waveforms
-            .get()
-            .map(|at| WAVEFORM_RELOAD_DELAY.saturating_sub(at.elapsed()));
         let active = self.animating()
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
@@ -467,12 +459,7 @@ impl Scene {
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty();
-        let frame =
-            active.then(|| ANIMATION_FRAME_INTERVAL.saturating_sub(self.last_frame_at.elapsed()));
-        match (delayed, frame) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        active.then(|| ANIMATION_FRAME_INTERVAL.saturating_sub(self.last_frame_at.elapsed()))
     }
 
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {
@@ -500,43 +487,29 @@ impl Scene {
         self.default_visual_duration = preferences.default_visual_duration;
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
-    fn reload_waveforms(&mut self) {
-        self.waveform_cancel.cancel();
-        self.waveform_cancel = CancellationToken::new();
-        let cancel = self.waveform_cancel.clone();
-        let (sender, receiver) = mpsc::sync_channel(8);
-        self.waveform_updates = receiver;
-        self.waveform_loading = true;
-        self.waveforms.clear();
-        let path = project::active_project_path();
-        let inputs = waveform::input_signature(&self.project.borrow());
-        let wake = self.wake.clone();
-        std::thread::spawn(move || {
-            use shrimply_editing_api::bridge::Bridge;
+    fn sync_waveforms(&mut self) -> bool {
+        if self.media_refresh.waveforms.replace(false) {
+            self.waveforms.refresh(&self.project.borrow());
+        }
+        self.waveforms.poll()
+    }
 
-            let load = || {
-                Bridge::connect(&path).and_then(|bridge| {
-                    bridge.waveforms(inputs.clone(), &cancel, |update| {
-                        let _ = sender.send(update);
-                        if let Some(wake) = &wake {
-                            wake();
-                        }
-                    })
-                })
-            };
-            if !cancel.is_cancelled() && load().is_err() {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if !cancel.is_cancelled()
-                    && let Err(error) = load()
-                {
-                    tracing::warn!(%error, "Could not load project waveforms");
-                }
-            }
-            drop(sender);
-            if let Some(wake) = &wake {
-                wake();
-            }
-        });
+    pub(crate) fn demand_waveforms(
+        &mut self,
+        items: impl Iterator<Item = uuid::Uuid>,
+    ) -> &WaveformMap {
+        self.sync_waveforms();
+        self.waveforms
+            .explicit
+            .extend(items.filter(|id| !self.waveforms.values.contains_key(id)));
+        if !self.waveforms.explicit.is_empty() && !self.waveforms.loading() {
+            self.waveforms.request(
+                &self.project.borrow(),
+                &hashbrown::HashSet::new(),
+                self.wake.clone(),
+            );
+        }
+        &self.waveforms.values
     }
 
     fn reload_beats(&mut self) {
@@ -572,7 +545,6 @@ impl Drop for Scene {
         if self.view.drag_mode == DragMode::Seek {
             player_state::set_scrubbing(&self.player, false);
         }
-        self.waveform_cancel.cancel();
         self.beat_cancel.store(true, Ordering::Relaxed);
         if self.active_audio_recording.is_some() {
             player_state::set_playing(&self.player, false);

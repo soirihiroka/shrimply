@@ -1,17 +1,6 @@
 syntax = "proto3";
 package shrimply.waveform;
 
-message Update {
-  string item = 1;
-  oneof event {
-    uint32 prepare = 2;
-    Bins bins = 3;
-    bool finish = 4;
-    bool failed = 5;
-  }
-}
-
-message Bins {
-  repeated uint32 indices = 1;
-  bytes peaks = 2;
+message Peaks {
+  bytes bins = 1;
 }

@@ -36,7 +36,6 @@ on:
       - "crates/integrations/project-server/**"
       - "crates/integrations/rpc/**"
       - "crates/media/asset/**"
-      - "crates/media/audio/audio-engine/**"
       - "crates/media/audio/audio-modifiers/**"
       - "crates/media/audio/lip-sync/**"
       - "crates/media/audio/tts/**"
