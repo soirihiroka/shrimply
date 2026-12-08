@@ -367,25 +367,29 @@ impl SettingsWindow {
     }
 
     pub fn present(&self, parent: &NSWindow) {
-        let layout = self.ivars().layout.get_or_init(|| self.build());
+        if parent.attachedSheet().is_some() {
+            return;
+        }
+        let layout = self.ivars().layout.get_or_init(|| {
+            let parent_size = parent
+                .contentView()
+                .expect("settings parent content")
+                .bounds()
+                .size;
+            self.build(NSSize::new(
+                parent_size
+                    .width
+                    .clamp(MINIMUM_SHEET_SIZE.width, SHEET_SIZE.width),
+                parent_size
+                    .height
+                    .clamp(MINIMUM_SHEET_SIZE.height, SHEET_SIZE.height),
+            ))
+        });
         let window = &layout.window;
-        if window.sheetParent().is_some() || parent.attachedSheet().is_some() {
+        if window.sheetParent().is_some() {
             return;
         }
         self.ivars().closing.set(false);
-        let parent_size = parent
-            .contentView()
-            .expect("settings parent content")
-            .bounds()
-            .size;
-        window.setContentSize(NSSize::new(
-            parent_size
-                .width
-                .clamp(MINIMUM_SHEET_SIZE.width, SHEET_SIZE.width),
-            parent_size
-                .height
-                .clamp(MINIMUM_SHEET_SIZE.height, SHEET_SIZE.height),
-        ));
         let owner = Weak::new(self);
         let completed = RcBlock::new(move |_| {
             if let Some(owner) = owner.load() {
@@ -447,7 +451,7 @@ impl SettingsWindow {
             .expect("category settings document")
     }
 
-    fn build(&self) -> Layout {
+    fn build(&self, size: NSSize) -> Layout {
         let mtm = self.mtm();
         let document = self
             .ivars()
@@ -480,12 +484,12 @@ impl SettingsWindow {
         let window = chrome::window(
             chrome::WindowRole::Settings,
             string(&document["title"]),
-            SHEET_SIZE,
+            size,
             MINIMUM_SHEET_SIZE,
             mtm,
         );
 
-        let sidebar_rect = NSRect::new(NSPoint::ZERO, NSSize::new(0.0, SHEET_SIZE.height));
+        let sidebar_rect = NSRect::new(NSPoint::ZERO, NSSize::new(0.0, size.height));
         let navigation = settings_table(sidebar_rect, NSTableViewStyle::Inset, 30.0, mtm);
         navigation.setAllowsEmptySelection(false);
         unsafe {
