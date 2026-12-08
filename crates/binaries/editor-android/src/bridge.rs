@@ -598,14 +598,13 @@ fn run_project(
                                 .map(crate::input::key_input)
                         }) {
                             events.push_front(input);
-                        } else if !pressed.is_some_and(|chord| {
+                        } else if (!pressed.is_some_and(|chord| {
                             crate::input::resolve_shortcut(preferences, chord, Scope::Preview)
                                 == Some(Command::CopyPreviewText)
-                        }) || !runtime.copy_preview_shortcut()
+                        }) || !runtime.copy_preview_shortcut())
+                            && let Err(error) = runtime.preview_keyboard(event)
                         {
-                            if let Err(error) = runtime.preview_keyboard(event) {
-                                runtime.error = Some(error);
-                            }
+                            runtime.error = Some(error);
                         }
                         changed = true;
                     }

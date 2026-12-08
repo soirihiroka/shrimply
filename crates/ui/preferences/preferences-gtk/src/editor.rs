@@ -284,27 +284,27 @@ fn show_shortcut(bridge: &Rc<Bridge>, parent: &adw::Dialog, model: &Value) {
             "clear" | "reset" => model[response]["command"].clone(),
             _ => return,
         };
-        if let Err(error) = bridge.apply(&command) {
+        if let Err(error) = bridge.apply(&command)
+            && let Some(parent) = bridge.dialog()
+        {
             // AlertDialog closes after a response, so return to a fresh recorder.
-            if let Some(parent) = bridge.dialog() {
-                let model = model.clone();
-                let bridge = Rc::downgrade(&bridge);
-                let alert = adw::AlertDialog::new(Some(text(&model["title"])), Some(&error));
-                alert.add_response("retry", tr!("Try Again").as_ref());
-                alert.add_response("cancel", tr!("Cancel").as_ref());
-                alert.set_close_response("cancel");
-                alert.choose(
-                    Some(&parent),
-                    None::<&gtk::gio::Cancellable>,
-                    move |response| {
-                        if response == "retry"
-                            && let Some(bridge) = bridge.upgrade()
-                        {
-                            show(&bridge, &model);
-                        }
-                    },
-                );
-            }
+            let model = model.clone();
+            let bridge = Rc::downgrade(&bridge);
+            let alert = adw::AlertDialog::new(Some(text(&model["title"])), Some(&error));
+            alert.add_response("retry", tr!("Try Again").as_ref());
+            alert.add_response("cancel", tr!("Cancel").as_ref());
+            alert.set_close_response("cancel");
+            alert.choose(
+                Some(&parent),
+                None::<&gtk::gio::Cancellable>,
+                move |response| {
+                    if response == "retry"
+                        && let Some(bridge) = bridge.upgrade()
+                    {
+                        show(&bridge, &model);
+                    }
+                },
+            );
         }
     });
     dialog.present(Some(parent));
