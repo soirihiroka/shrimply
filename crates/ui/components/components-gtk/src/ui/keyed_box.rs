@@ -1,23 +1,20 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::Hash;
 
 use gtk::prelude::*;
 
-struct Child<Value> {
-    value: Value,
+struct Child<View> {
+    view: View,
     widget: gtk::Widget,
 }
 
-pub struct KeyedBox<Key, Value> {
+/// Keeps widgets mounted across model updates when their keys and views still match.
+pub struct KeyedBox<Key, View> {
     container: gtk::Box,
-    children: HashMap<Key, Child<Value>>,
+    children: HashMap<Key, Child<View>>,
 }
 
-impl<Key, Value> KeyedBox<Key, Value>
-where
-    Key: Clone + Eq + Hash,
-    Value: Clone + Eq,
-{
+impl<Key: Eq + Hash, View> KeyedBox<Key, View> {
     pub fn new(orientation: gtk::Orientation, spacing: i32) -> Self {
         Self {
             container: gtk::Box::new(orientation, spacing),
@@ -29,67 +26,39 @@ where
         &self.container
     }
 
-    pub fn child(&self, key: &Key) -> Option<&gtk::Widget> {
-        self.children.get(key).map(|child| &child.widget)
-    }
-
-    pub fn reconcile(
+    pub fn reconcile<Model>(
         &mut self,
-        values: impl IntoIterator<Item = (Key, Value)>,
-        mut create: impl FnMut(&Key, &Value) -> gtk::Widget,
+        models: impl IntoIterator<Item = (Key, Model)>,
+        mut update: impl FnMut(&mut View, &Model) -> bool,
+        mut build: impl FnMut(Model) -> (gtk::Widget, View),
     ) {
-        let values = values.into_iter().collect::<Vec<_>>();
-        let mut keys = HashSet::with_capacity(values.len());
-        for (key, _) in &values {
-            assert!(
-                keys.insert(key.clone()),
-                "keyed UI contains a duplicate key"
-            );
-        }
-
-        let container = self.container.clone();
-        self.children.retain(|key, child| {
-            if keys.contains(key) {
-                true
-            } else {
-                container.remove(&child.widget);
-                false
-            }
-        });
-
-        for (key, value) in &values {
-            let unchanged = self
-                .children
-                .get(key)
-                .is_some_and(|child| child.value == *value);
-            if unchanged {
-                continue;
-            }
-            if let Some(previous) = self.children.remove(key) {
-                self.container.remove(&previous.widget);
-            }
-            let widget = create(key, value);
-            self.container.append(&widget);
-            self.children.insert(
-                key.clone(),
-                Child {
-                    value: value.clone(),
-                    widget,
-                },
-            );
-        }
-
+        let mut next = HashMap::with_capacity(self.children.len());
         let mut previous = None;
-        for (key, _) in values {
-            let widget = self
-                .children
-                .get(&key)
-                .expect("reconciled key must have a widget")
-                .widget
-                .clone();
-            self.container
-                .reorder_child_after(&widget, previous.as_ref());
-            previous = Some(widget);
+        for (key, model) in models {
+            let existing = self.children.remove(&key).and_then(|mut child| {
+                if update(&mut child.view, &model) {
+                    Some(child)
+                } else {
+                    self.container.remove(&child.widget);
+                    None
+                }
+            });
+            let child = existing.unwrap_or_else(|| {
+                let (widget, view) = build(model);
+                self.container
+                    .insert_child_after(&widget, previous.as_ref());
+                Child { view, widget }
+            });
+            if child.widget.prev_sibling() != previous {
+                self.container
+                    .reorder_child_after(&child.widget, previous.as_ref());
+            }
+            previous = Some(child.widget.clone());
+            assert!(next.insert(key, child).is_none(), "duplicate widget key");
         }
+        for child in self.children.drain().map(|(_, child)| child) {
+            self.container.remove(&child.widget);
+        }
+        self.children = next;
     }
 }

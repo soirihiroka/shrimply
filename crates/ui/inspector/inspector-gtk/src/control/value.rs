@@ -471,18 +471,25 @@ pub(super) fn vector(
     target: &InspectorTarget,
     control: InspectorControl,
 ) {
-    let values: Vec<f64> = control
-        .components
-        .iter()
-        .map(|value| value.parse().expect("vector component"))
-        .collect();
+    let values = vector_values(&control);
     let current = Rc::new(RefCell::new(values.clone()));
     let digits = control
         .number
         .digits
         .try_into()
         .expect("nonnegative digits");
-    let (widget, handles) = match values.as_slice() {
+    let commit = {
+        let controller = context.inspector_core.clone();
+        let edited = control.clone();
+        let target = target.clone();
+        let refresh = context.refresh.clone();
+        move |_| {
+            report(controller.commit_basic_control(&target, &edited));
+            refresh();
+        }
+    };
+    type SetRatio = Box<dyn Fn(&[f64])>;
+    let (widget, handles, set_ratio): (_, Vec<_>, SetRatio) = match values.as_slice() {
         [x, y] => {
             let mut picker = Number2Picker::builder(*x, *y)
                 .minimum(control.number.minimum)
@@ -503,23 +510,16 @@ pub(super) fn vector(
             picker = picker.on_change(move |values, _| {
                 report(controller.set_basic_control_components(&edit_target, &edited, &values));
             });
-            let controller = context.inspector_core.clone();
-            let edited = control.clone();
-            let edit_target = target.clone();
-            picker = picker.on_first_commit(move |_| {
-                report(controller.commit_basic_control(&edit_target, &edited));
-            });
-            let controller = context.inspector_core.clone();
-            let edited = control.clone();
-            let edit_target = target.clone();
             let parts = picker
-                .on_second_commit(move |_| {
-                    report(controller.commit_basic_control(&edit_target, &edited));
-                })
+                .on_first_commit(commit.clone())
+                .on_second_commit(commit)
                 .build_with_handles();
             (
-                parts.widget,
+                parts.widget.clone(),
                 vec![parts.first.downgrade(), parts.second.downgrade()],
+                Box::new(move |values| {
+                    parts.set_model_ratio(values.try_into().expect("two vector values"))
+                }),
             )
         }
         [x, y, z] => {
@@ -545,61 +545,106 @@ pub(super) fn vector(
                     let values = current.borrow().clone();
                     report(controller.set_basic_control_components(&edit_target, &edited, &values));
                 });
-                let controller = context.inspector_core.clone();
-                let edited = control.clone();
-                let edit_target = target.clone();
-                picker = picker.on_commit(axis, move |_| {
-                    report(controller.commit_basic_control(&edit_target, &edited));
-                });
+                picker = picker.on_commit(axis, commit.clone());
             }
             let parts = picker.build_with_handles();
             (
-                parts.widget,
+                parts.widget.clone(),
                 parts
                     .handles
                     .iter()
                     .map(|handle| handle.downgrade())
                     .collect(),
+                Box::new(move |values| {
+                    parts.set_model_ratio(values.try_into().expect("three vector values"))
+                }),
             )
         }
         _ => panic!("vector presentation needs two or three components"),
     };
+    let display = Rc::new(move |values: Vec<f64>| {
+        for (handle, value) in handles.iter().zip(&values) {
+            if let Some(handle) = handle.upgrade() {
+                handle.set_f64(*value);
+            }
+        }
+        *current.borrow_mut() = values;
+    });
     if matches!(
         control.kind,
         ControlKind::LayeredVector2 | ControlKind::LayeredVector3
     ) {
+        let display = display.clone();
         listen(
             context,
             target,
             &control,
             move |controller, target, control| {
-                let values = match control.kind {
-                    ControlKind::LayeredVector2 => controller
-                        .vector2_expression_output(target, path(control), control.timeline_id)
-                        .map(|output| output.value.to_array().to_vec()),
-                    _ => controller
-                        .vector3_expression_output(
-                            target,
-                            path(control),
-                            control.timeline_id.expect("vector timeline"),
-                        )
-                        .map(|output| output.value.to_array().to_vec()),
-                };
-                if let Ok(values) = values {
-                    *current.borrow_mut() = values
-                        .iter()
-                        .map(|value| f64::from(*value) / control.store_multiplier)
-                        .collect();
-                    for (handle, value) in handles.iter().zip(values) {
-                        if let Some(handle) = handle.upgrade() {
-                            handle.set_f64(f64::from(value) / control.store_multiplier);
-                        }
-                    }
+                if let Some(values) = evaluated_vector(controller, target, control) {
+                    display(values);
                 }
             },
         );
     }
+    let model_controller = context.inspector_core.clone();
+    let model_target = target.clone();
+    let previous = RefCell::new(values);
+    let sync_snapshot = move |control: &InspectorControl| {
+        let values = control
+            .layered
+            .expression
+            .then(|| evaluated_vector(&model_controller, &model_target, control))
+            .flatten()
+            .unwrap_or_else(|| vector_values(control));
+        if *previous.borrow() != values {
+            set_ratio(&values);
+            previous.borrow_mut().clone_from(&values);
+        }
+        display(values);
+    };
+    sync_snapshot(&control);
+    section.update.replace(Some(Box::new(sync_snapshot)));
     attach(section, context, target, control, widget);
+}
+
+fn evaluated_vector(
+    controller: &InspectorController,
+    target: &InspectorTarget,
+    control: &InspectorControl,
+) -> Option<Vec<f64>> {
+    let values = match control.kind {
+        ControlKind::LayeredVector2 => controller
+            .vector2_expression_output(target, path(control), control.timeline_id)
+            .ok()?
+            .value
+            .to_array()
+            .to_vec(),
+        ControlKind::LayeredVector3 => controller
+            .vector3_expression_output(
+                target,
+                path(control),
+                control.timeline_id.expect("vector timeline"),
+            )
+            .ok()?
+            .value
+            .to_array()
+            .to_vec(),
+        _ => return None,
+    };
+    Some(
+        values
+            .into_iter()
+            .map(|value| f64::from(value) / control.store_multiplier)
+            .collect(),
+    )
+}
+
+fn vector_values(control: &InspectorControl) -> Vec<f64> {
+    control
+        .components
+        .iter()
+        .map(|value| value.parse().expect("vector component"))
+        .collect()
 }
 
 fn attach(
@@ -643,7 +688,7 @@ fn attach(
             | ControlKind::LayeredVector3
             | ControlKind::LayeredDrawing
     ) {
-        section.add_wide_control(&super::layered::wrap(context, target, control, editor));
+        section.add_wide_control(&super::layered::wrap(context, target, control, editor).0);
     } else {
         section.add_control_row(&control.label, &editor);
     }
