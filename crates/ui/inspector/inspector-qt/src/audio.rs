@@ -174,13 +174,7 @@ fn build_tts_view(audio_id: uuid::Uuid) -> Result<TtsEditorView, String> {
         {
             return Err("TTS editor selection changed".to_string());
         }
-        let preferences = super::PREFERENCES.with_borrow(|preferences| {
-            shrimply_editor_state::preferences::snapshot(
-                preferences
-                    .as_ref()
-                    .expect("Qt TTS editor preferences are installed"),
-            )
-        });
+        let preferences = shrimply_editor_state::preferences::snapshot(controller.preferences());
         Ok(TtsEditorView {
             editor: controller.tts_editor(
                 &target,
@@ -355,17 +349,13 @@ impl tts_qobject::TtsEditorBackend {
             .ok_or_else(|| "TTS editor is not ready".to_string())
             .and_then(|view| {
                 super::with_controller(|controller| {
-                    controller.select_tts_model(&view.target, &view.server_url, &value)
-                })?;
-                super::PREFERENCES.with_borrow(|preferences| {
+                    controller.select_tts_model(&view.target, &view.server_url, &value)?;
                     shrimply_editor_state::preferences::set_last_tts_model(
-                        preferences
-                            .as_ref()
-                            .expect("Qt TTS editor preferences are installed"),
+                        controller.preferences(),
                         &value,
-                    )
-                });
-                Ok(())
+                    );
+                    Ok(())
+                })
             });
         self.as_mut().finish(result);
     }
