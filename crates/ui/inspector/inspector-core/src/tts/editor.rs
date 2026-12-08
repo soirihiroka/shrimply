@@ -193,7 +193,6 @@ impl InspectorController {
                             if job.project_path
                                 != shrimply_project_document::project::active_project_path()
                             {
-                                super::remove_generated(&generation.path);
                                 return Err("Generation finished after the active project changed"
                                     .to_string());
                             }

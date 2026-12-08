@@ -797,26 +797,53 @@ pub fn transcode_to_opus(input_path: &Path, output_path: &Path) -> Result<Time, 
     Ok(Time::from_fraction(frames, i64::from(sample_rate)))
 }
 
-pub fn save_wav_as_opus(wav: &[u8], output_path: &Path) -> Result<Time, String> {
-    if !wav.starts_with(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
-        return Err("Server returned invalid WAV audio".to_string());
-    }
-    if output_path.exists() {
-        return Err(format!(
-            "generated audio destination already exists: {}",
-            output_path.display()
-        ));
-    }
-    publish_opus(output_path, |staged| {
-        let wav_path = staged.with_extension("wav");
-        fs::write(&wav_path, wav)
-            .map_err(|error| format!("Could not save generated audio: {error}"))?;
-        let duration = transcode_to_opus(&wav_path, staged)?;
-        if duration <= Time::ZERO {
-            return Err("Generated file has no valid audio".to_string());
+pub struct GeneratedOpus {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+    pub duration: Time,
+}
+
+impl GeneratedOpus {
+    pub fn save(project_directory: &Path, filename: &str, wav: &[u8]) -> Result<Self, String> {
+        if Path::new(filename).file_name() != Some(filename.as_ref()) {
+            return Err("Invalid generated speech filename".to_string());
         }
-        Ok(duration)
-    })
+        if !wav.starts_with(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
+            return Err("Server returned invalid WAV audio".to_string());
+        }
+        let root = project_directory.join("media/tts");
+        fs::create_dir_all(&root)
+            .map_err(|error| format!("Could not create {}: {error}", root.display()))?;
+        // A private directory lets repeated generations share a name without overwriting audio.
+        let directory = tempfile::Builder::new()
+            .prefix("")
+            .tempdir_in(&root)
+            .map_err(|error| format!("Could not stage generated speech: {error}"))?;
+        let path = directory.path().join(filename);
+        let duration = publish_opus(&path, |staged| {
+            let wav_path = staged.with_extension("wav");
+            fs::write(&wav_path, wav)
+                .map_err(|error| format!("Could not save generated audio: {error}"))?;
+            let duration = transcode_to_opus(&wav_path, staged)?;
+            if duration <= Time::ZERO {
+                return Err("Generated file has no valid audio".to_string());
+            }
+            Ok(duration)
+        })?;
+        Ok(Self {
+            directory,
+            path,
+            duration,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn keep(self) {
+        let _ = self.directory.keep();
+    }
 }
 
 /// Keep intermediates out of mirror scans and preserve the encoder's .opus muxer hint.

@@ -5,10 +5,10 @@ use std::sync::{
     mpsc::{self, TryRecvError},
 };
 
+use shrimply_audio_engine::recording::GeneratedOpus;
 use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
-    external_content::OwnedFile,
     items::{ItemKey, TrackKind},
     project::{AudioItem, AudioSource, AudioTrack, Project, Time},
     scene::{Scene, selected_timeline_items, selected_timeline_tracks},
@@ -147,8 +147,7 @@ impl Drop for Job {
 
 struct GeneratedSpeech {
     job: CaptionSpeechJob,
-    file: OwnedFile,
-    duration: Time,
+    file: GeneratedOpus,
     settings: shrimply_tts::TtsSettings,
 }
 
@@ -334,9 +333,11 @@ impl Scene {
                 let start = speech.job.start.snapped(frame_step);
                 let item = AudioItem::builder(
                     start,
-                    start.saturating_add(speech.duration).snapped(frame_step),
+                    start
+                        .saturating_add(speech.file.duration)
+                        .snapped(frame_step),
                 )
-                .source_duration(speech.duration)
+                .source_duration(speech.file.duration)
                 .source(AudioSource::Tts(Box::new(speech.settings)))
                 .file(speech.file.path().to_owned())
                 .build();
@@ -509,10 +510,12 @@ fn run_generation(
             message: "Sending request…".into(),
             preview: preview.clone(),
         });
-        let request = shrimply_tts::speech_request(&options.model, &settings);
-        let result = request
-            .and_then(|request| {
-                shrimply_tts::synthesize(&options.server_url, &cancellation, &request, |message| {
+        let result = shrimply_tts::speech_request(&options.model, &settings).and_then(|request| {
+            let speech = shrimply_tts::synthesize(
+                &options.server_url,
+                &cancellation,
+                &request,
+                |message| {
                     let _ = sender.send(Message::Progress {
                         current: index + 1,
                         total,
@@ -520,21 +523,26 @@ fn run_generation(
                         preview: preview.clone(),
                     });
                     !handle.cancelled.load(Ordering::Relaxed)
-                })
-            })
-            .and_then(save_speech);
+                },
+            )?;
+            let file = GeneratedOpus::save(
+                &crate::project::project_directory(),
+                &request.filename,
+                &speech.wav,
+            )?;
+            Ok((file, speech.speed_factor))
+        });
         handle
             .active_request
             .lock()
             .expect("caption speech active request poisoned")
             .take();
         match result {
-            Ok((file, duration, speed)) => {
+            Ok((file, speed)) => {
                 shrimply_tts::apply_speed_factor(&mut settings, &options.model, speed);
                 generated.push(GeneratedSpeech {
                     job,
                     file,
-                    duration,
                     settings,
                 });
             }
@@ -562,15 +570,7 @@ fn run_generation(
     }
 }
 
-fn save_speech(speech: shrimply_tts::Speech) -> Result<(OwnedFile, Time, crate::Fraction), String> {
-    let path = crate::project::project_directory()
-        .join("media/tts")
-        .join(format!("{}.opus", uuid::Uuid::new_v4()));
-    shrimply_audio_engine::recording::save_wav_as_opus(&speech.wav, &path)
-        .map(|duration| (OwnedFile::new(path), duration, speech.speed_factor))
-}
-
-fn resolve_overlaps(items: &mut Vec<(AudioItem, OwnedFile)>, frame_step: Time) {
+fn resolve_overlaps(items: &mut Vec<(AudioItem, GeneratedOpus)>, frame_step: Time) {
     loop {
         items.sort_by_key(|(item, _)| (item.start, item.end, item.id));
         let Some(index) = items

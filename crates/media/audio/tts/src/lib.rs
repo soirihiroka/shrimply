@@ -169,6 +169,8 @@ pub struct TableColumn {
 pub struct SpeechRequest {
     model: String,
     inputs: BTreeMap<String, InputValue>,
+    #[serde(skip)]
+    pub filename: String,
 }
 
 #[derive(Serialize)]
@@ -425,6 +427,7 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
         return Err("Text-to-speech settings do not match the selected model".to_string());
     }
     let mut inputs = BTreeMap::new();
+    let mut text = "";
     for definition in model
         .inputs
         .iter()
@@ -434,6 +437,11 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
             .inputs
             .get(definition.key())
             .ok_or_else(|| format!("{} is required", definition.label()))?;
+        if definition.purpose() == Some(InputPurpose::Text)
+            && let TtsValue::Text { value } = value
+        {
+            text = value;
+        }
         inputs.insert(
             definition.key().to_string(),
             encode_value(definition, value)?,
@@ -443,7 +451,40 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
     Ok(SpeechRequest {
         model: model.id.clone(),
         inputs,
+        filename: speech_filename(&model.label, text),
     })
+}
+
+fn speech_filename(model: &str, text: &str) -> String {
+    // Keep each UTF-8 filename below the common 255-byte filesystem limit.
+    fn filename_part(value: &str, max_bytes: usize) -> String {
+        let safe = value
+            .chars()
+            .map(|ch| {
+                if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .collect::<String>();
+        let single_line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+        if single_line.len() > max_bytes {
+            let end = single_line.floor_char_boundary(max_bytes);
+            format!("{}…", single_line[..end].trim_end())
+        } else {
+            single_line
+        }
+    }
+
+    let model = filename_part(model, 80);
+    let model = if model.is_empty() { "TTS" } else { &model };
+    let text = filename_part(text, 128);
+    if text.is_empty() {
+        format!("[{model}].opus")
+    } else {
+        format!("[{model}] {text}.opus")
+    }
 }
 
 fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputValue, String> {

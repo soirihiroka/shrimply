@@ -12,10 +12,11 @@ use std::{
 };
 
 use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped};
+use shrimply_audio_engine::recording::GeneratedOpus;
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{AudioSource, ItemAddress, Time, TrackRef};
 use shrimply_tts::{
-    Fraction, InputDefinition, Speech, TableColumn, TtsModel, TtsSettings, TtsValue, is_visible,
+    Fraction, InputDefinition, TableColumn, TtsModel, TtsSettings, TtsValue, is_visible,
 };
 
 use crate::{InspectorController, InspectorTarget};
@@ -23,9 +24,8 @@ use crate::{InspectorController, InspectorTarget};
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
 
 pub struct TtsGeneration {
-    pub path: PathBuf,
-    pub duration: Time,
-    pub speed_factor: Fraction,
+    audio: GeneratedOpus,
+    speed_factor: Fraction,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,28 +368,9 @@ fn generate_in(
 ) -> Result<TtsGeneration, String> {
     let request = shrimply_tts::speech_request(model, settings)?;
     let speech = shrimply_tts::synthesize(server_url, cancellation, &request, progress)?;
-    save_speech_in(speech, directory)
-}
-
-pub fn save_speech(speech: Speech) -> Result<TtsGeneration, String> {
-    save_speech_in(
-        speech,
-        &shrimply_project_document::project::project_directory(),
-    )
-}
-
-fn save_speech_in(
-    speech: Speech,
-    project_directory: &std::path::Path,
-) -> Result<TtsGeneration, String> {
-    let directory = project_directory.join("media/tts");
-    let path = directory.join(format!("{}.opus", uuid::Uuid::new_v4()));
-    shrimply_audio_engine::recording::save_wav_as_opus(&speech.wav, &path).map(|duration| {
-        TtsGeneration {
-            path,
-            duration,
-            speed_factor: speech.speed_factor,
-        }
+    Ok(TtsGeneration {
+        audio: GeneratedOpus::save(directory, &request.filename, &speech.wav)?,
+        speed_factor: speech.speed_factor,
     })
 }
 
@@ -430,15 +411,12 @@ impl InspectorController {
         generation: TtsGeneration,
     ) -> Result<(), String> {
         let InspectorTarget::Item(address @ ItemAddress::Audio { .. }) = target else {
-            remove_generated(&generation.path);
             return Err("TTS generation target is no longer an audio item".to_string());
         };
         let mut project = self.project.borrow_mut();
         let track_address = address.track();
         let item_id = address.item_id();
         let Some(TrackRef::Audio(track)) = project.track(&track_address) else {
-            drop(project);
-            remove_generated(&generation.path);
             return Err("TTS generation track is no longer available".to_string());
         };
         let Some(start) = track
@@ -447,8 +425,6 @@ impl InspectorController {
             .find(|item| item.id == item_id && item.id == audio_id)
             .map(|item| item.start)
         else {
-            drop(project);
-            remove_generated(&generation.path);
             return Err("TTS generation item is no longer available".to_string());
         };
         let next_start = track
@@ -457,36 +433,31 @@ impl InspectorController {
             .filter_map(|item| (item.id != item_id && item.start > start).then_some(item.start))
             .min();
         let generated_end = start
-            .saturating_add(generation.duration)
+            .saturating_add(generation.audio.duration)
             .snapped(project.frame_step());
         if generated_end <= start {
-            drop(project);
-            remove_generated(&generation.path);
             return Err("TTS generation produced no usable audio".to_string());
         }
         let Some(item) = project.audio_item_mut(address) else {
-            drop(project);
-            remove_generated(&generation.path);
             return Err("TTS generation item is no longer available".to_string());
         };
         let AudioSource::Tts(settings) = &mut item.source else {
-            drop(project);
-            remove_generated(&generation.path);
             return Err("TTS generation item no longer uses text to speech".to_string());
         };
         if settings.model.as_deref() == Some(model.id.as_str()) {
             shrimply_tts::apply_speed_factor(settings, model, generation.speed_factor);
         }
-        item.file = generation.path.into();
+        item.file = generation.audio.path().to_path_buf().into();
         item.track_id = 0;
         item.time_offset = Time::ZERO;
-        item.source_duration = generation.duration;
+        item.source_duration = generation.audio.duration;
         item.end = shrimply_project_document::project::clamp_item_end_to_next_start(
             generated_end,
             next_start,
         );
         let duration = project.duration();
         shrimply_project_document::project::commit_edit(&project, "generate-tts");
+        generation.audio.keep();
         drop(project);
         player_state::refresh_project(
             &self.player_state,
@@ -501,10 +472,6 @@ impl InspectorController {
         );
         Ok(())
     }
-}
-
-fn remove_generated(path: &std::path::Path) {
-    let _ = std::fs::remove_file(path);
 }
 
 pub const MODEL_LABEL: &str = "Model";

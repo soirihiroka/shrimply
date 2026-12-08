@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+use shrimply_audio_engine::recording::GeneratedOpus;
+
 use super::*;
 
 pub(super) async fn list_stt_models(
@@ -532,51 +534,8 @@ pub(super) async fn list_tts_models(
     .map_err(|error| format!("could not serialize TTS model response: {error}"))
 }
 
-struct StagedSpeech {
-    staging: PathBuf,
-    final_path: PathBuf,
-    promoted: bool,
-}
-
-impl StagedSpeech {
-    fn promote(&mut self) -> Result<(), String> {
-        fs::rename(&self.staging, &self.final_path).map_err(|error| {
-            format!(
-                "could not promote generated speech {}: {error}",
-                self.final_path.display()
-            )
-        })?;
-        self.promoted = true;
-        Ok(())
-    }
-
-    fn rollback(&mut self) {
-        fs::rename(&self.final_path, &self.staging).unwrap_or_else(|error| {
-            panic!(
-                "could not roll back generated speech {}: {error}",
-                self.final_path.display()
-            )
-        });
-        self.promoted = false;
-    }
-}
-
-impl Drop for StagedSpeech {
-    fn drop(&mut self) {
-        if !self.promoted && self.staging.exists() {
-            fs::remove_file(&self.staging).unwrap_or_else(|error| {
-                panic!(
-                    "could not clean staged generated speech {}: {error}",
-                    self.staging.display()
-                )
-            });
-        }
-    }
-}
-
 struct GeneratedTts {
-    speech: StagedSpeech,
-    duration: Time,
+    audio: GeneratedOpus,
     settings: shrimply_tts::TtsSettings,
 }
 
@@ -620,7 +579,7 @@ pub(super) async fn generate_tts(
         })
         .map_err(|error| format!("could not start TTS generation worker: {error}"))?;
     let mut cancellation_sent = false;
-    let mut generated = loop {
+    let generated = loop {
         if canceled.load(Ordering::Acquire) && !cancellation_sent {
             cancellation.cancel();
             cancellation_sent = true;
@@ -653,9 +612,9 @@ pub(super) async fn generate_tts(
         &request,
         playhead_frame,
         active_scope,
-        generated.duration,
+        generated.audio.duration,
         generated.settings,
-        generated.speech.final_path.clone(),
+        generated.audio.path().to_path_buf(),
     )?;
     project
         .validate()
@@ -685,12 +644,7 @@ pub(super) async fn generate_tts(
     if canceled.load(Ordering::Acquire) {
         return Err("editing API client canceled TTS generation before commit".to_string());
     }
-    generated.speech.promote()?;
-    if canceled.load(Ordering::Acquire) {
-        generated.speech.rollback();
-        return Err("editing API client canceled TTS generation before commit".to_string());
-    }
-    let candidate = commit_candidate(
+    let (candidate, _) = commit_candidate(
         live,
         remote,
         project,
@@ -699,19 +653,11 @@ pub(super) async fn generate_tts(
         None,
         &canceled,
     )
-    .await;
-    *live.borrow_mut() = match candidate {
-        Ok((candidate, _)) => {
-            if remote.is_some() {
-                generated.speech.rollback();
-            }
-            candidate
-        }
-        Err(error) => {
-            generated.speech.rollback();
-            return Err(error);
-        }
-    };
+    .await?;
+    if remote.is_none() {
+        generated.audio.keep();
+    }
+    *live.borrow_mut() = candidate;
     editor_selection.restore(selection, &live.borrow());
     player_state::refresh_project(
         player,
@@ -813,24 +759,11 @@ fn prepare_generated_tts(
     let speech = shrimply_tts::synthesize(&server_url, &cancellation, &speech_request, |_| {
         !cancellation.is_cancelled()
     })?;
-    let directory = shrimply_path_core::project_directory_for(&project_path).join("media/tts");
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-    let id = Uuid::new_v4();
-    let staging = directory.join(format!(".{id}.staging.opus"));
-    let final_path = directory.join(format!("{id}.opus"));
-    if staging.exists() || final_path.exists() {
-        return Err("generated TTS destination already exists".to_string());
-    }
-    let duration = shrimply_audio_engine::recording::save_wav_as_opus(&speech.wav, &staging)?;
+    let audio = GeneratedOpus::save(
+        &shrimply_path_core::project_directory_for(&project_path),
+        &speech_request.filename,
+        &speech.wav,
+    )?;
     shrimply_tts::apply_speed_factor(&mut settings, &model, speech.speed_factor);
-    Ok(GeneratedTts {
-        speech: StagedSpeech {
-            staging,
-            final_path,
-            promoted: false,
-        },
-        duration,
-        settings,
-    })
+    Ok(GeneratedTts { audio, settings })
 }

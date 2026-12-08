@@ -10,27 +10,11 @@ pub enum GenerationEvent {
     Done(Result<TtsGeneration, String>),
 }
 
-enum Message {
-    Progress(String),
-    Done(Result<UnclaimedGeneration, String>),
-}
-
-// A result abandoned in the channel must not leave an orphaned audio file.
-struct UnclaimedGeneration(Option<TtsGeneration>);
-
-impl Drop for UnclaimedGeneration {
-    fn drop(&mut self) {
-        if let Some(generation) = &self.0 {
-            super::remove_generated(&generation.path);
-        }
-    }
-}
-
 /// UI-independent generation worker. Keep this alive across inspector rebuilds
 /// and poll it on the platform's normal UI timer.
 pub struct GenerationTask {
     cancellation: CancellationToken,
-    receiver: Option<Receiver<Message>>,
+    receiver: Option<Receiver<GenerationEvent>>,
 }
 
 impl GenerationTask {
@@ -50,12 +34,13 @@ impl GenerationTask {
                 &model,
                 &settings,
                 |message| {
-                    sender.send(Message::Progress(message.to_string())).is_ok()
+                    sender
+                        .send(GenerationEvent::Progress(message.to_string()))
+                        .is_ok()
                         && !worker_cancellation.is_cancelled()
                 },
-            )
-            .map(|generation| UnclaimedGeneration(Some(generation)));
-            let _ = sender.send(Message::Done(result));
+            );
+            let _ = sender.send(GenerationEvent::Done(result));
         });
         Ok(Self {
             cancellation,
@@ -76,14 +61,14 @@ impl GenerationTask {
     pub fn poll(&mut self) -> Option<GenerationEvent> {
         let message = self.receiver.as_ref()?.try_recv();
         match message {
-            Ok(Message::Progress(message)) => Some(GenerationEvent::Progress(message)),
-            Ok(Message::Done(result)) => {
+            Ok(event @ GenerationEvent::Progress(_)) => Some(event),
+            Ok(GenerationEvent::Done(result)) => {
                 self.receiver = None;
-                let result = result.and_then(|mut pending| {
+                let result = result.and_then(|generation| {
                     if self.is_cancelled() {
                         Err("Cancelled".to_string())
                     } else {
-                        Ok(pending.0.take().expect("unclaimed TTS generation"))
+                        Ok(generation)
                     }
                 });
                 Some(GenerationEvent::Done(result))
