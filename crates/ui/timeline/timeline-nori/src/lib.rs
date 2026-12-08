@@ -191,7 +191,6 @@ use audio::waveform::{self, WaveformMap};
 use project::{
     AudioItem, CaptionItem, CommentItem, Project, Time, TransitionSide, VideoItemContent,
     media_item_natural_end_position, media_natural_end_interval, media_real_span,
-    video_natural_end_interval,
 };
 use renderer::{FontId, Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2};
 pub use shrimply_cross_ui_theme as theme;

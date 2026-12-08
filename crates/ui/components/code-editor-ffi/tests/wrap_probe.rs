@@ -44,6 +44,29 @@ fn native_wrapped_caret_and_scrollbar_work_at_each_width() {
 }
 
 #[test]
+fn script_scroll_shows_the_whole_last_line_in_a_short_viewport() {
+    let source = format!("{}# {}gyp🙂", "wait(1s)\n".repeat(32), "x".repeat(60));
+    let end = source.encode_utf16().count();
+    let mut editor = Editor::script(source);
+    for wrap in [true, false] {
+        assert_eq!(editor.word_wrap(), wrap);
+        editor.viewport(100.0, 36.0, true);
+        editor.select_utf16(end, end);
+        editor.scroll(10_000.0, 10_000.0);
+        assert_eq!(editor.scrollbar_at(4.0, 35.0), !wrap);
+        let last_line = editor.caret_rect();
+        assert!(last_line.top() >= 0.0);
+        assert!(last_line.bottom() <= 36.0);
+        assert!(!editor.scrollbar_at(4.0, last_line.bottom() - 0.01));
+        assert_eq!(
+            editor.offset_at_utf16(last_line.left(), last_line.center().y),
+            end
+        );
+        editor.command(Command::ToggleWordWrap, false, false);
+    }
+}
+
+#[test]
 fn native_hover_follows_the_highlighted_glyph_at_each_scroll_offset() {
     let source = "# 🙂\n\n\n\n\nlet badName = 1";
     let mut editor = Editor::new(source.into(), Vec::new());

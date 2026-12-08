@@ -179,10 +179,12 @@ impl DocumentView {
                 } else {
                     let items = KeyedBox::new(gtk::Orientation::Vertical, 8);
                     let list = items.widget();
-                    list.set_margin_top(4);
-                    list.set_margin_bottom(16);
-                    list.set_margin_start(16);
-                    list.set_margin_end(16);
+                    if tab.key != "code" {
+                        list.set_margin_top(4);
+                        list.set_margin_bottom(16);
+                        list.set_margin_start(16);
+                        list.set_margin_end(16);
+                    }
                     self.stack.add_named(list, Some(tab.key));
                     CategoryView { tab, items }
                 };
