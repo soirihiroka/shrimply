@@ -77,7 +77,7 @@ struct SettingsSheetCheck {
                 precondition(abs(content.bounds.width - size.width) < 1, summary)
                 precondition(abs(navigation.frame.width - content.bounds.width * 0.30) < 1, summary)
                 precondition(done.frame.minY >= 0 && done.frame.maxY < 64, summary)
-                precondition(abs(done.frame.maxX - (content.bounds.maxX - 20)) < 1, summary)
+                precondition(abs(done.alignmentRect(forFrame: done.frame).maxX - (content.bounds.maxX - 20)) < 1, summary)
                 print("Verified native sheet attachment, split sidebar and bottom-right Done. \(summary)")
                 done.performClick(nil)
             }
