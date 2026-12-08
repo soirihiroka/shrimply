@@ -50,10 +50,15 @@ struct SettingsSheetCheck {
         parent.center()
         parent.makeKeyAndOrderFront(nil)
         app.activate()
+        sheet.setContentSize(size)
+        sheet.contentView!.layoutSubtreeIfNeeded()
+        print("Before attaching: \(sheet.frame), content \(sheet.contentView!.bounds)")
         parent.beginSheet(sheet) { _ in
-            precondition(parent.attachedSheet == nil)
-            print("Done dismissed the sheet and unblocked the editor.")
-            exit(0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                precondition(parent.attachedSheet == nil)
+                print("Done dismissed the sheet and unblocked the editor.")
+                exit(0)
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             withExtendedLifetime(actions) {
@@ -71,6 +76,7 @@ struct SettingsSheetCheck {
                 try! bitmap.representation(using: .png, properties: [:])!.write(
                     to: URL(fileURLWithPath: CommandLine.arguments[1])
                 )
+                precondition(abs(content.bounds.width - size.width) < 1, summary)
                 precondition(abs(navigation.frame.width - content.bounds.width * 0.30) < 1, summary)
                 precondition(done.frame.minY >= 0 && done.frame.maxY < 64, summary)
                 precondition(abs(done.frame.maxX - (content.bounds.maxX - 20)) < 1, summary)
