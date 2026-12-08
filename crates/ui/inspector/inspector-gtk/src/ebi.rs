@@ -1,7 +1,7 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 use shrimply_code_editor_ffi::Editor;
-use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
+use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::script_editor_surface};
 use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
 use shrimply_inspector_core::{
     InspectorTarget,
@@ -20,7 +20,6 @@ use std::{
 use super::InspectorContext;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(750);
-pub(super) const CODE_SURFACE_CLASS: &str = "ebi-code-surface";
 pub const EBI_SOURCE_SAVE_ACTION: &str = "ebi-code.save";
 
 pub(super) struct Draft {
@@ -128,8 +127,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
                 pending.set(Some((timer, text)));
             }
         });
-        let surface = code_editor_surface(draft.editor.clone(), changed, flush.clone(), 400, None);
-        surface.add_css_class(CODE_SURFACE_CLASS);
+        let (editor, surface) = script_editor_surface(draft.editor.clone(), changed, flush.clone());
         let actions = gio::SimpleActionGroup::new();
         let action = gio::SimpleAction::new("save", None);
         action.connect_activate({
@@ -138,13 +136,7 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
         });
         actions.add_action(&action);
         surface.insert_action_group("ebi-code", Some(&actions));
-        let card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["card"])
-            .overflow(gtk::Overflow::Hidden)
-            .build();
-        card.append(&surface);
-        root.append(&card);
+        root.append(&editor);
         root.append(&message);
         root.append(&discard);
         surface.connect_unmap(move |_| flush());

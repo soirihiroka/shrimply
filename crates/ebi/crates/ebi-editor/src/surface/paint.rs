@@ -1,6 +1,7 @@
 use super::{BitmapStyle, Editor, PixelOrder};
 use crate::{
-    CaretHighlights, DisplayText, FindControl, LintSeverity, byte_at_utf16, utf16_at_byte,
+    CaretHighlights, CompletionScope, DisplayText, FindControl, LintSeverity, byte_at_utf16,
+    utf16_at_byte,
 };
 use ebi_core::code::Highlight;
 use ika::{
@@ -255,6 +256,14 @@ impl Editor {
         if self.dark { DARK } else { LIGHT }
     }
 
+    fn code_inset(&self) -> f32 {
+        if self.buffer.completion_scope == CompletionScope::Script {
+            0.0
+        } else {
+            INSET
+        }
+    }
+
     pub fn viewport(&mut self, width: f32, height: f32, dark: bool) {
         self.surface_height = height;
         let height = (height - self.find_panel_height()).max(0.);
@@ -366,15 +375,18 @@ impl Editor {
 
     fn draw_code(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
         let theme = self.palette();
-        fill(
-            canvas,
-            Rect::from_xywh(0., 0., self.width, self.height),
-            theme.view_bg,
-        );
+        let inset = self.code_inset();
+        if inset > 0.0 {
+            fill(
+                canvas,
+                Rect::from_xywh(0., 0., self.width, self.height),
+                theme.view_bg,
+            );
+        }
         let selection = self.buffer.selection_utf16();
         let composition = self.buffer.composition_utf16();
         let [scroll_x, scroll_y] = self.scroll;
-        let origin = Vec2::new(INSET - scroll_x, INSET - scroll_y);
+        let origin = Vec2::new(inset - scroll_x, inset - scroll_y);
         let (viewport, _) = self.scroll_extents();
         let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
         let definition = self
@@ -735,7 +747,7 @@ impl Editor {
         let layout = self.layout.as_ref().expect("editor layout");
         let caret = Cursor::from_byte_index(layout, byte, Affinity::Downstream);
         layout_rect(caret.geometry(layout, CARET_WIDTH))
-            .translated(Vec2::splat(INSET) - Vec2::from_array(self.scroll))
+            .translated(Vec2::splat(self.code_inset()) - Vec2::from_array(self.scroll))
     }
 
     pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
@@ -746,7 +758,8 @@ impl Editor {
     }
 
     pub(super) fn code_offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
-        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let point =
+            Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(self.code_inset());
         let byte = Cursor::from_point(self.layout(), point.x.max(0.), point.y.max(0.)).index();
         let display = self.buffer.display();
         let offset = display.source_offset(utf16_at_byte(&display.text, byte));
@@ -758,7 +771,8 @@ impl Editor {
         if !Rect::from_min_size(Vec2::ZERO, Vec2::from_array(viewport)).contains(Vec2::new(x, y)) {
             return None;
         }
-        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let point =
+            Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(self.code_inset());
         let (cluster, _) = Cluster::from_point_exact(self.layout.as_ref()?, point.x, point.y)?;
         let byte = cluster.text_range().start;
         Some(utf16_at_byte(&self.buffer.display().text, byte))
@@ -784,9 +798,10 @@ impl Editor {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
             let palette = self.palette();
-            let width = self
-                .word_wrap()
-                .then(|| (self.width - 2. * INSET - SCROLLBAR_GUTTER).max(1.));
+            let width = self.word_wrap().then(|| {
+                (self.width - self.scrollbar_gutter() - (2.0 * self.code_inset()).max(CARET_WIDTH))
+                    .max(1.)
+            });
             let display = self.buffer.display();
             self.layout = Some(code_layout(
                 &display.text,
@@ -801,27 +816,48 @@ impl Editor {
     }
 
     pub(super) fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {
-        let viewport_width = (self.width - SCROLLBAR_GUTTER).max(0.0);
+        let gutter = self.scrollbar_gutter();
+        let viewport_width = (self.width - gutter).max(0.0);
         let height = self.height;
         let wrap = self.word_wrap();
+        let inset = 2.0 * self.code_inset();
         let paragraph = self.layout();
         // Trailing spaces and glyph advances can exceed the line-break width.
         // Wrapped text still occupies only the available horizontal viewport.
         let width = if wrap {
             viewport_width
         } else {
-            paragraph.full_width() + 2.0 * INSET
+            paragraph.full_width() + inset.max(CARET_WIDTH)
         };
-        let content = [width, paragraph.height() + 2.0 * INSET];
+        let height_with_inset = paragraph.height() + inset;
+        let content = [
+            width,
+            if inset == 0.0 {
+                height_with_inset.ceil()
+            } else {
+                height_with_inset
+            },
+        ];
         let viewport_height = if content[0] > viewport_width {
-            (height - SCROLLBAR_GUTTER).max(0.0)
+            (height - gutter).max(0.0)
         } else {
             height
         };
         ([viewport_width, viewport_height], content)
     }
 
+    fn scrollbar_gutter(&self) -> f32 {
+        if self.native_scrollbars {
+            0.0
+        } else {
+            SCROLLBAR_GUTTER
+        }
+    }
+
     pub(super) fn scrollbars(&mut self) -> [Option<Scrollbar>; 2] {
+        if self.native_scrollbars {
+            return [None; 2];
+        }
         let (viewport, content) = self.scroll_extents();
         let palette = self.palette();
         [Axis::Horizontal, Axis::Vertical].map(|axis| {
@@ -851,9 +887,10 @@ impl Editor {
         }
         let caret = self.code_caret_rect();
         let (viewport, _) = self.scroll_extents();
+        let inset = self.code_inset();
         self.scroll(
-            (caret.right() - viewport[0] + INSET).max(0.0) + (caret.left() - INSET).min(0.0),
-            (caret.bottom() - viewport[1] + INSET).max(0.0) + (caret.top() - INSET).min(0.0),
+            (caret.right() - viewport[0] + inset).max(0.0) + (caret.left() - inset).min(0.0),
+            (caret.bottom() - viewport[1] + inset).max(0.0) + (caret.top() - inset).min(0.0),
         );
     }
 

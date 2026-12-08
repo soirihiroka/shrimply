@@ -50,6 +50,7 @@ impl InlineSnapshot {
 pub struct Editor {
     buffer: EditorBuffer,
     scroll: [f32; 2],
+    native_scrollbars: bool,
     scroll_press: Option<(usize, f32, f64)>,
     hover_pointer: Option<Pointer>,
     layout: Option<parley::Layout<panko::Color>>,
@@ -91,6 +92,7 @@ impl Editor {
         Self {
             buffer,
             scroll: [0.0; 2],
+            native_scrollbars: false,
             scroll_press: None,
             hover_pointer: None,
             layout: None,
@@ -546,5 +548,22 @@ impl Editor {
                 (self.scroll[axis] + delta).clamp(0.0, (content[axis] - viewport[axis]).max(0.0));
         }
         previous != self.scroll
+    }
+
+    pub fn use_native_scrollbars(&mut self) {
+        self.native_scrollbars = true;
+        self.scroll_press = None;
+        self.layout = None;
+    }
+
+    pub fn scroll_metrics(&mut self) -> [[f32; 3]; 2] {
+        let (viewport, content) = self.scroll_extents();
+        [0, 1].map(|axis| [self.scroll[axis], viewport[axis], content[axis]])
+    }
+
+    pub fn set_scroll_offset(&mut self, axis: usize, offset: f32) -> bool {
+        let mut delta = [0.0; 2];
+        delta[axis] = offset - self.scroll[axis];
+        self.scroll(delta[0], delta[1])
     }
 }

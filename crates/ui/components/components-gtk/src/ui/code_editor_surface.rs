@@ -60,6 +60,60 @@ pub fn code_editor_surface(
     height: i32,
     copilot: Option<PropertyExpression>,
 ) -> gtk::GLArea {
+    editor_area(model, changed, committed, height, copilot, None)
+}
+
+pub fn script_editor_surface(
+    model: Rc<RefCell<Editor>>,
+    changed: Rc<dyn Fn(String)>,
+    committed: Rc<dyn Fn()>,
+) -> (gtk::Grid, gtk::GLArea) {
+    model.borrow_mut().use_native_scrollbars();
+    let scrollbars = [gtk::Orientation::Horizontal, gtk::Orientation::Vertical].map(|axis| {
+        let bar = gtk::Scrollbar::new(axis, None::<&gtk::Adjustment>);
+        bar.set_visible(false);
+        bar.set_cursor_from_name(Some("default"));
+        bar
+    });
+    let area = editor_area(
+        model.clone(),
+        changed,
+        committed,
+        -1,
+        None,
+        Some(scrollbars.each_ref().map(|bar| bar.downgrade())),
+    );
+    let grid = gtk::Grid::new();
+    grid.attach(&area, 0, 0, 1, 1);
+    grid.attach(&scrollbars[0], 0, 1, 1, 1);
+    grid.attach(&scrollbars[1], 1, 0, 1, 1);
+    for (axis, bar) in scrollbars.iter().enumerate() {
+        bar.adjustment().connect_value_changed(glib::clone!(
+            #[weak]
+            area,
+            #[strong]
+            model,
+            move |adjustment| {
+                if model
+                    .borrow_mut()
+                    .set_scroll_offset(axis, adjustment.value() as f32)
+                {
+                    area.queue_render();
+                }
+            }
+        ));
+    }
+    (grid, area)
+}
+
+fn editor_area(
+    model: Rc<RefCell<Editor>>,
+    changed: Rc<dyn Fn(String)>,
+    committed: Rc<dyn Fn()>,
+    height: i32,
+    copilot: Option<PropertyExpression>,
+    scrollbars: Option<[glib::WeakRef<gtk::Scrollbar>; 2]>,
+) -> gtk::GLArea {
     let inline = copilot.map(|context| Rc::new(RefCell::new(Inline::new(context))));
     let area = gtk::GLArea::builder()
         .auto_render(false)
@@ -85,6 +139,7 @@ pub fn code_editor_surface(
         let model = model.clone();
         let renderer = renderer.clone();
         let inline = inline.clone();
+        let update_pending = Rc::new(Cell::new(false));
         move |area, _| {
             let scale = area.scale_factor().max(1) as f32;
             let width = area.width().max(1) as f32;
@@ -92,17 +147,42 @@ pub fn code_editor_surface(
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             let canvas = Canvas::new([(width * scale) as u32, (height * scale) as u32]);
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-            let mut model = model.borrow_mut();
-            model.viewport(width, height, dark);
+            let mut editor = model.borrow_mut();
+            editor.viewport(width, height, dark);
             let mut inline = inline.as_ref().map(|inline| inline.borrow_mut());
-            let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut model));
-            let result = model.draw_with_inline(&canvas, ghost).and_then(|()| {
+            let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut editor));
+            let result = editor.draw_with_inline(&canvas, ghost).and_then(|()| {
                 renderer
                     .borrow_mut()
                     .present(canvas.size(), &canvas.read_rgba(Color::TRANSPARENT)?)
             });
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");
+            }
+            if let Some(scrollbars) = &scrollbars
+                && !update_pending.replace(true)
+            {
+                let update_pending = update_pending.clone();
+                let model = model.clone();
+                let scrollbars = scrollbars.clone();
+                // Scrollbar visibility changes the grid allocation, outside the GTK snapshot.
+                glib::idle_add_local_once(move || {
+                    update_pending.set(false);
+                    let metrics = model.borrow_mut().scroll_metrics();
+                    for (bar, [offset, page, content]) in scrollbars.iter().zip(metrics) {
+                        if let Some(bar) = bar.upgrade() {
+                            bar.set_visible(content > page);
+                            bar.adjustment().configure(
+                                offset.into(),
+                                0.0,
+                                content.max(page).into(),
+                                24.0,
+                                (page * 0.9).into(),
+                                page.into(),
+                            );
+                        }
+                    }
+                });
             }
             glib::Propagation::Stop
         }
