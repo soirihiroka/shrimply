@@ -18,6 +18,7 @@ jobs:
             .github/scripts/verify-settings-sheet.swift -o "$RUNNER_TEMP/verify-settings-sheet"
           "$RUNNER_TEMP/verify-settings-sheet" "$RUNNER_TEMP/settings-sheet.png"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: settings-sheet
           path: ${{ runner.temp }}/settings-sheet.png

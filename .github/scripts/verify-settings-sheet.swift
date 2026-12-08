@@ -64,16 +64,17 @@ struct SettingsSheetCheck {
                 precondition(sheet.defaultButtonCell === done.cell)
                 let content = sheet.contentView!
                 content.layoutSubtreeIfNeeded()
-                precondition(abs(navigation.frame.width - size.width * 0.30) < 1)
-                precondition(done.frame.minY >= 0 && done.frame.maxY < 64)
-                precondition(abs(done.frame.maxX - (content.bounds.maxX - 20)) < 1)
-                print("Verified native sheet attachment, split sidebar and bottom-right Done.")
+                let summary = "Sheet content \(content.bounds), navigation \(navigation.frame), Done \(done.frame)"
                 let rect = content.bounds
                 let bitmap = content.bitmapImageRepForCachingDisplay(in: rect)!
                 content.cacheDisplay(in: rect, to: bitmap)
                 try! bitmap.representation(using: .png, properties: [:])!.write(
                     to: URL(fileURLWithPath: CommandLine.arguments[1])
                 )
+                precondition(abs(navigation.frame.width - content.bounds.width * 0.30) < 1, summary)
+                precondition(done.frame.minY >= 0 && done.frame.maxY < 64, summary)
+                precondition(abs(done.frame.maxX - (content.bounds.maxX - 20)) < 1, summary)
+                print("Verified native sheet attachment, split sidebar and bottom-right Done. \(summary)")
                 done.performClick(nil)
             }
         }
