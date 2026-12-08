@@ -32,8 +32,11 @@ stem. Projects can rename their own Media Bin entries.
   upload chunks, 1 MiB gRPC transfer chunks) and downloads support byte-range
   reads (`ReadBlob`).
 - The server probes shared media and keeps source properties such as audio and
-  video duration with the digest. It also computes and streams timeline
-  waveforms.
+  video duration with the digest.
+- The editor requests waveform peaks when it needs them for the timeline. On
+  a cache miss, its local editing service generates the peaks and uploads
+  them for other editors to reuse. The local editing service also uploads
+  waveforms after shared live audio recordings finish.
 - Range reads use the editor's local cache. **Clear cache** removes downloaded
   project media and Ebi downloads from the device.
 

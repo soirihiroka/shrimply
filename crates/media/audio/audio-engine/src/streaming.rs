@@ -844,11 +844,11 @@ impl AudioDecoderSession {
     fn new(
         item: &AudioItem,
         sample_rate: u32,
-        cancelled: impl FnMut() -> bool + Send + 'static,
+        mut cancelled: impl FnMut() -> bool + Send + 'static,
     ) -> Result<Self, String> {
         ffmpeg::init().map_err(|error| error.to_string())?;
         let source = item.file.snapshot()?;
-        let pneuma_source = super::pneuma::source(item, &source)?;
+        let pneuma_source = super::pneuma::source(item, &source, &mut cancelled)?;
         let input = match &pneuma_source {
             Some(path) => shrimply_media_info::demux::open_with_interrupt(path, cancelled)
                 .map_err(|error| error.to_string())?,

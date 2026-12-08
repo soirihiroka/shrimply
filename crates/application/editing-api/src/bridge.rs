@@ -472,40 +472,32 @@ impl Bridge {
         })
     }
 
-    pub fn waveforms(
+    pub fn waveform(
         &self,
-        inputs: String,
+        item: String,
+        key: String,
         cancel: &CancellationToken,
-        mut on_update: impl FnMut(shrimply_rpc::waveform::Update),
-    ) -> Result<(), BridgeError> {
-        const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+    ) -> Result<Vec<u8>, BridgeError> {
         let runtime = shrimply_rpc::client_runtime()
             .map_err(|error| BridgeError::Transport(error.to_string()))?;
         runtime.block_on(async {
             let load = async {
-                let mut updates = tokio::time::timeout(
-                    OPEN_TIMEOUT,
-                    self.client().waveforms(rpc::WaveformRequest {
+                let response = tokio::time::timeout(
+                    RESPONSE_TIMEOUT,
+                    self.client().waveform(rpc::WaveformRequest {
                         path: self.project_path.clone(),
-                        inputs,
+                        item,
+                        key,
                     }),
                 )
                 .await
-                .map_err(|_| timed_out(OPEN_TIMEOUT))?
-                .map_err(|error| self.error(error, OPEN_TIMEOUT))?
-                .into_inner();
-                while let Some(update) = updates
-                    .message()
-                    .await
-                    .map_err(|error| self.error(error, OPEN_TIMEOUT))?
-                {
-                    on_update(update);
-                }
-                Ok(())
+                .map_err(|_| timed_out(RESPONSE_TIMEOUT))?
+                .map_err(|error| self.error(error, RESPONSE_TIMEOUT))?;
+                Ok(response.into_inner().bins)
             };
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => Ok(()),
+                _ = cancel.cancelled() => Err(BridgeError::Transport("Waveform request canceled".into())),
                 result = load => result,
             }
         })

@@ -15,7 +15,6 @@ cpal = { workspace = true, optional = true }
 deep_filter.workspace = true
 easyfft.workspace = true
 ffmpeg-next.workspace = true
-futures-util.workspace = true
 panko.workspace = true
 libc.workspace = true
 ndarray.workspace = true
@@ -39,8 +38,6 @@ shrimply-rpc.workspace = true
 shrimply-rubberband.workspace = true
 shrimply-compute-client = { workspace = true }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["sync"] }
-tonic.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

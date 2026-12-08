@@ -38,12 +38,17 @@ service ProjectService {
   rpc ResolveHttpAsset(HttpAssetRequest) returns (HttpAsset);
   rpc FinishHttpAsset(HttpAssetCapture) returns (HttpAsset);
   rpc ListHttpAssets(ProjectId) returns (HttpAssets);
-  rpc Waveforms(WaveformRequest) returns (stream shrimply.waveform.Update);
+  rpc GetWaveform(WaveformKey) returns (shrimply.waveform.Peaks);
+  rpc PutWaveform(WaveformUpload) returns (Empty);
 }
 
-message WaveformRequest {
+message WaveformKey {
   string project = 1;
-  optional string inputs = 2;
+  string key = 2;
+}
+message WaveformUpload {
+  WaveformKey key = 1;
+  bytes bins = 2;
 }
 message Empty {}
 message Session { string token = 1; }

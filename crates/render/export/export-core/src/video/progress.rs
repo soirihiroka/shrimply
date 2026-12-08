@@ -75,35 +75,11 @@ pub fn rows(event: ExportProgress) -> Vec<Row> {
                 fraction: Some(fraction),
             }]
         }
-        ExportProgress::Jobs(jobs) => {
-            let mut rows = Vec::new();
-            for job in jobs {
-                if job.label == VIDEO {
-                    let (rendered, encoded) = match job.value {
-                        Some(Work::Video { rendered, encoded }) => (Some(rendered), Some(encoded)),
-                        _ => (None, None),
-                    };
-                    let render_status =
-                        if rendered.is_some_and(|count| count.current == count.total) {
-                            Status::Complete
-                        } else {
-                            job.status
-                        };
-                    rows.push(stage_row(
-                        "Video rendering",
-                        render_status,
-                        &job.waiting_for,
-                        rendered.map(video_progress),
-                    ));
-                    rows.push(stage_row(
-                        job.label,
-                        job.status,
-                        &job.waiting_for,
-                        encoded.map(video_progress),
-                    ));
-                    continue;
-                }
+        ExportProgress::Jobs(jobs) => jobs
+            .into_iter()
+            .map(|job| {
                 let progress = match job.value {
+                    Some(Work::Video { encoded, .. }) => Some(video_progress(encoded)),
                     Some(Work::Audio {
                         samples,
                         sample_rate,
@@ -112,12 +88,11 @@ pub fn rows(event: ExportProgress) -> Vec<Row> {
                         let fraction = completed_fraction(current, total);
                         Some((format!("{:.0}%", fraction * 100.0), fraction))
                     }
-                    _ => None,
+                    None => None,
                 };
-                rows.push(stage_row(job.label, job.status, &job.waiting_for, progress));
-            }
-            rows
-        }
+                stage_row(job.label, job.status, &job.waiting_for, progress)
+            })
+            .collect(),
     }
 }
 

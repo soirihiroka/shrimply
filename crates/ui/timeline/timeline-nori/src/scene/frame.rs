@@ -132,13 +132,13 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
     );
     apply_scrollbar_scroll_animation(runtime);
 
-    let project = project.borrow();
+    let source_project = project.borrow();
     let preview_project = runtime
         .clip_transition_drag
         .as_ref()
         .filter(|drag| drag.center_resize && drag.target_cut != drag.cut)
         .and_then(|drag| {
-            let mut preview = project.clone();
+            let mut preview = source_project.clone();
             SequenceTimeline::for_item(&preview, &drag.outgoing)?
                 .apply_clip_transition_cut(
                     &mut preview,
@@ -148,7 +148,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
                 )
                 .then_some(preview)
         });
-    let project = preview_project.as_ref().unwrap_or(&project);
+    let project = preview_project.as_ref().unwrap_or(&source_project);
     let virtual_tracks = active_virtual_tracks(
         runtime.dragged_group.as_ref(),
         runtime.import_preview.as_ref(),
@@ -241,13 +241,15 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
     let selected_nested_items = selection_state::selected_nested_items(selection_state);
     let selected_tracks = selection_state::selected_track_addresses(selection_state, project);
     let selected_gap = selection_state::selected_gap(selection_state);
+    let waveform_demand = RefCell::new(hashbrown::HashSet::new());
     draw_timeline(TimelineInput {
         painter,
         project,
         playback_performance: &playback_performance,
         current_time,
         collaborators: &player_state::collaborators(player_state),
-        waveforms: &runtime.waveforms,
+        waveforms: &runtime.waveforms.values,
+        waveform_demand: &waveform_demand,
         beats: &runtime.beats,
         beat_grid_enabled: runtime.beat_grid_enabled,
         selected_items: &selected_items,
@@ -280,6 +282,11 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         vertical_scrollbar: vertical_scrollbar_frame.scrollbar,
         software_cursor: runtime.software_cursor.as_ref(),
     });
+    runtime.waveforms.request(
+        &source_project,
+        &waveform_demand.into_inner(),
+        runtime.wake.clone(),
+    );
 }
 
 fn apply_scrollbar_scroll_animation(runtime: &mut Scene) {

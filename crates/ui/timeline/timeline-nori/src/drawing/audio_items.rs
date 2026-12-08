@@ -11,7 +11,10 @@ pub(in crate::drawing) fn draw_audio_item(
 ) {
     let mut waveform_columns = vec![0.0; draw.timeline_width.ceil() as usize];
     draw_audio_item_into(
-        draw,
+        &TimelineDraw {
+            waveform_demand: None,
+            ..*draw
+        },
         item,
         waveform_start,
         y,
@@ -37,15 +40,18 @@ pub(in crate::drawing) fn draw_audio_item_into(
     detailed: bool,
     waveform_columns: &mut [f32],
 ) {
-    let key = item.id;
-    let waveform = if item.is_live() && !item.has_recorded_live_media() {
-        WaveformState::Loaded(None)
-    } else {
-        match draw.waveforms.get(&key) {
-            Some(Some(waveform)) => WaveformState::Loaded(Some(waveform)),
-            Some(None) => WaveformState::Loaded(None),
-            None => WaveformState::Loading,
+    let waveform = if waveform::supports(item) {
+        match draw.waveforms.get(&item.id) {
+            Some(value) => WaveformState::Loaded(value.as_ref()),
+            None => {
+                if let Some(visible) = draw.waveform_demand {
+                    visible.borrow_mut().insert(item.id);
+                }
+                WaveformState::Loading
+            }
         }
+    } else {
+        WaveformState::Loaded(None)
     };
     let (fill_color, border_color) = match item.live_state() {
         Some(crate::project::LiveClipState::Live) => {
@@ -277,7 +283,7 @@ pub(in crate::drawing) fn draw_audio_item_waveform(
         }
     };
 
-    if waveform.peaks.is_empty() || waveform.max_peak == 0 && !waveform.has_pending() {
+    if waveform.peaks.is_empty() || waveform.max_peak == 0 {
         if detailed {
             draw_empty_waveform(painter, clip_x, clip_width, baseline_y, color);
         } else {
@@ -310,27 +316,13 @@ pub(in crate::drawing) fn draw_audio_item_waveform(
         let right_time = Time::from_nanos_i128(
             item.start.as_nanos_i128() + (item_duration_nanos as f64 * right_ratio).round() as i128,
         );
-        let Some(peak) = waveform_peak_for_timeline_range(
+        let peak = waveform_peak_for_timeline_range(
             waveform,
             waveform_start,
             left_time,
             right_time,
             waveform_chunks_per_second,
-        ) else {
-            if detailed {
-                draw_loading_waveform_bar(
-                    painter,
-                    bar_left,
-                    bar_right - bar_left,
-                    item_clip_x,
-                    y,
-                    animation_seconds,
-                );
-            } else {
-                *height = (*height).max(1.0);
-            }
-            continue;
-        };
+        );
         let midpoint = Time::from_nanos_i128(
             left_time.as_nanos_i128()
                 + (right_time.as_nanos_i128() - left_time.as_nanos_i128()) / 2,
@@ -382,7 +374,7 @@ pub(in crate::drawing) fn waveform_peak_for_timeline_range(
     timeline_start: Time,
     timeline_end: Time,
     waveform_chunks_per_second: u32,
-) -> Option<f64> {
+) -> f64 {
     let item_start = timeline_start.saturating_sub(waveform_start);
     let item_end = timeline_end.saturating_sub(waveform_start);
     let start_index = item_start.as_secs_f64().max(0.0) * f64::from(waveform_chunks_per_second);

@@ -8,12 +8,13 @@ service EditingService {
   rpc Handshake(Project) returns (Ready);
   rpc Execute(Command) returns (Reply);
   rpc UpdatePresence(Command) returns (Reply);
-  rpc Waveforms(WaveformRequest) returns (stream shrimply.waveform.Update);
+  rpc Waveform(WaveformRequest) returns (shrimply.waveform.Peaks);
 }
 message Project { string path = 1; }
 message WaveformRequest {
   string path = 1;
-  string inputs = 2;
+  string item = 2;
+  string key = 3;
 }
 message Build {
   string version = 1;

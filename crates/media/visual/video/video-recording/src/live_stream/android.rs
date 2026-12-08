@@ -305,26 +305,15 @@ impl EncoderSurface {
             );
             self.gl.uniform_1_i32(self.turns.as_ref(), turns);
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-            let submitted = check_egl(
-                eglPresentationTimeANDROID(self.egl.display, self.egl.surface, timestamp) != 0,
-                "Timestamp encoder surface frame",
-            )
-            .and_then(|()| {
-                check_egl(
-                    eglSwapBuffers(self.egl.display, self.egl.surface) != 0,
-                    "Submit encoder surface frame",
-                )
-            });
             let read_alpha = frame.has_alpha();
-            // The codec can process the submitted color while GLES reads the mask.
-            let alpha = if read_alpha && submitted.is_ok() {
+            let alpha = if read_alpha {
                 self.read_alpha(turns, crop_width, crop_height)
             } else {
                 Ok(())
             };
             // A successful readback fences both draws. Keep the source image
             // acquired until the GPU finishes in the other cases too.
-            if !read_alpha || submitted.is_err() || alpha.is_err() {
+            if !read_alpha || alpha.is_err() {
                 self.gl.finish();
             }
             eglDestroyImageKHR(self.egl.display, image);
@@ -332,8 +321,15 @@ impl EncoderSurface {
             if error != glow::NO_ERROR {
                 return Err(format!("Draw capture into encoder surface (GL {error:#x})"));
             }
-            submitted?;
             alpha?;
+            check_egl(
+                eglPresentationTimeANDROID(self.egl.display, self.egl.surface, timestamp) != 0,
+                "Timestamp encoder surface frame",
+            )?;
+            check_egl(
+                eglSwapBuffers(self.egl.display, self.egl.surface) != 0,
+                "Submit encoder surface frame",
+            )?;
             if read_alpha {
                 let (_, bytes) = self.alpha.as_ref().expect("live alpha framebuffer");
                 Ok(&bytes[..self.size.0 as usize * self.size.1 as usize])
