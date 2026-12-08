@@ -20,7 +20,7 @@ pub struct ProjectEntry {
 impl ProjectEntry {
     pub fn key(&self) -> String {
         match &self.remote {
-            Some(link) => format!("{}#{}", link.server, link.project_id),
+            Some(link) => link.argument(),
             None => format!("{:?}", self.path),
         }
     }
@@ -49,22 +49,25 @@ impl ProjectEntry {
             .or_else(|| self.path.clone())
             .ok_or_else(|| "catalog entry has no project location".into())
     }
+}
 
-    pub fn matches(&self, query: &str) -> bool {
+pub fn search(query: &str) -> impl Fn(&ProjectEntry) -> bool {
+    let query = query.trim().to_lowercase();
+    move |project| {
         query.is_empty()
-            || self.name.to_lowercase().contains(query)
-            || self
+            || project.name.to_lowercase().contains(&query)
+            || project
                 .tags
                 .iter()
-                .any(|tag| tag.to_lowercase().contains(query))
-            || self
+                .any(|tag| tag.to_lowercase().contains(&query))
+            || project
                 .path
                 .as_ref()
-                .is_some_and(|path| path.to_string_lossy().to_lowercase().contains(query))
-            || self
+                .is_some_and(|path| path.to_string_lossy().to_lowercase().contains(&query))
+            || project
                 .remote
                 .as_ref()
-                .is_some_and(|link| link.server.to_lowercase().contains(query))
+                .is_some_and(|link| link.server.to_lowercase().contains(&query))
     }
 }
 
@@ -98,6 +101,8 @@ pub fn local_projects() -> Result<Vec<ProjectEntry>, String> {
 pub struct ProjectSource {
     pub url: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl ProjectSource {
@@ -106,7 +111,11 @@ impl ProjectSource {
             .trim_start_matches("https://")
             .trim_start_matches("http://")
             .to_owned();
-        Self { url, name }
+        Self {
+            url,
+            name,
+            error: None,
+        }
     }
 }
 
@@ -132,54 +141,73 @@ pub fn local_catalog() -> Result<ProjectCatalog, String> {
 }
 
 pub fn list() -> Result<ProjectCatalog, String> {
-    let mut projects = local_projects()?;
-    let servers = project_sources();
-    let remote = std::thread::scope(|scope| {
-        servers.into_iter().map(|mut source| {
+    Ok(load_remote(local_catalog()?))
+}
+
+pub fn list_server(server: &str) -> Result<ProjectCatalog, String> {
+    let server = shrimply_preferences_core::normalize_project_server_url(server)?;
+    let catalog = load_remote(ProjectCatalog {
+        projects: Vec::new(),
+        servers: vec![ProjectSource::new(server)],
+    });
+    if let Some(error) = &catalog.servers[0].error {
+        return Err(format!(
+            "Could not list projects on {}: {error}",
+            catalog.servers[0].url
+        ));
+    }
+    Ok(catalog)
+}
+
+fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
+    std::thread::scope(|scope| {
+        let tasks = catalog
+            .servers
+            .iter_mut()
+            .map(|source| {
                 scope.spawn(move || {
-                    let projects = ProjectClient::new(&source.url)
-                        .and_then(|client| client.list_projects().map_err(|error| error.to_string()))
-                        .map(|(projects, name)| {
+                    let result = ProjectClient::new(&source.url).and_then(|client| {
+                        client.list_projects().map_err(|error| error.to_string())
+                    });
+                    match result {
+                        Ok((projects, name)) => {
                             if let Some(name) = name {
                                 source.name = name;
                             }
                             projects
-                        })
-                        .inspect_err(
-                            |error| tracing::warn!(server = %source.url, %error, "Could not list projects"),
-                        );
-                    (source, projects)
+                                .into_iter()
+                                .map(|entry| ProjectEntry {
+                                    name: entry.name,
+                                    tags: Vec::new(),
+                                    path: None,
+                                    remote: Some(ProjectLink {
+                                        server: source.url.clone(),
+                                        project_id: entry.id,
+                                    }),
+                                    opened_at: entry.opened_at,
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                        Err(error) => {
+                            tracing::warn!(server = %source.url, %error, "Could not list projects");
+                            source.error = Some(error);
+                            Vec::new()
+                        }
+                    }
                 })
             })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|task| task.join().expect("project listing worker panicked"))
-            .collect::<Vec<_>>()
-    });
-    let mut servers = Vec::with_capacity(remote.len());
-    for (source, entries) in remote {
-        let server = source.url.clone();
-        servers.push(source);
-        let Ok(entries) = entries else { continue };
-        for entry in entries {
-            let link = ProjectLink {
-                server: server.clone(),
-                project_id: entry.id,
-            };
-            projects.push(ProjectEntry {
-                name: entry.name,
-                tags: Vec::new(),
-                path: None,
-                remote: Some(link),
-                opened_at: entry.opened_at,
-            });
+            .collect::<Vec<_>>();
+        for task in tasks {
+            catalog
+                .projects
+                .extend(task.join().expect("project listing worker panicked"));
         }
-    }
-    projects.sort_by_cached_key(|entry| {
+    });
+    catalog.projects.sort_by_cached_key(|entry| {
         (
             std::cmp::Reverse(entry.opened_at),
             entry.name.to_lowercase(),
         )
     });
-    Ok(ProjectCatalog { projects, servers })
+    catalog
 }

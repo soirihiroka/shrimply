@@ -156,6 +156,20 @@ pub static COMMANDS: &[Command] = &[
         false
     ),
     command!(
+        "list_projects",
+        "project list",
+        "List and find recent local and shared remote projects by name using the launcher catalog",
+        ListProjectsRequest,
+        true
+    ),
+    command!(
+        "list_sessions",
+        "project sessions list",
+        "List active editing sessions on this machine, including sessions for shared remote projects",
+        ListSessionsRequest,
+        true
+    ),
+    command!(
         "connect_project",
         "project open",
         "Connect to the local project session, starting the editing service if needed",
