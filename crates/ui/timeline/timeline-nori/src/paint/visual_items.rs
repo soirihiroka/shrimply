@@ -1,8 +1,10 @@
 use super::item_decoration::*;
 use super::math::{item_rect, preview_media_time_offset};
 use super::*;
-use shrimply_project_document::project::video_media_span;
-pub use shrimply_project_document::project::video_natural_end_position as video_natural_end_marker;
+use shrimply_project_document::{
+    project::{CanvasSize, VideoItem, video_media_span, video_natural_end_position},
+    source_events,
+};
 
 pub fn draw_video_item(
     painter: &TimelinePainter,
@@ -100,27 +102,34 @@ pub fn draw_caption_item(
     );
 }
 
-pub fn video_real_start(item: &super::project::VideoItem) -> Option<Time> {
-    if item.repeats_keyframes() {
-        generated_item_natural_span(item).map(|(start, _)| start)
+pub fn video_marker(item: &VideoItem, source_duration: Time) -> NaturalEndMarker {
+    let (position, real_start, real_end) = if item.repeats_keyframes() {
+        (
+            video_natural_end_position(item, source_duration),
+            generated_item_natural_span(item).map(|(start, _)| start),
+            generated_item_keyframe_span(item).map(|(_, end)| {
+                item.start.saturating_add(Time {
+                    seconds: end.seconds - item.animation_time_offset.seconds,
+                })
+            }),
+        )
     } else {
-        video_media_span(item).map(|(start, _)| start)
-    }
-}
-
-pub fn video_real_end(item: &super::project::VideoItem) -> Option<Time> {
-    if item.repeats_keyframes() {
-        let (_, end) = generated_item_keyframe_span(item)?;
-        Some(item.start.saturating_add(Time {
-            seconds: end.seconds - item.animation_time_offset.seconds,
-        }))
-    } else {
-        video_media_span(item).map(|(_, end)| end)
+        let (start, end) = video_media_span(item, source_duration).unzip();
+        (end, start, end)
+    };
+    NaturalEndMarker {
+        start: item.start,
+        end: item.end,
+        position,
+        repeat_interval: video_natural_end_interval(item),
+        real_start,
+        real_end,
     }
 }
 
 pub fn preview_video_marker(
-    source: &super::project::VideoItem,
+    source: &VideoItem,
+    canvas: CanvasSize,
     start: Time,
     end: Time,
     mode: PreviewTimeMode,
@@ -139,12 +148,5 @@ pub fn preview_video_marker(
             .animation_time_offset
             .saturating_add(start.signed_sub(source.start));
     }
-    NaturalEndMarker {
-        start,
-        end,
-        position: video_natural_end_marker(&preview),
-        repeat_interval: video_natural_end_interval(&preview),
-        real_start: video_real_start(&preview),
-        real_end: video_real_end(&preview),
-    }
+    video_marker(&preview, source_events::duration_for_item(source, canvas))
 }

@@ -430,6 +430,10 @@ pub struct DurationReport {
     pub performance: Vec<PerformanceWarning>,
 }
 impl DurationReport {
+    pub fn source_extent(&self) -> Option<ebi_core::Fraction> {
+        bounded_source_extent(&self.temporal_layout, self.duration)
+    }
+
     pub fn from_prepared(prepared: Prepared) -> Result<Self, Diagnostic> {
         let animation = prepared.animation;
         let frames = ebi_core::math::frame_count(animation.duration, animation.rate)

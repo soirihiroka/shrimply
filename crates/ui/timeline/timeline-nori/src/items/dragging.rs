@@ -195,17 +195,22 @@ pub fn item_natural_end_edges_at_address(project: &Project, address: &ItemAddres
         return Vec::new();
     };
     let track = address.track();
-    item_natural_end_edges(&item)
+    item_natural_end_edges(project, &item)
         .into_iter()
         .filter_map(|time| project.sequence_time_to_timeline(&track, time))
         .collect()
 }
 
-fn item_natural_end_edges(item: &ItemRef<'_>) -> Vec<Time> {
+fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
     let mut local = Vec::new();
     match item {
         ItemRef::Video(item) => {
-            let first = video_natural_end_position(item).filter(|marker| *marker > item.start);
+            let duration = shrimply_project_document::source_events::duration_for_item(
+                item,
+                project.canvas_size,
+            );
+            let first =
+                video_natural_end_position(item, duration).filter(|marker| *marker > item.start);
             push_natural_end_times(
                 &mut local,
                 item.start,
@@ -237,10 +242,13 @@ fn item_natural_end_edges(item: &ItemRef<'_>) -> Vec<Time> {
     local
 }
 
-fn item_natural_span(item: &ItemRef<'_>) -> Option<(Time, Time)> {
+fn item_natural_span(project: &Project, item: &ItemRef<'_>) -> Option<(Time, Time)> {
     let (start, end) = match item {
         ItemRef::Video(item) if item.repeats_keyframes() => generated_item_natural_span(item)?,
-        ItemRef::Video(item) => video_media_span(item)?,
+        ItemRef::Video(item) => video_media_span(
+            item,
+            shrimply_project_document::source_events::duration_for_item(item, project.canvas_size),
+        )?,
         ItemRef::Audio(item) => media_real_span(
             item.start,
             item.time_offset,
@@ -256,7 +264,7 @@ fn item_natural_span(item: &ItemRef<'_>) -> Option<(Time, Time)> {
 
 fn item_natural_span_at_address(project: &Project, address: &ItemAddress) -> Option<(Time, Time)> {
     let item = project.item(address)?;
-    let (start, end) = item_natural_span(&item)?;
+    let (start, end) = item_natural_span(project, &item)?;
     let track = address.track();
     let start = project.sequence_time_to_timeline(&track, start)?;
     let end = project.sequence_time_to_timeline(&track, end)?;
@@ -268,8 +276,8 @@ pub fn item_natural_snap_targets_for_item(
     track: &crate::project::TrackAddress,
     item: &ItemRef<'_>,
 ) -> Vec<Time> {
-    let mut targets = item_natural_end_edges(item);
-    if let Some((start, end)) = item_natural_span(item) {
+    let mut targets = item_natural_end_edges(project, item);
+    if let Some((start, end)) = item_natural_span(project, item) {
         targets.extend([start, end]);
     }
     targets

@@ -569,28 +569,38 @@ pub fn video_natural_end_interval(item: &VideoItem) -> Option<Time> {
     }
 }
 
-pub fn video_natural_end_position(item: &VideoItem) -> Option<Time> {
+pub fn video_natural_end_position(item: &VideoItem, source_duration: Time) -> Option<Time> {
     if item.repeats_keyframes() {
         generated_item_natural_end_position(item)
     } else {
         media_item_natural_end_position(
             item.start,
-            item.time_offset,
-            item.source_duration,
+            item.source_time_offset(),
+            source_duration,
             item.playback_speed,
             item.playback_repeat_strategy(),
         )
     }
 }
 
-pub fn video_media_span(item: &VideoItem) -> Option<(Time, Time)> {
+pub fn video_media_span(item: &VideoItem, source_duration: Time) -> Option<(Time, Time)> {
     media_real_span(
         item.start,
-        item.time_offset,
-        item.source_duration,
+        item.source_time_offset(),
+        source_duration,
         item.playback_speed,
         item.playback_repeat_strategy(),
     )
+}
+
+impl VideoItem {
+    pub fn source_time_offset(&self) -> Time {
+        if matches!(self.content, VideoItemContent::Ebi(_)) {
+            self.animation_time_offset
+        } else {
+            self.time_offset
+        }
+    }
 }
 
 pub fn media_item_natural_end_position(

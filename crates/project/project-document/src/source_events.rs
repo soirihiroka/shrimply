@@ -1,5 +1,5 @@
 //! Ephemeral compiled-source timing shared by importers, preview workers and timelines.
-use crate::project::{CanvasSize, Time, VideoItem, VideoItemContent};
+use crate::project::{CanvasSize, Time, VideoItem, VideoItemContent, generated_time_viewport};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{
     collections::BTreeMap,
@@ -22,7 +22,13 @@ enum Key {
 
 pub struct Events {
     pub duration: Time,
+    pub source_extent: Option<Time>,
     pub index: Arc<panko_core::events::Index>,
+}
+impl Events {
+    pub fn source_duration(&self) -> Time {
+        self.source_extent.unwrap_or(Time::ZERO)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -30,7 +36,7 @@ struct Context {
     path: PathBuf,
     parameters: BTreeMap<String, serde_json::Value>,
     canvas: CanvasSize,
-    timing: Option<(Time, panko_core::Fraction, Time)>,
+    time_extent: Option<Time>,
 }
 impl Context {
     fn matches(&self, item: &VideoItem, canvas: CanvasSize, duration: Time) -> bool {
@@ -40,15 +46,8 @@ impl Context {
         self.path == item.source_path()
             && self.canvas == canvas
             && self.parameters == settings.parameters
-            && match self.timing {
-                Some(timing) => {
-                    timing
-                        == (
-                            item.end.signed_sub(item.start),
-                            item.playback_speed,
-                            item.animation_time_offset,
-                        )
-                }
+            && match self.time_extent {
+                Some(extent) => extent == generated_time_viewport(item),
                 None => {
                     item.end.signed_sub(item.start) == duration
                         && item.playback_speed == panko_core::Fraction::from(1)
@@ -74,16 +73,20 @@ impl ClipContext {
                 path: item.source_path().into(),
                 parameters: settings.parameters.clone(),
                 canvas,
-                timing: Some((
-                    item.end.signed_sub(item.start),
-                    item.playback_speed,
-                    item.animation_time_offset,
-                )),
+                time_extent: Some(generated_time_viewport(item)),
             },
         })
     }
     pub fn matches(&self, item: &VideoItem, canvas: CanvasSize) -> bool {
         self.id == item.id && self.context.matches(item, canvas, Time::ZERO)
+    }
+    pub fn parameters(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.context.parameters
+    }
+    pub fn time_extent(&self) -> Time {
+        self.context
+            .time_extent
+            .expect("compiled Ebi clip viewport")
     }
 }
 struct Published {
@@ -145,7 +148,7 @@ pub fn publish_import(path: &Path, canvas: CanvasSize, events: Events) {
                 path: path.into(),
                 parameters: BTreeMap::new(),
                 canvas,
-                timing: None,
+                time_extent: None,
             },
             events: Arc::new(events),
         },
@@ -166,6 +169,7 @@ fn publish(key: Key, published: Published) {
         if registry.sources.get(&key).is_some_and(|previous| {
             previous.context == published.context
                 && previous.events.duration == published.events.duration
+                && previous.events.source_extent == published.events.source_extent
                 && previous.events.index == published.events.index
         }) {
             return;
@@ -228,6 +232,12 @@ pub fn for_item(item: &VideoItem, canvas: CanvasSize) -> Option<Arc<Events>> {
         .get(&Key::Import(item.file.path().into()))
         .filter(|value| valid(value))
         .map(|published| published.events.clone())
+}
+
+pub fn duration_for_item(item: &VideoItem, canvas: CanvasSize) -> Time {
+    for_item(item, canvas)
+        .as_deref()
+        .map_or(item.source_duration, Events::source_duration)
 }
 
 #[cfg(test)]
