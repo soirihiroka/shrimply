@@ -1,6 +1,7 @@
 use core::pin::Pin;
 use cxx_qt::CxxQtType;
 use shrimply_inspector_core::keyframe_graph::FrameGraphAction;
+use shrimply_inspector_ffi::InspectorDocument;
 
 use cxx_qt_lib::{QString, QStringList};
 
@@ -16,7 +17,7 @@ pub(crate) fn is_transform_path(path: &str) -> bool {
 }
 
 pub(crate) fn update_transform_graphs(
-    document: &mut crate::list::InspectorDocument,
+    document: &mut InspectorDocument,
     live: &shrimply_inspector_core::transform::TransformLivePresentation,
 ) {
     for category in &mut document.categories {
@@ -31,7 +32,7 @@ pub(crate) fn update_transform_graphs(
 }
 
 pub(crate) fn update_control_graphs(
-    document: &mut crate::list::InspectorDocument,
+    document: &mut InspectorDocument,
     target: &shrimply_inspector_core::InspectorTarget,
 ) {
     let mut vector_source = None;
@@ -117,7 +118,7 @@ impl InspectorBackend {
 
     pub(crate) fn reconcile_graph_edit(
         mut self: Pin<&mut Self>,
-        document: &crate::list::InspectorDocument,
+        document: &InspectorDocument,
     ) -> Result<bool, String> {
         let control = self
             .rust()

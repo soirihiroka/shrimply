@@ -4,30 +4,26 @@ mod backend;
 mod graph_backend;
 mod info;
 mod item;
-mod list;
 mod section;
 mod timeline_controller;
 mod value_backend;
 
 use shrimply_cross_ui_core::editor::EditorSession;
-use shrimply_editor_state::{preferences::SharedPreferences, preview_focus::SharedPreviewFocus};
+use shrimply_editor_state::preview_focus::SharedPreviewFocus;
 use shrimply_inspector_core::{
     ControlKind, InspectorAnalysisBackend, InspectorController, InspectorTarget,
 };
-use shrimply_inspector_ffi::InspectorHost;
+use shrimply_inspector_ffi::{InspectorDocument, InspectorHost};
 use shrimply_project_document::project::ItemAddress;
 use std::cell::{Cell, RefCell};
 
 use crate::item::InspectorAction;
-use crate::list::{InspectorDocument, PreviewItem};
 use action_controller::*;
 use backend::InspectorBackendRust;
 use timeline_controller::*;
 
 thread_local! {
     static CONTROLLER: RefCell<Option<InspectorController>> = const { RefCell::new(None) };
-    static PROPERTY_CLIPBOARD: RefCell<Option<shrimply_property_transfer::SharedClipboard>> = const { RefCell::new(None) };
-    static PREFERENCES: RefCell<Option<SharedPreferences>> = const { RefCell::new(None) };
     static PREVIEW_FOCUS: RefCell<Option<SharedPreviewFocus>> = const { RefCell::new(None) };
     static FONT_BROWSER: RefCell<shrimply_inspector_core::font_selector::Browser> = RefCell::new(shrimply_inspector_core::font_selector::Browser::default());
     static PENDING_FONT_EDIT: RefCell<Option<PendingFontEdit>> = const { RefCell::new(None) };
@@ -96,20 +92,6 @@ pub fn install(session: &EditorSession) {
         core.connect_document_refresh("Qt inspector", false, || true, mark_dirty);
         *controller = Some(core);
     });
-    PROPERTY_CLIPBOARD.with_borrow_mut(|clipboard| {
-        assert!(
-            clipboard.is_none(),
-            "Qt inspector clipboard is already installed"
-        );
-        *clipboard = Some(session.property_clipboard.clone());
-    });
-    PREFERENCES.with_borrow_mut(|preferences| {
-        assert!(
-            preferences.is_none(),
-            "Qt inspector preferences are already installed"
-        );
-        *preferences = Some(session.preferences.clone());
-    });
     PREVIEW_FOCUS.with_borrow_mut(|preview_focus| {
         assert!(
             preview_focus.is_none(),
@@ -161,13 +143,7 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
 fn project_dialog_document() -> Option<InspectorDocument> {
     CONTROLLER.with_borrow(|controller| {
         let controller = controller.as_ref()?.clone().for_project_dialog();
-        let document = InspectorBackendRust::inspector_document(&controller);
-        Some(InspectorDocument {
-            target: document.target,
-            title: document.title,
-            categories: document.categories,
-            preview_item: None,
-        })
+        Some(InspectorBackendRust::inspector_document(&controller))
     })
 }
 
@@ -189,22 +165,9 @@ fn take_document() -> Option<InspectorDocument> {
     }
     CONTROLLER.with_borrow(|controller| {
         let controller = controller.as_ref()?;
-        let shared = InspectorBackendRust::inspector_document(controller);
-        let preview_item = match &shared.target {
-            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => Some(PreviewItem {
-                address: address.clone(),
-                id: address.item_id(),
-            }),
-            _ => None,
-        };
-        let document = InspectorDocument {
-            target: shared.target,
-            title: shared.title,
-            categories: shared.categories,
-            preview_item,
-        };
+        let document = InspectorBackendRust::inspector_document(controller);
         retain_cache_statuses(&document);
-        validate_preview_focus(&document);
+        validate_preview_focus(controller, &document);
         Some(document)
     })
 }
@@ -357,20 +320,15 @@ fn cancel_font_browser_edit() {
     PENDING_FONT_EDIT.with_borrow_mut(|pending| drop(pending.take()));
 }
 
-fn validate_preview_focus(document: &InspectorDocument) {
+fn validate_preview_focus(controller: &InspectorController, document: &InspectorDocument) {
     let focused = PREVIEW_FOCUS.with_borrow(|preview_focus| {
         preview_focus
             .as_ref()
             .and_then(shrimply_editor_state::preview_focus::snapshot)
     });
     let valid = focused.as_ref().is_none_or(|focused| {
-        document.preview_item.as_ref().is_some_and(|preview| {
-            CONTROLLER.with_borrow(|controller| {
-                controller
-                    .as_ref()
-                    .expect("Qt inspector preview validation requested before installation")
-                    .valid_preview_focus(&focused.item, focused.target, &preview.address)
-            })
+        preview_item(document).is_some_and(|address| {
+            controller.valid_preview_focus(&focused.item, focused.target, address)
         })
     });
     if !valid {
@@ -511,8 +469,16 @@ fn take_focus_dirty() -> bool {
     FOCUS_DIRTY.replace(false)
 }
 
+fn preview_item(document: &InspectorDocument) -> Option<&ItemAddress> {
+    if let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = &document.target {
+        Some(address)
+    } else {
+        None
+    }
+}
+
 fn item_focused(document: &InspectorDocument, item: &crate::item::InspectorItem) -> bool {
-    let Some(preview) = &document.preview_item else {
+    let Some(address) = preview_item(document) else {
         return false;
     };
     PREVIEW_FOCUS.with_borrow(|preview_focus| {
@@ -520,27 +486,17 @@ fn item_focused(document: &InspectorDocument, item: &crate::item::InspectorItem)
             .as_ref()
             .and_then(shrimply_editor_state::preview_focus::snapshot)
             .is_some_and(|focused| {
-                focused.item == preview.address && focused.card_key == item.presentation.key
+                focused.item == *address && focused.card_key == item.presentation.key
             })
     })
 }
 
 fn focus_item(document: &InspectorDocument, item: &crate::item::InspectorItem) {
-    let Some(preview) = &document.preview_item else {
-        return;
-    };
-    PREVIEW_FOCUS.with_borrow(|preview_focus| {
-        shrimply_editor_state::preview_focus::set(
-            preview_focus
-                .as_ref()
-                .expect("Qt inspector preview focus requested before installation"),
-            shrimply_editor_state::preview_focus::FocusedPreview {
-                item: preview.address.clone(),
-                card_key: item.presentation.key.clone(),
-                target: item.presentation.preview_target.resolve(preview.id),
-            },
-        );
-    });
+    focus_preview(
+        preview_item(document),
+        &item.presentation.key,
+        item.presentation.preview_target,
+    );
 }
 
 fn focus_control(
@@ -552,7 +508,15 @@ fn focus_control(
         focus_item(document, item);
         return;
     };
-    let Some(preview) = &document.preview_item else {
+    focus_preview(preview_item(document), &focus.card_key, focus.target);
+}
+
+fn focus_preview(
+    address: Option<&ItemAddress>,
+    card_key: &str,
+    target: shrimply_inspector_core::item::PreviewFocusTarget,
+) {
+    let Some(address) = address else {
         return;
     };
     PREVIEW_FOCUS.with_borrow(|preview_focus| {
@@ -561,9 +525,9 @@ fn focus_control(
                 .as_ref()
                 .expect("Qt inspector preview focus requested before installation"),
             shrimply_editor_state::preview_focus::FocusedPreview {
-                item: preview.address.clone(),
-                card_key: focus.card_key.clone(),
-                target: focus.target.resolve(preview.id),
+                item: address.clone(),
+                card_key: card_key.to_owned(),
+                target: target.resolve(address.item_id()),
             },
         );
     });
@@ -580,38 +544,18 @@ fn focus_alpha_mask(
     else {
         return;
     };
-    let item_id = CONTROLLER.with_borrow(|controller| {
-        controller
-            .as_ref()
-            .expect("Qt inspector alpha-mask focus requested before installation")
-            .snapshot()
-            .video
-            .expect("video inspector snapshot must include video presentation")
-            .item_id
-    });
-    let focus = shrimply_inspector_core::alpha_mask::preview_focus(item_id, mask_target, enabled);
-    PREVIEW_FOCUS.with_borrow(|preview_focus| {
-        shrimply_editor_state::preview_focus::set(
-            preview_focus
-                .as_ref()
-                .expect("Qt inspector preview focus requested before installation"),
-            shrimply_editor_state::preview_focus::FocusedPreview {
-                item: address.clone(),
-                card_key: focus.card_key,
-                target: focus.target.resolve(item_id),
-            },
-        );
-    });
+    let focus =
+        shrimply_inspector_core::alpha_mask::preview_focus(address.item_id(), mask_target, enabled);
+    focus_preview(Some(address), &focus.card_key, focus.target);
 }
 
 fn keyframe_snapping() -> (bool, f64) {
-    PREFERENCES.with_borrow(|preferences| {
-        shrimply_inspector_core::keyframe_model::graph_snapping(
-            preferences
-                .as_ref()
-                .expect("Qt inspector keyframe preferences requested before installation"),
-        )
+    with_controller(|controller| {
+        Ok(shrimply_inspector_core::keyframe_model::graph_snapping(
+            controller.preferences(),
+        ))
     })
+    .expect("reading Qt inspector snapping preferences must succeed")
 }
 
 fn trigger_video_control_action(

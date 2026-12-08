@@ -9,11 +9,10 @@ use std::collections::HashMap;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QColor, QMap, QMapPair_QString_QVariant, QString, QStringList, QUrl, QVariant};
-use shrimply_inspector_core::InspectorTarget;
-use shrimply_inspector_ffi::MediaBinSelection;
+use shrimply_inspector_core::{InspectorTarget, list::InspectorListState};
+use shrimply_inspector_ffi::{InspectorCategory, InspectorDocument, MediaBinSelection};
 
 use crate::item::{InspectorAction, InspectorListItem};
-use crate::list::{InspectorDocument, InspectorListState};
 use crate::section::{ControlKind, ControlRowRole, InspectorControl};
 use crate::value_backend::{boolean_action, fraction_value};
 
@@ -37,16 +36,9 @@ fn analysis_presentation(
 ) -> Option<shrimply_inspector_core::AnalysisControlPresentation> {
     let target = target?;
     let action = control.action?;
-    let server_url = crate::PREFERENCES.with_borrow(|preferences| {
-        shrimply_editor_state::preferences::snapshot(
-            preferences
-                .as_ref()
-                .expect("Qt inspector analysis requested before preferences were installed"),
-        )
-        .compute_server_url
-    });
     crate::with_controller(|controller| {
-        controller.control_analysis_presentation(target, action, &server_url)
+        let preferences = shrimply_editor_state::preferences::snapshot(controller.preferences());
+        controller.control_analysis_presentation(target, action, &preferences.compute_server_url)
     })
     .ok()
     .flatten()
@@ -1187,7 +1179,7 @@ impl qobject::InspectorBackend {
         self.rust().document.as_ref()
     }
 
-    fn category(&self, category: i32) -> Option<&crate::list::InspectorCategory> {
+    fn category(&self, category: i32) -> Option<&InspectorCategory> {
         self.document()?.categories.get(index(category)?)
     }
 

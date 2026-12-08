@@ -8766,7 +8766,6 @@ dependencies = [
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-property-model",
- "shrimply-property-transfer",
  "shrimply-timeline-edit",
  "shrimply-tts",
  "shrimply-visual-core",

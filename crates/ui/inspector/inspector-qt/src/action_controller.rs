@@ -43,14 +43,7 @@ pub(super) fn add_visual_modifier(
 
 pub(super) fn paste_visual_modifiers(target: &InspectorTarget) -> Result<usize, String> {
     with_controller(|controller| {
-        PROPERTY_CLIPBOARD.with_borrow(|clipboard| {
-            controller.paste_visual_modifiers(
-                target,
-                clipboard
-                    .as_ref()
-                    .expect("Qt inspector paste requested before installation"),
-            )
-        })
+        controller.paste_visual_modifiers(target, &controller.property_clipboard())
     })
 }
 
@@ -60,14 +53,7 @@ pub(super) fn add_audio_modifier(target: &InspectorTarget, kind: &str) -> Result
 
 pub(super) fn paste_audio_modifiers(target: &InspectorTarget) -> Result<usize, String> {
     with_controller(|controller| {
-        PROPERTY_CLIPBOARD.with_borrow(|clipboard| {
-            controller.paste_audio_modifiers(
-                target,
-                clipboard
-                    .as_ref()
-                    .expect("Qt inspector paste requested before installation"),
-            )
-        })
+        controller.paste_audio_modifiers(target, &controller.property_clipboard())
     })
 }
 
@@ -91,13 +77,8 @@ pub(super) fn activate_control(
     target: &InspectorTarget,
     control: &shrimply_inspector_core::InspectorControl,
 ) -> Result<(), String> {
-    let server_url = PREFERENCES.with_borrow(|preferences| {
-        shrimply_editor_state::preferences::snapshot(
-            preferences
-                .as_ref()
-                .expect("Qt inspector preferences requested before installation"),
-        )
-        .compute_server_url
-    });
-    with_controller(|controller| controller.activate_control(target, control, &server_url))
+    with_controller(|controller| {
+        let preferences = shrimply_editor_state::preferences::snapshot(controller.preferences());
+        controller.activate_control(target, control, &preferences.compute_server_url)
+    })
 }
