@@ -1,10 +1,13 @@
 use std::{collections::VecDeque, io::Write};
 
-use ffmpeg_next::{format::Pixel, frame::Video, software::scaling};
+use ffmpeg_next::{format::Pixel, frame::Video};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use panko::Color;
 
-use super::STREAM_MAX_LONG_EDGE;
+use super::{
+    STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE,
+    scaler::{FrameScaler, ScalerInput},
+};
 
 const MAX_PENDING_MASKS: usize = 64;
 
@@ -40,53 +43,70 @@ impl PendingMasks {
 
 pub(super) struct Resizer {
     pub(super) input: (Pixel, u32, u32),
-    scaler: scaling::Context,
+    scaler: FrameScaler,
     frame: Video,
 }
 
 impl Resizer {
     pub(super) fn new(input: (Pixel, u32, u32), output: (u32, u32)) -> Result<Self, String> {
-        let scaler = scaling::Context::get(
-            input.0,
-            input.1,
-            input.2,
-            input.0,
-            output.0,
-            output.1,
-            scaling::Flags::BILINEAR,
-        )
-        .map_err(|error| error.to_string())?;
         Ok(Self {
             input,
-            scaler,
+            scaler: FrameScaler::new()?,
             frame: Video::new(input.0, output.0, output.1),
         })
     }
 
-    pub(super) fn resize(
-        &mut self,
-        source: &mut Video,
-        premultiplied: bool,
-    ) -> Result<&mut Video, String> {
-        // Filter associated color and alpha together to keep transparent edges clean.
-        if !premultiplied {
-            map_pixels(source, |pixel| {
-                if pixel[3] != u8::MAX {
-                    *pixel = Color::from_srgba(
-                        Color::<f32>::from(Color::from(*pixel))
-                            .premultiply()
-                            .to_array(),
-                    )
-                    .to_array();
-                }
-            });
-        }
-        self.scaler
-            .run(source, &mut self.frame)
-            .map_err(|error| error.to_string())?;
+    pub(super) fn resize(&mut self, source: ScalerInput<'_>) -> Result<&Video, String> {
+        self.scaler.run(source, &mut self.frame)?;
         unpremultiply(&mut self.frame);
-        Ok(&mut self.frame)
+        Ok(&self.frame)
     }
+
+    pub(super) fn halve<'a>(
+        &mut self,
+        mut rows: impl Iterator<Item = &'a [u8]>,
+        premultiplied: bool,
+    ) -> &Video {
+        let width = self.frame.width() as usize * 4;
+        let height = self.frame.height() as usize;
+        let stride = self.frame.stride(0);
+        let associated = |bytes: &[u8]| {
+            let pixel: [u8; 4] = bytes.try_into().expect("packed RGBA pixel");
+            if premultiplied {
+                pixel
+            } else {
+                Color::from(pixel).premultiply().to_array()
+            }
+        };
+        for dst in self.frame.data_mut(0).chunks_mut(stride).take(height) {
+            let upper = rows.next().expect("validated upper source row");
+            let lower = rows.next().expect("validated lower source row");
+            for (dst, (upper, lower)) in dst[..width].as_chunks_mut::<4>().0.iter_mut().zip(
+                upper
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(lower.as_chunks::<8>().0),
+            ) {
+                let samples = [
+                    associated(&upper[..4]),
+                    associated(&upper[4..]),
+                    associated(&lower[..4]),
+                    associated(&lower[4..]),
+                ];
+                *dst = Color::average_packed(samples).unpremultiply().to_array();
+            }
+        }
+        &self.frame
+    }
+}
+
+pub(super) fn premultiply(frame: &mut Video) {
+    map_pixels(frame, |pixel| {
+        if pixel[3] != u8::MAX {
+            *pixel = Color::from(*pixel).premultiply().to_array();
+        }
+    });
 }
 
 pub(super) fn unpremultiply(frame: &mut Video) {
@@ -135,7 +155,7 @@ pub(super) fn apply(mask: &[u8], width: u32, height: u32, rgba: &mut [u8]) -> Re
     if mask.is_empty() {
         return Ok(());
     }
-    if width.max(height) > STREAM_MAX_LONG_EDGE {
+    if width.max(height) > STREAM_MAX_LONG_EDGE || width.min(height) > STREAM_MAX_SHORT_EDGE {
         return Err("Live alpha dimensions exceed the stream size limit".into());
     }
     let pixels = width as usize * height as usize;

@@ -5,8 +5,11 @@ pub use shrimply_project_types::LiveVideoCodec;
 mod alpha;
 #[cfg(all(feature = "stream", target_os = "android"))]
 mod android;
+#[cfg(feature = "stream")]
+mod scaler;
 
-pub const STREAM_MAX_LONG_EDGE: u32 = 960;
+pub const STREAM_MAX_LONG_EDGE: u32 = 1920;
+pub const STREAM_MAX_SHORT_EDGE: u32 = 1080;
 
 #[derive(Clone, Debug)]
 pub struct LiveEncodedPacket {
@@ -24,33 +27,33 @@ pub fn stream_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u
     if width == 0 || height == 0 {
         return (16, 16);
     }
-    let long = width.max(height);
-    let (w, h) = if long > max_long_edge {
-        let num = u64::from(max_long_edge);
-        let den = u64::from(long);
-        (
-            ((u64::from(width) * num) / den) as u32,
-            ((u64::from(height) * num) / den) as u32,
-        )
+    let long = u64::from(width.max(height));
+    let short = u64::from(width.min(height));
+    let max_long = u64::from(max_long_edge).min(long);
+    let max_short = u64::from(STREAM_MAX_SHORT_EDGE).min(short);
+    let (num, den) = if max_short * long < max_long * short {
+        (max_short, short)
     } else {
-        (width, height)
+        (max_long, long)
     };
-    ((w & !1).max(16), (h & !1).max(16))
+    let scale = |edge| (((u64::from(edge) * num / den) as u32) & !1).max(16);
+    (scale(width), scale(height))
 }
 
 #[cfg(feature = "stream")]
 mod codec_impl {
     #[cfg(target_os = "android")]
     use super::android::EncoderSurface;
+    use super::scaler::{FrameScaler, PackedFrame, ScalerInput};
     use super::*;
     use crate::live_preview::{CapturedFrame, PixelFormat, packed_rows};
-    use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
+    use ffmpeg::{codec, format::Pixel, frame, picture};
     use ffmpeg_next as ffmpeg;
 
-    const DEFAULT_STREAM_FPS: i32 = 24;
-    const DEFAULT_BITRATE_BPS: usize = 750_000;
-    const RATE_CONTROL_BUFFER_BITS: usize = DEFAULT_BITRATE_BPS / 4;
-    const KEYFRAME_INTERVAL_SECONDS: u32 = 2;
+    const DEFAULT_STREAM_FPS: i32 = 60;
+    const FULL_HD_BITRATE_BPS: u64 = 5_000_000;
+    const MIN_BITRATE_BPS: u64 = 750_000;
+    const KEYFRAME_INTERVAL_SECONDS: u32 = 1;
     const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
     #[cfg(target_os = "android")]
@@ -145,7 +148,7 @@ mod codec_impl {
         codec: LiveVideoCodec,
         hardware: bool,
         encoder: codec::encoder::video::Encoder,
-        scaler: Option<scaling::Context>,
+        scaler: FrameScaler,
         output_dims: (u32, u32),
         pixel: Pixel,
         input_frame: frame::Video,
@@ -153,6 +156,7 @@ mod codec_impl {
         alpha_resizer: Option<alpha::Resizer>,
         pending_masks: alpha::PendingMasks,
         fps: u64,
+        next_capture_tick: Option<u64>,
         last_pts: Option<i64>,
         force_keyframe: bool,
     }
@@ -178,7 +182,7 @@ mod codec_impl {
                 codec: opened.codec,
                 hardware: opened.hardware,
                 encoder: opened.encoder,
-                scaler: None,
+                scaler: FrameScaler::new()?,
                 output_dims,
                 pixel: opened.pixel,
                 input_frame: frame::Video::empty(),
@@ -186,6 +190,7 @@ mod codec_impl {
                 alpha_resizer: None,
                 pending_masks: alpha::PendingMasks::default(),
                 fps: fps as u64,
+                next_capture_tick: None,
                 last_pts: None,
                 force_keyframe: true,
             })
@@ -202,9 +207,21 @@ mod codec_impl {
             force_keyframe: bool,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
             self.force_keyframe |= force_keyframe;
-            let pts = (pts_us.saturating_mul(self.fps) / MICROSECONDS_PER_SECOND) as i64;
-            if self.last_pts.is_some_and(|last| pts <= last) {
+            // Anchor the cadence to capture time, leaving room for callback jitter at vsync.
+            let tick = pts_us.saturating_mul(self.fps);
+            let next = self.next_capture_tick.unwrap_or(tick);
+            if tick.saturating_add(MICROSECONDS_PER_SECOND / 4) < next {
                 return self.drain_packets();
+            }
+            let interval = MICROSECONDS_PER_SECOND;
+            self.next_capture_tick = Some(if tick > next.saturating_add(interval) {
+                tick.saturating_add(interval)
+            } else {
+                next.saturating_add(interval)
+            });
+            let mut pts = (tick / interval) as i64;
+            if let Some(last) = self.last_pts {
+                pts = pts.max(last + 1);
             }
             match frame {
                 CapturedFrame::Pixels {
@@ -321,18 +338,37 @@ mod codec_impl {
                 (_, false) => Pixel::BGRZ,
             };
             let input = (input_pixel, width, height);
-            prepare_frame(&mut self.input_frame, input);
-            let dst_stride = self.input_frame.stride(0);
-            for (dst, src) in self
-                .input_frame
-                .data_mut(0)
-                .chunks_mut(dst_stride)
-                .zip(rows)
-            {
-                dst[..src.len()].copy_from_slice(src);
-            }
+            let shrink_alpha = with_alpha && (width, height) != self.output_dims;
+            let half_size =
+                shrink_alpha && (width, height) == (self.output_dims.0 * 2, self.output_dims.1 * 2);
             let premultiplied = format == PixelFormat::BgraPremultiplied;
-            let source = if with_alpha && (width, height) != self.output_dims {
+            let borrowed = if !with_alpha || (shrink_alpha && premultiplied && !half_size) {
+                PackedFrame::from_padded_rows(input, stride, bytes)
+            } else {
+                None
+            };
+            if !half_size && borrowed.is_none() {
+                prepare_frame(&mut self.input_frame, input);
+                let dst_stride = self.input_frame.stride(0);
+                for (dst, src) in self
+                    .input_frame
+                    .data_mut(0)
+                    .chunks_mut(dst_stride)
+                    .zip(rows.clone())
+                {
+                    dst[..src.len()].copy_from_slice(src);
+                }
+                // Resize associated color together with alpha to keep edges clean.
+                if shrink_alpha && !premultiplied {
+                    alpha::premultiply(&mut self.input_frame);
+                } else if with_alpha && !shrink_alpha && premultiplied {
+                    alpha::unpremultiply(&mut self.input_frame);
+                }
+            }
+            let input_frame = borrowed
+                .as_ref()
+                .map_or_else(|| ScalerInput::from(&self.input_frame), ScalerInput::from);
+            let (source, alpha_zlib) = if shrink_alpha {
                 if self
                     .alpha_resizer
                     .as_ref()
@@ -340,51 +376,25 @@ mod codec_impl {
                 {
                     self.alpha_resizer = Some(alpha::Resizer::new(input, self.output_dims)?);
                 }
-                self.alpha_resizer
+                let resizer = self
+                    .alpha_resizer
                     .as_mut()
-                    .expect("alpha resizer initialized")
-                    .resize(&mut self.input_frame, premultiplied)?
+                    .expect("alpha resizer initialized");
+                let resized = if half_size {
+                    resizer.halve(rows, premultiplied)
+                } else {
+                    resizer.resize(input_frame)?
+                };
+                (resized.into(), alpha::compress(resized)?)
+            } else if with_alpha {
+                (input_frame, alpha::compress(&self.input_frame)?)
             } else {
-                if with_alpha && premultiplied {
-                    alpha::unpremultiply(&mut self.input_frame);
-                }
-                &mut self.input_frame
+                (input_frame, Vec::new())
             };
-            let alpha_zlib = if with_alpha {
-                alpha::compress(source)?
-            } else {
-                Vec::new()
-            };
-            let source_format = (source.format(), source.width(), source.height());
             let output_format = (self.pixel, self.output_dims.0, self.output_dims.1);
-            let encoded = if !with_alpha && source_format == output_format {
-                source
-            } else {
-                if self.scaler.as_ref().is_none_or(|scaler| {
-                    let input = scaler.input();
-                    (input.format, input.width, input.height) != source_format
-                }) {
-                    self.scaler = Some(
-                        scaling::Context::get(
-                            source_format.0,
-                            source_format.1,
-                            source_format.2,
-                            self.pixel,
-                            self.output_dims.0,
-                            self.output_dims.1,
-                            scaling::Flags::BILINEAR,
-                        )
-                        .map_err(|error| error.to_string())?,
-                    );
-                }
-                prepare_frame(&mut self.encoded_frame, output_format);
-                self.scaler
-                    .as_mut()
-                    .expect("scaler initialized")
-                    .run(source, &mut self.encoded_frame)
-                    .map_err(|error| error.to_string())?;
-                &mut self.encoded_frame
-            };
+            prepare_frame(&mut self.encoded_frame, output_format);
+            self.scaler.run(source, &mut self.encoded_frame)?;
+            let encoded = &mut self.encoded_frame;
             encoded.set_pts(Some(pts));
             encoded.set_kind(if self.force_keyframe {
                 picture::Type::I
@@ -451,12 +461,12 @@ mod codec_impl {
     }
 
     #[cfg(target_os = "android")]
-    fn aligned_stream_edge(edge: u32, alignment: u32) -> Option<u32> {
+    fn aligned_stream_edge(edge: u32, alignment: u32, limit: u32) -> Option<u32> {
         let alignment = alignment.max(2);
         edge.checked_next_multiple_of(alignment)
-            .filter(|&size| size <= STREAM_MAX_LONG_EDGE)
+            .filter(|&size| size <= limit)
             .or_else(|| {
-                let aligned = STREAM_MAX_LONG_EDGE / alignment * alignment;
+                let aligned = limit / alignment * alignment;
                 (aligned >= 16).then_some(aligned)
             })
     }
@@ -476,12 +486,17 @@ mod codec_impl {
         let candidates = ENCODER_CANDIDATES.iter().flat_map(|candidate| {
             #[cfg(target_os = "android")]
             if candidate.name.ends_with("_mediacodec") {
+                let (max_width, max_height) = if width >= height {
+                    (STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE)
+                } else {
+                    (STREAM_MAX_SHORT_EDGE, STREAM_MAX_LONG_EDGE)
+                };
                 return hardware
                     .iter()
                     .filter(|(codec, _, _, _)| *codec == candidate.codec)
                     .filter_map(|(_, name, width_alignment, height_alignment)| {
-                        let width = aligned_stream_edge(width, *width_alignment)?;
-                        let height = aligned_stream_edge(height, *height_alignment)?;
+                        let width = aligned_stream_edge(width, *width_alignment, max_width)?;
+                        let height = aligned_stream_edge(height, *height_alignment, max_height)?;
                         Some((candidate, Some(name.as_str()), width, height))
                     })
                     .collect();
@@ -510,8 +525,14 @@ mod codec_impl {
             encoder.set_format(pixel);
             encoder.set_time_base(rate.invert());
             encoder.set_frame_rate(Some(rate));
-            encoder.set_bit_rate(DEFAULT_BITRATE_BPS);
-            encoder.set_max_bit_rate(DEFAULT_BITRATE_BPS);
+            let pixel_rate = u64::from(width) * u64::from(height) * fps as u64;
+            let full_hd_rate = u64::from(STREAM_MAX_LONG_EDGE)
+                * u64::from(STREAM_MAX_SHORT_EDGE)
+                * DEFAULT_STREAM_FPS as u64;
+            let bitrate =
+                (FULL_HD_BITRATE_BPS * pixel_rate / full_hd_rate).max(MIN_BITRATE_BPS) as usize;
+            encoder.set_bit_rate(bitrate);
+            encoder.set_max_bit_rate(bitrate);
             encoder.set_max_b_frames(0);
             encoder.set_gop(
                 (fps as u32)
@@ -520,8 +541,8 @@ mod codec_impl {
             );
 
             let mut options = ffmpeg::Dictionary::new();
-            options.set("minrate", &DEFAULT_BITRATE_BPS.to_string());
-            options.set("bufsize", &RATE_CONTROL_BUFFER_BITS.to_string());
+            options.set("minrate", &bitrate.to_string());
+            options.set("bufsize", &(bitrate / 4).to_string());
             if let Some(device_name) = device_name {
                 options.set("codec_name", device_name);
             }
@@ -606,7 +627,7 @@ mod codec_impl {
                         width,
                         height,
                         fps,
-                        bitrate = DEFAULT_BITRATE_BPS,
+                        bitrate,
                         "Opened live preview stream encoder"
                     );
                     return Ok(opened);
@@ -625,7 +646,7 @@ mod codec_impl {
     pub struct LiveVideoDecoder {
         decoder: codec::decoder::Video,
         output_dims: (u32, u32),
-        scaler: Option<scaling::Context>,
+        scaler: FrameScaler,
         decoded: frame::Video,
         rgba: frame::Video,
         synced: bool,
@@ -646,12 +667,13 @@ mod codec_impl {
             unsafe {
                 (*context.as_mut_ptr()).flags |= ffmpeg::sys::AV_CODEC_FLAG_LOW_DELAY as i32;
                 (*context.as_mut_ptr()).thread_count = 2;
+                (*context.as_mut_ptr()).thread_type = ffmpeg::sys::FF_THREAD_SLICE;
             }
             let decoder = context.decoder().video().map_err(|e| e.to_string())?;
             Ok(Self {
                 decoder,
                 output_dims,
-                scaler: None,
+                scaler: FrameScaler::new()?,
                 decoded: frame::Video::empty(),
                 rgba: frame::Video::empty(),
                 synced: false,
@@ -704,7 +726,6 @@ mod codec_impl {
                     Ok(()) => {
                         let w = self.decoded.width();
                         let h = self.decoded.height();
-                        let fmt = self.decoded.format();
                         if w == 0 || h == 0 {
                             continue;
                         }
@@ -712,29 +733,10 @@ mod codec_impl {
                         if !mask.is_empty() && (w, h) != self.output_dims {
                             return Err("Live alpha dimensions do not match decoded video".into());
                         }
-                        if self.scaler.as_ref().is_none_or(|scaler| {
-                            let input = scaler.input();
-                            (input.format, input.width, input.height) != (fmt, w, h)
-                        }) {
-                            self.scaler = Some(
-                                scaling::Context::get(
-                                    fmt,
-                                    w,
-                                    h,
-                                    Pixel::RGBA,
-                                    w,
-                                    h,
-                                    scaling::Flags::BILINEAR,
-                                )
-                                .map_err(|e| e.to_string())?,
-                            );
+                        if (self.rgba.width(), self.rgba.height()) != (w, h) {
                             self.rgba = frame::Video::new(Pixel::RGBA, w, h);
                         }
-                        self.scaler
-                            .as_mut()
-                            .expect("decoder scaler initialized")
-                            .run(&self.decoded, &mut self.rgba)
-                            .map_err(|e| e.to_string())?;
+                        self.scaler.run(&self.decoded, &mut self.rgba)?;
                         let row_bytes = w as usize * 4;
                         let stride = self.rgba.stride(0);
                         let src = self.rgba.data(0);

@@ -11,6 +11,8 @@ use std::sync::{
 use uuid::Uuid;
 
 const BYTES_PER_PIXEL: usize = 4;
+#[cfg(feature = "stream")]
+pub(crate) const PACKED_FRAME_PADDING: usize = 16;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -520,13 +522,22 @@ impl ItemCapture {
         }
         let (taps, display) = self.audience();
         if !taps.is_empty() {
+            if packed_rows(width, height, stride, bytes).is_none() {
+                return;
+            }
+            let mut padded = Arc::<[u8]>::new_uninit_slice(bytes.len() + PACKED_FRAME_PADDING);
+            let (pixels, padding) = Arc::get_mut(&mut padded)
+                .expect("new capture allocation")
+                .split_at_mut(bytes.len());
+            pixels.write_copy_of_slice(bytes);
+            padding.fill(std::mem::MaybeUninit::new(0));
             let source = CapturedFrame::Pixels {
                 width,
                 height,
                 display_size,
                 stride,
                 format,
-                bytes: bytes.into(),
+                bytes: unsafe { padded.assume_init() },
             };
             for tap in taps {
                 tap(source.clone());

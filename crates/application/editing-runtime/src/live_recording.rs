@@ -25,14 +25,16 @@ use shrimply_project_document::project::{
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_project_protocol::{
     LiveFrame, LiveRecordingClip, LiveRecordingRequest, LiveRecordingSessionState,
-    LiveSessionSummary, LiveStreamKind,
+    LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
 };
 use shrimply_project_service::ProjectClient;
 use shrimply_project_types::{DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap};
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_video_recording::live_preview::{self, CapturedFrame};
-use shrimply_video_recording::live_stream::{LiveVideoDecoder, LiveVideoEncoder};
+use shrimply_video_recording::live_stream::{
+    LiveVideoDecoder, LiveVideoEncoder, STREAM_MAX_LONG_EDGE, stream_dimensions,
+};
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
 
@@ -65,7 +67,8 @@ pub enum MicrophonePermission {
 #[cfg(not(target_os = "android"))]
 const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
-const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(8);
+const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(3);
+const LIVE_VIDEO_FALLBACK_LONG_EDGE: u32 = 1280;
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
@@ -1665,16 +1668,17 @@ impl ActivePublishStream {
         let stop = Arc::new(AtomicBool::new(false));
         let force_keyframe = Arc::new(AtomicBool::new(false));
         let wire_capacity = match kind {
-            LiveStreamKind::Video => 4,
+            LiveStreamKind::Video => 1,
             LiveStreamKind::Audio => 16,
         };
         let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(wire_capacity);
 
         let tap = match kind {
             LiveStreamKind::Video => {
-                let (frame_tx, frame_rx) = async_channel::bounded::<CapturedFrame>(1);
+                let (frame_tx, frame_rx) = async_channel::bounded::<(u64, CapturedFrame)>(1);
+                let start = Instant::now();
                 let tap: Arc<live_preview::FrameTap> = Arc::new(move |frame| {
-                    let _ = frame_tx.force_send(frame);
+                    let _ = frame_tx.force_send((start.elapsed().as_micros() as u64, frame));
                 });
                 live_preview::register_tap(item_id, Arc::downgrade(&tap));
 
@@ -1687,18 +1691,23 @@ impl ActivePublishStream {
                     let mut encoder: Option<LiveVideoEncoder> = None;
                     let mut allow_hardware = true;
                     let mut last_format = ((0, 0), (0, 0));
+                    let mut long_edge = STREAM_MAX_LONG_EDGE;
                     let mut seq = 1_u64;
-                    let start = Instant::now();
                     while !enc_stop.load(Ordering::Acquire) {
                         let frame = runtime.block_on(async {
                             tokio::time::timeout(LIVE_VIDEO_PACKET_POLL, frame_rx.recv()).await
                         });
                         let packets = match frame {
-                            Ok(Ok(frame)) => {
+                            Ok(Ok((capture_us, frame))) => {
                                 let (w, h) = frame.dimensions();
                                 let format = ((w, h), frame.display_dimensions());
+                                if last_format != format {
+                                    long_edge = STREAM_MAX_LONG_EDGE;
+                                }
                                 if encoder.is_none() || last_format != format {
-                                    match LiveVideoEncoder::new(w, h, None, allow_hardware) {
+                                    let (width, height) = stream_dimensions(w, h, long_edge);
+                                    match LiveVideoEncoder::new(width, height, None, allow_hardware)
+                                    {
                                         Ok(enc) => {
                                             last_format = format;
                                             encoder = Some(enc);
@@ -1714,7 +1723,7 @@ impl ActivePublishStream {
                                     .expect("initialized live stream encoder")
                                     .encode_frame(
                                         &frame,
-                                        start.elapsed().as_micros() as u64,
+                                        capture_us,
                                         enc_kf.swap(false, Ordering::AcqRel),
                                     )
                             }
@@ -1741,6 +1750,18 @@ impl ActivePublishStream {
                                 break;
                             }
                         };
+                        if packets.iter().any(|packet| {
+                            packet.data.len() + packet.alpha_zlib.len() > MAX_LIVE_FRAME_BYTES
+                        }) {
+                            if long_edge == LIVE_VIDEO_FALLBACK_LONG_EDGE {
+                                tracing::warn!(%item_id, "live preview packet exceeds server size limit");
+                                break;
+                            }
+                            tracing::debug!(%item_id, "reducing live preview size to preserve alpha within the server packet budget");
+                            long_edge = LIVE_VIDEO_FALLBACK_LONG_EDGE;
+                            encoder = None;
+                            continue;
+                        }
                         let (_, (capture_width, capture_height)) = last_format;
                         for pkt in packets {
                             let wire = LiveFrame {
