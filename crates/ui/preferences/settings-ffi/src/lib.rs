@@ -7,6 +7,7 @@ mod desktop;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod nonfree;
 mod project_servers;
+mod search;
 pub mod shortcuts;
 mod trust;
 use serde_json::{Value, json};
@@ -29,6 +30,7 @@ pub fn probe_compute_server(
 #[derive(Default)]
 pub struct Preferences {
     shortcuts: Option<shortcuts::ShortcutSettings>,
+    search_query: String,
     preferences: preferences::remote::PreferencesUi,
     fonts: shrimply_font_picker_ffi::Picker,
     trust: trust::Sources,
@@ -70,7 +72,9 @@ impl Preferences {
 
     pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
         if let Some(shortcuts) = &self.shortcuts {
-            return shortcuts.snapshot(store);
+            let mut document = shortcuts.snapshot(store, &self.search_query);
+            search::register(&mut document, &self.search_query);
+            return document;
         }
         self.poll_fonts(store);
         let document = self.preferences.snapshot(store);
@@ -119,6 +123,7 @@ impl Preferences {
         self.desktop.decorate(store, &mut document);
         document["pending"] = json!(self.has_pending_changes());
         document["close_command"] = json!({"action":"preferences_close"});
+        search::register(&mut document, &self.search_query);
         document
     }
 
@@ -136,8 +141,17 @@ impl Preferences {
         request: &Value,
         path: Option<&Path>,
     ) -> Result<Value, String> {
-        if let Some(shortcuts) = &mut self.shortcuts {
-            return shortcuts.apply(store, request);
+        if request["action"] == "category_search" {
+            self.search_query = request["query"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            return Ok(self.snapshot(store));
+        }
+        if let Some(shortcuts) = &self.shortcuts {
+            shortcuts.apply(store, request)?;
+            return Ok(self.snapshot(store));
         }
         self.reveal = None;
         let path = path.or_else(|| request["path"].as_str().map(Path::new));
