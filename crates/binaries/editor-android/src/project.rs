@@ -1008,6 +1008,7 @@ fn menu_effect(action: Action) -> Option<&'static str> {
         Action::NewProject | Action::OpenProject | Action::SaveAs | Action::About => action.id(),
         Action::Save => "flush",
         Action::Preferences => "show_preferences",
+        Action::Shortcuts => "show_shortcuts",
         Action::Import => "pick_media",
         Action::Close => "close_workspace",
         _ => return None,

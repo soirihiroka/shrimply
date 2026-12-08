@@ -7987,6 +7987,7 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-keyframe-graph-nori",
  "shrimply-pointer-lock-wayland",
+ "shrimply-preferences-core",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-surface-gl",

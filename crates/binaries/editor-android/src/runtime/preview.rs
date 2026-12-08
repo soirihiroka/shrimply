@@ -41,6 +41,7 @@ impl Runtime {
             "speed_label": model.speed_tooltip,
             "close_label": shrimply_i18n::text("Close"),
             "paint": self.preview_paint_controls(),
+            "clipboard":self.preview_clipboard.as_ref().map(|(serial, text)| json!({"serial":serial,"clipboard_text":text})),
             "text_selection": text.filter(|text| text.available).map(|text| json!({
                 "label":shrimply_i18n::text(toolbar::TEXT_SELECTION_LABEL),
                 "icon":toolbar::TEXT_SELECTION_ICON,
@@ -94,6 +95,19 @@ impl Runtime {
         self.preview_interaction
             .recognized_text(self.preview_clock())?
             .text()
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn copy_preview_shortcut(&mut self) -> bool {
+        let Some(text) = self.preview_selected_text() else {
+            return false;
+        };
+        let serial = self
+            .preview_clipboard
+            .as_ref()
+            .map_or(1, |(serial, _)| serial + 1);
+        self.preview_clipboard = Some((serial, text));
+        true
     }
 
     pub fn clear_preview_text(&mut self) -> bool {

@@ -466,12 +466,25 @@ fn run_project(
             while let Some(event) = events.pop_front() {
                 use crate::input::Input;
                 use shrimply_components_nori::input::TouchPhase;
+                use shrimply_preferences_core::shortcuts::{Command, Scope};
                 use shrimply_timeline_nori::scene::Event;
+                let event = if let Input::Shortcut(chord) = event {
+                    let preferences = &runtime.backend.preferences;
+                    let Some(input) = [Scope::Editor, Scope::Playback, Scope::Timeline]
+                        .into_iter()
+                        .find_map(|scope| crate::input::key_input(preferences, chord, scope))
+                    else {
+                        continue;
+                    };
+                    input
+                } else {
+                    event
+                };
                 let begins_edit = match &event {
                     Input::Scene(Event::Press { .. } | Event::ContextMenu { .. })
                     | Input::Key(_)
                     | Input::History { .. }
-                    | Input::TogglePlaying
+                    | Input::Playback(Command::PlayPause)
                     | Input::Preview { phase: 0, .. }
                     | Input::PreviewPen { phase: 0, .. }
                     | Input::PreviewContext { .. } => true,
@@ -551,9 +564,9 @@ fn run_project(
                             runtime.error = Some(error);
                         }
                     }
-                    crate::input::Input::TogglePlaying => player::toggle_playing(&runtime.player),
-                    crate::input::Input::AdvancePlaybackSpeed => {
-                        player::step_playback_speed_forward(&runtime.player)
+                    Input::Shortcut(_) => unreachable!("shortcut resolved before dispatch"),
+                    Input::Playback(command) => {
+                        shrimply_editor_state::shortcuts::playback(&runtime.player, command)
                     }
                     crate::input::Input::History { redo } => {
                         runtime
@@ -588,26 +601,26 @@ fn run_project(
                         runtime.show_preview_context(point, touch);
                         changed = true;
                     }
-                    crate::input::Input::PreviewKey { event, character } => {
-                        use shrimply_preview_interaction_nori::surface::{KeyState, Modifiers};
-                        match runtime.preview_keyboard(event) {
-                            Ok(false)
-                                if event.state == KeyState::Pressed
-                                    && !event.modifiers.contains(Modifiers::ALT)
-                                    && !event.modifiers.contains(Modifiers::META) =>
-                            {
-                                if let Some(fallback) = character.and_then(|character| {
-                                    crate::input::key_input(
-                                        character,
-                                        event.modifiers.contains(Modifiers::CONTROL),
-                                        event.modifiers.contains(Modifiers::SHIFT),
-                                    )
-                                }) {
-                                    events.push_front(fallback);
-                                }
+                    Input::PreviewKey { event, chord } => {
+                        use shrimply_preview_interaction_nori::surface::KeyState;
+                        let pressed = chord.filter(|_| event.state == KeyState::Pressed);
+                        let preferences = &runtime.backend.preferences;
+                        if let Some(input) = pressed.and_then(|chord| {
+                            [Scope::Editor, Scope::Playback]
+                                .into_iter()
+                                .find_map(|scope| {
+                                    crate::input::key_input(preferences, chord, scope)
+                                })
+                        }) {
+                            events.push_front(input);
+                        } else if !pressed.is_some_and(|chord| {
+                            crate::input::resolve_shortcut(preferences, chord, Scope::Preview)
+                                == Some(Command::CopyPreviewText)
+                        }) || !runtime.copy_preview_shortcut()
+                        {
+                            if let Err(error) = runtime.preview_keyboard(event) {
+                                runtime.error = Some(error);
                             }
-                            Ok(_) => {}
-                            Err(error) => runtime.error = Some(error),
                         }
                         changed = true;
                     }
@@ -1987,6 +2000,22 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_dragOver<'caller>(
         })
         .resolve::<ThrowRuntimeExAndDefault>();
 }
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_recordShortcut<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    key: jint,
+    character: jint,
+    flags: jint,
+) -> JString<'caller> {
+    unowned.with_env(|env| -> jni::errors::Result<JString<'caller>> {
+        use shrimply_preferences_core::shortcuts::Platform;
+        let document = crate::input::android_chord(key, character as u32, flags as u32)
+            .map_or_else(|| json!({}), |chord| json!({"chord":chord.to_string(),"label":chord.label(Platform::Android)}));
+        env.new_string(document.to_string())
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_input(
     env: *mut JNIEnv,

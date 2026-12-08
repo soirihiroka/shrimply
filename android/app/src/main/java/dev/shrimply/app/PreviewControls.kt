@@ -300,7 +300,7 @@ private fun BoxScope.TouchTextActions(menu: JSONObject, selection: JSONObject, s
     LaunchedEffect(actionMode, rect) { actionMode?.invalidateContentRect() }
 }
 
-private fun copyPreviewText(context: android.content.Context, result: JSONObject) {
+internal fun copyPreviewText(context: android.content.Context, result: JSONObject) {
     if (result.isNull("clipboard_text")) return
     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", result.getString("clipboard_text")))
@@ -310,8 +310,6 @@ private fun copyPreviewText(context: android.content.Context, result: JSONObject
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun Modifier.previewInput(timeline: TimelineSession): Modifier = composed {
     val density = LocalDensity.current.density
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val viewConfiguration = android.view.ViewConfiguration.get(context)
     val focus = remember { FocusRequester() }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -327,16 +325,8 @@ internal fun Modifier.previewInput(timeline: TimelineSession): Modifier = compos
         val event = key.nativeKeyEvent
         if (event.isSystem || event.keyCode == KeyEvent.KEYCODE_TAB) return@onPreviewKeyEvent false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return@onPreviewKeyEvent false
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_C && event.isCtrlPressed &&
-            !event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed &&
-            timeline.snapshot.value.optJSONObject("preview_controls")?.optJSONObject("text_selection")?.optBoolean("has_selection") == true) {
-            scope.launch { copyPreviewText(context, timeline.request("preview_copy_text")) }
-            return@onPreviewKeyEvent true
-        }
-        val flags = (if (event.isShiftPressed) 4 else 0) or (if (event.isCtrlPressed) 8 else 0) or
-            (if (event.isAltPressed) 16 else 0) or (if (event.isMetaPressed) 32 else 0)
         timeline.input(floatArrayOf(42f, event.keyCode.toFloat(),
-            event.getUnicodeChar(event.metaState and KeyEvent.META_CTRL_MASK.inv()).toFloat(), flags.toFloat(),
+            event.shortcutCharacter().toFloat(), event.shortcutModifiers().toFloat(),
             if (event.action == KeyEvent.ACTION_UP) 1f else 0f, event.repeatCount.toFloat()))
         true
     }.onFocusChanged { state ->

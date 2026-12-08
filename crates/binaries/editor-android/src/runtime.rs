@@ -77,10 +77,12 @@ pub(crate) struct Runtime {
     pub framegraphs: shrimply_inspector_ffi::remote::graph::Graphs,
     pub graph_dirty: bool,
     preferences_ui: shrimply_settings_ffi::Preferences,
+    shortcut_settings: shrimply_settings_ffi::Preferences,
     pub preview_interaction: Surface,
     preview_size: panko::Vec2,
     preview_density: f32,
     preview_context: Option<preview::Menu>,
+    preview_clipboard: Option<(u64, String)>,
     inspector_stamp: Option<(u64, Time, shrimply_inspector_core::InspectorTarget)>,
     pub inspector_visible: bool,
     #[cfg(target_os = "android")]
@@ -149,10 +151,14 @@ impl Runtime {
             framegraphs: Default::default(),
             graph_dirty: true,
             preferences_ui: Default::default(),
+            shortcut_settings: shrimply_settings_ffi::Preferences::for_shortcuts(
+                shrimply_preferences_core::shortcuts::Platform::Android,
+            ),
             preview_interaction,
             preview_size: panko::Vec2::ZERO,
             preview_density: 1.0,
             preview_context: None,
+            preview_clipboard: None,
             inspector_stamp: None,
             inspector_visible: true,
             context_menu: None,
@@ -402,6 +408,9 @@ impl Runtime {
                 )?;
                 Ok(layout.json())
             }
+            "shortcut_settings" => self
+                .shortcut_settings
+                .apply(&self.backend.preferences, request),
             "preferences_schema" | "preferences" => {
                 let previous_font = shrimply_preferences_core::snapshot(&self.backend.preferences)
                     .default_text_font_family;

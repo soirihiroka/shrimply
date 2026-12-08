@@ -390,6 +390,8 @@ internal fun ProjectApp(
                     }
                 } })
         } else {
+            var shortcutsOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
+            if (shortcutsOpen) KeyboardShortcutsDialog(timeline) { shortcutsOpen = false }
             Editor(timeline, files, project, playback, status, !busy,
                 onError = { error = it },
                 syncError = event.optString("sync_error").takeUnless { event.isNull("sync_error") },
@@ -410,6 +412,7 @@ internal fun ProjectApp(
                         "save-as" -> exportFolder.launch(null)
                         "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
                         "show_preferences" -> openSettings()
+                        "show_shortcuts" -> { shortcutsOpen = true }
                         "about" -> context.startActivity(Intent(context, AboutActivity::class.java))
                         "close_workspace" -> closeProject()
                         else -> error("Unknown Android project menu effect: $effect")
@@ -751,6 +754,16 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption(),
     onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val clipboard = timeline.snapshot.value.optJSONObject("preview_controls")?.optJSONObject("clipboard")
+    var copiedSerial by rememberSaveable(timeline.identity) { mutableLongStateOf(0L) }
+    LaunchedEffect(clipboard?.optLong("serial")) {
+        val serial = clipboard?.optLong("serial") ?: return@LaunchedEffect
+        if (serial > copiedSerial) {
+            copyPreviewText(context, clipboard)
+            copiedSerial = serial
+        }
+    }
     val inspectorState = rememberSaveableStateHolder()
     val projectScope = rememberCoroutineScope()
     var settingsDocument by remember(project.getString("path")) { mutableStateOf<JSONObject?>(null) }

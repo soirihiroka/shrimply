@@ -1,15 +1,16 @@
 use crate::{export, player_state, project};
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::{
-    EXPRESSION_FORMAT_ACTION, I18nMenuExt, activate_code_editor_history,
+    EXPRESSION_FORMAT_ACTION, I18nMenuExt, activate_code_editor_history_command,
 };
 use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
 };
 use shrimply_inspector_gtk::EBI_SOURCE_SAVE_ACTION;
+use shrimply_preferences_core::shortcuts::{self, Command, Platform, Scope};
 use std::rc::Rc;
 
 pub(crate) fn add(
@@ -58,38 +59,45 @@ pub(crate) fn add(
         },
     );
 
-    if let Some(app) = window.application() {
-        for (action, accelerators) in [
-            (Action::NewProject, &["<Primary>n"][..]),
-            (Action::OpenProject, &["<Primary>o"][..]),
-            (Action::Save, &["<Primary>s"][..]),
-            (Action::SaveAs, &["<Primary><Shift>s"][..]),
-            (Action::Undo, &["<Primary>z"][..]),
-            (Action::Redo, &["<Primary><Shift>z", "<Primary>y"][..]),
-            (Action::Preferences, &["<Primary>comma"][..]),
-            (Action::Shortcuts, &["<Primary>question"][..]),
-        ] {
-            app.set_accels_for_action(&format!("win.{}", action.id()), accelerators);
-        }
-    }
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let preferences = session.preferences.clone();
     keys.connect_key_pressed(glib::clone!(
         #[weak]
         window,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, modifiers| {
-            let modifiers = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
-            gtk::prelude::RootExt::focus(&window)
-                .is_some_and(|focus| {
-                    activate_code_editor_history(&focus, key, modifiers)
-                        || (key == gdk::Key::s
-                            && modifiers == gdk::ModifierType::CONTROL_MASK
-                            && [EBI_SOURCE_SAVE_ACTION, EXPRESSION_FORMAT_ACTION]
-                                .into_iter()
-                                .any(|action| focus.activate_action(action, None).is_ok()))
+            if window.visible_dialog().is_some() {
+                return glib::Propagation::Proceed;
+            }
+            let Some(command) =
+                shrimply_components_gtk::shortcuts::chord(key, modifiers).and_then(|chord| {
+                    shortcuts::resolve(&preferences, Scope::Editor, Platform::Gtk, chord)
                 })
+            else {
+                return glib::Propagation::Proceed;
+            };
+            if let Some(focus) = gtk::prelude::RootExt::focus(&window) {
+                if matches!(command, Command::Undo | Command::Redo) {
+                    if activate_code_editor_history_command(&focus, command == Command::Redo) {
+                        return glib::Propagation::Stop;
+                    }
+                    if focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>() {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+                if command == Command::Save
+                    && [EBI_SOURCE_SAVE_ACTION, EXPRESSION_FORMAT_ACTION]
+                        .into_iter()
+                        .any(|action| focus.activate_action(action, None).is_ok())
+                {
+                    return glib::Propagation::Stop;
+                }
+            }
+            window
+                .activate_action(&format!("win.{}", command.id()), None)
+                .is_ok()
                 .into()
         }
     ));
@@ -105,6 +113,14 @@ pub(crate) fn add(
     shrimply_components_gtk::ui::adaptive_menu(&menu_button, "win", window);
     let export_button =
         export::build_export_button(window, session.project.clone(), session.preferences.clone());
+    add_action(window, Command::Export.id(), {
+        let button = export_button.downgrade();
+        move || {
+            if let Some(button) = button.upgrade() {
+                button.emit_clicked();
+            }
+        }
+    });
     let header_right = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     header_right.append(&export_button);
     header_right.append(&menu_button);
@@ -118,7 +134,10 @@ fn host_action(action: Action) -> Option<HostAction> {
         Action::NewProject => |window, _, _| launch_project_dialog(window, Action::NewProject),
         Action::OpenProject => |window, _, _| launch_project_dialog(window, Action::OpenProject),
         Action::SaveAs => show_save_as_dialog,
-        Action::Shortcuts => |window, _, _| show_shortcuts_dialog(window),
+        Action::Shortcuts => |window, _, session| {
+            shrimply_preferences_gtk::page::show_shortcuts(window, session.preferences.clone());
+        },
+        Action::Close => |window, _, _| window.close(),
         Action::Preferences => |window, _, session| {
             shrimply_preferences_gtk::page::show_settings(window, session.preferences.clone());
         },
@@ -164,7 +183,11 @@ fn append_entries(menu: &gio::Menu, entries: &[Entry], register: &mut impl FnMut
     }
 }
 
-fn add_action<F>(window: &adw::ApplicationWindow, name: &str, activate: F) -> gio::SimpleAction
+pub(crate) fn add_action<F>(
+    window: &adw::ApplicationWindow,
+    name: &str,
+    activate: F,
+) -> gio::SimpleAction
 where
     F: Fn() + 'static,
 {
@@ -172,77 +195,6 @@ where
     action.connect_activate(move |_, _| activate());
     window.add_action(&action);
     action
-}
-
-fn show_shortcuts_dialog(window: &adw::ApplicationWindow) {
-    let shortcuts = adw::ShortcutsDialog::builder()
-        .title(tr!("Keyboard Shortcuts").as_ref())
-        .build();
-    let section = adw::ShortcutsSection::new(Some(tr!("General").as_ref()));
-    section.add(adw::ShortcutsItem::new(
-        tr!("New Project").as_ref(),
-        "Ctrl+N",
-    ));
-    section.add(adw::ShortcutsItem::new(
-        tr!("Open Project").as_ref(),
-        "Ctrl+O",
-    ));
-    section.add(adw::ShortcutsItem::new(tr!("Save").as_ref(), "Ctrl+S"));
-    section.add(adw::ShortcutsItem::new(
-        tr!("Save As").as_ref(),
-        "Ctrl+Shift+S",
-    ));
-    section.add(adw::ShortcutsItem::new(tr!("Undo").as_ref(), "Ctrl+Z"));
-    section.add(adw::ShortcutsItem::new(
-        tr!("Redo").as_ref(),
-        "Ctrl+Shift+Z",
-    ));
-    section.add(adw::ShortcutsItem::new(tr!("Settings").as_ref(), "Ctrl+,"));
-    section.add(adw::ShortcutsItem::new(
-        tr!("Show Keyboard Shortcuts").as_ref(),
-        "Ctrl+?",
-    ));
-    section.add(adw::ShortcutsItem::new(
-        tr!("Play / Pause").as_ref(),
-        "Space",
-    ));
-    section.add(adw::ShortcutsItem::new(tr!("Step playback").as_ref(), "L"));
-    shortcuts.add(section);
-    let timeline = adw::ShortcutsSection::new(Some(tr!("Timeline").as_ref()));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Split all clips at playhead").as_ref(),
-        "S",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Split all clips and select left").as_ref(),
-        "Shift+S",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Ripple trim selected clip to playhead").as_ref(),
-        "Q",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Delete selection").as_ref(),
-        "D",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Ripple cut").as_ref(),
-        "Shift+D",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Cut selection").as_ref(),
-        "Ctrl+X",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Replace selected item properties").as_ref(),
-        "Ctrl+Shift+V",
-    ));
-    timeline.add(adw::ShortcutsItem::new(
-        tr!("Toggle timeline zoom").as_ref(),
-        "Z",
-    ));
-    shortcuts.add(timeline);
-    shortcuts.present(Some(window));
 }
 
 fn launch_project_dialog(window: &adw::ApplicationWindow, action: Action) {

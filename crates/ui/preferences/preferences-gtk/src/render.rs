@@ -27,6 +27,9 @@ impl Section {
         if self.model == *model {
             return;
         }
+        self.widget.set_visible(
+            !items(&model["controls"]).is_empty() || model["header_action"].is_object(),
+        );
         self.widget.set_title(text(&model["label"]));
         if self.model["header_action"] != model["header_action"] {
             let action = &model["header_action"];
@@ -281,6 +284,16 @@ fn widget(control: &Value, bridge: &Rc<Bridge>) -> gtk::Widget {
             });
             picker.set_valign(gtk::Align::Center);
             row.add_suffix(&picker);
+            row.upcast()
+        }
+        "editor" if control["editor"]["shortcut"] == true => {
+            let row = action_row(title, subtitle);
+            let mut action = control.clone();
+            action["label"] = control["display"].clone();
+            let button = action_button(&action, bridge);
+            button.set_tooltip_text(Some(title));
+            row.add_suffix(&button);
+            row.set_activatable_widget(Some(&button));
             row.upcast()
         }
         "editor" => {

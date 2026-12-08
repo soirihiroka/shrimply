@@ -17,6 +17,7 @@ gtk.workspace = true
 num-traits.workspace = true
 shrimply-project-types = { workspace = true }
 shrimply-components-core.workspace = true
+shrimply-preferences-core.workspace = true
 shrimply-cross-ui-core = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-framegraph-nori = { workspace = true }

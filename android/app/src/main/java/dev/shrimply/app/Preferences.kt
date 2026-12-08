@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -535,4 +539,205 @@ private fun PreferencesPage(
         Column(Modifier.fillMaxSize().padding(padding)
             .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier), content = content)
     }
+}
+
+@Composable
+internal fun KeyboardShortcutsDialog(timeline: TimelineSession, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var document by remember { mutableStateOf<JSONObject?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var editor by remember { mutableStateOf<JSONObject?>(null) }
+    var confirmation by remember { mutableStateOf<JSONObject?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val requests = remember { Mutex() }
+    suspend fun request(command: JSONObject) = requests.withLock {
+        if (command.optString("action") != "category_search") failure = null
+        document = timeline.request(JSONObject(command.toString()).put("op", "shortcut_settings"))
+    }
+    LaunchedEffect(timeline.identity) {
+        try {
+            request(JSONObject().put("action", "category_search").put("query", ""))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failure = error.message
+        }
+    }
+    fun submit(command: JSONObject) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            try {
+                request(command)
+                editor = null
+                confirmation = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message
+            } finally {
+                saving = false
+            }
+        }
+    }
+    CategorySettingsDialog(document, failure.takeIf { editor == null }, dismiss,
+        search = { query ->
+            scope.launch {
+                try {
+                    val command = document?.optJSONObject("search")?.getJSONObject("command") ?: return@launch
+                    request(JSONObject(command.toString()).put("query", query))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failure = error.message
+                }
+            }
+        },
+        action = { confirmation = it }) { control ->
+        val shortcut = control.optJSONObject("editor")
+        SettingsRow(control.getString("label"),
+            modifier = if (shortcut == null) Modifier else Modifier.clickable(role = Role.Button) { editor = shortcut },
+            trailing = { control.optString("display").takeIf { it.isNotEmpty() }?.let { Text(it) } })
+    }
+    confirmation?.let { action ->
+        AlertDialog(
+            onDismissRequest = { if (!saving) confirmation = null },
+            title = { Text(action.getString("title")) },
+            text = { Text(action.getString("body")) },
+            confirmButton = {
+                val choice = action.getJSONArray("choices").getJSONObject(0)
+                TextButton({ submit(choice.getJSONObject("command")) }, enabled = !saving) { Text(choice.getString("label")) }
+            },
+            dismissButton = { TextButton({ confirmation = null }, enabled = !saving) { Text(action.getString("close_label")) } },
+        )
+    }
+    editor?.let { model ->
+        ShortcutRecorder(model, failure, saving, { editor = null; failure = null }, ::submit)
+    }
+}
+
+@Composable
+private fun CategorySettingsDialog(
+    document: JSONObject?,
+    failure: String?,
+    dismiss: () -> Unit,
+    search: (String) -> Unit,
+    action: (JSONObject) -> Unit,
+    control: @Composable (JSONObject) -> Unit,
+) {
+    val pages = document?.optJSONArray("controls")?.objects().orEmpty()
+    val searchModel = document?.optJSONObject("search")
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val current = pages.firstOrNull { it.optString("id") == selected } ?: pages.firstOrNull()
+    androidx.compose.ui.window.Dialog(dismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxWidth(.94f).widthIn(max = 900.dp).heightIn(max = 680.dp),
+            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(document?.optString("title") ?: tr("Keyboard Shortcuts"), Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge)
+                    IconButton(dismiss) {
+                        Icon(iconVector("window-close-symbolic"), document?.optString("close_label") ?: tr("Close"))
+                    }
+                }
+                if (searchModel != null) {
+                    OutlinedTextField(query, onValueChange = {
+                        query = it
+                        if (it.isNotEmpty()) selected = searchModel.optString("results_page")
+                        search(it)
+                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
+                        placeholder = { Text(searchModel.getString("placeholder")) })
+                }
+                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    val wide = maxWidth >= 520.dp
+                    val navigation: @Composable (Modifier) -> Unit = { modifier ->
+                        Column(modifier.selectableGroup()) {
+                            pages.forEach { page ->
+                                val active = page == current
+                                SettingsRow(page.getString("label"),
+                                    modifier = Modifier.selectable(active, role = Role.Tab) { selected = page.getString("id") },
+                                    leading = { SettingsIcon(page) })
+                            }
+                        }
+                    }
+                    val details: @Composable (Modifier) -> Unit = { modifier ->
+                        key(current?.optString("id")) {
+                            Column(modifier.verticalScroll(rememberScrollState())) {
+                                current?.getJSONArray("controls")?.objects()?.forEach { group ->
+                                    val header = group.optJSONObject("header_action")
+                                    val controls = group.getJSONArray("controls").objects()
+                                    if (header != null || controls.isNotEmpty()) {
+                                        SettingsGroup(group.optString("label"), headerAction = header?.let {
+                                            { TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) } }
+                                        }) { controls.forEach { control(it) } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (wide) Row {
+                        navigation(Modifier.width(184.dp))
+                        details(Modifier.weight(1f))
+                    } else Column {
+                        var categoriesOpen by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton({ categoriesOpen = true }, enabled = current != null) { Text(current?.optString("label").orEmpty()) }
+                            DropdownMenu(categoriesOpen, { categoriesOpen = false }) {
+                                pages.forEach { page ->
+                                    DropdownMenuItem(text = { Text(page.getString("label")) }, onClick = {
+                                        selected = page.getString("id")
+                                        categoriesOpen = false
+                                    })
+                                }
+                            }
+                        }
+                        details(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutRecorder(model: JSONObject, failure: String?, saving: Boolean, dismiss: () -> Unit, submit: (JSONObject) -> Unit) {
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var recorded by remember(model) { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(model) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = { if (!saving) dismiss() },
+        title = { Text(model.getString("title")) },
+        text = {
+            Column(Modifier.focusRequester(focus).onPreviewKeyEvent { key ->
+                val event = key.nativeKeyEvent
+                if (event.action != KeyEvent.ACTION_DOWN || event.isSystem || event.keyCode in
+                    listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    return@onPreviewKeyEvent false
+                }
+                val chord = JSONObject(NativeTimeline.recordShortcut(event.keyCode, event.shortcutCharacter(), event.shortcutModifiers()))
+                if (chord.has("chord")) recorded = chord
+                true
+            }.focusable()) {
+                Text(model.getString("instruction"))
+                recorded?.let { Text(it.getString("label"), style = MaterialTheme.typography.titleMedium) }
+                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                for (name in listOf("clear", "reset")) {
+                    val action = model.getJSONObject(name)
+                    TextButton({ submit(action.getJSONObject("command")) }, enabled = !saving && action.getBoolean("enabled")) {
+                        Text(action.getString("label"))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                recorded?.let {
+                    submit(JSONObject(model.getJSONObject("command").toString()).put("chord", it.getString("chord")))
+                }
+            }, enabled = !saving && recorded != null) { Text(model.getString("confirm_label")) }
+        },
+        dismissButton = { TextButton(dismiss, enabled = !saving) { Text(model.getString("cancel_label")) } },
+    )
 }
