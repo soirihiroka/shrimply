@@ -1,7 +1,7 @@
 use adw::prelude::*;
 use panko::Color;
 use shrimply_components_core::layered::LayeredPropertyController;
-use shrimply_components_gtk::playback_shortcuts::attach_space_play_toggle;
+use shrimply_components_gtk::playback_shortcuts;
 use shrimply_components_gtk::ui::{
     ColorPicker, InspectorCard, MultilineTextInput, Number2Picker, Number3Picker, NumberPicker,
     ProgressButton, ProgressButtonState, SingleLineTextInput, StringChoice, control_row,
@@ -409,17 +409,10 @@ fn build_ui(app: &adw::Application) {
         .child(&gtk::Label::new(Some("Click, then press Space or L")))
         .height_request(44)
         .build();
-    attach_space_play_toggle(
-        &playback,
-        {
-            let log = log.clone();
-            move || log("toggle playback".to_string())
-        },
-        {
-            let log = log.clone();
-            move || log("step playback speed".to_string())
-        },
-    );
+    playback_shortcuts::attach(&playback, None, {
+        let log = log.clone();
+        move |command| log(command.label().to_owned())
+    });
     general.append(&control_row("Playback keys", &playback));
 
     let general_scroller = gtk::ScrolledWindow::builder()

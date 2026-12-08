@@ -1,13 +1,17 @@
 use super::{Editor, layout};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::Sel;
 use objc2::{DefinedClass, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSMenuToolbarItem,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSApplication, NSMenu, NSMenuItem, NSMenuToolbarItem, NSToolbarFlexibleSpaceItemIdentifier,
+    NSToolbarItem,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, ns_string};
 use shrimply_cross_ui_core::editor::project_menu::{self, Action, Entry};
+use shrimply_editor_state::preferences::{
+    self,
+    shortcuts::{self, Command},
+};
 
 fn item(
     menu: &NSMenu,
@@ -42,7 +46,13 @@ pub fn export_menu(editor: &Editor) -> Retained<NSMenu> {
     let mtm = editor.mtm();
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Export"));
     menu.setAutoenablesItems(false);
-    let video = item(&menu, "Export media", "e", Some(sel!(exportVideo:)), mtm);
+    let video = item(
+        &menu,
+        Command::Export.label(),
+        "",
+        Some(sel!(exportVideo:)),
+        mtm,
+    );
     unsafe {
         video.setTarget(Some(editor));
     }
@@ -53,40 +63,56 @@ pub fn install(editor: &Editor) {
     let mtm = editor.mtm();
     let app = NSApplication::sharedApplication(mtm);
     let main = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
+    let mut shortcuts = Vec::new();
+    let mut bind = |command, item: Retained<NSMenuItem>| {
+        shortcuts.push((command, Weak::new(&*item)));
+        item
+    };
+    let mut project = |menu: &NSMenu, action: Action| {
+        let row = command(menu, editor, action);
+        if let Some(shortcut) = Command::from_id(action.id()) {
+            bind(shortcut, row);
+        }
+    };
     let application = submenu(&main, "Shrimply", mtm);
-    command(&application, editor, Action::About, "");
+    project(&application, Action::About);
     application.addItem(&NSMenuItem::separatorItem(mtm));
-    command(&application, editor, Action::Preferences, ",");
+    project(&application, Action::Preferences);
     application.addItem(&NSMenuItem::separatorItem(mtm));
-    item(
+    let quit = item(
         &application,
-        "Quit Shrimply",
-        "q",
+        Command::Quit.label(),
+        "",
         Some(sel!(terminate:)),
         mtm,
     );
 
     let file = submenu(&main, "File", mtm);
-    command(&file, editor, Action::NewProject, "n");
-    command(&file, editor, Action::OpenProject, "o");
+    project(&file, Action::NewProject);
+    project(&file, Action::OpenProject);
     file.addItem(&NSMenuItem::separatorItem(mtm));
-    command(&file, editor, Action::Import, "i");
-    command(&file, editor, Action::Save, "s");
-    let save_as = command(&file, editor, Action::SaveAs, "s");
-    save_as
-        .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+    project(&file, Action::Import);
+    project(&file, Action::Save);
+    project(&file, Action::SaveAs);
     file.addItem(&NSMenuItem::separatorItem(mtm));
     let export = item(&file, "Export", "", None, mtm);
-    export.setSubmenu(Some(&export_menu(editor)));
+    let export_menu = export_menu(editor);
+    let export_video = export_menu.itemAtIndex(0).expect("export menu item");
+    export.setSubmenu(Some(&export_menu));
     export.setEnabled(true);
     file.addItem(&NSMenuItem::separatorItem(mtm));
-    item(&file, "Close Window", "w", Some(sel!(performClose:)), mtm);
+    let close = item(
+        &file,
+        Command::Close.label(),
+        "",
+        Some(sel!(performClose:)),
+        mtm,
+    );
 
     let edit = submenu(&main, "Edit", mtm);
     edit.setAutoenablesItems(true);
-    command(&edit, editor, Action::Undo, "z");
-    command(&edit, editor, Action::Redo, "z")
-        .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+    project(&edit, Action::Undo);
+    project(&edit, Action::Redo);
     edit.addItem(&NSMenuItem::separatorItem(mtm));
     item(&edit, "Cut", "x", Some(sel!(cut:)), mtm);
     item(&edit, "Copy", "c", Some(sel!(copy:)), mtm);
@@ -94,28 +120,53 @@ pub fn install(editor: &Editor) {
     item(&edit, "Select All", "a", Some(sel!(selectAll:)), mtm);
 
     let view = submenu(&main, "View", mtm);
+    let help = submenu(&main, "Help", mtm);
+    project(&help, Action::Shortcuts);
+    bind(Command::Quit, quit);
+    bind(Command::Export, export_video);
+    bind(Command::Close, close);
+
     let mut view_items = Vec::new();
-    for (title, key, action) in [
-        ("Inspector", "1", sel!(toggleInspector:)),
-        ("Timeline", "2", sel!(toggleTimeline:)),
-        ("Fullscreen Preview", "f", sel!(togglePreviewFullscreen:)),
+    for (shortcut, title, action) in [
+        (Command::Inspector, "Inspector", sel!(toggleInspector:)),
+        (Command::Timeline, "Timeline", sel!(toggleTimeline:)),
+        (
+            Command::Fullscreen,
+            "Fullscreen Preview",
+            sel!(togglePreviewFullscreen:),
+        ),
     ] {
-        let item = item(&view, title, key, Some(action), mtm);
+        let item = item(&view, title, "", Some(action), mtm);
         unsafe { item.setTarget(Some(editor)) };
-        if key == "f" {
-            item.setKeyEquivalentModifierMask(
-                NSEventModifierFlags::Command | NSEventModifierFlags::Control,
-            );
-        }
-        view_items.push(item);
+        view_items.push(bind(shortcut, item));
     }
     editor
         .ivars()
         .view_items
         .set(view_items)
         .expect("view menu already installed");
-    let help = submenu(&main, "Help", mtm);
-    command(&help, editor, Action::Shortcuts, "");
+    let preferences = &editor
+        .ivars()
+        .session
+        .get()
+        .expect("project loaded")
+        .preferences;
+    let previous = preferences::shortcuts::keymap(preferences);
+    let update = move |keymap: &shortcuts::Keymap| {
+        for (command, item) in &shortcuts {
+            if let Some(item) = item.load() {
+                super::shortcuts::update_menu_item(&item, *command, keymap);
+            }
+        }
+    };
+    update(&previous);
+    let previous = std::cell::RefCell::new(previous);
+    preferences::connect(preferences, move |snapshot| {
+        if snapshot.shortcuts != *previous.borrow() {
+            update(&snapshot.shortcuts);
+            previous.replace(snapshot.shortcuts);
+        }
+    });
     app.setHelpMenu(Some(&help));
     app.setMainMenu(Some(&main));
 }
@@ -137,12 +188,12 @@ fn project_options(editor: &Editor) -> Retained<NSMenu> {
     menu
 }
 
-fn command(menu: &NSMenu, editor: &Editor, action: Action, key: &str) -> Retained<NSMenuItem> {
+fn command(menu: &NSMenu, editor: &Editor, action: Action) -> Retained<NSMenuItem> {
     let title = shrimply_i18n::text(action.label());
     let row = item(
         menu,
         &title,
-        key,
+        "",
         Some(sel!(activateProjectMenu:)),
         editor.mtm(),
     );
@@ -156,7 +207,7 @@ fn append_entries(editor: &Editor, menu: &NSMenu, entries: &[Entry]) {
     for entry in entries {
         match entry {
             Entry::Action(action) => {
-                command(menu, editor, *action, "");
+                command(menu, editor, *action);
             }
             Entry::Submenu(label, children) => {
                 let title = shrimply_i18n::text(label);

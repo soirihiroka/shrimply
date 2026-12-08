@@ -1,31 +1,45 @@
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use shrimply_preferences_core::{
+    SharedPreferences,
+    shortcuts::{self, Command, Keymap, Platform, Scope},
+};
 
-pub fn attach_space_play_toggle(
+pub fn attach(
     widget: &impl IsA<gtk::Widget>,
-    toggle_playing: impl Fn() + 'static,
-    step_playback_speed_forward: impl Fn() + 'static,
+    preferences: Option<SharedPreferences>,
+    activate: impl Fn(Command) + 'static,
 ) {
     let widget = widget.as_ref();
     widget.set_focusable(true);
 
     let click = gtk::GestureClick::new();
-    let focus_widget = widget.clone();
+    let focus_widget = widget.downgrade();
     click.connect_pressed(move |_, _, _, _| {
-        focus_widget.grab_focus();
+        if let Some(widget) = focus_widget.upgrade() {
+            widget.grab_focus();
+        }
     });
     widget.add_controller(click);
 
     let key = gtk::EventControllerKey::new();
     key.set_propagation_phase(gtk::PropagationPhase::Capture);
-    key.connect_key_pressed(move |_, key, _, _| {
-        match key {
-            gdk::Key::space => toggle_playing(),
-            gdk::Key::l | gdk::Key::L => step_playback_speed_forward(),
-            _ => return glib::Propagation::Proceed,
+    let defaults = Keymap::default();
+    key.connect_key_pressed(move |_, key, _, state| {
+        let command = crate::shortcuts::chord(key, state).and_then(|chord| {
+            preferences.as_ref().map_or_else(
+                || defaults.find(Scope::Playback, Platform::Gtk, chord),
+                |preferences| {
+                    shortcuts::resolve(preferences, Scope::Playback, Platform::Gtk, chord)
+                },
+            )
+        });
+        if let Some(command) = command {
+            activate(command);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
         }
-
-        glib::Propagation::Stop
     });
     widget.add_controller(key);
 }

@@ -78,24 +78,50 @@ fn group(label: &'static str, controls: Vec<Value>) -> (&'static str, Value) {
 }
 
 pub fn page(page: PreferencePage, controls: Vec<Value>) -> Value {
-    let summary_controls =
-        if controls.len() == 1 && controls[0]["label"] == text(page.title()).as_ref() {
-            controls[0]["controls"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-        } else {
-            &controls
-        };
+    category_page(
+        &format!("preferences:{}", page.id()),
+        page.title(),
+        page.icon(),
+        page.color(),
+        controls,
+    )
+}
+
+pub fn category_page(
+    id: &str,
+    label: &str,
+    icon: &str,
+    color: &str,
+    controls: Vec<Value>,
+) -> Value {
+    let summary_controls = if controls.len() == 1 && controls[0]["label"] == text(label).as_ref() {
+        controls[0]["controls"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    } else {
+        &controls
+    };
     let summary = summary_controls
         .iter()
         .take(3)
         .filter_map(|group| group["label"].as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut document = json!({"widget":"group","label":text(page.title()),"icon":page.icon(),"color":page.color(),"summary":summary,"controls":controls});
-    normalize_control(&mut document, &format!("preferences:{}", page.id()));
+    let mut document = json!({"widget":"group","label":text(label),"icon":icon,"color":color,"summary":summary,"controls":controls});
+    normalize_control(&mut document, id);
     document
+}
+
+pub fn category_document(title: &str, controls: impl IntoIterator<Item = Value>) -> Value {
+    json!({
+        "title":text(title),
+        "wide_width":SETTINGS_WIDE_WIDTH,
+        "sidebar_width":SETTINGS_SIDEBAR_WIDTH,
+        "back_label":text("Back"),
+        "close_label":text("Close"),
+        "controls":controls.into_iter().collect::<Vec<_>>(),
+    })
 }
 
 fn preference(store: &SharedPreferences, id: Id) -> Value {
@@ -218,15 +244,10 @@ impl PreferencesUi {
                 .collect();
             page(id, controls)
         });
-        json!({
-            "title":text(SETTINGS_TITLE),
-            "wide_width":SETTINGS_WIDE_WIDTH,
-            "sidebar_width":SETTINGS_SIDEBAR_WIDTH,
-            "back_label":text("Back"),
-            "close_label":text("Close"),
-            "controls":controls,
-            "about":{"label":text("About Shrimply"),"icon":"help-about-symbolic","color":"#007184"},
-        })
+        let mut document = category_document(SETTINGS_TITLE, controls);
+        document["about"] =
+            json!({"label":text("About Shrimply"),"icon":"help-about-symbolic","color":"#007184"});
+        document
     }
 
     fn compute_servers(&self, store: &SharedPreferences) -> [(&'static str, Value); 4] {

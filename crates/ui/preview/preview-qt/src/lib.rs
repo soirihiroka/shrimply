@@ -1,5 +1,6 @@
 mod preview;
 mod renderer;
+pub mod shortcuts;
 mod system_cursor;
 
 pub use preview::ToolkitPreview;
@@ -31,6 +32,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 struct Surfaces {
+    preferences: preferences_store::SharedPreferences,
     timeline: ToolkitTimeline,
     timeline_menu: shrimply_timeline_qt::MenuModel,
     timeline_context: Option<(panko::Vec2, bool)>,
@@ -79,6 +81,7 @@ pub fn install(session: &EditorSession) -> Result<(), String> {
             "Qt editor surfaces are already installed"
         );
         *surfaces = Some(Surfaces {
+            preferences: session.preferences.clone(),
             timeline,
             timeline_menu: shrimply_timeline_qt::MenuModel::default(),
             timeline_context: None,
@@ -1011,15 +1014,21 @@ pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(index: usize) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_key(key: u32, shortcut: bool, shift: bool) -> u8 {
+pub extern "C" fn shrimply_qt_timeline_key(key: u32, flags: u32, cancel: bool) -> u8 {
+    use preferences_store::shortcuts::{self as bindings, Platform, Scope};
+    use shrimply_timeline_qt::KeyAction;
     const UNHANDLED_KEY: u8 = u8::MAX;
-    let Some(action) = char::from_u32(key)
-        .and_then(|key| shrimply_timeline_qt::KeyAction::from_key(key, shortcut, shift))
-    else {
-        return UNHANDLED_KEY;
-    };
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
+            return UNHANDLED_KEY;
+        };
+        let action = if cancel {
+            KeyAction::Cancel
+        } else if let Some(command) = shortcuts::chord(key, flags).and_then(|chord| {
+            bindings::resolve(&surfaces.preferences, Scope::Timeline, Platform::Qt, chord)
+        }) {
+            KeyAction::from_shortcut(command)
+        } else {
             return UNHANDLED_KEY;
         };
         match surfaces.timeline.key_action(action) {
@@ -1029,6 +1038,19 @@ pub extern "C" fn shrimply_qt_timeline_key(key: u32, shortcut: bool, shift: bool
                 3
             }
         }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_preview_copy_shortcut(key: u32, flags: u32) -> bool {
+    use preferences_store::shortcuts::{self as bindings, Command, Platform, Scope};
+    SURFACES.with_borrow(|surfaces| {
+        surfaces.as_ref().is_some_and(|surfaces| {
+            shortcuts::chord(key, flags).is_some_and(|chord| {
+                bindings::resolve(&surfaces.preferences, Scope::Preview, Platform::Qt, chord)
+                    == Some(Command::CopyPreviewText)
+            })
+        })
     })
 }
 

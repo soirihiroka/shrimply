@@ -200,7 +200,7 @@ impl PreviewController {
             state.clone(),
         );
         if !read_only {
-            attach_input(&preview);
+            attach_input(&preview, preferences.clone());
         }
         attach_frame_scheduler(&area, state.clone());
         let resize_state = state.clone();
@@ -645,7 +645,7 @@ fn cancel_provider(
     apply_response(area, state, response);
 }
 
-fn attach_input(preview: &PreviewController) {
+fn attach_input(preview: &PreviewController, preferences: preferences_store::SharedPreferences) {
     let area = preview.widget();
     let project = preview.project.clone();
     let player_state = preview.player_state.clone();
@@ -1057,7 +1057,12 @@ fn attach_input(preview: &PreviewController) {
                 state: &state,
             };
             let event = keyboard_event(key, KeyState::Pressed, modifiers);
-            if dispatch.ocr_key(event) {
+            if shrimply_components_gtk::shortcuts::chord(key, modifiers).is_some_and(|chord| {
+                use preferences_store::shortcuts::{self, Command, Platform, Scope};
+                shortcuts::resolve(&preferences, Scope::Preview, Platform::Gtk, chord)
+                    == Some(Command::CopyPreviewText)
+            }) && dispatch.copy_ocr_selection()
+            {
                 return glib::Propagation::Stop;
             }
             let response = dispatch_keyboard(dispatch, event);

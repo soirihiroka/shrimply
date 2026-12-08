@@ -413,6 +413,24 @@ fn build_ui(
     window.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
     window.set_content(Some(&toasts));
 
+    use preferences::shortcuts::Command;
+    for (command, toggle) in [
+        (Command::Inspector, &inspector_toggle),
+        (Command::Timeline, &timeline_toggle),
+    ] {
+        let toggle = toggle.downgrade();
+        header_menu::add_action(window, command.id(), move || {
+            if let Some(toggle) = toggle.upgrade() {
+                toggle.set_active(!toggle.is_active());
+            }
+        });
+    }
+    let preview = video_player.downgrade();
+    header_menu::add_action(window, Command::Fullscreen.id(), move || {
+        if let Some(preview) = preview.upgrade() {
+            let _ = preview.activate_action("viewer.fullscreen", None);
+        }
+    });
     header_menu::add(&header_bar, window, &toasts, session);
     window.present();
     video_player.grab_focus();

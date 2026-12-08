@@ -243,6 +243,25 @@ pub fn show_settings(
             })
         });
     }
+    show_category_settings(window, preferences, state)
+}
+
+pub fn show_shortcuts(
+    window: &adw::ApplicationWindow,
+    preferences: SharedPreferences,
+) -> adw::Dialog {
+    show_category_settings(
+        window,
+        preferences,
+        Preferences::for_shortcuts(crate::store::shortcuts::Platform::Gtk),
+    )
+}
+
+fn show_category_settings(
+    window: &adw::ApplicationWindow,
+    preferences: SharedPreferences,
+    mut state: Preferences,
+) -> adw::Dialog {
     let document = state.snapshot(&preferences);
     let settings = adw::Dialog::builder()
         .title(text(&document["title"]))
@@ -310,6 +329,35 @@ pub fn show_settings(
         .build();
     let content = adw::ToolbarView::new();
     content.add_top_bar(&adw::HeaderBar::new());
+    if let Some(placeholder) = document["search"]["placeholder"].as_str() {
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text(placeholder)
+            .margin_top(8)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let bridge = Rc::downgrade(&bridge);
+        let command = document["search"]["command"].clone();
+        let results = page_models
+            .iter()
+            .position(|page| page["id"] == document["search"]["results_page"]);
+        let categories = categories.downgrade();
+        search.connect_search_changed(move |search| {
+            let Some(bridge) = bridge.upgrade() else {
+                return;
+            };
+            let mut request = command.clone();
+            request["query"] = json!(search.text().as_str());
+            bridge.send(&request);
+            if !search.text().is_empty()
+                && let Some(row) =
+                    results.and_then(|index| categories.upgrade()?.row_at_index(index as i32))
+            {
+                row.activate();
+            }
+        });
+        content.add_top_bar(&search);
+    }
     content.set_content(Some(&pages));
     let page = adw::NavigationPage::builder()
         .title(text(&page_models[0]["label"]))
@@ -333,7 +381,8 @@ pub fn show_settings(
                 )
             })
             .collect::<Vec<_>>();
-        move |_, row| {
+        move |list, row| {
+            list.select_row(Some(row));
             let (id, title) = &models[row.index() as usize];
             pages.set_visible_child_name(id);
             page.set_title(title);

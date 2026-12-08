@@ -19,7 +19,6 @@
 #include <QTouchEvent>
 #include <QPointingDevice>
 #include <QKeyEvent>
-#include <QKeySequence>
 #include <QFocusEvent>
 #include <QPointer>
 #include <QStyleHints>
@@ -135,7 +134,8 @@ extern "C" double shrimply_qt_timeline_context_menu_maximum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_step(std::size_t index);
 extern "C" bool shrimply_qt_timeline_context_menu_mixed(std::size_t index);
 extern "C" void shrimply_qt_timeline_set_context_menu_control(std::size_t index, double value);
-extern "C" std::uint8_t shrimply_qt_timeline_key(std::uint32_t key, bool shortcut, bool shift);
+extern "C" std::uint8_t shrimply_qt_timeline_key(std::uint32_t key, std::uint32_t modifiers, bool cancel);
+extern "C" bool shrimply_qt_preview_copy_shortcut(std::uint32_t key, std::uint32_t modifiers);
 extern "C" std::uint8_t shrimply_qt_timeline_activate_context_menu_item(std::size_t index);
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_width();
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_height();
@@ -786,19 +786,8 @@ void TimelineSurface::activateContextMenuItem(int index) {
 }
 
 void TimelineSurface::keyPressEvent(QKeyEvent *event) {
-    if (event->modifiers().testFlag(Qt::AltModifier) || event->modifiers().testFlag(Qt::MetaModifier)) {
-        event->ignore();
-        return;
-    }
-    std::uint32_t key = event->key();
-    switch (event->key()) {
-    case Qt::Key_Escape: key = 0x1b; break;
-    case Qt::Key_Delete: key = 0x7f; break;
-    case Qt::Key_Backspace: key = 0x08; break;
-    default: break;
-    }
-    const auto result = shrimply_qt_timeline_key(key,
-        event->modifiers().testFlag(Qt::ControlModifier), event->modifiers().testFlag(Qt::ShiftModifier));
+    const auto result = shrimply_qt_timeline_key(
+        event->key(), event->modifiers().toInt(), event->key() == Qt::Key_Escape);
     constexpr std::uint8_t unhandled_key = UINT8_MAX;
     if (result == unhandled_key) {
         event->ignore();
@@ -1286,7 +1275,7 @@ void PreviewSurface::wheelEvent(QWheelEvent *event) {
 }
 
 void PreviewSurface::keyPressEvent(QKeyEvent *event) {
-    if (event->matches(QKeySequence::Copy) && copySelectedText()) {
+    if (shrimply_qt_preview_copy_shortcut(event->key(), event->modifiers().toInt()) && copySelectedText()) {
         event->accept();
         return;
     }
