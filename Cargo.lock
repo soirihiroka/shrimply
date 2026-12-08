@@ -10192,6 +10192,7 @@ dependencies = [
  "flate2",
  "gio",
  "glib",
+ "glow",
  "hashbrown 0.17.2",
  "ika-video-render",
  "libc",
