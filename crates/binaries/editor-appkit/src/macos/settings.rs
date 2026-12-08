@@ -345,6 +345,120 @@ define_class!(
 );
 
 impl SettingsWindow {
+    pub fn verify_settings_sheets(parent: &NSWindow, directory: std::path::PathBuf) {
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSDictionary;
+        use std::{path::Path, ptr::NonNull};
+        fn has_icon(view: &NSView) -> bool {
+            view.downcast_ref::<NSImageView>()
+                .is_some_and(|image| image.image().is_some())
+                || view.subviews().iter().any(|view| has_icon(&view))
+        }
+        fn capture(owner: &SettingsWindow, directory: &Path, name: &str, query: &str, label: &str) {
+            let layout = owner.ivars().layout.get().expect("settings layout");
+            let content = layout.window.contentView().expect("settings content");
+            assert!(layout.window.sheetParent().is_some());
+            assert!(content.bounds().size.width >= MINIMUM_SHEET_SIZE.width);
+            let search = content
+                .subviews()
+                .iter()
+                .flat_map(|view| view.subviews().iter().collect::<Vec<_>>())
+                .find_map(|view| view.downcast::<NSSearchField>().ok())
+                .expect("sidebar search");
+            let done = content
+                .subviews()
+                .iter()
+                .find_map(|view| view.downcast::<NSButton>().ok())
+                .expect("primary Done");
+            assert_eq!(done.keyEquivalent().to_string(), "\r");
+            assert!(done.bezelColor().is_some());
+            let category_row = layout
+                .navigation
+                .viewAtColumn_row_makeIfNecessary(0, 0, true)
+                .expect("category row");
+            assert!(has_icon(&category_row));
+            search.setStringValue(&NSString::from_str(query));
+            owner.apply(&json!({"action":"category_search","query":query}));
+            let selected = items(&owner.ivars().search_results.borrow())
+                .iter()
+                .position(|result| result["label"] == label)
+                .expect("registered result");
+            layout.navigation.selectRowIndexes_byExtendingSelection(
+                &NSIndexSet::indexSetWithIndex(selected),
+                false,
+            );
+            let row = layout
+                .navigation
+                .viewAtColumn_row_makeIfNecessary(0, selected as isize, true)
+                .expect("search result");
+            assert!(has_icon(&row));
+            content.layoutSubtreeIfNeeded();
+            let png = directory.join(format!("{name}.png"));
+            let captured = std::process::Command::new("/usr/sbin/screencapture")
+                .args(["-x", "-l", &layout.window.windowNumber().to_string()])
+                .arg(&png)
+                .status()
+                .is_ok_and(|status| status.success() && png.is_file());
+            if !captured {
+                let bounds = content.bounds();
+                let bitmap = content
+                    .bitmapImageRepForCachingDisplayInRect(bounds)
+                    .expect("settings bitmap");
+                content.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+                let data = unsafe {
+                    bitmap.representationUsingType_properties(
+                        objc2_app_kit::NSBitmapImageFileType::PNG,
+                        &NSDictionary::new(),
+                    )
+                }
+                .expect("settings PNG");
+                assert!(
+                    data.writeToFile_atomically(&NSString::from_str(png.to_str().unwrap()), true)
+                );
+            }
+            println!(
+                "{name}: native category and result icons, accent-colored Done, and result {label}"
+            );
+            unsafe { done.performClick(None) };
+        }
+        let mtm = parent.mtm();
+        let settings = Self::new(mtm, None);
+        settings.present(parent);
+        let parent = Retained::from(parent);
+        let first = RcBlock::new(move |_: NonNull<NSTimer>| {
+            capture(
+                &settings,
+                &directory,
+                "settings-search",
+                "ram",
+                "GPU Host Memory Budget",
+            );
+            let parent = parent.clone();
+            let directory = directory.clone();
+            let next = RcBlock::new(move |_: NonNull<NSTimer>| {
+                assert!(parent.attachedSheet().is_none());
+                let shortcuts = Self::new_shortcuts(mtm, preferences::open_with_defaults());
+                shortcuts.present(&parent);
+                let directory = directory.clone();
+                let finish = RcBlock::new(move |_: NonNull<NSTimer>| {
+                    capture(
+                        &shortcuts,
+                        &directory,
+                        "keyboard-shortcuts-search",
+                        "cmd+e",
+                        "Export media",
+                    );
+                    NSApplication::sharedApplication(mtm).terminate(None);
+                });
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &finish)
+                };
+            });
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &next) };
+        });
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &first) };
+    }
+
     pub fn new(mtm: MainThreadMarker, store: Option<SharedPreferences>) -> Retained<Self> {
         Self::with_document(
             mtm,

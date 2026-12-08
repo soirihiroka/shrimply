@@ -266,6 +266,10 @@ define_class!(
             self.reload_projects();
 
             app.activate();
+            if let Some(directory) = std::env::var_os("SHRIMPLY_VERIFY_SETTINGS") {
+                shrimply_editor_appkit::SettingsWindow::verify_settings_sheets(&window, directory.into());
+                return;
+            }
             if let Some(editor) = launcher::launch_requested_editor() {
                 self.start_editor(editor);
             } else if let Some(button) = initial_button {
