@@ -238,7 +238,7 @@ fn show_clip_speed_dialog(
             .as_deref(),
     );
     dialog.set_follows_content_size(false);
-    dialog.set_content_width(480);
+    dialog.set_content_width(400);
     dialog.set_extra_child(Some(&scale));
     dialog.add_responses_i18n(&[("cancel", "Cancel"), ("apply", "Apply")]);
     dialog.set_close_response("cancel");

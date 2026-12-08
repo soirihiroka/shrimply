@@ -330,7 +330,7 @@ impl CanvasView {
         };
         let window = self.window().ok_or("Timeline window is closed")?;
         let mtm = self.mtm();
-        const WIDTH: f64 = 440.0;
+        const WIDTH: f64 = 360.0;
         let accessory = NSView::initWithFrame(
             NSView::alloc(mtm),
             NSRect::new(

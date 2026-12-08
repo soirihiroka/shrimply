@@ -283,7 +283,7 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         }
         AlertDialog(
             onDismissRequest = dismiss,
-            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth(),
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp).fillMaxWidth(),
             properties = DialogProperties(usePlatformDefaultWidth = false),
             title = { Text(tr("Speed")) },
             text = {

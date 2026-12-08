@@ -1320,7 +1320,7 @@ DesktopWindow {
         title: backend.translate("Speed")
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(480, parent.width - 32)
+        width: Math.min(400, parent.width - 32)
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
