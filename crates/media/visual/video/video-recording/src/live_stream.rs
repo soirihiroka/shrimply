@@ -3,6 +3,8 @@ pub use shrimply_project_types::LiveVideoCodec;
 
 #[cfg(feature = "stream")]
 mod alpha;
+#[cfg(all(feature = "stream", target_os = "android"))]
+mod android;
 
 pub const STREAM_MAX_LONG_EDGE: u32 = 960;
 
@@ -38,12 +40,12 @@ pub fn stream_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u
 
 #[cfg(feature = "stream")]
 mod codec_impl {
+    #[cfg(target_os = "android")]
+    use super::android::EncoderSurface;
     use super::*;
     use crate::live_preview::{CapturedFrame, PixelFormat, convert_to_rgba};
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
-    #[cfg(target_os = "android")]
-    use ika_video_render::surface::Renderer;
 
     const DEFAULT_STREAM_FPS: i32 = 24;
     const DEFAULT_BITRATE_BPS: usize = 750_000;
@@ -137,7 +139,7 @@ mod codec_impl {
 
     pub struct LiveVideoEncoder {
         #[cfg(target_os = "android")]
-        surface: Option<Renderer>,
+        surface: Option<EncoderSurface>,
         #[cfg(target_os = "android")]
         uploader: Option<ika_video_render::Renderer>,
         codec: LiveVideoCodec,
@@ -253,30 +255,9 @@ mod codec_impl {
             rotation: i32,
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
-            if self.uploader.is_none() {
-                self.uploader = Some(ika_video_render::Renderer::new()?);
-            }
-            let uploader = self.uploader.as_mut().expect("Android capture renderer");
-            let (width, height) = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
-            let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
-            imported.wait()?;
-            if let Some(surface) = &mut self.surface {
-                let (texture, submitted) = uploader.display_texture(&buffer, width, height)?;
-                submitted.wait()?;
-                let timestamp = (pts as u64).saturating_mul(1_000_000_000) / self.fps;
-                let mut layer = ika_video_render::surface::Layer::full(&texture, surface.size());
-                layer.sampling = ika_video_render::surface::Sampling::Nearest;
-                layer.turns = match rotation {
-                    90 => 1,
-                    180 => 2,
-                    270 => 3,
-                    _ => 0,
-                };
-                let valid =
-                    surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp.max(1)))?;
-                if !valid {
-                    return Err("Live encoder surface could not accept the frame".into());
-                }
+            if let Some(surface) = &self.surface {
+                let timestamp = pts.saturating_mul(1_000_000_000) / self.fps as i64;
+                surface.present(image, rotation, timestamp.max(1))?;
                 let mut frame = shrimply_visual_frame::android::encoder_submission(
                     self.output_dims.0,
                     self.output_dims.1,
@@ -289,6 +270,13 @@ mod codec_impl {
                 self.force_keyframe = false;
                 return self.drain_packets();
             }
+            if self.uploader.is_none() {
+                self.uploader = Some(ika_video_render::Renderer::new()?);
+            }
+            let uploader = self.uploader.as_mut().expect("Android capture renderer");
+            let (width, height) = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
+            let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
+            imported.wait()?;
             let rgba = uploader.readback(&buffer)?;
             if rotation == 0 {
                 return self.encode_rgba((width, height), &rgba, false, pts);
@@ -439,7 +427,7 @@ mod codec_impl {
         encoder: codec::encoder::video::Encoder,
         pixel: Pixel,
         #[cfg(target_os = "android")]
-        surface: Option<Renderer>,
+        surface: Option<EncoderSurface>,
     }
 
     fn open_best_encoder(
@@ -558,27 +546,15 @@ mod codec_impl {
             let opened = (|| {
                 #[cfg(target_os = "android")]
                 let window = (pixel == Pixel::MEDIACODEC)
-                    .then(|| {
-                        if !ika_video_render::device::Device::get()?.presentation_timing {
-                            return Err(
-                                "Android encoder surface requires Vulkan presentation timing"
-                                    .into(),
-                            );
-                        }
-                        shrimply_visual_frame::android::encoder_surface(&mut encoder)
-                    })
+                    .then(|| shrimply_visual_frame::android::encoder_surface(&mut encoder))
                     .transpose()?;
                 let encoder = encoder
                     .open_as_with(codec, options)
                     .map_err(|error| error.to_string())?;
                 #[cfg(target_os = "android")]
                 let surface = window
-                    .map(|window| {
-                        let renderer = Renderer::try_new(&window, width, height)?;
-                        if renderer.size() != (encoder.width(), encoder.height()) {
-                            return Err("Live encoder surface has an unexpected size".into());
-                        }
-                        Ok::<_, String>(renderer)
+                    .map(|window| unsafe {
+                        EncoderSurface::new(window.ptr().cast(), encoder.width(), encoder.height())
                     })
                     .transpose()?;
                 Ok::<_, String>(OpenEncoder {

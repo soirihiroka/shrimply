@@ -65,6 +65,7 @@ pub enum MicrophonePermission {
 #[cfg(not(target_os = "android"))]
 const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
+const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(8);
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
@@ -1663,27 +1664,37 @@ impl ActivePublishStream {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let force_keyframe = Arc::new(AtomicBool::new(false));
-        let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(16);
+        let wire_capacity = match kind {
+            LiveStreamKind::Video => 4,
+            LiveStreamKind::Audio => 16,
+        };
+        let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(wire_capacity);
 
         let tap = match kind {
             LiveStreamKind::Video => {
-                let (frame_tx, frame_rx) = mpsc::sync_channel::<CapturedFrame>(1);
+                let (frame_tx, frame_rx) = async_channel::bounded::<CapturedFrame>(1);
                 let tap: Arc<live_preview::FrameTap> = Arc::new(move |frame| {
-                    let _ = frame_tx.try_send(frame);
+                    let _ = frame_tx.force_send(frame);
                 });
                 live_preview::register_tap(item_id, Arc::downgrade(&tap));
 
                 let enc_stop = stop.clone();
                 let enc_kf = force_keyframe.clone();
                 thread::spawn(move || {
+                    let Ok(runtime) = shrimply_rpc::client_runtime() else {
+                        return;
+                    };
                     let mut encoder: Option<LiveVideoEncoder> = None;
                     let mut allow_hardware = true;
                     let mut last_format = ((0, 0), (0, 0));
                     let mut seq = 1_u64;
                     let start = Instant::now();
                     while !enc_stop.load(Ordering::Acquire) {
-                        let packets = match frame_rx.recv_timeout(Duration::from_millis(16)) {
-                            Ok(frame) => {
+                        let frame = runtime.block_on(async {
+                            tokio::time::timeout(LIVE_VIDEO_PACKET_POLL, frame_rx.recv()).await
+                        });
+                        let packets = match frame {
+                            Ok(Ok(frame)) => {
                                 let (w, h) = frame.dimensions();
                                 let format = ((w, h), frame.display_dimensions());
                                 if encoder.is_none() || last_format != format {
@@ -1707,13 +1718,13 @@ impl ActivePublishStream {
                                         enc_kf.swap(false, Ordering::AcqRel),
                                     )
                             }
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                            Err(_) => {
                                 let Some(encoder) = &mut encoder else {
                                     continue;
                                 };
                                 encoder.drain_packets()
                             }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Ok(Err(_)) => break,
                         };
                         let packets = match packets {
                             Ok(packets) => packets,
