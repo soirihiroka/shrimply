@@ -88,12 +88,20 @@ pub fn snapshot(
     let audio = Rc::new(AudioPlayer::new(&project, Arc::default())?);
     let project = Rc::new(RefCell::new(project));
     player_state::connect_audio_playback(&project, &player_state, &audio);
-    let view = player(project, player_state.clone(), performance, None, preferences, audio.clone());
+    let view = player(
+        project,
+        player_state.clone(),
+        performance,
+        None,
+        preferences,
+        audio.clone(),
+    );
     view.add_tick_callback(move |view, _| {
         player_state::tick(&player_state);
         if let Some(error) = audio.take_failure() {
             player_state::set_playing(&player_state, false);
-            let alert = adw::AlertDialog::new(Some(tr!("Audio playback stopped").as_ref()), Some(&error));
+            let alert =
+                adw::AlertDialog::new(Some(tr!("Audio playback stopped").as_ref()), Some(&error));
             alert.add_response("close", tr!("Close").as_ref());
             alert.set_close_response("close");
             alert.present(Some(view));
@@ -111,9 +119,10 @@ fn player(
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
 ) -> gtk::Overlay {
-    fullscreen::install_css();
-
     let read_only = editing.is_none();
+    if !read_only {
+        fullscreen::install_css();
+    }
     let (selection_state, preview_focus) =
         editing.unwrap_or_else(|| (selection_state::new(), preview_focus::new()));
     let media = PreviewMedia::new(
@@ -152,6 +161,7 @@ fn player(
     step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(preview_toolbar::FULLSCREEN_ICON);
     fullscreen_button.set_tooltip_i18n("Fullscreen preview");
+    fullscreen_button.set_visible(!read_only);
     let guide_button = rail::toggle();
     guide_button.set_child(Some(&rail::icon(preview_toolbar::GUIDE_ICON)));
     guide_button.set_tooltip_i18n("Guide");
@@ -160,10 +170,12 @@ fn player(
     guide_button.connect_toggled(move |button| {
         preferences_store::set_preview_guides_visible(&guide_preferences, button.is_active());
     });
-    let synced_guide_button = guide_button.clone();
+    let synced_guide_button = guide_button.downgrade();
     preferences_store::connect(&preferences, move |snapshot| {
-        if synced_guide_button.is_active() != snapshot.preview_guides_visible {
-            synced_guide_button.set_active(snapshot.preview_guides_visible);
+        if let Some(button) = synced_guide_button.upgrade()
+            && button.is_active() != snapshot.preview_guides_visible
+        {
+            button.set_active(snapshot.preview_guides_visible);
         }
     });
     step_back_button.add_css_class("flat");
@@ -313,31 +325,32 @@ fn player(
         player_state.clone(),
     );
 
-    let caption_surface = video_surface.clone();
+    let caption_surface = video_surface.widget().downgrade();
     player_state::connect_named(&player_state, "video player caption render", move |event| {
-        match event {
-            player_state::PlayerEvent::State(_) => caption_surface.queue_render(),
-            player_state::PlayerEvent::Project(change) if change.captions => {
-                caption_surface.queue_render();
-            }
-            _ => {}
+        if (matches!(event, player_state::PlayerEvent::State(_))
+            || matches!(event, player_state::PlayerEvent::Project(change) if change.captions))
+            && let Some(area) = caption_surface.upgrade()
+        {
+            area.queue_render();
         }
     });
 
-    let controls_state = player_state.clone();
-    let controls_play_button = play_button.clone();
-    let controls_time_label = time_label.clone();
-    let controls_playback_speed_label = playback_speed_label.clone();
-    let controls_progress_scale = progress_scale.clone();
+    let controls_state = Rc::downgrade(&player_state);
+    let controls_play_button = play_button.downgrade();
+    let controls_time_label = time_label.downgrade();
+    let controls_playback_speed_label = playback_speed_label.downgrade();
+    let controls_progress_scale = progress_scale.downgrade();
     player_state::connect_named(&player_state, "video player controls update", move |_| {
-        update_controls(
-            &controls_play_button,
-            &controls_time_label,
-            &controls_playback_speed_label,
-            &controls_progress_scale,
-            &playbar_seek,
-            &controls_state,
-        );
+        let (Some(player), Some(play), Some(time), Some(speed), Some(scale)) = (
+            controls_state.upgrade(),
+            controls_play_button.upgrade(),
+            controls_time_label.upgrade(),
+            controls_playback_speed_label.upgrade(),
+            controls_progress_scale.upgrade(),
+        ) else {
+            return;
+        };
+        update_controls(&play, &time, &speed, &scale, &playbar_seek, &player);
     });
 
     let play_state = player_state.clone();
@@ -355,19 +368,21 @@ fn player(
 
     attach_step_button(&step_back_button, player_state.clone(), -1);
     attach_step_button(&step_forward_button, player_state.clone(), 1);
-    fullscreen::attach(
-        fullscreen::Widgets {
-            layout: layout.clone(),
-            video_overlay: video_overlay.clone(),
-            controls: playbar_controls.clone(),
-            side_controls: side_controls.clone(),
-            left_bar: left_bar.clone(),
-            button: fullscreen_button.clone(),
-            video_surface: video_surface.clone(),
-            preferences: preferences.clone(),
-        },
-        player_state.clone(),
-    );
+    if !read_only {
+        fullscreen::attach(
+            fullscreen::Widgets {
+                layout: layout.clone(),
+                video_overlay,
+                controls: playbar_controls,
+                side_controls,
+                left_bar,
+                button: fullscreen_button,
+                video_surface: video_surface.clone(),
+                preferences,
+            },
+            player_state.clone(),
+        );
+    }
 
     let stop_media = media;
     let stop_audio_player = audio_player.clone();

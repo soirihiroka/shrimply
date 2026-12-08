@@ -19,23 +19,29 @@ pub fn project_info(
     let refresh = {
         let content = content.downgrade();
         move || {
-            let Some(content) = content.upgrade() else { return };
+            let Some(content) = content.upgrade() else {
+                return;
+            };
             while let Some(child) = content.first_child() {
                 content.remove(&child);
             }
             let summary = presentation(&project.borrow());
             let group = adw::PreferencesGroup::new();
-            for detail in summary.details() {
-                if detail.label != "Project File" {
-                    group.add(&super::info::property_row(detail.label, &detail.value));
-                }
+            for detail in summary.stats() {
+                group.add(&super::info::property_row(detail.label, &detail.value));
             }
             content.append(&group);
-            if let ProjectLocation::File(path) = summary.location {
-                content.append(&super::info::file_row(path, "Project File"));
+            match summary.location {
+                ProjectLocation::File(path) => {
+                    content.append(&super::info::file_row(path, "Project File"));
+                }
+                ProjectLocation::Host(host) => {
+                    group.add(&super::info::property_row("Host", &host));
+                }
             }
         }
     };
+    let refresh = Rc::new(refresh);
     refresh();
     let alive = content.downgrade();
     super::player_state::connect_while_alive_named(
@@ -43,8 +49,10 @@ pub fn project_info(
         "project dialog info",
         move || alive.upgrade().is_some(),
         move |event| {
-            if matches!(event, super::player_state::PlayerEvent::Project(_)) {
-                refresh();
+            if matches!(event, super::player_state::PlayerEvent::Project(change) if change.inspector || change.duration.is_some())
+            {
+                let refresh = refresh.clone();
+                gtk::glib::idle_add_local_once(move || refresh());
             }
         },
     );

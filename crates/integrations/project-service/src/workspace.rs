@@ -168,7 +168,9 @@ impl SharedWorkspace {
     pub fn checkout_revision(&self, revision: u64) -> Result<Project, String> {
         let client = ProjectClient::new(&self.link.server)?;
         let cache = self.media_cache()?;
-        let version = client.revision(self.link.project_id, revision).map_err(text)?;
+        let version = client
+            .revision(self.link.project_id, revision)
+            .map_err(text)?;
         let mut project = Arc::unwrap_or_clone(version.project);
         self.bind_document_media(&mut project, &client, &cache)?;
         let assets = self.captured_assets(&client, &cache)?;

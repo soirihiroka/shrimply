@@ -461,12 +461,8 @@ pub enum ProjectLocation {
 }
 
 impl ProjectPresentation {
-    pub fn details(&self) -> Vec<crate::InspectorDetail> {
-        let (location_label, location_value) = match &self.location {
-            ProjectLocation::File(path) => ("Project File", path.to_string_lossy().into_owned()),
-            ProjectLocation::Host(host) => ("Host", host.clone()),
-        };
-        vec![
+    pub fn stats(&self) -> [crate::InspectorDetail; 2] {
+        [
             crate::InspectorDetail {
                 label: "Tracks",
                 value: [
@@ -499,11 +495,16 @@ impl ProjectPresentation {
                 label: "Duration",
                 value: shrimply_project_document::time_format::project_duration(self.duration),
             },
-            crate::InspectorDetail {
-                label: location_label,
-                value: location_value,
-            },
         ]
+    }
+
+    pub fn details(&self) -> Vec<crate::InspectorDetail> {
+        let (label, value) = match &self.location {
+            ProjectLocation::File(path) => ("Project File", path.to_string_lossy().into_owned()),
+            ProjectLocation::Host(host) => ("Host", host.clone()),
+        };
+        let [tracks, duration] = self.stats();
+        vec![tracks, duration, crate::InspectorDetail { label, value }]
     }
 }
 

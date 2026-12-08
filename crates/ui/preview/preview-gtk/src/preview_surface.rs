@@ -211,6 +211,7 @@ impl PreviewController {
             let mut state = unrealize_state.borrow_mut();
             state.ebi_inspector.dismiss();
             state.surface.reset_text();
+            state.frame = None;
             if let Some(mut renderer) = state.renderer.take() {
                 renderer.destroy();
             }
@@ -222,46 +223,57 @@ impl PreviewController {
             state.surface.reset_text();
             area.set_cursor_from_name(None);
         });
-        let selection_area = area.clone();
-        let selection_project = project.clone();
-        let selection_surface = state.clone();
-        selection_state::connect_named(&selection_state, "preview provider selection", move || {
-            let area = selection_area.clone();
-            let project = selection_project.clone();
-            let surface = selection_surface.clone();
-            glib::idle_add_local_once(move || {
-                surface.borrow().ebi_inspector.dismiss();
-                cancel_provider(&area, &project, &surface, false);
-                area.queue_render();
+        if !read_only {
+            let selection_area = area.clone();
+            let selection_project = project.clone();
+            let selection_surface = state.clone();
+            selection_state::connect_named(
+                &selection_state,
+                "preview provider selection",
+                move || {
+                    let area = selection_area.clone();
+                    let project = selection_project.clone();
+                    let surface = selection_surface.clone();
+                    glib::idle_add_local_once(move || {
+                        surface.borrow().ebi_inspector.dismiss();
+                        cancel_provider(&area, &project, &surface, false);
+                        area.queue_render();
+                    });
+                },
+            );
+            let focus_area = area.clone();
+            let focus_project = project.clone();
+            let focus_surface = state.clone();
+            preview_focus::connect_named(&preview_focus, "preview provider focus", move || {
+                focus_surface.borrow().ebi_inspector.dismiss();
+                cancel_provider(&focus_area, &focus_project, &focus_surface, false);
+                focus_area.set_cursor_from_name(None);
+                focus_area.queue_render();
             });
-        });
-        let focus_area = area.clone();
-        let focus_project = project.clone();
-        let focus_surface = state.clone();
-        preview_focus::connect_named(&preview_focus, "preview provider focus", move || {
-            focus_surface.borrow().ebi_inspector.dismiss();
-            cancel_provider(&focus_area, &focus_project, &focus_surface, false);
-            focus_area.set_cursor_from_name(None);
-            focus_area.queue_render();
-        });
-        let inspection_state = state.clone();
-        let inspection_area = area.downgrade();
-        player_state::connect_while_alive_named(
-            &player_state,
-            "preview Ebi element inspection",
-            move || inspection_area.upgrade().is_some(),
-            move |event| {
-                if matches!(event, player_state::PlayerEvent::Project(_))
-                    || matches!(event, player_state::PlayerEvent::State(change) if change.position.is_some())
-                {
-                    inspection_state.borrow().ebi_inspector.dismiss();
-                }
-            },
-        );
-        let preference_area = area.clone();
-        let preference_state = state.clone();
+            let inspection_state = state.clone();
+            let inspection_area = area.downgrade();
+            player_state::connect_while_alive_named(
+                &player_state,
+                "preview Ebi element inspection",
+                move || inspection_area.upgrade().is_some(),
+                move |event| {
+                    if matches!(event, player_state::PlayerEvent::Project(_))
+                        || matches!(event, player_state::PlayerEvent::State(change) if change.position.is_some())
+                    {
+                        inspection_state.borrow().ebi_inspector.dismiss();
+                    }
+                },
+            );
+        }
+        let preference_area = area.downgrade();
+        let preference_state = Rc::downgrade(&state);
         let compute_url = RefCell::new(preference.compute_server_url);
         preferences_store::connect(&preferences, move |preference| {
+            let (Some(preference_area), Some(preference_state)) =
+                (preference_area.upgrade(), preference_state.upgrade())
+            else {
+                return;
+            };
             let mut state = preference_state.borrow_mut();
             state.ebi_inspector.dismiss();
             if *compute_url.borrow() != preference.compute_server_url {
@@ -289,12 +301,18 @@ impl PreviewController {
             preference_area.queue_render();
         });
         let style = adw::StyleManager::for_display(&area.display());
-        let dark_area = area.clone();
-        style.connect_dark_notify(move |_| dark_area.queue_render());
-        let accent_area = area.clone();
-        style.connect_accent_color_notify(move |_| accent_area.queue_render());
-        let contrast_area = area.clone();
-        style.connect_high_contrast_notify(move |_| contrast_area.queue_render());
+        let style_area = area.downgrade();
+        let style_handler = style.connect_notify_local(None, move |_, _| {
+            if let Some(area) = style_area.upgrade() {
+                area.queue_render();
+            }
+        });
+        let style_handler = RefCell::new(Some(style_handler));
+        area.connect_destroy(move |_| {
+            if let Some(handler) = style_handler.take() {
+                style.disconnect(handler);
+            }
+        });
 
         preview
     }

@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const LEGACY_CHECKPOINT_FIELD: &str = "$shrimp";
 pub const SERVER_PROTOCOL: u32 = 6;
+const HISTORY_PROTOCOL: u32 = 5;
 pub const DEFAULT_HTTP_PORT: u16 = 27486;
 pub const DNS_SD_SERVICE: &str = "_shrimply._tcp.local.";
 
@@ -44,6 +45,10 @@ pub struct ServerVersion {
 }
 
 impl ServerVersion {
+    pub fn supports_history(&self) -> bool {
+        self.protocol >= HISTORY_PROTOCOL
+    }
+
     pub fn same_build(&self, other: &Self) -> bool {
         self.protocol == other.protocol
             && self.version == other.version
