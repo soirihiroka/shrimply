@@ -292,11 +292,38 @@ internal fun ProjectApp(
         put("project_path", project?.getString("path") ?: error("Open a project first."))
         if (kind != null) { put("kind", kind); put("track", 0) }
     }.toString()
+    val trackMicrophoneId = "${timeline.identity}:track-microphone"
+    val trackMicrophone = event.optJSONObject("playback")?.optBoolean("track_audio_recording") == true
+    DisposableEffect(timeline.identity, project?.optString("path")) {
+        onDispose { InputRecordingService.release(trackMicrophoneId) }
+    }
+    LaunchedEffect(trackMicrophone) {
+        if (!trackMicrophone) InputRecordingService.release(trackMicrophoneId)
+    }
+    fun recordTrackAudio(target: String) = action {
+        val togglingOff = timeline.snapshot.value.optJSONObject("playback")
+            ?.optBoolean("track_audio_recording") == true
+        if (!togglingOff) InputRecordingService.acquire(
+            context, trackMicrophoneId, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+        )
+        try {
+            val expectedProject = JSONObject(target).getString("project_path")
+            val activeProject = timeline.snapshot.value.optJSONObject("status")?.optJSONObject("project")?.optString("path")
+            if (activeProject != expectedProject) {
+                InputRecordingService.release(trackMicrophoneId)
+                return@action
+            }
+            timeline.request("record_audio", *targetArguments(target))
+        } catch (error: Exception) {
+            if (!togglingOff) InputRecordingService.release(trackMicrophoneId)
+            throw error
+        }
+    }
     val microphonePermissionMessage = tr("Microphone permission is required to record audio.")
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val target = pendingAudioRecord
         pendingAudioRecord = null
-        if (granted && target != null) action { timeline.request("record_audio", *targetArguments(target)) }
+        if (granted && target != null) recordTrackAudio(target)
         else if (!granted) error = microphonePermissionMessage
     }
     val trackAction = event.optJSONObject("timeline")?.optJSONObject("action")
@@ -309,7 +336,7 @@ internal fun ProjectApp(
             if (target.optString("project_path") != project.getString("path")) return@LaunchedEffect
             if (target.optString("service") == "audio_record") {
                 if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    action { timeline.request("record_audio", *targetArguments(target.toString())) }
+                    recordTrackAudio(target.toString())
                 } else {
                     pendingAudioRecord = target.toString()
                     microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
