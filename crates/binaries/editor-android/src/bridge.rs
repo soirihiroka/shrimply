@@ -176,6 +176,19 @@ fn run_project(
         Some(mirror_listener),
     )
     .expect("initialize Android project services");
+    input
+        .lock()
+        .expect("Android input queue poisoned")
+        .shortcuts = shrimply_preferences_core::shortcuts::keymap(&runtime.backend.preferences);
+    shrimply_preferences_core::connect(&runtime.backend.preferences, {
+        let input = input.clone();
+        move |snapshot| {
+            input
+                .lock()
+                .expect("Android input queue poisoned")
+                .shortcuts = snapshot.shortcuts
+        }
+    });
     if benchmark {
         let path = shrimply_path_core::cache_directory()
             .expect("Android benchmark cache")
@@ -294,6 +307,8 @@ fn run_project(
                             "status"
                                 | "settings_schema"
                                 | "preferences_schema"
+                                | "shortcut_settings"
+                                | "preview_copy_text"
                                 | "performance"
                                 | "performance_copy"
                                 | "export_schema"
@@ -447,12 +462,13 @@ fn run_project(
             while let Some(event) = events.pop_front() {
                 use crate::input::Input;
                 use shrimply_components_nori::input::TouchPhase;
+                use shrimply_preferences_core::shortcuts::{Command, Scope};
                 use shrimply_timeline_nori::scene::Event;
                 let begins_edit = match &event {
                     Input::Scene(Event::Press { .. } | Event::ContextMenu { .. })
                     | Input::Key(_)
                     | Input::History { .. }
-                    | Input::TogglePlaying
+                    | Input::Playback(Command::PlayPause)
                     | Input::Preview { phase: 0, .. }
                     | Input::PreviewPen { phase: 0, .. }
                     | Input::PreviewContext { .. } => true,
@@ -532,9 +548,9 @@ fn run_project(
                             runtime.error = Some(error);
                         }
                     }
-                    crate::input::Input::TogglePlaying => player::toggle_playing(&runtime.player),
-                    crate::input::Input::AdvancePlaybackSpeed => {
-                        player::step_playback_speed_forward(&runtime.player)
+                    Input::Shortcut(_) => unreachable!("shortcut resolved before dispatch"),
+                    Input::Playback(command) => {
+                        shrimply_editor_state::shortcuts::playback(&runtime.player, command)
                     }
                     crate::input::Input::History { redo } => {
                         runtime
@@ -569,26 +585,27 @@ fn run_project(
                         runtime.show_preview_context(point, touch);
                         changed = true;
                     }
-                    crate::input::Input::PreviewKey { event, character } => {
-                        use shrimply_preview_interaction_nori::surface::{KeyState, Modifiers};
-                        match runtime.preview_keyboard(event) {
-                            Ok(false)
-                                if event.state == KeyState::Pressed
-                                    && !event.modifiers.contains(Modifiers::ALT)
-                                    && !event.modifiers.contains(Modifiers::META) =>
-                            {
-                                if let Some(fallback) = character.and_then(|character| {
-                                    crate::input::key_input(
-                                        character,
-                                        event.modifiers.contains(Modifiers::CONTROL),
-                                        event.modifiers.contains(Modifiers::SHIFT),
-                                    )
-                                }) {
-                                    events.push_front(fallback);
-                                }
+                    Input::PreviewKey { event, chord } => {
+                        use shrimply_preview_interaction_nori::surface::KeyState;
+                        let pressed = chord.filter(|_| event.state == KeyState::Pressed);
+                        let preferences = &runtime.backend.preferences;
+                        if let Some(input) = pressed.and_then(|chord| {
+                            [Scope::Editor, Scope::Playback]
+                                .into_iter()
+                                .find_map(|scope| {
+                                    crate::input::resolve_shortcut(preferences, chord, scope)
+                                })
+                                .map(crate::input::key_input)
+                        }) {
+                            events.push_front(input);
+                        } else if !pressed.is_some_and(|chord| {
+                            crate::input::resolve_shortcut(preferences, chord, Scope::Preview)
+                                == Some(Command::CopyPreviewText)
+                        }) || !runtime.copy_preview_shortcut()
+                        {
+                            if let Err(error) = runtime.preview_keyboard(event) {
+                                runtime.error = Some(error);
                             }
-                            Ok(_) => {}
-                            Err(error) => runtime.error = Some(error),
                         }
                         changed = true;
                     }
@@ -1939,6 +1956,22 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_dragOver<'caller>(
         .resolve::<ThrowRuntimeExAndDefault>();
 }
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_recordShortcut<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    key: jint,
+    character: jint,
+    flags: jint,
+) -> JString<'caller> {
+    unowned.with_env(|env| -> jni::errors::Result<JString<'caller>> {
+        use shrimply_preferences_core::shortcuts::Platform;
+        let document = crate::input::android_chord(key, character as u32, flags as u32)
+            .map_or_else(|| json!({}), |chord| json!({"chord":chord.to_string(),"label":chord.label(Platform::Android)}));
+        env.new_string(document.to_string())
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_input(
     env: *mut JNIEnv,
     _this: jobject,
@@ -1969,6 +2002,18 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_input(
         {
             let mut pending = session.input.lock().expect("Android input queue poisoned");
             // Lifecycle cancellations share the queue but are not user-input samples.
+            let input = if let crate::input::Input::Shortcut(chord) = input {
+                use shrimply_preferences_core::shortcuts::{Platform, Scope};
+                let Some(command) = [Scope::Editor, Scope::Playback, Scope::Timeline]
+                    .into_iter()
+                    .find_map(|scope| pending.shortcuts.find(scope, Platform::Android, chord))
+                else {
+                    return false;
+                };
+                crate::input::key_input(command)
+            } else {
+                input
+            };
             pending.at.get_or_insert_with(Instant::now);
             pending.push(input);
         }

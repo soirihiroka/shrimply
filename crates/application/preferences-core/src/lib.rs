@@ -13,6 +13,7 @@ use std::str::FromStr;
 pub mod cli;
 mod editor_layout;
 pub mod remote;
+pub mod shortcuts;
 mod ui;
 pub use editor_layout::{EditorLayout, set_editor_layout, update_editor_layout};
 pub use ui::*;
@@ -131,6 +132,7 @@ impl PreviewDownsampleMethod {
 
 #[derive(Clone)]
 pub struct PreferencesSnapshot {
+    pub shortcuts: shortcuts::Keymap,
     pub editor_layout: EditorLayout,
     pub caption_font_size: f32,
     pub caption_background_color: Color<u8>,
@@ -171,6 +173,7 @@ struct PreferenceListenerEntry {
 }
 
 pub struct PreferencesStore {
+    shortcuts: shortcuts::Keymap,
     editor_layout: EditorLayout,
     caption_font_size: f32,
     caption_background_color: Color<u8>,
@@ -434,6 +437,7 @@ impl PreferencesStore {
         );
         let blender_binary = (!blender_binary.is_empty()).then(|| PathBuf::from(blender_binary));
         Self {
+            shortcuts: shortcuts::Keymap::load(conn.as_ref()),
             editor_layout,
             caption_font_size,
             caption_background_color,
@@ -1122,6 +1126,7 @@ fn notify_listeners(state: std::cell::RefMut<'_, PreferencesStore>) {
 
 fn snapshot_from_state(state: &PreferencesStore) -> PreferencesSnapshot {
     PreferencesSnapshot {
+        shortcuts: state.shortcuts.clone(),
         editor_layout: state.editor_layout,
         caption_font_size: state.caption_font_size,
         caption_background_color: state.caption_background_color,

@@ -1,4 +1,5 @@
 //! Shared settings commands and presentation for native UI bridges.
+
 #[cfg(not(target_os = "android"))]
 pub mod copilot;
 #[cfg(not(target_os = "android"))]
@@ -6,6 +7,7 @@ mod desktop;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod nonfree;
 mod project_servers;
+pub mod shortcuts;
 mod trust;
 use serde_json::{Value, json};
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
@@ -26,6 +28,7 @@ pub fn probe_compute_server(
 
 #[derive(Default)]
 pub struct Preferences {
+    shortcuts: Option<shortcuts::ShortcutSettings>,
     preferences: preferences::remote::PreferencesUi,
     fonts: shrimply_font_picker_ffi::Picker,
     trust: trust::Sources,
@@ -36,6 +39,13 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn for_shortcuts(platform: preferences::shortcuts::Platform) -> Self {
+        Self {
+            shortcuts: Some(shortcuts::ShortcutSettings::new(platform)),
+            ..Self::default()
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn load_acceleration_devices(
         &mut self,
@@ -59,6 +69,9 @@ impl Preferences {
     }
 
     pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
+        if let Some(shortcuts) = &self.shortcuts {
+            return shortcuts.snapshot(store);
+        }
         self.poll_fonts(store);
         let document = self.preferences.snapshot(store);
         self.document(store, document)
@@ -123,6 +136,9 @@ impl Preferences {
         request: &Value,
         path: Option<&Path>,
     ) -> Result<Value, String> {
+        if let Some(shortcuts) = &mut self.shortcuts {
+            return shortcuts.apply(store, request);
+        }
         self.reveal = None;
         let path = path.or_else(|| request["path"].as_str().map(Path::new));
         self.poll_fonts(store);

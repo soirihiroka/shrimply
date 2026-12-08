@@ -237,16 +237,14 @@ internal fun NativeSurface(timeline: TimelineSession, modifier: Modifier, role: 
         .onPreviewKeyEvent { key ->
             val event = key.nativeKeyEvent
             if (!enabled) return@onPreviewKeyEvent false
-            if (event.action != KeyEvent.ACTION_DOWN || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
-            val character = when (event.keyCode) {
-                KeyEvent.KEYCODE_ESCAPE -> 27
-                KeyEvent.KEYCODE_DEL -> 8
-                KeyEvent.KEYCODE_FORWARD_DEL -> 127
-                else -> event.getUnicodeChar(event.metaState and KeyEvent.META_CTRL_MASK.inv())
+            if (event.action != KeyEvent.ACTION_DOWN || event.isSystem || event.keyCode == KeyEvent.KEYCODE_TAB) return@onPreviewKeyEvent false
+            if (!graph) {
+                return@onPreviewKeyEvent timeline.input(floatArrayOf(8f, event.keyCode.toFloat(), 0f,
+                    event.shortcutCharacter().toFloat(), event.shortcutModifiers().toFloat(), 0f), role)
             }
-            if (!graph && character == 0) return@onPreviewKeyEvent false
-            val flags = (if (event.metaState and KeyEvent.META_CTRL_MASK != 0) 1 else 0) or (if (event.metaState and KeyEvent.META_SHIFT_MASK != 0) 2 else 0)
-            timeline.input(floatArrayOf(if (graph) 28f else 8f, if (graph) event.keyCode.toFloat() else 0f, 0f, character.toFloat(), flags.toFloat(), 0f), role)
+            if (event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+            val flags = (if (event.isCtrlPressed) 1 else 0) or (if (event.isShiftPressed) 2 else 0)
+            timeline.input(floatArrayOf(28f, event.keyCode.toFloat(), 0f, event.shortcutCharacter().toFloat(), flags.toFloat(), 0f), role)
         }
         .focusable(enabled)
         .pointerInteropFilter { event ->

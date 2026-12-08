@@ -9,6 +9,10 @@ pub(crate) fn show(bridge: &Rc<Bridge>, model: &Value) {
     let Some(parent) = bridge.dialog() else {
         return;
     };
+    if model["shortcut"] == true {
+        show_shortcut(bridge, &parent, model);
+        return;
+    }
     let group = adw::PreferencesGroup::new();
     let nearby = model["discovery"].is_object().then(|| {
         let row = adw::ComboRow::new();
@@ -213,4 +217,95 @@ fn install_probe(url: &adw::EntryRow, submit: &gtk::Button, feedback: &gtk::Labe
     };
     probe(url);
     url.connect_changed(probe);
+}
+
+fn show_shortcut(bridge: &Rc<Bridge>, parent: &adw::Dialog, model: &Value) {
+    use gtk::gdk;
+    let dialog = adw::AlertDialog::new(
+        Some(text(&model["title"])),
+        Some(text(&model["instruction"])),
+    );
+    let feedback = gtk::Label::builder().wrap(true).build();
+    dialog.set_extra_child(Some(&feedback));
+    dialog.add_response("cancel", text(&model["cancel_label"]));
+    dialog.add_response("apply", text(&model["confirm_label"]));
+    dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("apply", false);
+    dialog.set_close_response("cancel");
+    for action in ["clear", "reset"] {
+        dialog.add_response(action, text(&model[action]["label"]));
+        dialog.set_response_enabled(action, model[action]["enabled"] == true);
+    }
+    let recorded = Rc::new(Cell::new(None::<crate::store::shortcuts::Chord>));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        feedback,
+        #[strong]
+        recorded,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, modifiers| {
+            if matches!(
+                key,
+                gdk::Key::Escape
+                    | gdk::Key::Tab
+                    | gdk::Key::ISO_Left_Tab
+                    | gdk::Key::Return
+                    | gdk::Key::KP_Enter
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(chord) = shrimply_components_gtk::shortcuts::chord(key, modifiers) {
+                recorded.set(Some(chord));
+                feedback.set_text(&chord.label(crate::store::shortcuts::Platform::Gtk));
+                dialog.set_response_enabled("apply", true);
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    dialog.add_controller(keys);
+    let model = model.clone();
+    let bridge = Rc::downgrade(bridge);
+    dialog.connect_response(None, move |_, response| {
+        let Some(bridge) = bridge.upgrade() else {
+            return;
+        };
+        let command = match response {
+            "apply" => {
+                let Some(chord) = recorded.get() else { return };
+                let mut command = model["command"].clone();
+                command["chord"] = json!(chord.to_string());
+                command
+            }
+            "clear" | "reset" => model[response]["command"].clone(),
+            _ => return,
+        };
+        if let Err(error) = bridge.apply(&command) {
+            // AlertDialog closes after a response, so return to a fresh recorder.
+            if let Some(parent) = bridge.dialog() {
+                let model = model.clone();
+                let bridge = Rc::downgrade(&bridge);
+                let alert = adw::AlertDialog::new(Some(text(&model["title"])), Some(&error));
+                alert.add_response("retry", tr!("Try Again").as_ref());
+                alert.add_response("cancel", tr!("Cancel").as_ref());
+                alert.set_close_response("cancel");
+                alert.choose(
+                    Some(&parent),
+                    None::<&gtk::gio::Cancellable>,
+                    move |response| {
+                        if response == "retry"
+                            && let Some(bridge) = bridge.upgrade()
+                        {
+                            show(&bridge, &model);
+                        }
+                    },
+                );
+            }
+        }
+    });
+    dialog.present(Some(parent));
 }

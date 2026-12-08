@@ -5,7 +5,10 @@ use panko_core::{Fraction, frame_count, frame_index, time_from_signed_frame};
 use shrimply_components_qt::about;
 use shrimply_cross_ui_core::editor::project_menu::{self, Action as ProjectAction};
 use shrimply_cross_ui_core::editor::{EditorSession, LoadEvent, ProjectLoader, VersionChoice};
-use shrimply_editor_state::player_state;
+use shrimply_editor_state::{
+    player_state,
+    preferences::shortcuts::{self, Command, Platform, Scope},
+};
 use shrimply_preview_render_core::playback::toolbar as preview_toolbar;
 use shrimply_project_document::project::{self, CanvasSize};
 use shrimply_settings_ffi::Preferences;
@@ -164,11 +167,6 @@ pub mod qobject {
         #[cxx_name = "activateProjectMenu"]
         fn activate_project_menu(self: Pin<&mut EditorBackend>, id: &QString);
         #[qinvokable]
-        fn save(self: Pin<&mut EditorBackend>);
-        #[qinvokable]
-        #[cxx_name = "showSaveAsDialog"]
-        fn show_save_as_dialog(self: Pin<&mut EditorBackend>);
-        #[qinvokable]
         #[cxx_name = "showOpenFileDialog"]
         fn show_open_file_dialog(
             self: Pin<&mut EditorBackend>,
@@ -185,10 +183,6 @@ pub mod qobject {
             filter: &QString,
             default_suffix: &QString,
         ) -> QUrl;
-        #[qinvokable]
-        fn undo(self: Pin<&mut EditorBackend>);
-        #[qinvokable]
-        fn redo(self: Pin<&mut EditorBackend>);
         #[qinvokable]
         #[cxx_name = "splitPaneExtent"]
         fn split_pane_extent(self: &EditorBackend, total: f32, divider: f32, fraction: f32) -> f32;
@@ -221,6 +215,27 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "licenseText"]
         fn license_text(self: Pin<&mut EditorBackend>) -> QString;
+        #[qinvokable]
+        #[cxx_name = "shortcutDocument"]
+        fn shortcut_document(self: &EditorBackend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "applyShortcutSettings"]
+        fn apply_shortcut_settings(self: Pin<&mut EditorBackend>, command: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "shortcutBindings"]
+        fn shortcut_bindings(self: &EditorBackend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "recordShortcut"]
+        fn record_shortcut(self: &EditorBackend, key: u32, modifiers: u32) -> QString;
+        #[qinvokable]
+        #[cxx_name = "playbackShortcut"]
+        fn playback_shortcut(self: &EditorBackend, id: &QString);
+        #[qsignal]
+        #[cxx_name = "shortcutsChanged"]
+        fn shortcuts_changed(self: Pin<&mut EditorBackend>);
+        #[qsignal]
+        #[cxx_name = "projectShortcutsRequested"]
+        fn project_shortcuts_requested(self: Pin<&mut EditorBackend>);
         #[qinvokable]
         #[cxx_name = "settingsDocument"]
         fn settings_document(self: &EditorBackend) -> QString;
@@ -324,6 +339,7 @@ pub struct EditorBackendRust {
     loader: Option<ProjectLoader>,
     session: Option<Pin<Box<EditorSession>>>,
     settings: RefCell<Preferences>,
+    shortcut_settings: RefCell<Preferences>,
     launcher_preferences:
         std::cell::OnceCell<shrimply_editor_state::preferences::SharedPreferences>,
 }
@@ -371,6 +387,7 @@ impl Default for EditorBackendRust {
             loader: None,
             session: None,
             settings: RefCell::default(),
+            shortcut_settings: RefCell::new(Preferences::for_shortcuts(Platform::Qt)),
             launcher_preferences: std::cell::OnceCell::new(),
         }
     }
@@ -687,6 +704,7 @@ impl qobject::EditorBackend {
             }
             ProjectAction::SaveAs => Self::show_save_as_dialog,
             ProjectAction::Preferences => Self::project_preferences_requested,
+            ProjectAction::Shortcuts => Self::project_shortcuts_requested,
             ProjectAction::RestartService => Self::restart_local_service,
             ProjectAction::About => Self::project_about_requested,
             _ => return None,
@@ -726,11 +744,7 @@ impl qobject::EditorBackend {
         });
     }
 
-    pub fn save(self: Pin<&mut Self>) {
-        self.run_project_menu(ProjectAction::Save);
-    }
-
-    pub fn show_save_as_dialog(mut self: Pin<&mut Self>) {
+    fn show_save_as_dialog(mut self: Pin<&mut Self>) {
         let path = shrimply_cross_ui_core::editor::suggested_save_as_path();
         let suggested_url = QUrl::from_local_file(&QString::from(path.to_string_lossy().as_ref()));
         tracing::debug!(suggested = %path.display(), "opening Qt Save As dialog");
@@ -798,14 +812,6 @@ impl qobject::EditorBackend {
         }
     }
 
-    pub fn undo(self: Pin<&mut Self>) {
-        self.run_project_menu(ProjectAction::Undo);
-    }
-
-    pub fn redo(self: Pin<&mut Self>) {
-        self.run_project_menu(ProjectAction::Redo);
-    }
-
     pub fn inspector_overlay(self: Pin<&mut Self>, width: f64) -> bool {
         shrimply_components_qt::layout::inspector_overlay(width as f32)
     }
@@ -856,6 +862,72 @@ impl qobject::EditorBackend {
 
     pub fn license_text(self: Pin<&mut Self>) -> QString {
         QString::from(include_str!("../../../../LICENSE"))
+    }
+
+    pub fn shortcut_document(&self) -> QString {
+        QString::from(
+            self.shortcut_settings
+                .borrow_mut()
+                .snapshot(self.settings_store())
+                .to_string(),
+        )
+    }
+
+    pub fn apply_shortcut_settings(mut self: Pin<&mut Self>, command: &QString) -> QString {
+        let result = serde_json::from_str::<serde_json::Value>(&command.to_string())
+            .map_err(|error| error.to_string())
+            .and_then(|request| {
+                let result = self
+                    .shortcut_settings
+                    .borrow_mut()
+                    .apply(self.settings_store(), &request);
+                if result.is_ok()
+                    && request["action"]
+                        .as_str()
+                        .is_some_and(|action| action.starts_with("shortcut_"))
+                {
+                    self.as_mut().shortcuts_changed();
+                }
+                result
+            });
+        QString::from(
+            result
+                .unwrap_or_else(|error| serde_json::json!({"error":error}))
+                .to_string(),
+        )
+    }
+
+    pub fn shortcut_bindings(&self) -> QString {
+        let keymap = shortcuts::keymap(self.settings_store());
+        let commands = Command::ALL.iter().copied()
+            .filter(|command| command.available(Platform::Qt) && matches!(command.scope(), Scope::Editor | Scope::Playback))
+            .map(|command| serde_json::json!({
+                "id":command.id(),
+                "scope":command.scope().id(),
+                "sequences":keymap.bindings(command, Platform::Qt).map(shrimply_preview_qt::shortcuts::sequence).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>();
+        QString::from(serde_json::Value::Array(commands).to_string())
+    }
+
+    pub fn record_shortcut(&self, key: u32, modifiers: u32) -> QString {
+        QString::from(
+            shrimply_preview_qt::shortcuts::chord(key, modifiers).map_or_else(
+                || "{}".into(),
+                |chord| {
+                    serde_json::json!({"chord":chord.to_string(),"label":chord.label(Platform::Qt)})
+                        .to_string()
+                },
+            ),
+        )
+    }
+
+    pub fn playback_shortcut(&self, id: &QString) {
+        if let Some(session) = self.session.as_deref()
+            && let Some(command) = Command::from_id(&id.to_string())
+                .filter(|command| command.scope() == Scope::Playback)
+        {
+            shrimply_editor_state::shortcuts::playback(&session.player_state, command);
+        }
     }
 
     pub fn settings_document(&self) -> QString {

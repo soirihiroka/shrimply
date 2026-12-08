@@ -534,41 +534,57 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let key = event.charactersIgnoringModifiers().and_then(|text| text.to_string().chars().next());
-            // GTK's playback shortcuts run in capture before preview providers.
-            match key {
-                Some(' ') => {
-                    shrimply_editor_state::player_state::toggle_playing(&self.ivars().session.player_state);
-                    return;
-                }
-                Some('l' | 'L') => {
-                    shrimply_editor_state::player_state::step_playback_speed_forward(&self.ivars().session.player_state);
-                    return;
-                }
-                _ => {}
-            }
             if self.preview_keyboard(event, KeyState::Pressed) { return; }
-
-            let modifiers = event.modifierFlags();
-            if !modifiers.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control)
-                && let Some(action) = key.and_then(|key| shrimply_timeline_nori::scene::KeyAction::from_key(
-                    key, modifiers.contains(NSEventModifierFlags::Command), modifiers.contains(NSEventModifierFlags::Shift)))
-            {
-                let result = {
-                    let mut content = self.ivars().content.borrow_mut();
-                    if let Content::Timeline(scene) = &mut *content { Some(scene.key_action(action)) } else { None }
-                };
-                if let Some(result) = result {
-                    if let Err(error) = result.and_then(|request| request.map_or(Ok(()), |request| self.handle_context_request(request))) {
-                        self.show_error(&error);
-                    }
-                    return;
-                }
-            }
             unsafe { let _: () = msg_send![super(self), keyDown: event]; }
         }
     }
 );
+
+impl CanvasView {
+    pub(super) fn handle_shortcut(&self, event: &NSEvent) -> bool {
+        use shrimply_editor_state::preferences::shortcuts::{self, Command, Platform, Scope};
+        use shrimply_timeline_nori::scene::KeyAction;
+        let session = &self.ivars().session;
+        let chord = super::shortcuts::chord(event);
+        let resolve = |scope| {
+            chord.and_then(|chord| {
+                shortcuts::resolve(&session.preferences, scope, Platform::AppKit, chord)
+            })
+        };
+        if let Some(command) = resolve(Scope::Playback) {
+            shrimply_editor_state::shortcuts::playback(&session.player_state, command);
+            return true;
+        }
+        let timeline = matches!(&*self.ivars().content.borrow(), Content::Timeline(_));
+        if !timeline {
+            return resolve(Scope::Preview) == Some(Command::CopyPreviewText)
+                && self.copy_preview_text();
+        }
+        let action = if event
+            .charactersIgnoringModifiers()
+            .is_some_and(|key| key.to_string() == "\u{1b}")
+        {
+            KeyAction::Cancel
+        } else if let Some(command) = resolve(Scope::Timeline) {
+            KeyAction::from_shortcut(command)
+        } else {
+            return false;
+        };
+        let result = {
+            let mut content = self.ivars().content.borrow_mut();
+            let Content::Timeline(scene) = &mut *content else {
+                unreachable!("timeline canvas")
+            };
+            scene.key_action(action)
+        };
+        if let Err(error) = result.and_then(|request| {
+            request.map_or(Ok(()), |request| self.handle_context_request(request))
+        }) {
+            self.show_error(&error);
+        }
+        true
+    }
+}
 
 impl CanvasView {
     pub(super) fn register_paint_tool(

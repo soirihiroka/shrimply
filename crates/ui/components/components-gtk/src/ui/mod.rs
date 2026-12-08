@@ -26,7 +26,9 @@ mod tag_editor;
 mod tag_pill;
 
 pub use activity_indicator::ActivityIndicator;
-pub use code_editor_surface::{EXPRESSION_FORMAT_ACTION, code_editor_surface};
+pub use code_editor_surface::{
+    EXPRESSION_FORMAT_ACTION, activate_code_editor_history_command, code_editor_surface,
+};
 pub use color_picker::{
     ColorPicker, ColorPickerBuilder, ColorPickerHandle, ColorPickerParts, WeakColorPickerHandle,
 };

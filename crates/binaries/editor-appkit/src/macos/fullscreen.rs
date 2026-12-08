@@ -261,9 +261,7 @@ impl Editor {
     }
 
     fn fullscreen_event(&self, event: &NSEvent) -> bool {
-        if !self.ivars().fullscreen_preview.get() {
-            return false;
-        }
+        let fullscreen = self.ivars().fullscreen_preview.get();
         let window = self.ivars().window.get().expect("window installed");
         if event
             .window(self.mtm())
@@ -272,13 +270,20 @@ impl Editor {
             return false;
         }
         if event.r#type() == NSEventType::KeyDown {
-            if event
-                .charactersIgnoringModifiers()
-                .is_some_and(|key| key.to_string() == "\u{1b}")
+            if fullscreen
+                && event
+                    .charactersIgnoringModifiers()
+                    .is_some_and(|key| key.to_string() == "\u{1b}")
             {
                 self.toggle_preview_fullscreen();
                 return true;
             }
+            return window
+                .firstResponder()
+                .and_then(|responder| responder.downcast::<super::canvas::CanvasView>().ok())
+                .is_some_and(|canvas| canvas.handle_shortcut(event));
+        }
+        if !fullscreen {
             return false;
         }
         let layout = self.ivars().layout.get().expect("layout installed");

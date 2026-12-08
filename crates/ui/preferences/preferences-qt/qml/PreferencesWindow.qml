@@ -12,6 +12,9 @@ DesktopWindow {
 
     required property var backend
     required property var owner
+    property var documentProvider: () => backend.settingsDocument()
+    property var commandHandler: command => backend.applySettings(command)
+    property var chordRecorder
     signal settingsClosed()
     property string serialized: ""
     property var document: ({})
@@ -35,7 +38,7 @@ DesktopWindow {
     onSelectedChanged: if (scroll.contentItem) scroll.contentItem.contentY = scroll.contentItem.originY
 
     function refresh() {
-        const next = backend.settingsDocument()
+        const next = documentProvider()
         if (serialized !== next)
             update(next)
         if (visible && copilot.browser) {
@@ -67,15 +70,15 @@ DesktopWindow {
     }
 
     function send(command, onError) {
-        const next = backend.applySettings(JSON.stringify(command))
+        const next = commandHandler(JSON.stringify(command))
         const result = JSON.parse(next)
         if (result.error) {
             if (onError) {
                 onError(result.error)
-                return
+                return false
             }
-            notice.showMessage({title: backend.translate("Settings"), body: result.error})
-            return
+            notice.showMessage({title: root.title, body: result.error})
+            return false
         }
         update(next)
         if (result.dialog)
@@ -91,10 +94,14 @@ DesktopWindow {
             if (url.toString().length)
                 Qt.openUrlExternally(url)
         }
+        return true
     }
 
     function activateSetting(action) {
-        if (action.editor) {
+        if (action.editor?.shortcut) {
+            recorder.settings = action.editor
+            recorder.open()
+        } else if (action.editor) {
             editor.settings = action.editor
             editor.open()
         } else if (action.choices) {
@@ -190,115 +197,136 @@ DesktopWindow {
     }
     Shortcut {
         sequence: StandardKey.Cancel
-        enabled: !editor.visible && !notice.visible && !copilotLogin.visible
+        enabled: !editor.visible && !recorder.visible && !notice.visible && !copilotLogin.visible
         onActivated: root.close()
     }
     Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        Pane {
-            visible: root.wide
+        TextField {
+            id: categorySearch
+            visible: !!root.document.search
+            Layout.fillWidth: true
+            Layout.margins: visible ? 12 : 0
+            placeholderText: root.document.search?.placeholder || ""
+            Accessible.name: placeholderText
+            onTextEdited: {
+                const results = root.pages.findIndex(page => page.id === root.document.search.results_page)
+                if (text.length && results >= 0)
+                    root.selected = results
+                root.send(Object.assign({}, root.document.search.command, {query: text}))
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredWidth: 192
-            padding: 12
-            background: null
+            spacing: 0
 
-            ColumnLayout {
-                width: parent.width
-                Repeater {
-                    model: root.pages
-                    ItemDelegate {
-                        required property var modelData
-                        required property int index
-                        Layout.fillWidth: true
-                        text: modelData.label
-                        icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
-                        icon.color: modelData.color
-                        spacing: 10
-                        leftPadding: 12
-                        highlighted: root.selected === index
-                        onClicked: root.selected = index
+            Pane {
+                visible: root.wide
+                Layout.fillHeight: true
+                Layout.preferredWidth: 192
+                padding: 12
+                background: null
+
+                ColumnLayout {
+                    width: parent.width
+                    Repeater {
+                        model: root.pages
+                        ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
+                            icon.color: modelData.color
+                            spacing: 10
+                            leftPadding: 12
+                            highlighted: root.selected === index
+                            onClicked: root.selected = index
+                        }
                     }
                 }
             }
-        }
 
-        ScrollView {
-            id: scroll
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            padding: 0
-            contentWidth: availableWidth
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollView {
+                id: scroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                padding: 0
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            Column {
-                id: pageContent
-                width: scroll.availableWidth
-                readonly property real innerWidth: width - leftPadding - rightPadding
-                padding: 20
-                spacing: 20
+                Column {
+                    id: pageContent
+                    width: scroll.availableWidth
+                    readonly property real innerWidth: width - leftPadding - rightPadding
+                    padding: 20
+                    spacing: 20
 
-                AdaptiveComboBox {
-                    visible: !root.wide
-                    width: pageContent.innerWidth
-                    model: root.pages.map(page => page.label)
-                    currentIndex: root.selected
-                    onActivated: index => root.selected = index
-                }
-                Label {
-                    visible: root.wide && text.length > 0
-                    text: root.page?.label || ""
-                    font.pixelSize: 20
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: root.page?.controls || []
-                    ColumnLayout {
-                        id: section
-                        required property var modelData
+                    AdaptiveComboBox {
+                        visible: !root.wide
                         width: pageContent.innerWidth
-                        spacing: 6
+                        model: root.pages.map(page => page.label)
+                        currentIndex: root.selected
+                        onActivated: index => root.selected = index
+                    }
+                    Label {
+                        visible: root.wide && text.length > 0
+                        text: root.page?.label || ""
+                        font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: root.page?.controls || []
+                        ColumnLayout {
+                            id: section
+                            required property var modelData
+                            width: pageContent.innerWidth
+                            visible: !!modelData.header_action || (modelData.controls || []).length > 0
+                            spacing: 6
 
-                        RowLayout {
-                            id: heading
-                            readonly property var action: section.modelData.header_action
-                            Layout.fillWidth: true
-                            Layout.bottomMargin: 2
-                            visible: title.text.length > 0 || !!action
-                            Label {
-                                id: title
+                            RowLayout {
+                                id: heading
+                                readonly property var action: section.modelData.header_action
                                 Layout.fillWidth: true
-                                text: root.wide && section.modelData.label === root.page?.label
-                                    ? "" : section.modelData.label || ""
-                                font.weight: Font.DemiBold
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WordWrap
+                                Layout.bottomMargin: 2
+                                visible: title.text.length > 0 || !!action
+                                Label {
+                                    id: title
+                                    Layout.fillWidth: true
+                                    text: root.wide && section.modelData.label === root.page?.label
+                                        ? "" : section.modelData.label || ""
+                                    font.weight: Font.DemiBold
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                }
+                                Button {
+                                    visible: !!heading.action
+                                    enabled: heading.action?.enabled !== false
+                                    text: heading.action?.label || ""
+                                    onClicked: root.activateSetting(heading.action)
+                                }
                             }
-                            Button {
-                                visible: !!heading.action
-                                enabled: heading.action?.enabled !== false
-                                text: heading.action?.label || ""
-                                onClicked: root.activateSetting(heading.action)
-                            }
-                        }
-                        Control {
-                            Layout.fillWidth: true
-                            visible: rows.count > 0
-                            background: Rectangle {
-                                color: root.palette.base
-                                border.color: root.palette.mid
-                                radius: 8
-                            }
-                            contentItem: ColumnLayout {
-                                spacing: 0
-                                Repeater {
-                                    id: rows
-                                    model: section.modelData.controls || []
-                                    SettingRow {}
+                            Control {
+                                Layout.fillWidth: true
+                                visible: rows.count > 0
+                                background: Rectangle {
+                                    color: root.palette.base
+                                    border.color: root.palette.mid
+                                    radius: 8
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 0
+                                    Repeater {
+                                        id: rows
+                                        model: section.modelData.controls || []
+                                        SettingRow {}
+                                    }
                                 }
                             }
                         }
@@ -479,6 +507,89 @@ DesktopWindow {
                 }
             }
             BusyIndicator { visible: row.kind === "loading"; running: visible }
+        }
+    }
+
+    Dialog {
+        id: recorder
+        property var settings: ({})
+        property var recorded: ({})
+        property string feedback: ""
+        title: settings.title || ""
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width - 32, 460)
+        focus: true
+        onOpened: capture.forceActiveFocus()
+        onClosed: {
+            recorded = ({})
+            feedback = ""
+        }
+        function submit(command) {
+            if (root.send(command, error => recorder.feedback = error))
+                close()
+        }
+        contentItem: FocusScope {
+            id: capture
+            implicitWidth: recording.width
+            implicitHeight: recording.implicitHeight
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab
+                    || event.key === Qt.Key_Backtab || event.key === Qt.Key_Return
+                    || event.key === Qt.Key_Enter)
+                    return
+                const chord = JSON.parse(root.chordRecorder(event.key, event.modifiers))
+                if (chord.chord) {
+                    recorder.recorded = chord
+                    recorder.feedback = ""
+                }
+                event.accepted = true
+            }
+            ColumnLayout {
+                id: recording
+                width: parent.width
+                Label {
+                    Layout.fillWidth: true
+                    text: recorder.settings.instruction || ""
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    visible: text.length > 0
+                    text: recorder.recorded.label || ""
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: recorder.feedback
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    Button {
+                        text: recorder.settings.clear?.label || ""
+                        enabled: recorder.settings.clear?.enabled === true
+                        onClicked: recorder.submit(recorder.settings.clear.command)
+                    }
+                    Button {
+                        text: recorder.settings.reset?.label || ""
+                        enabled: recorder.settings.reset?.enabled === true
+                        onClicked: recorder.submit(recorder.settings.reset.command)
+                    }
+                }
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: recorder.settings.cancel_label || ""
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                text: recorder.settings.confirm_label || ""
+                enabled: !!recorder.recorded.chord
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: recorder.submit(Object.assign({}, recorder.settings.command, {chord: recorder.recorded.chord}))
+            }
         }
     }
 
