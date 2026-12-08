@@ -46,6 +46,7 @@ pub(super) fn validate_with_frame_grid_repair(
     Ok(ProjectValidationOutcome::FrameGridRepair(repaired))
 }
 
+#[cfg(feature = "editor")]
 pub(super) fn prepare_validation_outcome(
     outcome: ProjectValidationOutcome,
     directory: &Path,
@@ -62,6 +63,7 @@ pub(super) fn prepare_validation_outcome(
     }
 }
 
+#[cfg(feature = "editor")]
 fn prepare_loaded_project(project: &mut Project, directory: &Path) {
     project.migrate_gaussian_items();
     project.resolve_media_paths(directory);
@@ -285,7 +287,8 @@ impl Project {
         });
     }
 
-    pub(super) fn migrate_gaussian_items(&mut self) {
+    #[cfg(feature = "editor")]
+    fn migrate_gaussian_items(&mut self) {
         for item in self.video_items_mut() {
             let ply = item
                 .file
