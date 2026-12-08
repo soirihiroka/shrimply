@@ -117,9 +117,16 @@ pub(super) fn compress(frame: &Video) -> Result<Vec<u8>, String> {
         .take(height)
         .flat_map(|row| row[3..width * 4].iter().step_by(4).copied())
         .collect();
+    compress_plane(&plane)
+}
+
+pub(super) fn compress_plane(plane: &[u8]) -> Result<Vec<u8>, String> {
+    if plane.iter().all(|&alpha| alpha == u8::MAX) {
+        return Ok(Vec::new());
+    }
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder
-        .write_all(&plane)
+        .write_all(plane)
         .map_err(|error| error.to_string())?;
     encoder.finish().map_err(|error| error.to_string())
 }

@@ -76,7 +76,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "hevc_nvenc",
             codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::BGRZ,
+            pixel: Pixel::YUV420P,
         },
         EncoderCandidate {
             name: "hevc_videotoolbox",
@@ -102,7 +102,7 @@ mod codec_impl {
         EncoderCandidate {
             name: "h264_nvenc",
             codec: LiveVideoCodec::H264,
-            pixel: Pixel::BGRZ,
+            pixel: Pixel::YUV420P,
         },
         EncoderCandidate {
             name: "h264_videotoolbox",
@@ -240,9 +240,9 @@ mod codec_impl {
             rotation: i32,
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
-            if let Some(surface) = &self.surface {
+            if let Some(surface) = &mut self.surface {
                 let timestamp = pts.saturating_mul(1_000_000_000) / self.fps as i64;
-                surface.present(image, rotation, timestamp.max(1))?;
+                let alpha_zlib = surface.present(image, rotation, timestamp.max(1))?;
                 let mut frame = shrimply_visual_frame::android::encoder_submission(
                     self.output_dims.0,
                     self.output_dims.1,
@@ -251,6 +251,7 @@ mod codec_impl {
                 self.encoder
                     .send_frame(&frame)
                     .map_err(|error| error.to_string())?;
+                self.pending_masks.insert(pts, alpha_zlib)?;
                 self.last_pts = Some(pts);
                 self.force_keyframe = false;
                 return self.drain_packets();
@@ -263,14 +264,13 @@ mod codec_impl {
             let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
             imported.wait()?;
             let rgba = uploader.readback(&buffer)?;
+            let format = if image.has_alpha() {
+                PixelFormat::Rgba
+            } else {
+                PixelFormat::Rgbx
+            };
             if rotation == 0 {
-                return self.encode_pixels(
-                    (width, height),
-                    width as i32 * 4,
-                    PixelFormat::Rgbx,
-                    &rgba,
-                    pts,
-                );
+                return self.encode_pixels((width, height), width as i32 * 4, format, &rgba, pts);
             }
             let (width, height) = (width as usize, height as usize);
             let (out_width, out_height) = if matches!(rotation, 90 | 270) {
@@ -293,7 +293,7 @@ mod codec_impl {
             self.encode_pixels(
                 (out_width as u32, out_height as u32),
                 out_width as i32 * 4,
-                PixelFormat::Rgbx,
+                format,
                 &oriented,
                 pts,
             )
@@ -515,7 +515,6 @@ mod codec_impl {
             }
             match candidate.name {
                 "hevc_nvenc" | "h264_nvenc" => {
-                    options.set("rgb_mode", "yuv420");
                     options.set("preset", "p1");
                     options.set("tune", "ull");
                     options.set("rc", "cbr");
