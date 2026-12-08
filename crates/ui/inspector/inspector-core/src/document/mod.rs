@@ -79,15 +79,17 @@ impl crate::InspectorController {
         &self,
         label: &'static str,
         refresh_on_seek: bool,
-        refresh: impl Fn() + 'static,
+        host_alive: impl Fn() -> bool + Clone + 'static,
+        refresh: impl Fn() + Clone + 'static,
     ) {
         let scope = Rc::downgrade(&self.media_metadata);
-        let alive = move || scope.strong_count() != 0;
-        let refresh = Rc::new(refresh);
-        selection_state::connect_while_alive_named(&self.selection_state, label, alive.clone(), {
-            let refresh = refresh.clone();
-            move || refresh()
-        });
+        let alive = move || scope.strong_count() != 0 && host_alive();
+        selection_state::connect_while_alive_named(
+            &self.selection_state,
+            label,
+            alive.clone(),
+            refresh.clone(),
+        );
         player_state::connect_while_alive_named(&self.player_state, label, alive, move |event| {
             if matches!(event, PlayerEvent::Project(change) if change.inspector)
                 || (refresh_on_seek

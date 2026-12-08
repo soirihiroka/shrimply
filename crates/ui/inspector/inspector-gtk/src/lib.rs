@@ -210,10 +210,14 @@ pub fn new(
     layout.connect_map(move |_| (live_view.refresh)());
 
     if !project_dialog {
+        let scope = Rc::downgrade(&state);
         let refresh = state.refresh.clone();
-        state
-            .core
-            .connect_document_refresh("GTK inspector", false, move || refresh());
+        state.core.connect_document_refresh(
+            "GTK inspector",
+            false,
+            move || scope.strong_count() != 0,
+            move || refresh(),
+        );
 
         let poll_layout = layout.downgrade();
         let poll_state = Rc::downgrade(&state);

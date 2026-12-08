@@ -93,7 +93,7 @@ pub fn install(session: &EditorSession) {
             session.preferences.clone(),
         )
         .with_project_fonts();
-        core.connect_document_refresh("Qt inspector", false, mark_dirty);
+        core.connect_document_refresh("Qt inspector", false, || true, mark_dirty);
         *controller = Some(core);
     });
     PROPERTY_CLIPBOARD.with_borrow_mut(|clipboard| {
@@ -160,10 +160,8 @@ fn target_change_pending(current: &InspectorTarget) -> bool {
 
 fn project_dialog_document() -> Option<InspectorDocument> {
     CONTROLLER.with_borrow(|controller| {
-        let snapshot = controller
-            .as_ref()?
-            .snapshot_for(InspectorTarget::Project, None);
-        let document = shrimply_inspector_ffi::basic(snapshot);
+        let controller = controller.as_ref()?.clone().for_project_dialog();
+        let document = InspectorBackendRust::inspector_document(&controller);
         Some(InspectorDocument {
             target: document.target,
             title: document.title,

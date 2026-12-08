@@ -376,7 +376,7 @@ pub enum InspectorListItem {
     Flat(InspectorSection),
 }
 
-pub fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
+fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
     let categories = match &snapshot.target {
         InspectorTarget::MediaBin => vec![InspectorCategory {
             key: "media-bin",

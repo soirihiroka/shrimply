@@ -143,11 +143,17 @@ impl Inspector {
             controller.for_project_dialog()
         } else {
             let dirty = Rc::downgrade(&dirty);
-            controller.connect_document_refresh("AppKit inspector", true, move || {
-                if let Some(dirty) = dirty.upgrade() {
-                    dirty.set(true);
-                }
-            });
+            let scope = dirty.clone();
+            controller.connect_document_refresh(
+                "AppKit inspector",
+                true,
+                move || scope.strong_count() != 0,
+                move || {
+                    if let Some(dirty) = dirty.upgrade() {
+                        dirty.set(true);
+                    }
+                },
+            );
             controller.with_project_fonts()
         };
         let state = Rc::new(State {
