@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use gtk::prelude::ObjectExt;
+
 pub(super) use shrimply_inspector_core::item::PreviewFocusTarget;
 use shrimply_inspector_core::{
     BasicInspectorAction,
