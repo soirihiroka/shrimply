@@ -112,6 +112,7 @@ pub struct SessionUpdate {
     pub recording_error: Option<String>,
     pub version_notice: Option<String>,
     pub title: Option<EditorTitle>,
+    pub streaming_video: bool,
 }
 
 pub struct EditorSession {
@@ -367,6 +368,7 @@ impl EditorSession {
             recording_error: shrimply_editor_state::live_state::take_recording_error(),
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
+            streaming_video: self.live_coordinator.borrow().is_streaming_video(),
         }
     }
 

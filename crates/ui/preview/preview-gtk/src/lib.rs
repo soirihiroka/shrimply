@@ -39,7 +39,7 @@ pub mod preferences {
 pub mod timeline {
     pub use shrimply_components_gtk::canvas as renderer;
 }
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use crate::audio::AudioPlayer;
 use crate::player_state::SharedPlayerState;
@@ -68,37 +68,60 @@ pub fn new(
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
 ) -> gtk::Widget {
-    match player(
+    player(
         project,
         player_state,
         playback_performance,
-        selection_state.clone(),
-        preview_focus,
+        Some((selection_state, preview_focus)),
         preferences,
         audio_player,
-    ) {
-        Ok(widget) => widget.upcast(),
-        Err(error) => error_page(&error).upcast(),
-    }
+    )
+    .upcast()
+}
+
+pub fn snapshot(
+    project: Project,
+    preferences: preferences_store::SharedPreferences,
+) -> Result<gtk::Widget, String> {
+    let player_state = player_state::new(project.duration(), project.fps);
+    let performance = playback_performance::open(Arc::new(project.clone()));
+    let audio = Rc::new(AudioPlayer::new(&project, Arc::default())?);
+    let project = Rc::new(RefCell::new(project));
+    player_state::connect_audio_playback(&project, &player_state, &audio);
+    let view = player(project, player_state.clone(), performance, None, preferences, audio.clone());
+    view.add_tick_callback(move |view, _| {
+        player_state::tick(&player_state);
+        if let Some(error) = audio.take_failure() {
+            player_state::set_playing(&player_state, false);
+            let alert = adw::AlertDialog::new(Some(tr!("Audio playback stopped").as_ref()), Some(&error));
+            alert.add_response("close", tr!("Close").as_ref());
+            alert.set_close_response("close");
+            alert.present(Some(view));
+        }
+        glib::ControlFlow::Continue
+    });
+    Ok(view.upcast())
 }
 
 fn player(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     playback_performance: playback_performance::SharedCollector,
-    selection_state: SharedSelectionState,
-    preview_focus: SharedPreviewFocus,
+    editing: Option<(SharedSelectionState, SharedPreviewFocus)>,
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
-) -> Result<gtk::Overlay, String> {
+) -> gtk::Overlay {
     fullscreen::install_css();
 
-    let initial_project = project.borrow().clone();
+    let read_only = editing.is_none();
+    let (selection_state, preview_focus) =
+        editing.unwrap_or_else(|| (selection_state::new(), preview_focus::new()));
     let media = PreviewMedia::new(
         project.clone(),
         player_state.clone(),
         playback_performance.clone(),
         preferences.clone(),
+        read_only,
         shrimply_preview_runtime::spawn_worker,
     );
     let video_surface = PreviewController::new(
@@ -108,9 +131,10 @@ fn player(
         preview_focus,
         preferences.clone(),
         media.clone(),
+        read_only,
     );
 
-    let duration = initial_project.duration();
+    let duration = project.borrow().duration();
     let progress_scale = gtk::Scale::with_range(
         gtk::Orientation::Horizontal,
         0.0,
@@ -193,6 +217,9 @@ fn player(
     let (ocr_button, ocr_indicator) = preview_surface::ocr::button(&video_surface, &preferences);
     let divider = rail::divider();
     for slot in layout.slots {
+        if read_only && matches!(slot, RailSlot::TextSelection | RailSlot::FrameRate) {
+            continue;
+        }
         let view: &gtk::Widget = match slot {
             RailSlot::Status => loading_indicator.widget().upcast_ref(),
             RailSlot::FrameRate => frame_rate_button.upcast_ref(),
@@ -203,13 +230,14 @@ fn player(
         };
         left_bar.append(view);
     }
-    let paint_tools = paint_toolbar::new(
-        project.clone(),
-        player_state.clone(),
-        selection_state.clone(),
-        video_surface.clone(),
-    );
-    left_bar.append(&paint_tools);
+    if !read_only {
+        left_bar.append(&paint_toolbar::new(
+            project.clone(),
+            player_state.clone(),
+            selection_state.clone(),
+            video_surface.clone(),
+        ));
+    }
     let side_controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
     side_controls.set_hexpand(false);
     side_controls.set_valign(gtk::Align::Fill);
@@ -232,7 +260,9 @@ fn player(
     video_overlay.set_hexpand(true);
     video_overlay.set_vexpand(true);
     video_overlay.set_child(Some(video_surface.widget()));
-    attach_preview_context_menu(&video_surface, preferences.clone());
+    if !read_only {
+        attach_preview_context_menu(&video_surface, preferences.clone());
+    }
 
     let controls_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     controls_host.set_hexpand(true);
@@ -356,7 +386,7 @@ fn player(
     let actions = gio::SimpleActionGroup::new();
     actions.add_action(&clear_text);
     preview_area.insert_action_group("viewer", Some(&actions));
-    Ok(preview_area)
+    preview_area
 }
 
 struct PreviewFramePumpWidgets {
@@ -418,18 +448,6 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
         video_surface.update_text_button(&ocr_button, &ocr_indicator);
         glib::ControlFlow::Continue
     });
-}
-
-fn error_page(error: &str) -> adw::StatusPage {
-    let view = adw::StatusPage::builder()
-        .title(tr!("Video Player").as_ref())
-        .description(error)
-        .icon_name("video-display-symbolic")
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    view.set_width_request(shrimply_components_gtk::layout::MIN_PREVIEW_WIDTH as i32);
-    view
 }
 
 fn attach_preview_context_menu(

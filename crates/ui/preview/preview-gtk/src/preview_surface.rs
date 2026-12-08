@@ -144,6 +144,7 @@ impl PreviewController {
         preview_focus: SharedPreviewFocus,
         preferences: preferences_store::SharedPreferences,
         media: PreviewMedia,
+        read_only: bool,
     ) -> Self {
         let area = gtk::GLArea::builder()
             .allowed_apis(gdk::GLAPI::GL)
@@ -197,7 +198,9 @@ impl PreviewController {
             preview_focus.clone(),
             state.clone(),
         );
-        attach_input(&preview);
+        if !read_only {
+            attach_input(&preview);
+        }
         attach_frame_scheduler(&area, state.clone());
         let resize_state = state.clone();
         area.connect_resize(move |_, _, _| resize_state.borrow().ebi_inspector.dismiss());

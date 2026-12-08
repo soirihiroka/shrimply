@@ -213,7 +213,7 @@ fn run_project(
         }
         let frame_interval = Duration::from_nanos(FRAME_BUDGET_NS as u64);
         let frame_delay = frame_interval.saturating_sub(last_update.elapsed());
-        let playback_delay = (runtime.foreground || runtime.screen_recording_clock_active())
+        let playback_delay = (runtime.foreground || runtime.recording_clock_active())
             .then(|| player::next_update(&runtime.player, frame_interval))
             .flatten();
         let scene_delay = runtime
@@ -228,7 +228,7 @@ fn run_project(
                 }
             });
         let delay = [
-            (runtime.foreground && runtime.timeline.is_some())
+            ((runtime.foreground && runtime.timeline.is_some()) || runtime.streaming_video)
                 .then_some(shrimply_inspector_ffi::POLL_INTERVAL),
             playback_delay,
             runtime.live_recording_active().then_some(frame_delay),
@@ -407,7 +407,7 @@ fn run_project(
         }
         if next_viewport != viewport {
             timeline_dirty = true;
-            let capture = runtime.screen_recording_pending();
+            let capture = runtime.recording_in_progress();
             if !next_viewport.visible
                 && let Some(scene) = runtime.timeline.as_mut()
             {
@@ -772,15 +772,15 @@ fn run_project(
             runtime.sync_cursor();
             changed = true;
         }
-        if (runtime.foreground || runtime.screen_recording_clock_active())
+        if (runtime.foreground || runtime.recording_clock_active())
             && player::snapshot(&runtime.player).playing
         {
             changed |= runtime.tick();
         }
-        if runtime.screen_recording_clock_active()
+        if runtime.recording_clock_active()
             && let Some(scene) = runtime.timeline.as_mut()
         {
-            changed |= scene.maintain_video_recording();
+            changed |= scene.maintain_recording();
         }
         match runtime.poll_video_recording() {
             Ok(update) => changed |= update,

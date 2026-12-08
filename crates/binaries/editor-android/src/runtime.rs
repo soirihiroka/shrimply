@@ -47,6 +47,7 @@ pub(crate) struct Runtime {
     queued_track_recording: Option<video_recording::Recording>,
     #[cfg(target_os = "android")]
     live_capture: Option<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>,
+    pub(crate) streaming_video: bool,
     inspect_serial: u64,
     pub backend: ProjectBackend,
     #[cfg(target_os = "android")]
@@ -161,6 +162,7 @@ impl Runtime {
             queued_track_recording: None,
             #[cfg(target_os = "android")]
             live_capture: None,
+            streaming_video: false,
             inspect_serial: 0,
             #[cfg(target_os = "android")]
             export: None,
@@ -206,7 +208,7 @@ impl Runtime {
                 self.cancel_numeric()?;
                 self.cancel_preview_edit()?;
                 let transport = player::snapshot(&self.player);
-                let capture = self.screen_recording_pending();
+                let capture = self.recording_in_progress();
                 if !capture {
                     player::set_playing_at(&self.player, false, at);
                 }
@@ -567,11 +569,7 @@ impl Runtime {
             #[cfg(target_os = "android")]
             "live_microphone_permission" => {
                 if let Some(capture) = &mut self.live_capture {
-                    capture.set_microphone_permission(
-                        request["granted"]
-                            .as_bool()
-                            .ok_or("Expected microphone permission result")?,
-                    );
+                    capture.set_microphone_permission(request["granted"].as_bool());
                 }
                 Ok(json!({}))
             }
@@ -842,6 +840,7 @@ impl Runtime {
                         self.player.clone(),
                         performance.clone(),
                         self.backend.preferences.clone(),
+                        false,
                         move |project, config, observer| {
                             shrimply_preview_render_vulkan::worker::spawn_worker(
                                 project,
@@ -1002,15 +1001,15 @@ impl Runtime {
         #[cfg(not(target_os = "android"))]
         let export: Option<&Value> = None;
         let snapshot = player::snapshot(&self.player);
-        #[cfg(target_os = "android")]
         let local_recording = self.live_recording_active();
-        #[cfg(not(target_os = "android"))]
-        let local_recording = false;
         let playback = json!({"position_frame":snapshot.position.as_frame(snapshot.frame_rate),
             "total_frames":snapshot.duration.as_frame_ceil(snapshot.frame_rate), "playing":snapshot.playing,
             "time_label":format!("{} / {}", time_format::playback_time(snapshot.position), time_format::playback_time(snapshot.duration)),
             "local_recording": local_recording,
-            "request_microphone": self.request_live_microphone()});
+            "streaming_video": self.streaming_video,
+            "track_audio_recording": self.timeline.as_ref().is_some_and(|scene| scene.audio_recording_in_progress()),
+            "request_microphone": self.request_live_microphone(),
+            "live_microphone": self.live_microphone_in_use()});
         let tools = shrimply_timeline_nori::TimelineTools::new(self.backend.preferences.clone());
         let state = tools.state();
         let tools: Vec<_> = shrimply_timeline_nori::TimelineTool::ALL.into_iter().map(|tool| {

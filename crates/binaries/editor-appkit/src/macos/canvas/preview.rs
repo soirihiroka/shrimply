@@ -42,6 +42,7 @@ impl State {
             session.player_state.clone(),
             session.playback_performance.clone(),
             session.preferences.clone(),
+            false,
             |project, config, observer| {
                 let (tx, rx, state) =
                     shrimply_preview_render_metal::spawn_worker(project, config, observer, None);

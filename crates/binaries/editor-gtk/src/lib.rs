@@ -4,6 +4,7 @@ use shrimply_export_gtk as export;
 use shrimply_process_reporting::crash;
 mod header_menu;
 mod inspector_layout;
+mod project_history;
 mod view_preferences;
 use shrimply_components_gtk::project_settings::ProjectSettingsSelector;
 use shrimply_editor_state::player_state;
@@ -314,8 +315,12 @@ fn build_ui(
     panel_toggles.append(&timeline_toggle);
     header_bar.pack_start(&panel_toggles);
     shrimply_components_gtk::trust::handle_imports(window);
+    let streaming = adw::Banner::builder()
+        .title(tr!("Streaming live video").as_ref())
+        .build();
     let polling_session = session.clone();
     let polling_window = window.downgrade();
+    let streaming_banner = streaming.downgrade();
     // Frame callbacks stop when minimized; the editing API must keep processing requests.
     glib::timeout_add_local(SESSION_POLL_INTERVAL, move || {
         let Some(polling_window) = polling_window.upgrade() else {
@@ -323,6 +328,11 @@ fn build_ui(
         };
         shrimply_preferences_gtk::poll_copilot();
         let update = polling_session.poll();
+        if let Some(banner) = streaming_banner.upgrade()
+            && banner.is_revealed() != update.streaming_video
+        {
+            banner.set_revealed(update.streaming_video);
+        }
         let performance_active = polling_session.performance_inspector_active().to_variant();
         if performance.state().as_ref() != Some(&performance_active) {
             performance.set_state(&performance_active);
@@ -356,6 +366,7 @@ fn build_ui(
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header_bar);
+    toolbar.add_top_bar(&streaming);
     toolbar.set_content(Some(&layout));
 
     let toasts = adw::ToastOverlay::new();
@@ -1034,10 +1045,31 @@ fn header_bar(
                 session.property_clipboard.clone(),
             );
             let toolbar = adw::ToolbarView::new();
-            toolbar.add_top_bar(&adw::HeaderBar::new());
-            toolbar.set_content(Some(&content));
+            let pages = gtk::Stack::builder().vhomogeneous(false).build();
+            let info = inspector::project_info(session.project.clone(), &session.player_state);
+            pages.add_named(&content, Some("settings"));
+            pages.add_named(&info, Some("info"));
+            let mut tabs = vec![
+                ("settings", "Settings"),
+                ("info", "Info"),
+            ];
+            if let Ok(Some(workspace)) = shrimply_project_service::SharedWorkspace::open(
+                &project::active_project_path(),
+            ) {
+                let history = project_history::page(workspace, &window, session.preferences.clone());
+                pages.add_named(&history, Some("history"));
+                tabs.push(("history", "History"));
+            }
+            let toggles = tabs.into_iter().map(|(name, label)| {
+                adw::Toggle::builder().name(name).label(tr!(label).as_ref()).build()
+            });
+            let tabs = shrimply_components_gtk::ui::stack_tabs(&pages, toggles);
+            tabs.set_margin_top(0);
+            tabs.set_margin_bottom(0);
+            toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&tabs).build());
+            toolbar.set_content(Some(&pages));
             let window_dialog = adw::Dialog::builder()
-                .title(tr!("Project Settings").as_ref())
+                .title(tr!("Project").as_ref())
                 .content_width(480)
                 .content_height(560)
                 .child(&toolbar)

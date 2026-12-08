@@ -167,6 +167,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         player_state: SharedPlayerState,
         playback_performance: playback_performance::SharedCollector,
         preferences: preferences_store::SharedPreferences,
+        read_only: bool,
         spawn: impl FnOnce(
             Project,
             RenderResourceConfig,
@@ -178,6 +179,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         let resource_config = RenderResourceConfig {
             maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
             gpu_host_memory_gib: preference.gpu_host_memory_gib,
+            live_inputs: !read_only,
         };
         let performance_observer = playback_performance.clone();
         let observer = Arc::new(move |event| {
@@ -202,7 +204,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
                 preferences: preferences.clone(),
-                text_selection_enabled: Cell::new(preference.preview_ocr_enabled),
+                text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
                 text_toolbar: Cell::new(toolbar::TextSelection::default()),
                 compute_server: RefCell::new(OcrServer {
                     url: preference.compute_server_url.clone(),
@@ -212,24 +214,25 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         };
         let configured_resources = Cell::new(resource_config);
         let preference_media = Rc::downgrade(&media.inner);
-        preferences_store::connect(&preferences, move |snapshot| {
+        preferences_store::connect(&preferences, move |preference| {
             let Some(media) = preference_media
                 .upgrade()
                 .filter(|state| !state.stopped.get())
             else {
                 return;
             };
-            shrimply_audio_engine::pneuma::set_server_url(&snapshot.compute_server_url);
+            shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
             media
                 .text_selection_enabled
-                .set(snapshot.preview_ocr_enabled);
+                .set(!read_only && preference.preview_ocr_enabled);
             media
                 .compute_server
                 .borrow_mut()
-                .set_url(&snapshot.compute_server_url);
+                .set_url(&preference.compute_server_url);
             let config = RenderResourceConfig {
-                maximum_temporal_decoders: snapshot.temporal_decoder_pool_size as usize,
-                gpu_host_memory_gib: snapshot.gpu_host_memory_gib,
+                maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
+                gpu_host_memory_gib: preference.gpu_host_memory_gib,
+                live_inputs: !read_only,
             };
             if configured_resources.replace(config) != config {
                 send(&media.video_tx, VideoCommand::ConfigureResources(config));

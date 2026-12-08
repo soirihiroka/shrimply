@@ -7,7 +7,7 @@ use std::{
     io::{self, SeekFrom},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
@@ -648,18 +648,20 @@ impl ProjectClient {
         item_id: Uuid,
         publisher: Uuid,
         frames: mpsc::Receiver<LiveFrame>,
+        sent_frame: Arc<AtomicBool>,
     ) -> Result<(), RequestError> {
         use rpc::live_upload::Packet;
         let start = rpc::LiveUpload {
             packet: Some(Packet::Start(live_id(id, item_id, Some(publisher)))),
         };
-        let frames = stream::unfold(frames, |mut frames| async move {
+        let frames = stream::unfold((frames, sent_frame), |(mut frames, sent_frame)| async move {
             let frame = frames.recv().await?;
+            sent_frame.store(true, Ordering::Release);
             Some((
                 rpc::LiveUpload {
                     packet: Some(Packet::Frame(frame)),
                 },
-                frames,
+                (frames, sent_frame),
             ))
         });
         let request = self.request(stream::iter([start]).chain(frames))?;

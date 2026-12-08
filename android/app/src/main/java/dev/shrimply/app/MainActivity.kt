@@ -47,7 +47,7 @@ internal class EditorModel(
     context: android.content.Context, stress: Boolean, benchmark: Boolean, private val task: Int,
 ) : ViewModel() {
     val projects = ProjectFiles(context.applicationContext)
-    val timeline = TimelineSession(stress, benchmark, projects)
+    val timeline = TimelineSession(context.applicationContext, stress, benchmark, projects)
     val settings = SettingsSession(timeline, viewModelScope)
     var settingsCategory by mutableStateOf<String?>(null)
 
@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
             view.onApplyWindowInsets(insets)
         }
         setContent {
+            StreamingNotificationPermission(timeline)
             if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
                 val project = intent.getStringExtra("debug_project")
                 LaunchedEffect(timeline.identity, project) {

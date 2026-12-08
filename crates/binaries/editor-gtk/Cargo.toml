@@ -35,6 +35,7 @@ shrimply-preferences-core = { workspace = true }
 shrimply-preferences-gtk = { workspace = true }
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-service.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-process-reporting = { workspace = true }

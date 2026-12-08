@@ -8368,6 +8368,7 @@ dependencies = [
  "shrimply-preview-runtime",
  "shrimply-process-reporting",
  "shrimply-project-document",
+ "shrimply-project-service",
  "shrimply-property-transfer",
  "shrimply-timeline-edit",
  "shrimply-timeline-gtk",

@@ -2,6 +2,7 @@ mod audio;
 mod control;
 mod ebi;
 pub use ebi::EBI_SOURCE_SAVE_ACTION;
+pub use project::project_info;
 pub(crate) use shrimply_inspector_core::font_cache;
 pub(crate) mod font_selector;
 mod info;
@@ -56,6 +57,7 @@ pub(crate) type InspectedItem = ItemAddress;
 #[derive(Clone)]
 struct InspectorState {
     core: shrimply_inspector_core::InspectorController,
+    project_settings_only: bool,
     listener_scope: Rc<RefCell<Rc<()>>>,
     keyframe_graph_views: KeyframeGraphViewStates,
     fallback_focus: gtk::Widget,
@@ -149,6 +151,7 @@ pub fn new(
     category_bar.set_visible(false);
     let state = InspectorState {
         core,
+        project_settings_only: project_dialog,
         listener_scope: Rc::new(RefCell::new(Rc::new(()))),
         keyframe_graph_views: Rc::new(RefCell::new(HashMap::new())),
         fallback_focus,
@@ -439,12 +442,21 @@ fn rebuild(
         ebi_drafts: state.ebi_drafts.clone(),
     };
     let preferences = shrimply_editor_state::preferences::snapshot(&state.preferences);
-    let document = shrimply_inspector_ffi::document(
+    let mut document = shrimply_inspector_ffi::document(
         &state.core,
         info::format_date,
         &preferences.compute_server_url,
         &preferences.last_tts_model,
     );
+    if state.project_settings_only {
+        for category in &mut document.categories {
+            category.items.retain(|item| {
+                matches!(item, shrimply_inspector_ffi::InspectorListItem::Flat(section)
+                    if section.controls.iter().any(|control|
+                        control.kind == shrimply_inspector_core::ControlKind::ProjectSettings))
+            });
+        }
+    }
     for widget in list::render_document(document, &context, control::section) {
         content.append(&widget);
     }

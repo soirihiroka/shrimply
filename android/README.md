@@ -136,6 +136,12 @@ nonseekable stream for either format, Android stages the file in a temporary
 cache file and copies it to the destination after encoding. Native dialogs
 account for keyboard insets and keep their actions visible.
 
+### Background recording
+
+Start screen, camera, or microphone recording in Shrimply before switching apps.
+Android keeps the capture active in a foreground service. Shrimply asks once
+whether Android can exempt it from battery optimization after recording starts.
+
 ## Benchmarks and device checks
 
 ```sh

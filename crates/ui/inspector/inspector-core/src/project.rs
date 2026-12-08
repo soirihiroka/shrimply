@@ -451,11 +451,21 @@ pub struct ProjectPresentation {
     pub audio_track_count: usize,
     pub caption_track_count: usize,
     pub duration: Time,
-    pub file: PathBuf,
+    pub location: ProjectLocation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectLocation {
+    File(PathBuf),
+    Host(String),
 }
 
 impl ProjectPresentation {
     pub fn details(&self) -> Vec<crate::InspectorDetail> {
+        let (location_label, location_value) = match &self.location {
+            ProjectLocation::File(path) => ("Project File", path.to_string_lossy().into_owned()),
+            ProjectLocation::Host(host) => ("Host", host.clone()),
+        };
         vec![
             crate::InspectorDetail {
                 label: "Tracks",
@@ -490,14 +500,19 @@ impl ProjectPresentation {
                 value: shrimply_project_document::time_format::project_duration(self.duration),
             },
             crate::InspectorDetail {
-                label: "Project File",
-                value: self.file.to_string_lossy().into_owned(),
+                label: location_label,
+                value: location_value,
             },
         ]
     }
 }
 
 pub fn presentation(project: &Project) -> ProjectPresentation {
+    let path = project::active_project_path();
+    let location = match shrimply_project_service::SharedWorkspace::open(&path) {
+        Ok(Some(workspace)) => ProjectLocation::Host(workspace.link().server.clone()),
+        _ => ProjectLocation::File(path),
+    };
     ProjectPresentation {
         name: project.name.clone(),
         tags: project.tags.clone(),
@@ -507,7 +522,7 @@ pub fn presentation(project: &Project) -> ProjectPresentation {
         audio_track_count: project.audio_tracks.len(),
         caption_track_count: project.caption_tracks.len(),
         duration: project.duration(),
-        file: shrimply_project_document::project::active_project_path(),
+        location,
     }
 }
 

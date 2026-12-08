@@ -59,9 +59,10 @@ internal object NativeTimeline {
 /** Project I/O runs on one executor. Rendering and exact playback belong to Rust.
  * Lifecycle surface release remains synchronous; a closed handle is never reused.
  */
-internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: ProjectFiles) : AutoCloseable {
+internal class TimelineSession(context: Context, stress: Boolean, benchmark: Boolean, projects: ProjectFiles) : AutoCloseable {
     val identity = java.util.UUID.randomUUID().toString()
     val snapshot = mutableStateOf(JSONObject())
+    private val streamingNotification = StreamingNotification(context, identity)
     var menuOrigin = DpOffset.Zero
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -72,7 +73,11 @@ internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: Pr
     private val update = object : Runnable {
         override fun run() {
             if (closed.get()) { latest.set(null); posted.set(false); return }
-            latest.getAndSet(null)?.let { snapshot.value = JSONObject(it) }
+            latest.getAndSet(null)?.let {
+                val event = JSONObject(it)
+                streamingNotification.update(event.optJSONObject("playback")?.optBoolean("streaming_video") == true)
+                snapshot.value = event
+            }
             posted.set(false)
             // A producer can race with the clear above; exactly one side posts.
             if (latest.get() != null && posted.compareAndSet(false, true)) main.post(this)
@@ -126,6 +131,9 @@ internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: Pr
         val current = handle.get()
         if (current != 0L) NativeTimeline.active(current, active)
     }
+    fun refreshStreamingNotification() {
+        streamingNotification.update(snapshot.value.optJSONObject("playback")?.optBoolean("streaming_video") == true)
+    }
     fun input(batch: FloatArray, role: Int = 0): Boolean {
         val current = handle.get()
         return current != 0L && NativeTimeline.input(current, role, batch)
@@ -136,7 +144,9 @@ internal class TimelineSession(stress: Boolean, benchmark: Boolean, projects: Pr
     }
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        streamingNotification.update(false)
         ScreenRecordingService.stopOwner(identity)
+        InputRecordingService.releaseOwner(identity)
         latest.set(null)
         main.removeCallbacks(update)
         val closing = handle.getAndSet(0)

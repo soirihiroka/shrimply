@@ -1,11 +1,64 @@
 use super::{InspectorContext, section::InspectorSection};
+use adw::prelude::*;
+use std::{cell::RefCell, rc::Rc};
+
+pub fn project_info(
+    project: Rc<RefCell<shrimply_project_document::Project>>,
+    player: &super::SharedPlayerState,
+) -> gtk::ScrolledWindow {
+    use shrimply_inspector_core::project::{ProjectLocation, presentation};
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(4)
+        .margin_bottom(16)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+    let refresh = {
+        let content = content.downgrade();
+        move || {
+            let Some(content) = content.upgrade() else { return };
+            while let Some(child) = content.first_child() {
+                content.remove(&child);
+            }
+            let summary = presentation(&project.borrow());
+            let group = adw::PreferencesGroup::new();
+            for detail in summary.details() {
+                if detail.label != "Project File" {
+                    group.add(&super::info::property_row(detail.label, &detail.value));
+                }
+            }
+            content.append(&group);
+            if let ProjectLocation::File(path) = summary.location {
+                content.append(&super::info::file_row(path, "Project File"));
+            }
+        }
+    };
+    refresh();
+    let alive = content.downgrade();
+    super::player_state::connect_while_alive_named(
+        player,
+        "project dialog info",
+        move || alive.upgrade().is_some(),
+        move |event| {
+            if matches!(event, super::player_state::PlayerEvent::Project(_)) {
+                refresh();
+            }
+        },
+    );
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&content)
+        .build()
+}
 
 pub(super) fn settings(
     section: &InspectorSection,
     context: &InspectorContext,
     control: shrimply_inspector_core::InspectorControl,
 ) {
-    use adw::prelude::*;
     use shrimply_components_gtk::{
         tr,
         ui::{I18nAlertDialogExt, Number2Picker, StringChoice, labeled_string_selector},

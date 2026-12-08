@@ -140,13 +140,7 @@ impl SharedWorkspace {
         client: &ProjectClient,
         cache: &MediaCache,
     ) -> Result<(), String> {
-        let mut result = Ok(());
-        project.visit_assets_mut(|asset| {
-            if result.is_ok() && !asset.path().as_os_str().is_empty() {
-                result = self.bind_blob(client, cache, asset);
-            }
-        });
-        result?;
+        self.bind_document_media(project, client, cache)?;
         let workspace = self.clone();
         let client = client.clone();
         let cache = cache.clone();
@@ -168,6 +162,42 @@ impl SharedWorkspace {
                     .insert(url.into(), asset.clone());
                 Ok(asset)
             }));
+        Ok(())
+    }
+
+    pub fn checkout_revision(&self, revision: u64) -> Result<Project, String> {
+        let client = ProjectClient::new(&self.link.server)?;
+        let cache = self.media_cache()?;
+        let version = client.revision(self.link.project_id, revision).map_err(text)?;
+        let mut project = Arc::unwrap_or_clone(version.project);
+        self.bind_document_media(&mut project, &client, &cache)?;
+        let assets = self.captured_assets(&client, &cache)?;
+        project.project_http_assets = Some(ProjectHttpAssets::new(
+            format!("{}@{revision}", self.link.argument()),
+            move |url| {
+                let url = shrimply_asset::remote::canonical_url(url)?;
+                assets
+                    .get(&url)
+                    .cloned()
+                    .ok_or_else(|| format!("No captured media for {url}"))
+            },
+        ));
+        Ok(project)
+    }
+
+    fn bind_document_media(
+        &self,
+        project: &mut Project,
+        client: &ProjectClient,
+        cache: &MediaCache,
+    ) -> Result<(), String> {
+        let mut result = Ok(());
+        project.visit_assets_mut(|asset| {
+            if result.is_ok() && !asset.path().as_os_str().is_empty() {
+                result = self.bind_blob(client, cache, asset);
+            }
+        });
+        result?;
         project.bind_project_files();
         Ok(())
     }

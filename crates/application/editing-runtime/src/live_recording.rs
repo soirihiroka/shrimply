@@ -124,6 +124,7 @@ impl Drop for RemoteStreamHandle {
 struct SfuPublishBridge {
     stop: Arc<AtomicBool>,
     demand: Arc<AtomicBool>,
+    streaming: Arc<AtomicBool>,
     pick_epoch: Arc<AtomicU64>,
     last_handled_pick_epoch: u64,
 }
@@ -219,6 +220,8 @@ pub struct LiveRecordingCoordinator {
     #[cfg(target_os = "android")]
     microphone_permission: MicrophonePermission,
     #[cfg(target_os = "android")]
+    microphone_needed: bool,
+    #[cfg(target_os = "android")]
     quick_video_active: bool,
     #[cfg(any(target_os = "android", target_os = "macos"))]
     denied_previews: HashMap<Uuid, VideoSessionKey>,
@@ -231,6 +234,15 @@ impl Default for LiveRecordingCoordinator {
 }
 
 impl LiveRecordingCoordinator {
+    pub fn is_streaming_video(&self) -> bool {
+        self.video_sessions.values().any(|entry| {
+            entry
+                .sfu
+                .as_ref()
+                .is_some_and(|bridge| bridge.streaming.load(Ordering::Acquire))
+        })
+    }
+
     pub fn new() -> Self {
         Self {
             preview_owner: Uuid::new_v4(),
@@ -252,6 +264,8 @@ impl LiveRecordingCoordinator {
             expression_audio: Default::default(),
             #[cfg(target_os = "android")]
             microphone_permission: MicrophonePermission::Unknown,
+            #[cfg(target_os = "android")]
+            microphone_needed: false,
             #[cfg(target_os = "android")]
             quick_video_active: false,
             #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -298,11 +312,20 @@ impl LiveRecordingCoordinator {
     }
 
     #[cfg(target_os = "android")]
-    pub fn set_microphone_permission(&mut self, granted: bool) {
-        self.microphone_permission = if granted {
-            MicrophonePermission::Granted
-        } else {
-            MicrophonePermission::Denied
+    pub fn microphone_in_use(&self) -> bool {
+        self.microphone_needed
+            || self
+                .recordings
+                .values()
+                .any(|pass| pass.address.kind() == ItemKind::Audio)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_microphone_permission(&mut self, granted: Option<bool>) {
+        self.microphone_permission = match granted {
+            Some(true) => MicrophonePermission::Granted,
+            Some(false) => MicrophonePermission::Denied,
+            None => MicrophonePermission::Unknown,
         };
     }
 
@@ -728,6 +751,10 @@ impl LiveRecordingCoordinator {
         self.denied_previews
             .retain(|id, _| desired_local_videos.contains(id));
 
+        #[cfg(target_os = "android")]
+        {
+            self.microphone_needed = !desired_local_mics.is_empty();
+        }
         // Tear down obsolete local mic sessions.
         let stale_mics: Vec<Uuid> = self
             .mic_sessions
@@ -1556,10 +1583,12 @@ fn maybe_spawn_sfu_publisher(
     let worker_client = mesh.client.clone()?;
     let stop = Arc::new(AtomicBool::new(false));
     let demand = Arc::new(AtomicBool::new(false));
+    let streaming = Arc::new(AtomicBool::new(false));
     let pick_epoch = Arc::new(AtomicU64::new(0));
 
     let worker_stop = stop.clone();
     let worker_demand = demand.clone();
+    let worker_streaming = streaming.clone();
     let worker_pick = pick_epoch.clone();
     let host_id = local_host_id.to_owned();
     let host_name = mesh.local_host_name.clone();
@@ -1617,6 +1646,12 @@ fn maybe_spawn_sfu_publisher(
                         kind,
                     ));
                 }
+                worker_streaming.store(
+                    active_stream.as_ref().is_some_and(|stream| {
+                        stream.sent_frame.load(Ordering::Acquire) && !stream.worker.is_finished()
+                    }),
+                    Ordering::Release,
+                );
                 if control.keyframe_epoch > last_keyframe_epoch {
                     last_keyframe_epoch = control.keyframe_epoch;
                     if let Some(stream) = &active_stream {
@@ -1631,11 +1666,16 @@ fn maybe_spawn_sfu_publisher(
                 match controls.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(next)) => control = next,
                     Ok(None) => (),
-                    Err(error) if error.live_publisher_replaced() => return,
+                    Err(error) if error.live_publisher_replaced() => {
+                        worker_demand.store(false, Ordering::Release);
+                        worker_streaming.store(false, Ordering::Release);
+                        return;
+                    }
                     Err(_) => break,
                 }
             }
             worker_demand.store(false, Ordering::Release);
+            worker_streaming.store(false, Ordering::Release);
             drop(active_stream);
             if !worker_stop.load(Ordering::Acquire) {
                 thread::sleep(REMOTE_STREAM_RETRY_DELAY);
@@ -1647,6 +1687,7 @@ fn maybe_spawn_sfu_publisher(
     Some(SfuPublishBridge {
         stop,
         demand,
+        streaming,
         pick_epoch,
         last_handled_pick_epoch: 0,
     })
@@ -1655,6 +1696,7 @@ fn maybe_spawn_sfu_publisher(
 struct ActivePublishStream {
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
+    sent_frame: Arc<AtomicBool>,
     _tap: Option<Arc<live_preview::FrameTap>>,
     worker: thread::JoinHandle<()>,
 }
@@ -1833,13 +1875,16 @@ impl ActivePublishStream {
             }
         };
 
+        let sent_frame = Arc::new(AtomicBool::new(false));
+        let outgoing = sent_frame.clone();
         let worker = thread::spawn(move || {
-            let _ = client.publish_live_stream(project_id, item_id, publisher, wire_rx);
+            let _ = client.publish_live_stream(project_id, item_id, publisher, wire_rx, outgoing);
         });
 
         Self {
             stop,
             force_keyframe,
+            sent_frame,
             _tap: tap,
             worker,
         }

@@ -39,6 +39,7 @@ impl ToolkitPreview {
             player_state.clone(),
             playback_performance,
             preferences.clone(),
+            false,
             shrimply_preview_runtime::spawn_worker,
         );
         let provider_invalidated = Rc::new(Cell::new(false));

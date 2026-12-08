@@ -81,6 +81,7 @@ impl VideoCommand {
 pub struct RenderResourceConfig {
     pub maximum_temporal_decoders: usize,
     pub gpu_host_memory_gib: Fraction,
+    pub live_inputs: bool,
 }
 
 impl Default for RenderResourceConfig {
@@ -89,6 +90,7 @@ impl Default for RenderResourceConfig {
             maximum_temporal_decoders: shrimply_video_decoder::DEFAULT_VIDEO_DECODER_POOL_SIZE,
             gpu_host_memory_gib: shrimply_preferences_core::physical_system_memory_gib()
                 / Fraction::from(2_u8),
+            live_inputs: true,
         }
     }
 }
@@ -530,7 +532,9 @@ pub fn run_gpu_worker<C, F>(
         project: channels.pending_project.clone(),
         notification: channels.project_notification_pending.clone(),
     };
-    compositor.scene().enable_live_recording();
+    if config.live_inputs {
+        compositor.scene().enable_live_recording();
+    }
     compositor.scene().media.reduced_raw = true;
     compositor
         .scene()

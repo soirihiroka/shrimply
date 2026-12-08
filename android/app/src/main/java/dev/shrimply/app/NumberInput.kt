@@ -15,6 +15,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -166,8 +167,17 @@ internal fun NumberInput(timeline: TimelineSession, control: JSONObject, active:
     val renderFields: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (toggle != null) {
-                IconToggleButton(checked = toggle.getBoolean("checked"),
+                val checked = toggle.getBoolean("checked")
+                val locked = if (lock != null) checked else !checked
+                val colors = MaterialTheme.colorScheme
+                val container = if (locked) Color.Transparent else colors.secondaryContainer
+                val content = if (locked) colors.onSurfaceVariant else colors.onSecondaryContainer
+                IconToggleButton(checked = checked,
                     enabled = if (lock != null) enabled else active && toggle.getBoolean("enabled"),
+                    colors = IconButtonDefaults.iconToggleButtonColors(
+                        containerColor = container, checkedContainerColor = container,
+                        contentColor = content, checkedContentColor = content,
+                    ),
                     onCheckedChange = {
                         if (lock != null) events.trySend(JSONObject().put("event", "lock"))
                         else send(toggle.getJSONObject("command"))

@@ -60,11 +60,15 @@ impl Runtime {
         Ok(())
     }
 
-    #[cfg(target_os = "android")]
     pub fn live_recording_active(&self) -> bool {
-        self.live_capture
-            .as_ref()
-            .is_some_and(|capture| capture.is_recording())
+        #[cfg(target_os = "android")]
+        {
+            self.live_capture
+                .as_ref()
+                .is_some_and(|capture| capture.is_recording())
+        }
+        #[cfg(not(target_os = "android"))]
+        false
     }
 
     pub(super) fn request_live_microphone(&self) -> bool {
@@ -85,20 +89,25 @@ impl Runtime {
         let (Some(project), Some(capture)) =
             (self.backend.shared_project(), &mut self.live_capture)
         else {
-            return false;
+            return std::mem::take(&mut self.streaming_video);
         };
         let before = shrimply_player_core::snapshot(&self.player);
         let was_recording = capture.is_recording();
         let old_microphone = capture.microphone_permission();
+        let microphone_in_use = capture.microphone_in_use();
         capture.set_quick_video_active(
             self.video_recording
                 .as_ref()
                 .is_some_and(|recording| recording.live_item.is_none() || recording.stopping),
         );
         capture.poll(&project, &self.player, &self.backend.selection);
+        let streaming = capture.is_streaming_video();
         let mut changed = old_microphone != capture.microphone_permission()
+            || microphone_in_use != capture.microphone_in_use()
             || was_recording != capture.is_recording()
-            || before != shrimply_player_core::snapshot(&self.player);
+            || before != shrimply_player_core::snapshot(&self.player)
+            || self.streaming_video != streaming;
+        self.streaming_video = streaming;
         if let Some(error) = live_state::take_recording_error().or_else(live_state::take_last_error)
         {
             self.error = Some(error);
@@ -236,24 +245,30 @@ impl Runtime {
         }
     }
 
-    pub fn screen_recording_clock_active(&self) -> bool {
-        self.video_recording
-            .as_ref()
-            .is_some_and(|recording| !recording.stopping && !recording.discard)
-            && self
-                .timeline
-                .as_ref()
-                .is_some_and(|scene| scene.video_recording_clock_active())
+    pub fn recording_clock_active(&self) -> bool {
+        self.live_recording_active()
+            || self.timeline.as_ref().is_some_and(|scene| {
+                scene.audio_recording_in_progress() || scene.video_recording_clock_active()
+            })
     }
 
-    pub(crate) fn screen_recording_pending(&self) -> bool {
-        self.video_recording
-            .as_ref()
-            .is_some_and(|recording| !recording.stopping && !recording.discard)
-            && self
+    pub(crate) fn recording_in_progress(&self) -> bool {
+        self.live_recording_active()
+            || self
                 .timeline
                 .as_ref()
-                .is_some_and(|scene| scene.video_recording_in_progress())
+                .is_some_and(|scene| scene.is_recording())
+    }
+
+    pub(super) fn live_microphone_in_use(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.live_capture
+                .as_ref()
+                .is_some_and(|capture| capture.microphone_in_use())
+        }
+        #[cfg(not(target_os = "android"))]
+        false
     }
 
     pub(super) fn video_recording_snapshot(&self) -> Value {
