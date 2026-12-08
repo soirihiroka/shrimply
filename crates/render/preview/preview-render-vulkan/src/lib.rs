@@ -87,7 +87,7 @@ pub struct Compositor {
     pub renderer: Renderer,
     sources: sources::Sources,
     #[cfg(target_os = "android")]
-    live_native: Option<(u64, Buffer)>,
+    live_native: Option<(u64, Buffer, bool)>,
     #[cfg(target_os = "android")]
     used_live_native: bool,
     layered_sources: HashMap<(String, usize), Buffer>,
@@ -418,6 +418,8 @@ impl Compositor {
                 continue;
             }
             let mut generated_region = None;
+            #[cfg(target_os = "android")]
+            let mut opaque_live = false;
             let buffer = match &layer.source {
                 Source::Image(image) => self.sources.image(&self.renderer, image)?,
                 Source::LivePreview(frame) => match &frame.pixels {
@@ -427,11 +429,11 @@ impl Compositor {
                     #[cfg(target_os = "android")]
                     shrimply_preview_render_core::LivePreviewPixels::Native(native) => {
                         self.used_live_native = true;
-                        if let Some((serial, buffer)) = &self.live_native
-                            && *serial == frame.serial
+                        if self
+                            .live_native
+                            .as_ref()
+                            .is_none_or(|(serial, _, _)| *serial != frame.serial)
                         {
-                            buffer.clone()
-                        } else {
                             let image = native
                                 .clone()
                                 .downcast::<shrimply_visual_frame::android::AndroidImage>()
@@ -442,9 +444,14 @@ impl Compositor {
                                 .renderer
                                 .import_android_image(&image, (frame.width, frame.height))?;
                             submissions.push(submission);
-                            self.live_native = Some((frame.serial, buffer.clone()));
-                            buffer
+                            self.live_native = Some((frame.serial, buffer, image.has_alpha()));
                         }
+                        let (_, buffer, has_alpha) = self
+                            .live_native
+                            .as_ref()
+                            .expect("imported live preview frame");
+                        opaque_live = !has_alpha;
+                        buffer.clone()
                     }
                     #[cfg(not(target_os = "android"))]
                     shrimply_preview_render_core::LivePreviewPixels::Native(_) => {
@@ -531,15 +538,9 @@ impl Compositor {
             )?;
             // Native YCbCr decoder and live-camera imports have no alpha channel.
             // Effects may introduce transparency, so only untouched sources retain this fact.
-            let opaque_native = matches!(layer.source, Source::Video(_))
-                || matches!(
-                    &layer.source,
-                    Source::LivePreview(frame)
-                        if matches!(
-                            frame.pixels,
-                            shrimply_preview_render_core::LivePreviewPixels::Native(_)
-                        )
-                );
+            let opaque_native = matches!(layer.source, Source::Video(_));
+            #[cfg(target_os = "android")]
+            let opaque_native = opaque_native || opaque_live;
             if opaque_native && !layer.has_effects() {
                 parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
             }

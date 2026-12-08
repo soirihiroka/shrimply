@@ -238,6 +238,13 @@ impl AndroidImage {
     pub fn buffer(&self) -> &HardwareBuffer {
         &self.buffer
     }
+    pub fn has_alpha(&self) -> bool {
+        use ndk::hardware_buffer_format::HardwareBufferFormat::*;
+        matches!(
+            self.buffer.describe().format,
+            R8G8B8A8_UNORM | R16G16B16A16_FLOAT | R10G10B10A2_UNORM
+        )
+    }
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
