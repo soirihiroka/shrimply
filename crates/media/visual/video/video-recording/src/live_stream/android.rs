@@ -73,7 +73,7 @@ const VERTEX: &str = r#"
 attribute vec2 position;
 uniform vec4 crop;
 uniform int turns;
-varying vec2 uv;
+varying mediump vec2 uv;
 void main() {
     vec2 p = vec2(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);
     if (turns == 1) p = vec2(p.y, 1.0 - p.x);
@@ -88,7 +88,7 @@ const FRAGMENT: &str = r#"
 #extension GL_OES_EGL_image_external : require
 precision mediump float;
 uniform samplerExternalOES frame;
-varying vec2 uv;
+varying mediump vec2 uv;
 void main() { gl_FragColor = texture2D(frame, uv); }
 "#;
 
