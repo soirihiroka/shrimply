@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt, stream};
 use panko_core::{Time, fraction_new, time_from_frame};
 use serde_json::{Value, json};
 use shrimply_asset::Asset;
@@ -50,7 +49,7 @@ use shrimply_visual_core::transparent_fill::analysis::{
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use tonic::{Code, Request, Response, Status};
+use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
 pub mod attached;
@@ -62,6 +61,7 @@ pub mod live_recording;
 mod peers;
 mod project_history;
 mod remote;
+mod waveforms;
 use shrimply_editing_api::imports;
 mod ebi;
 mod manim;
@@ -73,7 +73,6 @@ use speech::*;
 
 const EDIT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(29 * 60);
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const WAVEFORM_PUBLICATION_TIMEOUT: Duration = Duration::from_secs(25);
 const WORK_QUEUE_CAPACITY: usize = 32;
 const ATTACHED_RECEIPT_LIMIT: usize = 1024;
 const HEADLESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -225,8 +224,7 @@ fn start_session(
         .to_owned();
     let (presence_sender, presence_receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
     let (sender, receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
-    let (waveform_sender, waveform_receiver) =
-        async_channel::bounded::<oneshot::Sender<waveform::Inputs>>(1);
+    let (waveform_sender, waveform_receiver) = async_channel::bounded::<waveforms::Request>(1);
     let stop = Arc::new(AtomicBool::new(false));
     let shutdown = CancellationToken::new();
     let service = EditingRpc {
@@ -237,7 +235,6 @@ fn start_session(
         waveform_source: remote
             .as_ref()
             .map(|remote| remote.borrow().waveform_source()),
-        waveform_cache: shrimply_path_core::project_cache_directory(),
         shutdown: shutdown.clone(),
     };
     let server_stop = stop.clone();
@@ -266,8 +263,13 @@ fn start_session(
     let waveform_project = project.clone();
     let waveform_task = context.spawn_local(async move {
         while let Ok(request) = waveform_receiver.recv().await {
-            if !request.is_closed() {
-                let _ = request.send(waveform::Inputs::new(&waveform_project.borrow()));
+            if !request.reply.is_closed() {
+                let project = waveform_project.borrow();
+                let item = project.audio_items().find(|item| item.id == request.item);
+                let _ = request.reply.send(
+                    item.filter(|item| waveform::supports(item))
+                        .map(|item| (item.clone(), waveform::chunks_per_second(project.fps))),
+                );
             }
         }
     });
@@ -452,9 +454,8 @@ struct EditingRpc {
     project_path: Arc<str>,
     sender: async_channel::Sender<Work>,
     presence_sender: async_channel::Sender<Work>,
-    waveform_sender: async_channel::Sender<oneshot::Sender<waveform::Inputs>>,
+    waveform_sender: async_channel::Sender<waveforms::Request>,
     waveform_source: Option<(ProjectClient, Uuid)>,
-    waveform_cache: PathBuf,
     shutdown: CancellationToken,
 }
 
@@ -569,73 +570,40 @@ impl EditingService for EditingRpc {
         self.dispatch(request.into_inner(), true).await
     }
 
-    type WaveformsStream =
-        std::pin::Pin<Box<dyn Stream<Item = Result<waveform::Update, Status>> + Send>>;
-
-    async fn waveforms(
+    async fn waveform(
         &self,
         request: Request<editing_rpc::WaveformRequest>,
-    ) -> Result<Response<Self::WaveformsStream>, Status> {
+    ) -> Result<Response<shrimply_rpc::waveform::Peaks>, Status> {
         let request = request.into_inner();
         self.verify_path(&request.path)?;
-        let updates: Self::WaveformsStream = if let Some((client, id)) = &self.waveform_source {
-            let shared = tokio::time::timeout(WAVEFORM_PUBLICATION_TIMEOUT, async {
-                loop {
-                    let response = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        client.waveforms(*id, &request.inputs),
-                    )
+        let item = Uuid::parse_str(&request.item)
+            .map_err(|_| Status::invalid_argument("invalid waveform clip ID"))?;
+        // The attached timeline can draw the edit before its publication reaches this project.
+        let (item, density) = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let (reply, receive) = oneshot::channel();
+                self.waveform_sender
+                    .send(waveforms::Request { item, reply })
                     .await
-                    .map_err(|_| {
-                        Status::deadline_exceeded("project server waveform request timed out")
-                    })?;
-                    match response {
-                        Err(error) if error.code() == Code::Aborted => {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
-                        response => return response,
-                    }
-                }
-            })
-            .await
-            .map_err(|_| {
-                Status::aborted("waveform inputs have not been published to the project server")
-            })??;
-            Box::pin(stream::try_unfold(shared, |mut shared| async {
-                let update = tokio::time::timeout(Duration::from_secs(30), shared.message())
+                    .map_err(|_| Status::unavailable("editing service is closing"))?;
+                if let Some((item, density)) = receive
                     .await
-                    .map_err(|_| {
-                        Status::deadline_exceeded("project server waveform stream timed out")
-                    })??;
-                Ok(update.map(|update| (update, shared)))
-            }))
-        } else {
-            // Attached editors can request peaks before their edit reaches the service.
-            let inputs = tokio::time::timeout(WAVEFORM_PUBLICATION_TIMEOUT, async {
-                loop {
-                    let (send, receive) = oneshot::channel();
-                    self.waveform_sender
-                        .send(send)
-                        .await
-                        .map_err(|_| Status::unavailable("editing service is closing"))?;
-                    let inputs = receive
-                        .await
-                        .map_err(|_| Status::unavailable("editing service is closing"))?;
-                    if inputs.signature() == request.inputs {
-                        break Ok::<_, Status>(inputs);
-                    }
-                    tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
+                    .map_err(|_| Status::unavailable("editing service is closing"))?
+                    && waveform::key(&item, density) == request.key
+                {
+                    return Ok::<_, Status>((item, density));
                 }
-            })
+                tokio::time::sleep(CANCELLATION_POLL_INTERVAL).await;
+            }
+        })
+        .await
+        .map_err(|_| Status::aborted("waveform clip changed"))??;
+        let cancel = self.shutdown.child_token();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let bins = waveforms::load(item, density, self.waveform_source.clone(), cancel)
             .await
-            .map_err(|_| {
-                Status::aborted("waveform inputs changed before the edit was published")
-            })??;
-            Box::pin(waveform::stream(inputs, self.waveform_cache.clone()))
-        };
-        Ok(Response::new(Box::pin(
-            updates.take_until(self.shutdown.clone().cancelled_owned()),
-        )))
+            .map_err(Status::failed_precondition)?;
+        Ok(Response::new(shrimply_rpc::waveform::Peaks { bins }))
     }
 }
 

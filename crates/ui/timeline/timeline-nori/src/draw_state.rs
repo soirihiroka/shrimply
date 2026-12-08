@@ -28,9 +28,11 @@ pub enum WaveformState<'a> {
 
 pub use crate::paint::{NaturalEndMarker, PreviewTimeMode, TimedItemBox};
 
+#[derive(Clone, Copy)]
 pub struct TimelineDraw<'a> {
     pub painter: &'a TimelinePainter<'a>,
     pub waveforms: &'a WaveformMap,
+    pub waveform_demand: Option<&'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>>,
     pub timeline_x: f64,
     pub timeline_width: f64,
     pub waveform_chunks_per_second: u32,

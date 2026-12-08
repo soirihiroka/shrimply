@@ -26,6 +26,7 @@ pub struct TimelineInput<'a, 'b> {
     pub current_time: Time,
     pub collaborators: &'a [shrimply_player_core::Collaborator],
     pub waveforms: &'a WaveformMap,
+    pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
     pub beats: &'a BeatMap,
     pub beat_grid_enabled: bool,
     pub selected_items: &'a [ItemKey],
@@ -67,6 +68,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         current_time,
         collaborators,
         waveforms,
+        waveform_demand,
         beats,
         beat_grid_enabled,
         selected_items,
@@ -174,6 +176,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         let draw = TimelineDraw {
             painter: &track_painter,
             waveforms,
+            waveform_demand: Some(waveform_demand),
             timeline_x,
             timeline_width,
             waveform_chunks_per_second,
@@ -182,9 +185,8 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         };
 
         draw_tracks(
-            &track_painter,
+            &draw,
             project,
-            waveforms,
             selected_items,
             selected_nested_items,
             folded_drag,
@@ -197,12 +199,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             live_recording,
             live_video_recording,
             virtual_tracks,
-            view,
-            timeline_x,
-            timeline_width,
             content_height,
-            animation_seconds,
-            waveform_chunks_per_second,
         );
         if let Some(gap) = selected_gap {
             draw_selected_gap(

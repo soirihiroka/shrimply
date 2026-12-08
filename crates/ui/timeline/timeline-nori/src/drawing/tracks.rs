@@ -29,9 +29,8 @@ pub struct TrackDrawInput<'a> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tracks(
-    painter: &TimelinePainter,
+    draw: &TimelineDraw<'_>,
     project: &Project,
-    waveforms: &WaveformMap,
     selected_items: &[ItemKey],
     selected_nested_items: &[crate::project::ItemAddress],
     folded_drag: Option<&folded_sequence::FoldedDrag>,
@@ -44,22 +43,15 @@ pub fn draw_tracks(
     live_recording: Option<&LiveRecordingDraw>,
     live_video_recording: Option<LiveVideoRecordingDraw>,
     virtual_tracks: &[(TrackKind, usize)],
-    view: TimelineViewState,
-    timeline_x: f64,
-    timeline_width: f64,
     content_height: f64,
-    animation_seconds: f64,
-    waveform_chunks_per_second: u32,
 ) {
-    let draw = TimelineDraw {
+    let TimelineDraw {
         painter,
-        waveforms,
+        view,
         timeline_x,
         timeline_width,
-        waveform_chunks_per_second,
-        view,
-        animation_seconds,
-    };
+        ..
+    } = *draw;
     let input = TrackDrawInput {
         painter,
         project,
@@ -84,14 +76,14 @@ pub fn draw_tracks(
     comment::draw(input, first_visible_row, last_visible_row);
     caption::draw(input, first_visible_row, last_visible_row);
     video::draw(
-        &draw,
+        draw,
         input,
         content_height,
         first_visible_row,
         last_visible_row,
     );
     audio::draw(
-        &draw,
+        draw,
         input,
         content_height,
         first_visible_row,
