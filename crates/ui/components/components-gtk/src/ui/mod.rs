@@ -46,7 +46,8 @@ pub use modifier_menu::{
 };
 pub use multiline_text_input::{MultilineTextInput, MultilineTextInputBuilder};
 pub use number_picker::{
-    Number2Picker, Number3Picker, NumberPicker, NumberPickerHandle, number_field_row,
+    Number2Picker, Number2PickerParts, Number3Picker, NumberPicker, NumberPickerHandle,
+    number_field_row,
 };
 pub use pointer_lock::PointerLock;
 pub use progress_button::{ProgressButton, ProgressButtonState};

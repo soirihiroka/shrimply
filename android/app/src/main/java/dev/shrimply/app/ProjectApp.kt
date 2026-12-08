@@ -806,7 +806,12 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         }
         AlertDialog(
             onDismissRequest = close,
-            title = { Text(tr("Project Settings")) },
+            title = {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Project Settings"), modifier = Modifier.weight(1f))
+                    ActionIcon("window-close-symbolic", "Close", action = close)
+                }
+            },
             text = {
                 Inspector(timeline, document, enabled, { fields ->
                     val payload = JSONObject()
@@ -819,7 +824,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                     response.getJSONObject("number_response")
                 }) {}
             },
-            confirmButton = { TextButton(onClick = close) { Text(tr("Done")) } },
+            confirmButton = {},
         )
     }
     val divider = MaterialTheme.colorScheme.outlineVariant

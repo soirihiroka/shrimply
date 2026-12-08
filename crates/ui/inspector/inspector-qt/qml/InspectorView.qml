@@ -43,6 +43,8 @@ Item {
         return name.length > 0 ? "qrc:/shrimply/icons/" + name + ".svg" : ""
     }
 
+    ProjectSettingsBackend { id: projectSettingsDraft }
+
     InspectorBackend {
         id: backend
         projectDialog: root.projectDialog
@@ -2861,6 +2863,7 @@ Item {
                     Component {
                         id: projectSettingsControl
                         ProjectSettingsSelector {
+                            backend: projectSettingsDraft
                             initialWidth: controlLoader.component(0)
                             initialHeight: controlLoader.component(1)
                             initialFpsNumerator: controlLoader.componentText(2)

@@ -1557,6 +1557,7 @@ impl Tabs {
                 })
                 .collect(),
             0,
+            None,
             |_| {},
             mtm,
         )
@@ -1565,6 +1566,7 @@ impl Tabs {
     pub fn with_selection(
         pages: Vec<Tab>,
         selected: usize,
+        header_action: Option<&NSView>,
         on_select: impl Fn(usize) + 'static,
         mtm: MainThreadMarker,
     ) -> Self {
@@ -1631,25 +1633,57 @@ impl Tabs {
         content.setTranslatesAutoresizingMaskIntoConstraints(false);
         root.addSubview(&selector);
         root.addSubview(&content);
+        if let Some(button) = header_action {
+            button.removeFromSuperview();
+            button.setTranslatesAutoresizingMaskIntoConstraints(false);
+            root.addSubview(button);
+            for constraint in [
+                button
+                    .trailingAnchor()
+                    .constraintEqualToAnchor_constant(&root.trailingAnchor(), -12.0),
+                button
+                    .topAnchor()
+                    .constraintEqualToAnchor_constant(&root.topAnchor(), 8.0),
+                selector
+                    .centerXAnchor()
+                    .constraintEqualToAnchor(&root.centerXAnchor()),
+                selector
+                    .centerYAnchor()
+                    .constraintEqualToAnchor(&button.centerYAnchor()),
+                selector
+                    .trailingAnchor()
+                    .constraintLessThanOrEqualToAnchor_constant(&button.leadingAnchor(), -8.0),
+                content
+                    .topAnchor()
+                    .constraintEqualToAnchor_constant(&button.bottomAnchor(), 8.0),
+            ] {
+                constraint.setActive(true);
+            }
+        } else {
+            for constraint in [
+                selector
+                    .leadingAnchor()
+                    .constraintEqualToAnchor_constant(&root.leadingAnchor(), 16.0),
+                selector
+                    .trailingAnchor()
+                    .constraintEqualToAnchor_constant(&root.trailingAnchor(), -16.0),
+                selector
+                    .topAnchor()
+                    .constraintEqualToAnchor_constant(&root.topAnchor(), 12.0),
+                content
+                    .topAnchor()
+                    .constraintEqualToAnchor_constant(&selector.bottomAnchor(), 8.0),
+            ] {
+                constraint.setActive(true);
+            }
+        }
         for constraint in [
-            selector
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&root.leadingAnchor(), 16.0),
-            selector
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&root.trailingAnchor(), -16.0),
-            selector
-                .topAnchor()
-                .constraintEqualToAnchor_constant(&root.topAnchor(), 12.0),
             content
                 .leadingAnchor()
                 .constraintEqualToAnchor(&root.leadingAnchor()),
             content
                 .trailingAnchor()
                 .constraintEqualToAnchor(&root.trailingAnchor()),
-            content
-                .topAnchor()
-                .constraintEqualToAnchor_constant(&selector.bottomAnchor(), 8.0),
             content
                 .bottomAnchor()
                 .constraintEqualToAnchor(&root.bottomAnchor()),

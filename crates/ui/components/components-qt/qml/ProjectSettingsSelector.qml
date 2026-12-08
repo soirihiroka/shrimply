@@ -13,6 +13,7 @@ ColumnLayout {
     property int initialHeight: backend.minimumDimension()
     property string initialFpsNumerator: "30"
     property string initialFpsDenominator: "1"
+    property ProjectSettingsBackend backend: ProjectSettingsBackend {}
     property bool initialized: false
     property string pendingResetSourceKey: ""
     readonly property string sourceKey: initialWidth + ":" + initialHeight + ":"
@@ -111,8 +112,6 @@ ColumnLayout {
             onClicked: confirmation.open()
         }
     }
-
-    ProjectSettingsBackend { id: backend }
 
     Dialog {
         id: confirmation

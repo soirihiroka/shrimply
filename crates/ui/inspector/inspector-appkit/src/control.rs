@@ -521,9 +521,8 @@ fn selector(
     let editing_context = context.clone();
     let committing = context.clone();
     let committed_control = control.clone();
-    let selector = StringSelector::new(
-        &control.value,
-        choices(control).collect(),
+    string_selector(
+        control,
         move |value| {
             editing_context.end_editing();
             if editing_context.set_text(&editing, &value) {
@@ -531,9 +530,17 @@ fn selector(
             }
         },
         mtm,
-    );
+    )
+}
+
+fn string_selector(
+    control: &InspectorControl,
+    on_change: impl Fn(String) + 'static,
+    mtm: MainThreadMarker,
+) -> Retained<NSView> {
+    let selector = StringSelector::new(&control.value, choices(control).collect(), on_change, mtm);
     if let Some(button) = selector.view().downcast_ref::<objc2_app_kit::NSControl>() {
-        button.setEnabled(control.sensitive);
+        button.setEnabled(control.editable && control.sensitive);
     }
     selector
         .view()
@@ -564,12 +571,28 @@ fn vector2(
     context: &Context,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
-    let values = [component_f64(control, 0), component_f64(control, 1)]
-        .map(|value| value / control.store_multiplier);
     let editing = control.clone();
     let editing_context = context.clone();
     let committing = context.clone();
     let committed_control = control.clone();
+    vector2_picker(
+        control,
+        move |values| {
+            editing_context.set_components(&editing, &values);
+        },
+        move || committing.commit(&committed_control),
+        mtm,
+    )
+}
+
+fn vector2_picker(
+    control: &InspectorControl,
+    on_change: impl Fn([f64; 2]) + 'static,
+    on_commit: impl Fn() + 'static,
+    mtm: MainThreadMarker,
+) -> Retained<NSView> {
+    let values = [component_f64(control, 0), component_f64(control, 1)]
+        .map(|value| value / control.store_multiplier);
     let mut builder = Number2Picker::builder(values[0], values[1])
         .enabled(control.editable && control.sensitive)
         .minimum(control.number.minimum)
@@ -577,10 +600,8 @@ fn vector2(
         .drag_step(control.number.drag_step)
         .digits(control.number.digits.max(0) as usize)
         .unit_name(control.number.unit)
-        .on_change(move |values, _| {
-            editing_context.set_components(&editing, &values);
-        })
-        .on_commit(move || committing.commit(&committed_control));
+        .on_change(move |values, _| on_change(values))
+        .on_commit(on_commit);
     if let [first, second, ..] = control.prefixes.as_slice() {
         builder = builder.first_prefix(first).second_prefix(second);
     }
@@ -669,53 +690,41 @@ fn project_settings(
         .expect("shared project settings model");
     let actions = row_stack(6.0, mtm);
     actions.setHidden(!model.dirty);
-    let resolution = &model.resolution;
-    let [width_prefix, height_prefix] = resolution.prefixes.as_slice() else {
-        panic!("resolution prefixes")
-    };
-    let mut picker =
-        Number2Picker::builder(component_f64(resolution, 0), component_f64(resolution, 1))
-            .minimum(resolution.number.minimum)
-            .maximum(resolution.number.maximum)
-            .drag_step(resolution.number.drag_step)
-            .digits(
-                resolution
-                    .number
-                    .digits
-                    .try_into()
-                    .expect("nonnegative digits"),
-            )
-            .first_prefix(width_prefix)
-            .second_prefix(height_prefix);
-    if resolution.lock {
-        picker = picker.enable_lock();
-    }
-    let dimensions = picker
-        .on_change({
-            let context = context.clone();
-            let actions = actions.clone();
-            move |values, _| match context
-                .controller
-                .stage_project_dimensions(values[0].round() as u32, values[1].round() as u32)
-            {
-                Ok(dirty) => actions.setHidden(!dirty),
-                Err(error) => context.finish(Err(error)),
-            }
-        })
-        .build_with_handles(mtm);
-    let rate = &model.frame_rate;
-    let fps = StringSelector::new(
-        &rate.value,
-        choices(rate).collect(),
+    let dimensions = vector2_picker(
+        &model.resolution,
         {
             let context = context.clone();
-            let actions = actions.clone();
-            move |value| match context
-                .controller
-                .stage_project_frame_rate(value.parse().expect("shared frame rate choice"))
-            {
-                Ok(dirty) => actions.setHidden(!dirty),
+            let actions = Weak::new(&*actions);
+            move |values| match context.controller.stage_project_resolution(values) {
+                Ok(dirty) => {
+                    if let Some(actions) = actions.load() {
+                        actions.setHidden(!dirty);
+                    }
+                }
                 Err(error) => context.finish(Err(error)),
+            }
+        },
+        || {},
+        mtm,
+    );
+    let fps = string_selector(
+        &model.frame_rate,
+        {
+            let context = context.clone();
+            let actions = Weak::new(&*actions);
+            move |value| {
+                context.end_editing();
+                match context
+                    .controller
+                    .stage_project_frame_rate(value.parse().expect("shared frame rate choice"))
+                {
+                    Ok(dirty) => {
+                        if let Some(actions) = actions.load() {
+                            actions.setHidden(!dirty);
+                        }
+                    }
+                    Err(error) => context.finish(Err(error)),
+                }
             }
         },
         mtm,
@@ -750,19 +759,9 @@ fn project_settings(
     );
     actions.addArrangedSubview(apply.view());
     let column = shrimply_components_appkit::column_stack(8.0, mtm);
-    column_append_intrinsic(
-        &column,
-        &control_row(shrimply_i18n::text(&rate.label).as_ref(), fps.view(), mtm),
-    );
-    column_append_intrinsic(
-        &column,
-        &control_row(
-            shrimply_i18n::text(&resolution.label).as_ref(),
-            &dimensions.widget,
-            mtm,
-        ),
-    );
-    column_append_intrinsic(&column, &actions);
+    for row in [&*fps, &*dimensions, actions.as_super()] {
+        column_append_intrinsic(&column, row);
+    }
     column.into_super()
 }
 
@@ -774,7 +773,7 @@ fn labelled(
     if control.label.is_empty() {
         view
     } else {
-        control_row(&control.label, &view, mtm)
+        control_row(&shrimply_i18n::text(&control.label), &view, mtm)
     }
 }
 
@@ -880,9 +879,11 @@ fn confirm_project_settings() -> bool {
     alert.addButtonWithTitle(&NSString::from_str(
         shrimply_i18n::text(shared::SETTINGS_CANCEL).as_ref(),
     ));
-    alert.addButtonWithTitle(&NSString::from_str(
-        shrimply_i18n::text(shared::SETTINGS_APPLY).as_ref(),
-    ));
+    alert
+        .addButtonWithTitle(&NSString::from_str(
+            shrimply_i18n::text(shared::SETTINGS_APPLY).as_ref(),
+        ))
+        .setHasDestructiveAction(true);
     alert.runModal() == NSAlertSecondButtonReturn
 }
 

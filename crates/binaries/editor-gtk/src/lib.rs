@@ -1085,9 +1085,9 @@ fn header_bar(
             let toolbar = adw::ToolbarView::new();
             let pages = gtk::Stack::builder().vhomogeneous(false).build();
             let info = inspector::project_info(session.project.clone(), &session.player_state);
-            pages.add_named(&content, Some("settings"));
-            pages.add_named(&info, Some("info"));
-            let mut tabs = vec![("settings", "Settings"), ("info", "Info")];
+            pages.add_named(&content, Some(inspector::SETTINGS_PAGE.0));
+            pages.add_named(&info, Some(inspector::INFO_PAGE.0));
+            let mut tabs = vec![inspector::SETTINGS_PAGE, inspector::INFO_PAGE];
             if history_supported
                 && let Ok(Some(workspace)) =
                     shrimply_project_service::SharedWorkspace::open(&project::active_project_path())

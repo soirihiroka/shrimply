@@ -42,6 +42,11 @@ pub struct Inspector {
     state: Rc<State>,
 }
 
+pub enum InspectorScope {
+    Editor(shrimply_editor_state::preview_focus::SharedPreviewFocus),
+    Project(Retained<NSView>),
+}
+
 struct State {
     #[cfg(debug_assertions)]
     layout_diagnostic_pending: Cell<bool>,
@@ -50,6 +55,7 @@ struct State {
     controller: InspectorController,
     player: player_state::SharedPlayerState,
     host: ViewHost,
+    header_action: Option<Retained<NSView>>,
     dirty: Rc<Cell<bool>>,
     force_rebuild: Rc<Cell<bool>>,
     polls: control::Polls,
@@ -126,12 +132,10 @@ impl Inspector {
         player: player_state::SharedPlayerState,
         selection: selection_state::SharedSelectionState,
         clipboard: shrimply_property_transfer::SharedClipboard,
-        preview_focus: Option<shrimply_editor_state::preview_focus::SharedPreviewFocus>,
+        scope: InspectorScope,
         preferences: shrimply_editor_state::preferences::SharedPreferences,
         mtm: MainThreadMarker,
     ) -> Self {
-        let project_dialog = preview_focus.is_none();
-        let preview_focus = preview_focus.unwrap_or_else(shrimply_editor_state::preview_focus::new);
         let dirty = Rc::new(Cell::new(true));
         let snapshot = shrimply_editor_state::preferences::snapshot(&preferences);
         let controller = State::configure_inspector(
@@ -139,10 +143,13 @@ impl Inspector {
                 .with_property_clipboard(clipboard),
             preferences.clone(),
         );
-        let controller = if project_dialog {
-            controller.for_project_dialog()
-        } else {
-            controller.with_project_fonts()
+        let (controller, preview_focus, header_action) = match scope {
+            InspectorScope::Editor(focus) => (controller.with_project_fonts(), focus, None),
+            InspectorScope::Project(close) => (
+                controller.for_project_dialog(),
+                shrimply_editor_state::preview_focus::new(),
+                Some(close),
+            ),
         };
         let state = Rc::new(State {
             #[cfg(debug_assertions)]
@@ -155,6 +162,7 @@ impl Inspector {
             player,
             focus: focus::FocusMap::new(controller, preview_focus),
             host: ViewHost::new(mtm),
+            header_action,
             dirty,
             force_rebuild: Rc::new(Cell::new(false)),
             polls: Rc::new(RefCell::new(Vec::new())),
@@ -165,12 +173,12 @@ impl Inspector {
             media_drop: RefCell::new(Weak::default()),
             media_selection: Default::default(),
         });
-        if !project_dialog {
+        {
             let scope = Rc::downgrade(&state);
             let view = scope.clone();
             state.controller.connect_document_refresh(
                 "AppKit inspector",
-                true,
+                state.header_action.is_none(),
                 move || scope.strong_count() != 0,
                 move || {
                     if let Some(view) = view.upgrade() {
@@ -557,6 +565,7 @@ impl State {
         }
         let mut tabs = Vec::with_capacity(document.categories.len());
         let mut scrolls = Vec::with_capacity(document.categories.len());
+        let project_dialog = document.target == InspectorTarget::Project;
         for category in &document.categories {
             let column = column_stack(CONTENT_SPACING, mtm);
             column.setHuggingPriority_forOrientation(
@@ -591,10 +600,15 @@ impl State {
                 mtm,
             );
             let scroll = ScrollingColumn::new(&padded, mtm);
-            tabs.push(
-                Tab::new(category.label, scroll.view().as_super().into())
-                    .symbol(category.icon.symbolic_name()),
+            let tab = Tab::new(
+                shrimply_i18n::text(category.label).into_owned(),
+                scroll.view().as_super().into(),
             );
+            tabs.push(if project_dialog {
+                tab
+            } else {
+                tab.symbol(category.icon.symbolic_name())
+            });
             scrolls.push(scroll);
         }
         self.visible_scroll.replace(Some(scrolls[selected].clone()));
@@ -609,6 +623,7 @@ impl State {
         let tabs = Tabs::with_selection(
             tabs,
             selected,
+            self.header_action.as_deref(),
             move |index| {
                 let previous = visible_scroll.borrow().clone();
                 if let Some(previous) = previous {

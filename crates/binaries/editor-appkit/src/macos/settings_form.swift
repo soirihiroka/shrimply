@@ -80,6 +80,9 @@ public func makeListControls(
     let buttons = zip(images, labels).enumerated().map { index, pair in
         let button = NSButton(image: pair.0, target: target, action: NSSelectorFromString("changeSettingsList:"))
         button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+        button.alignment = .center
         button.tag = index
         button.toolTip = pair.1
         button.setAccessibilityLabel(pair.1)
@@ -183,33 +186,32 @@ private struct SettingsRow: View {
         } else {
             let title = parts.first as? String ?? ""
             let subtitle = parts.dropFirst().first as? String ?? ""
-            if title.isEmpty && subtitle.isEmpty {
-                HStack {
+            HStack(alignment: .center, spacing: 12) {
+                if title.isEmpty && subtitle.isEmpty {
                     Spacer()
-                    accessory
-                }
-            } else {
-                LabeledContent {
-                    accessory
-                } label: {
-                    if !title.isEmpty {
-                        Text(title)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !title.isEmpty {
+                            Text(title)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
                     }
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .labeledContentStyle(CenteredSettingsRow())
+                accessory
             }
         }
     }
 
     private var accessory: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             ForEach(parts.indices.dropFirst(2), id: \.self) { index in
                 accessory(parts[index])
             }
@@ -223,6 +225,7 @@ private struct SettingsRow: View {
             AppKitControl(view: view, fullWidth: false)
                 .controlSize(view is NSSwitch ? .mini : .small)
                 .disabled((view as? NSButton)?.isEnabled == false)
+                .fixedSize()
                 .id(numberPicker ? nil : ObjectIdentifier(view))
         } else if let text = value as? String {
             Text(text)
@@ -231,18 +234,6 @@ private struct SettingsRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 360, alignment: .trailing)
                 .textSelection(.enabled)
-        }
-    }
-}
-
-private struct CenteredSettingsRow: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                configuration.label
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            configuration.content
         }
     }
 }

@@ -531,6 +531,9 @@ pub use shrimply_components_core::project_settings::{
     SETTINGS_APPLY, SETTINGS_CANCEL, SETTINGS_DISCARD, SETTINGS_TITLE, SETTINGS_WARNING,
 };
 
+pub const SETTINGS_PAGE: (&str, &str) = ("project", "Settings");
+pub const INFO_PAGE: (&str, &str) = ("info", "Info");
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsPresentation {
     pub frame_rate: crate::InspectorControl,
@@ -582,6 +585,10 @@ impl crate::InspectorController {
         })
     }
 
+    pub fn stage_project_resolution(&self, [width, height]: [f64; 2]) -> Result<bool, String> {
+        self.stage_project_dimensions(width.round() as u32, height.round() as u32)
+    }
+
     pub fn discard_project_settings(&self) {
         self.project_settings.borrow_mut().take();
     }
@@ -598,7 +605,7 @@ impl crate::InspectorController {
     }
 }
 
-pub fn settings_presentation(
+fn settings_presentation(
     canvas: CanvasSize,
     fps: panko_core::Fraction,
     dirty: bool,
