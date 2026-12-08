@@ -414,10 +414,6 @@ impl Runtime {
                 let font = shrimply_preferences_core::snapshot(&self.backend.preferences)
                     .default_text_font_family;
                 if font != previous_font {
-                    self.inspector = self
-                        .inspector
-                        .take()
-                        .map(|controller| controller.with_default_text_font(font));
                     self.inspector_stamp = None;
                 }
                 Ok(schema)
