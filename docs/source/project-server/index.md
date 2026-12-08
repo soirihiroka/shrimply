@@ -9,17 +9,20 @@ collaboration sessions.
 Clients talk to the server over **gRPC on HTTP/2** (protocol 6, default port
 `27486`):
 
-- **`GET /v1`** reports the server's protocol version, build version, and name
-  for compatibility checks before sign-in.
-- **LAN discovery** advertises `_shrimply._tcp.local.` via DNS-SD so nearby
-  servers appear automatically in **Settings → Servers → Project Servers**.
+- **`GET /v1`** reports the server's protocol version, build version, build
+  revision (`git_hash` when set), and name for compatibility checks before
+  sign-in.
+- **LAN discovery** advertises `_shrimply._tcp.local.` via DNS-SD on
+  non-loopback listen addresses (unless disabled with
+  `SHRIMPLY_PROJECT_SERVER_DISCOVERY=0`) so nearby servers appear automatically
+  in **Settings → Servers → Project Servers**.
 - **gRPC services** expose `ProjectSignIn` (session token auth),
   `ProjectService` (catalog, revisions, sync, blob transfer, waveforms, and
   live sessions), and optional `ProjectMaintenance` (staged remote upgrades).
 - **Storage layout** keeps project metadata, revision history, and embedded
   text files in a single SQLite database, while binary media lives beside it in
-  one `.blobs/<sha256>` file per unique digest, shared across projects on
-  that server.
+  one `<database>.blobs/<sha256>` file per unique digest, shared across
+  projects on that server.
 
 ## Media blobs and waveforms
 
@@ -104,6 +107,6 @@ Project-owned Ebi scripts resolve relative imports and text data inside the
 embedded file tree. Store binary media through the normal project media
 workflow. Use `shrimply schema edit apply` to save files and attach a scene in
 one edit. When a shared Ebi script reads an HTTP resource for the first time,
-one editor fetches it and uploads it to the asset server. The project pins
+one editor fetches it and uploads it to the project server. The project pins
 those bytes for every Ebi session on that project. A new versioned URL can
 reference new bytes.

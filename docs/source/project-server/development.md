@@ -9,16 +9,22 @@ this from the repository root.
 $ make dev-project-server
 ```
 
-The server binds to `127.0.0.1:27486` and stores data in
-`target/project-server-dev.sqlite` and its adjacent `.blobs` directory. Use a fresh storage volume for protocol 6 projects.
-Run `make project-server-check` to lint the Rust server.
+The server binds to `127.0.0.1:27486` (with LAN discovery disabled on loopback)
+and stores data in `target/project-server-dev.sqlite` and
+`target/project-server-dev.sqlite.blobs/`. Use a fresh storage volume for
+protocol 6 projects. Run `make project-server-check` to lint the Rust server.
 
 ## Build the Docker image
 
-From the repository root, build the container from your checkout.
+From the repository root (with the bundled icon submodules initialized), build
+the container from your checkout.
 
 ```console
-$ docker buildx build --load -f Dockerfile.project-server -t shrimply-project:local .
+$ docker buildx build --load -f Dockerfile.project-server \
+    --build-arg SHRIMPLY_BUILD_GIT_HASH="$(git rev-parse HEAD)" \
+    -t shrimply-project:local .
 ```
 
-Use `shrimply-project:local` as the image in the [installation command](install.md#run-with-docker).
+Passing `SHRIMPLY_BUILD_GIT_HASH` populates `--build-info` and `GET /v1` so
+remote maintenance can verify the staged build. Use `shrimply-project:local` as
+the image in your [Compose file or Docker command](install.md#run-with-docker).

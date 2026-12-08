@@ -8,9 +8,29 @@ video generation—on a local or remote Linux machine.
 On x86-64 Linux, install Docker with Compose. GPU access requires the NVIDIA
 Container Toolkit and [Docker Compose 2.30.0 or later](https://docs.docker.com/reference/compose-file/container-spec/#gpus).
 
-Save the published
-[`compose.yaml`](https://raw.githubusercontent.com/soirihiroka/shrimply/main/compute-server/compose.yaml)
-in its own directory and start it:
+Save [`compose.yaml`](https://raw.githubusercontent.com/soirihiroka/shrimply/main/compute-server/compose.yaml)
+in its own directory:
+
+```yaml
+name: server
+
+services:
+  server:
+    image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-dev}
+    gpus: all
+    network_mode: host
+    volumes:
+      - ./.docker/huggingface:/root/.cache/huggingface
+      - ./.docker/pneuma/models:/app/models
+    healthcheck:
+      test: curl -fso /dev/null http://localhost:8787/
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5m
+```
+
+Start the server:
 
 ```console
 $ docker compose up -d
