@@ -125,6 +125,8 @@ impl Runtime<'_, '_> {
                     #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
                     if name.eq_ignore_ascii_case(ebi_core::Font::DEFAULT_FAMILY) {
                         self.prepare_default_sans(span);
+                    } else if name.eq_ignore_ascii_case("monospace") {
+                        self.prepare_default_monospace(span);
                     }
                     continue;
                 }

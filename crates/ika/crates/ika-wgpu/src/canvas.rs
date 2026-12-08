@@ -961,6 +961,22 @@ impl Canvas {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
     }
 
+    /// Render multiple recorded canvases in order within one GPU pass.
+    pub fn render_composite(
+        size: [u32; 2],
+        canvases: &[&Canvas],
+        renderer: &mut GpuRenderer,
+        target: &wgpu::TextureView,
+        clear: Color,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let recorded: Vec<_> = canvases
+            .iter()
+            .map(|canvas| canvas.recorded())
+            .collect::<Result<_, _>>()?;
+        let slices: Vec<&[Item]> = recorded.iter().map(|entry| entry.items.as_slice()).collect();
+        renderer.render_slices(size, &slices, target, gpu_color(clear))
+    }
+
     /// The coverage of a transparent recording in device coordinates.
     /// Backdrop-dependent recordings keep their original sampling domain.
     pub fn content_region(&self) -> Result<Option<Region>, String> {

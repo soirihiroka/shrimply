@@ -3,6 +3,7 @@ use reqwest::{blocking::Client, header, redirect::Policy};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{
     io::Read,
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -30,6 +31,86 @@ type Responses = Cache<String, Slot<Download>>;
 fn cache() -> &'static Mutex<Responses> {
     static CACHE: OnceLock<Mutex<Responses>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)))
+}
+
+static DISK_CACHE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_disk_cache_directory(directory: PathBuf) {
+    let _ = DISK_CACHE_DIRECTORY.set(directory);
+}
+
+fn google_font_disk_cache_path(url: &str) -> Option<PathBuf> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("raw.githubusercontent.com")
+        || !parsed.path().starts_with("/google/fonts/main/")
+        || !(parsed.path().ends_with("/METADATA.pb")
+            || parsed.path().ends_with(".ttf")
+            || parsed.path().ends_with(".otf"))
+    {
+        return None;
+    }
+    let root = DISK_CACHE_DIRECTORY.get().cloned().or_else(|| {
+        #[cfg(target_os = "linux")]
+        {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+                .map(|dir| dir.join("shrimply/google-fonts-ebi"))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join("Library/Caches/Shrimply/google-fonts-ebi"))
+        }
+        #[cfg(windows)]
+        {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|dir| PathBuf::from(dir).join("Shrimply").join("google-fonts-ebi"))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            None
+        }
+    })?;
+    let key = shrimply_resource_pipeline::fingerprint::digest(url.as_bytes());
+    Some(root.join(key))
+}
+
+fn load_disk_cached(url: &str, max_bytes: usize) -> Option<Arc<Download>> {
+    let path = google_font_disk_cache_path(url)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return None;
+    }
+    let fingerprint = shrimply_resource_pipeline::fingerprint::digest(&bytes);
+    Some(Arc::new(Download {
+        bytes: Arc::new(bytes),
+        fingerprint,
+        content_type: None,
+        etag: None,
+        last_modified: None,
+        expires: Instant::now() + Duration::from_secs(MAX_MAX_AGE),
+        max_age: Some(Duration::from_secs(MAX_MAX_AGE)),
+    }))
+}
+
+fn store_disk_cached(url: &str, bytes: &[u8]) {
+    let Some(path) = google_font_disk_cache_path(url) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    if let Ok(mut file) = tempfile::NamedTempFile::new_in(parent) {
+        use std::io::Write;
+        if file.write_all(bytes).is_ok() {
+            let _ = file.persist(&path);
+        }
+    }
 }
 
 pub fn cached_bytes() -> usize {
@@ -213,6 +294,22 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         }
         return Ok(previous.clone());
     }
+    if !refresh && let Some(cached) = load_disk_cached(&url, max_bytes) {
+        *retained = Some(cached.clone());
+        let size = cached.bytes.len()
+            + 2 * url.len()
+            + cached.fingerprint.len()
+            + std::mem::size_of::<Download>()
+            + std::mem::size_of::<Slot<Download>>();
+        let mut cache = cache().lock().expect("HTTP asset cache poisoned");
+        if cache
+            .get(&url)
+            .is_some_and(|current| Arc::ptr_eq(&current, &slot))
+        {
+            cache.insert(url, slot.clone(), size);
+        }
+        return Ok(cached);
+    }
     let mut request = client.get(&url);
     if let Some(previous) = retained.as_ref() {
         if let Some(etag) = &previous.etag {
@@ -279,6 +376,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         if bytes.len() > max_bytes {
             return Err("remote asset exceeds its byte budget".into());
         }
+        store_disk_cached(&url, &bytes);
         Arc::new(Download {
             fingerprint: shrimply_resource_pipeline::fingerprint::digest(&bytes),
             bytes: Arc::new(bytes),

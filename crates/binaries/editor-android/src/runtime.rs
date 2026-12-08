@@ -783,15 +783,18 @@ impl Runtime {
                 let selection = self.backend.selection.clone();
                 let clipboard = shrimply_property_transfer::new_clipboard();
                 use shrimply_inspector_ffi::InspectorHost;
-                self.inspector = Some(Self::configure_inspector(
-                    shrimply_inspector_core::InspectorController::new(
-                        project.clone(),
-                        self.player.clone(),
-                        selection.clone(),
+                self.inspector = Some(
+                    Self::configure_inspector(
+                        shrimply_inspector_core::InspectorController::new(
+                            project.clone(),
+                            self.player.clone(),
+                            selection.clone(),
+                        )
+                        .with_property_clipboard(clipboard.clone()),
+                        self.backend.preferences.clone(),
                     )
-                    .with_property_clipboard(clipboard.clone()),
-                    self.backend.preferences.clone(),
-                ));
+                    .with_project_fonts(),
+                );
                 self.project_inspector = self
                     .inspector
                     .clone()

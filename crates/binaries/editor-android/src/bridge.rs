@@ -1345,26 +1345,23 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
             let cache = cache.try_to_string(env)?;
             shrimply_path_core::initialize_android_directories(config.into(), cache.into())
                 .expect("initialize Android application directories");
+            let cache_dir = shrimply_path_core::cache_directory()
+                .expect("Android cache directory");
+            shrimply_asset::remote::set_disk_cache_directory(cache_dir.join("google-fonts-ebi"));
             ika_video_render::device::Device::set_pipeline_cache_path(
-                shrimply_path_core::cache_directory()
-                    .expect("Android cache directory")
-                    .join("vulkan-pipelines.bin"),
+                cache_dir.join("vulkan-pipelines.bin"),
             )
             .expect("initialize shared Vulkan pipeline cache");
             let font_directories: Vec<std::path::PathBuf> =
                 serde_json::from_str(&fonts.try_to_string(env)?)
                     .expect("Android system font directories");
-            let resources = (
-                font_directories,
-                shrimply_path_core::cache_directory()
-                    .expect("Android cache directory")
-                    .join("fontconfig"),
-            );
+            let resources = (font_directories, cache_dir.join("fontconfig"));
             if FONT_RESOURCES.set(resources.clone()).is_err()
                 && FONT_RESOURCES.get() != Some(&resources)
             {
                 panic!("Android font resources changed after initialization");
             }
+            initialize_fonts();
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>();

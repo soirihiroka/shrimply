@@ -43,28 +43,11 @@ float4 blend_layer(float4 source, float4 destination, uint mode) {
 }
 
 float3 shift_hsv(float3 rgb, float3 adjustment) {
-    let maximum = max(rgb.r, max(rgb.g, rgb.b));
-    let minimum = min(rgb.r, min(rgb.g, rgb.b));
-    let delta = maximum - minimum;
-    let threshold = 0.000001;
-    float hue = 0.0;
-    if (delta > threshold) {
-        if (maximum == rgb.r) {
-            hue = (rgb.g - rgb.b) / delta;
-        } else if (maximum == rgb.g) {
-            hue = (rgb.b - rgb.r) / delta + 2.0;
-        } else {
-            hue = (rgb.r - rgb.g) / delta + 4.0;
-        }
-    }
-    hue = frac(hue / 6.0 + adjustment.x);
-    let source_saturation = delta / max(maximum, threshold);
-    let saturation = clamp(source_saturation * adjustment.y, 0.0, 1.0);
-    let value = clamp(maximum * adjustment.z, 0.0, 1.0);
-    let shape = clamp(
-        abs(frac(hue + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0,
-        float3(0.0), float3(1.0));
-    return value * lerp(float3(1.0), shape, saturation);
+    float3 hsv = rgb_to_hsv(rgb);
+    hsv.x += adjustment.x;
+    hsv.y = clamp(hsv.y * adjustment.y, 0.0, 1.0);
+    hsv.z = clamp(hsv.z * adjustment.z, 0.0, 1.0);
+    return hsv_to_rgb(hsv);
 }
 
 float4 for_compositing(float4 pixel, bool linear_space) {

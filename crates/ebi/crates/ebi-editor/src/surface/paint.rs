@@ -11,7 +11,7 @@ use ika_fonts::{
     Font,
     portable::{self, LayoutOptions},
 };
-use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
+use nori::scrollbar::{Axis, HOVER_HIT_SIZE, Scrollbar, ScrollbarState};
 use panko::{Affine2, Color, Vec2};
 use panko_geometry::Rect;
 use parley::{
@@ -23,7 +23,6 @@ use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use std::{cell::RefCell, ops::Range, sync::OnceLock};
 
 const INSET: f32 = 8.0;
-const SCROLLBAR_GUTTER: f32 = 16.0;
 const FONT_SIZE: f32 = 13.0;
 const CARET_WIDTH: f32 = 1.25;
 const SUGGESTION_HEIGHT: f32 = 23.0;
@@ -255,11 +254,19 @@ impl Editor {
         if self.dark { DARK } else { LIGHT }
     }
 
+    fn code_inset(&self) -> f32 {
+        if self.is_script() { 0.0 } else { INSET }
+    }
+
+    fn code_origin(&self) -> Vec2 {
+        Vec2::splat(self.code_inset()) - Vec2::from_array(self.scroll)
+    }
+
     pub fn viewport(&mut self, width: f32, height: f32, dark: bool) {
         self.surface_height = height;
         let height = (height - self.find_panel_height()).max(0.);
         let resized = self.width != width || self.height != height;
-        if self.width != width || self.dark != dark {
+        if self.width != width || self.dark != dark || (resized && self.is_script()) {
             self.width = width;
             self.dark = dark;
             self.layout = None;
@@ -366,15 +373,17 @@ impl Editor {
 
     fn draw_code(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
         let theme = self.palette();
-        fill(
-            canvas,
-            Rect::from_xywh(0., 0., self.width, self.height),
-            theme.view_bg,
-        );
+        let inset = self.code_inset();
+        if inset > 0.0 {
+            fill(
+                canvas,
+                Rect::from_xywh(0., 0., self.width, self.height),
+                theme.view_bg,
+            );
+        }
         let selection = self.buffer.selection_utf16();
         let composition = self.buffer.composition_utf16();
-        let [scroll_x, scroll_y] = self.scroll;
-        let origin = Vec2::new(INSET - scroll_x, INSET - scroll_y);
+        let origin = self.code_origin();
         let (viewport, _) = self.scroll_extents();
         let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
         let definition = self
@@ -734,8 +743,7 @@ impl Editor {
         let byte = byte_at_utf16(&display.text, display.offset(index, false));
         let layout = self.layout.as_ref().expect("editor layout");
         let caret = Cursor::from_byte_index(layout, byte, Affinity::Downstream);
-        layout_rect(caret.geometry(layout, CARET_WIDTH))
-            .translated(Vec2::splat(INSET) - Vec2::from_array(self.scroll))
+        layout_rect(caret.geometry(layout, CARET_WIDTH)).translated(self.code_origin())
     }
 
     pub fn offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
@@ -746,7 +754,7 @@ impl Editor {
     }
 
     pub(super) fn code_offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
-        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let point = Vec2::new(x, y) - self.code_origin();
         let byte = Cursor::from_point(self.layout(), point.x.max(0.), point.y.max(0.)).index();
         let display = self.buffer.display();
         let offset = display.source_offset(utf16_at_byte(&display.text, byte));
@@ -758,7 +766,7 @@ impl Editor {
         if !Rect::from_min_size(Vec2::ZERO, Vec2::from_array(viewport)).contains(Vec2::new(x, y)) {
             return None;
         }
-        let point = Vec2::new(x, y) + Vec2::from_array(self.scroll) - Vec2::splat(INSET);
+        let point = Vec2::new(x, y) - self.code_origin();
         let (cluster, _) = Cluster::from_point_exact(self.layout.as_ref()?, point.x, point.y)?;
         let byte = cluster.text_range().start;
         Some(utf16_at_byte(&self.buffer.display().text, byte))
@@ -784,41 +792,71 @@ impl Editor {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
             let palette = self.palette();
-            let width = self
-                .word_wrap()
-                .then(|| (self.width - 2. * INSET - SCROLLBAR_GUTTER).max(1.));
+            let inset = (2.0 * self.code_inset()).max(CARET_WIDTH);
+            let script = self.is_script();
+            let wrap = self.word_wrap();
+            let width = self.width;
             let display = self.buffer.display();
-            self.layout = Some(code_layout(
-                &display.text,
-                &display.highlights,
-                width,
-                palette,
-                self.dark,
-            ));
+            let layout = |gutter| {
+                let width = wrap.then(|| (width - gutter - inset).max(1.0));
+                code_layout(
+                    &display.text,
+                    &display.highlights,
+                    width,
+                    palette,
+                    self.dark,
+                )
+            };
+            self.layout = Some(if script {
+                let full_width = layout(0.0);
+                if wrap && full_width.height().ceil() > self.height {
+                    layout(HOVER_HIT_SIZE)
+                } else {
+                    full_width
+                }
+            } else {
+                layout(HOVER_HIT_SIZE)
+            });
             self.layout_revision = revision;
         }
         self.layout.as_ref().expect("editor layout")
     }
 
     pub(super) fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {
-        let viewport_width = (self.width - SCROLLBAR_GUTTER).max(0.0);
+        let width = self.width;
         let height = self.height;
+        let script = self.is_script();
         let wrap = self.word_wrap();
+        let inset = 2.0 * self.code_inset();
         let paragraph = self.layout();
-        // Trailing spaces and glyph advances can exceed the line-break width.
-        // Wrapped text still occupies only the available horizontal viewport.
-        let width = if wrap {
-            viewport_width
+        let content_height = if script {
+            paragraph.height().ceil()
         } else {
-            paragraph.full_width() + 2.0 * INSET
+            paragraph.height() + inset
         };
-        let content = [width, paragraph.height() + 2.0 * INSET];
-        let viewport_height = if content[0] > viewport_width {
-            (height - SCROLLBAR_GUTTER).max(0.0)
+        let content_width = paragraph.full_width() + inset.max(CARET_WIDTH);
+        let height_with_horizontal_bar = (height - HOVER_HIT_SIZE).max(0.0);
+        let height_without_vertical_bar = if !wrap && content_width > width {
+            height_with_horizontal_bar
         } else {
             height
         };
-        ([viewport_width, viewport_height], content)
+        let viewport_width = if !script || content_height > height_without_vertical_bar {
+            (width - HOVER_HIT_SIZE).max(0.0)
+        } else {
+            width
+        };
+        // Wrapped lines may have trailing glyph advances beyond the line-break width.
+        let content_width = if wrap { viewport_width } else { content_width };
+        let viewport_height = if content_width > viewport_width {
+            height_with_horizontal_bar
+        } else {
+            height
+        };
+        (
+            [viewport_width, viewport_height],
+            [content_width, content_height],
+        )
     }
 
     pub(super) fn scrollbars(&mut self) -> [Option<Scrollbar>; 2] {
@@ -829,7 +867,7 @@ impl Editor {
                 Axis::Horizontal => (0, viewport[0], self.height),
                 Axis::Vertical => (1, self.width, viewport[1]),
             };
-            (content[index] > viewport[index]).then_some(Scrollbar {
+            let mut bar = Scrollbar {
                 axis,
                 bounds: Rect::from_xywh(0.0, 0.0, width, height),
                 content_length: f64::from(content[index]),
@@ -841,7 +879,19 @@ impl Editor {
                     expansion: 1.0,
                     active: false,
                 },
-            })
+            };
+            if self.is_script() {
+                let active = self.scroll_press.is_some_and(|(axis, _, _)| axis == index);
+                let hovered = self.hover_pointer.is_some_and(|pointer| {
+                    nori::slider::hit_test(bar, Vec2::new(pointer.x, pointer.y))
+                });
+                if active || hovered {
+                    bar.state.active = active;
+                } else {
+                    bar.state = nori::slider::idle_state();
+                }
+            }
+            (content[index] > viewport[index]).then_some(bar)
         })
     }
 
@@ -851,9 +901,10 @@ impl Editor {
         }
         let caret = self.code_caret_rect();
         let (viewport, _) = self.scroll_extents();
+        let inset = self.code_inset();
         self.scroll(
-            (caret.right() - viewport[0] + INSET).max(0.0) + (caret.left() - INSET).min(0.0),
-            (caret.bottom() - viewport[1] + INSET).max(0.0) + (caret.top() - INSET).min(0.0),
+            (caret.right() - viewport[0] + inset).max(0.0) + (caret.left() - inset).min(0.0),
+            (caret.bottom() - viewport[1] + inset).max(0.0) + (caret.top() - inset).min(0.0),
         );
     }
 

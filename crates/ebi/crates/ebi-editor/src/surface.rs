@@ -276,7 +276,11 @@ impl Editor {
             FindFocus::Editor => self.set_find_focus(false),
             FindFocus::Unchanged => {}
         }
-        self.height = (self.surface_height - self.find_panel_height()).max(0.);
+        let height = (self.surface_height - self.find_panel_height()).max(0.);
+        if self.height != height && self.is_script() {
+            self.layout = None;
+        }
+        self.height = height;
         self.reveal_caret();
         true
     }
@@ -427,9 +431,12 @@ impl Editor {
             return true;
         }
         for (axis, scrollbar) in self.scrollbars().into_iter().enumerate() {
-            if let Some(scrollbar) = scrollbar
-                && let slider::Action::Drag { target } = slider::action(scrollbar, Vec2::new(x, y))
-            {
+            if let Some(mut scrollbar) = scrollbar {
+                scrollbar.state.expansion = 1.0;
+                let slider::Action::Drag { target } = slider::action(scrollbar, Vec2::new(x, y))
+                else {
+                    continue;
+                };
                 let origin = target.unwrap_or(scrollbar.value);
                 self.scroll[axis] = origin as f32;
                 if drag {
@@ -455,6 +462,11 @@ impl Editor {
             .hover_pointer
             .is_some_and(|pointer| pointer.modifiers.control)
             || pointer.modifiers.control;
+        let redraw_scrollbar = self.is_script()
+            && (self.scrollbar_hit(Vec2::new(pointer.x, pointer.y))
+                || self
+                    .hover_pointer
+                    .is_some_and(|previous| self.scrollbar_hit(Vec2::new(previous.x, previous.y))));
         self.hover_pointer = (!pointer.touch).then_some(pointer);
         if !pointer.touch {
             if let Some((axis, start, value)) = self.scroll_press {
@@ -479,14 +491,15 @@ impl Editor {
                 true
             }
             PointerMove::Pending => true,
-            PointerMove::Ignored => redraw_link,
+            PointerMove::Ignored => redraw_link || redraw_scrollbar,
         }
     }
 
     pub fn pointer_leave(&mut self) -> bool {
-        self.hover_pointer
-            .take()
-            .is_some_and(|pointer| pointer.modifiers.control)
+        self.hover_pointer.take().is_some_and(|pointer| {
+            pointer.modifiers.control
+                || (self.is_script() && self.scrollbar_hit(Vec2::new(pointer.x, pointer.y)))
+        })
     }
 
     pub fn set_definition_control(&mut self, control: bool) -> bool {
@@ -546,5 +559,22 @@ impl Editor {
                 (self.scroll[axis] + delta).clamp(0.0, (content[axis] - viewport[axis]).max(0.0));
         }
         previous != self.scroll
+    }
+
+    fn is_script(&self) -> bool {
+        self.buffer.completion_scope == crate::CompletionScope::Script
+    }
+
+    pub fn scrollbar_at(&mut self, x: f32, y: f32) -> bool {
+        self.is_script() && self.scrollbar_hit(Vec2::new(x, y - self.find_panel_height()))
+    }
+
+    fn scrollbar_hit(&mut self, point: Vec2) -> bool {
+        self.scroll_press.is_some()
+            || self
+                .scrollbars()
+                .into_iter()
+                .flatten()
+                .any(|bar| slider::hit_test(bar, point))
     }
 }

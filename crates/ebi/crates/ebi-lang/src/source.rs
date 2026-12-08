@@ -166,10 +166,15 @@ impl Sources for TextSources {
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.0
-            .get(path)
-            .map(|text| text.as_bytes().to_vec())
-            .ok_or_else(|| format!("project text resource {path:?} does not exist"))
+        if let Some(text) = self.0.get(path) {
+            return Ok(text.as_bytes().to_vec());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_google_font_resource(path) {
+            const MAX_BYTES: usize = 64 * 1024 * 1024;
+            return remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone());
+        }
+        Err(format!("project text resource {path:?} does not exist"))
     }
 }
 
@@ -197,12 +202,26 @@ impl Sources for shrimply_asset::ProjectSources {
             return asset.snapshot()?.read_bounded(MAX_BYTES);
         }
         if is_remote(path) {
+            if is_google_font_resource(path) {
+                return remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone());
+            }
             return match &self.http {
                 Some(http) => http.resolve(path)?.snapshot()?.read_bounded(MAX_BYTES),
                 None => remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone()),
             };
         }
         Err(format!("project resource {path:?} does not exist"))
+    }
+
+    fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
+        const MAX_BYTES: usize = 64 * 1024 * 1024;
+        if is_remote(path) && (is_google_font_resource(path) || self.http.is_none()) {
+            let download = remote::load(path, MAX_BYTES)?;
+            return Ok((download.bytes.clone(), download.fingerprint.clone()));
+        }
+        let bytes = Arc::new(self.read(path)?);
+        let fingerprint = digest(&bytes);
+        Ok((bytes, fingerprint))
     }
 }
 
@@ -321,7 +340,9 @@ impl FileSources {
             return Some(Ok(snapshot.clone()));
         }
         is_remote(path).then(|| {
-            if let Some(assets) = &self.project_http {
+            if let Some(assets) = &self.project_http
+                && !is_google_font_resource(path)
+            {
                 let bytes = Arc::new(
                     assets
                         .resolve(path)?
@@ -330,7 +351,11 @@ impl FileSources {
                 );
                 return Ok((bytes.clone(), digest(&bytes)));
             }
-            let download = self.download(path)?;
+            let download = if is_google_font_resource(path) {
+                remote::load(path, self.max_bytes)?
+            } else {
+                self.download(path)?
+            };
             Ok((download.bytes.clone(), download.fingerprint.clone()))
         })
     }

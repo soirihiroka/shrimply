@@ -84,7 +84,11 @@ pub fn prepare_native_preview(
     let prepared = if let Some(file) = existing {
         file
     } else {
-        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let temp_root = super::runtime_font_temp_root()?;
+        let directory = tempfile::Builder::new()
+            .prefix("shrimply-font-preview-")
+            .tempdir_in(&temp_root)
+            .map_err(|error| error.to_string())?;
         let path = directory.path().join("preview.font");
         std::fs::write(&path, data).map_err(|error| error.to_string())?;
         Arc::new(FontFile {

@@ -1,5 +1,6 @@
 //! Texture compositor backed by the shared Slang color and blend functions.
 use panko::LayerBlendMode;
+use std::sync::{Arc, Mutex, Weak};
 use wgpu::util::DeviceExt;
 
 #[allow(dead_code)]
@@ -18,21 +19,41 @@ fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
 
 pub struct Compositor {
     straight_alpha: wgpu::RenderPipeline,
+    straight_alpha_layout: wgpu::BindGroupLayout,
     #[cfg(target_os = "macos")]
     buffer_rgba: wgpu::RenderPipeline,
     #[cfg(target_os = "macos")]
+    buffer_rgba_layout: wgpu::BindGroupLayout,
+    #[cfg(target_os = "macos")]
     pack_rgba: wgpu::ComputePipeline,
+    #[cfg(target_os = "macos")]
+    pack_rgba_layout: wgpu::BindGroupLayout,
 }
 
 impl Compositor {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = shader(device);
+        let straight_alpha = render_pipeline(device, &shader, format, STRAIGHT_ALPHA_ENTRY);
+        let straight_alpha_layout = straight_alpha.get_bind_group_layout(FOREGROUND_GROUP);
+        #[cfg(target_os = "macos")]
+        let buffer_rgba = render_pipeline(device, &shader, format, BUFFER_RGBA_ENTRY);
+        #[cfg(target_os = "macos")]
+        let buffer_rgba_layout = buffer_rgba.get_bind_group_layout(PACKED_RGBA_GROUP);
+        #[cfg(target_os = "macos")]
+        let pack_rgba = compute(device, &shader, PACK_STRAIGHT_RGBA_ENTRY);
+        #[cfg(target_os = "macos")]
+        let pack_rgba_layout = pack_rgba.get_bind_group_layout(FOREGROUND_GROUP);
         Self {
-            straight_alpha: render_pipeline(device, &shader, format, STRAIGHT_ALPHA_ENTRY),
+            straight_alpha,
+            straight_alpha_layout,
             #[cfg(target_os = "macos")]
-            buffer_rgba: render_pipeline(device, &shader, format, BUFFER_RGBA_ENTRY),
+            buffer_rgba,
             #[cfg(target_os = "macos")]
-            pack_rgba: compute(device, &shader, PACK_STRAIGHT_RGBA_ENTRY),
+            buffer_rgba_layout,
+            #[cfg(target_os = "macos")]
+            pack_rgba,
+            #[cfg(target_os = "macos")]
+            pack_rgba_layout,
         }
     }
 
@@ -47,6 +68,7 @@ impl Compositor {
             device,
             encoder,
             &self.straight_alpha,
+            &self.straight_alpha_layout,
             FOREGROUND_GROUP,
             &[wgpu::BindGroupEntry {
                 binding: FOREGROUND_BINDING,
@@ -73,6 +95,7 @@ impl Compositor {
             device,
             encoder,
             &self.buffer_rgba,
+            &self.buffer_rgba_layout,
             PACKED_RGBA_GROUP,
             &[
                 wgpu::BindGroupEntry {
@@ -99,7 +122,7 @@ impl Compositor {
         const _: () = assert!(FOREGROUND_GROUP == ALIGNED_OUTPUT_GROUP);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ika straight RGBA output"),
-            layout: &self.pack_rgba.get_bind_group_layout(FOREGROUND_GROUP),
+            layout: &self.pack_rgba_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: FOREGROUND_BINDING,
@@ -191,7 +214,10 @@ fn uniform(device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
     })
 }
 
-pub struct AlignedCompositor(wgpu::ComputePipeline);
+pub struct AlignedCompositor {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
 
 pub struct AlignedLayer<'a> {
     pub source: &'a wgpu::Buffer,
@@ -203,7 +229,9 @@ pub struct AlignedLayer<'a> {
 impl AlignedCompositor {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = shader(device);
-        Self(compute(device, &shader, COMPOSITE_ALIGNED_ENTRY))
+        let pipeline = compute(device, &shader, COMPOSITE_ALIGNED_ENTRY);
+        let layout = pipeline.get_bind_group_layout(PACKED_RGBA_GROUP);
+        Self { pipeline, layout }
     }
 
     pub fn render<'a>(
@@ -218,14 +246,18 @@ impl AlignedCompositor {
         let [width, height] = size;
         const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_LAYER_GROUP);
         const _: () = assert!(PACKED_RGBA_GROUP == ALIGNED_OUTPUT_GROUP);
-        let layout = self.0.get_bind_group_layout(PACKED_RGBA_GROUP);
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.0);
-        for (index, layer) in layers.into_iter().enumerate() {
+        let layers: Vec<AlignedLayer<'a>> = layers.into_iter().collect();
+        if layers.is_empty() {
+            return;
+        }
+        let alignment = device.limits().min_uniform_buffer_offset_alignment.max(1) as usize;
+        let stride = ALIGNED_LAYER_SIZE.div_ceil(alignment) * alignment;
+        let mut packed = vec![0u8; stride * layers.len()];
+        for (index, layer) in layers.iter().enumerate() {
             let first = index == 0;
             let [left, top] = layer.region.origin;
             let [source_width, source_height] = layer.region.size;
-            let mut parameters = [0; ALIGNED_LAYER_SIZE];
+            let parameters = &mut packed[index * stride..][..ALIGNED_LAYER_SIZE];
             for (offset, value) in [
                 (ALIGNED_LAYER_WIDTH_OFFSET, width),
                 (ALIGNED_LAYER_HEIGHT_OFFSET, height),
@@ -238,12 +270,17 @@ impl AlignedCompositor {
                 (ALIGNED_LAYER_SOURCE_WIDTH_OFFSET, source_width),
                 (ALIGNED_LAYER_SOURCE_HEIGHT_OFFSET, source_height),
             ] {
-                put_word(&mut parameters, offset, value);
+                put_word(parameters, offset, value);
             }
-            let params = uniform(device, &parameters);
+        }
+        let params = uniform(device, &packed);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pipeline);
+        for (index, layer) in layers.iter().enumerate() {
+            let first = index == 0;
             let resources = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Ika aligned layer"),
-                layout: &layout,
+                layout: &self.layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: PACKED_RGBA_BINDING,
@@ -251,7 +288,11 @@ impl AlignedCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: ALIGNED_LAYER_BINDING,
-                        resource: params.as_entire_binding(),
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &params,
+                            offset: (index * stride) as u64,
+                            size: std::num::NonZeroU64::new(ALIGNED_LAYER_SIZE as u64),
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: ALIGNED_OUTPUT_BINDING,
@@ -271,13 +312,14 @@ fn draw(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
+    layout: &wgpu::BindGroupLayout,
     group: u32,
     resources: &[wgpu::BindGroupEntry<'_>],
     target: &wgpu::TextureView,
 ) {
     let input = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Ika compositor input"),
-        layout: &pipeline.get_bind_group_layout(group),
+        layout,
         entries: resources,
     });
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -298,16 +340,21 @@ fn draw(
     pass.draw(0..3, 0..1);
 }
 
-pub struct PixelPipeline(wgpu::RenderPipeline);
+pub struct PixelPipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
 
 impl PixelPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self(render_pipeline(
+        let pipeline = render_pipeline(
             device,
             &shader(device),
             format,
             APPLY_PIXEL_EFFECT_ENTRY,
-        ))
+        );
+        let layout = pipeline.get_bind_group_layout(FOREGROUND_GROUP);
+        Self { pipeline, layout }
     }
 
     pub fn apply(
@@ -375,7 +422,8 @@ impl PixelPipeline {
         draw(
             device,
             encoder,
-            &self.0,
+            &self.pipeline,
+            &self.layout,
             FOREGROUND_GROUP,
             &[
                 wgpu::BindGroupEntry {
@@ -392,16 +440,38 @@ impl PixelPipeline {
     }
 }
 
-pub struct ColorGradingPipeline(wgpu::RenderPipeline);
+pub struct ColorGradingPipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    empty_lut: wgpu::Buffer,
+    cached_lut: Mutex<Option<(Weak<crate::CubeLut>, wgpu::Buffer)>>,
+}
 
 impl ColorGradingPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self(render_pipeline(
+        let pipeline = render_pipeline(
             device,
             &shader(device),
             format,
             APPLY_COLOR_GRADING_ENTRY,
-        ))
+        );
+        let layout = pipeline.get_bind_group_layout(FOREGROUND_GROUP);
+        let empty_words: [u8; 16] = [0.0_f32, 0.0, 0.0, 1.0]
+            .map(f32::to_ne_bytes)
+            .concat()
+            .try_into()
+            .expect("4 f32s are 16 bytes");
+        let empty_lut = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Ika empty color grading LUT"),
+            contents: &empty_words,
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        Self {
+            pipeline,
+            layout,
+            empty_lut,
+            cached_lut: Mutex::new(None),
+        }
     }
 
     pub fn apply(
@@ -484,24 +554,31 @@ impl ColorGradingPipeline {
         }
         let params = uniform(device, &parameters);
 
-        let lut_words: Vec<u8> = if let Some(lut) = &spec.lut {
-            lut.pack_rgba32f_bytes()
+        let lut_buffer = if let Some(lut) = &spec.lut {
+            let mut cache = self.cached_lut.lock().expect("color grading LUT cache");
+            if let Some((cached_key, buffer)) = cache.as_ref()
+                && cached_key.upgrade().is_some_and(|cached| Arc::ptr_eq(&cached, lut))
+            {
+                buffer.clone()
+            } else {
+                let lut_words = lut.pack_rgba32f_bytes();
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Ika color grading LUT"),
+                    contents: &lut_words,
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+                *cache = Some((Arc::downgrade(lut), buffer.clone()));
+                buffer
+            }
         } else {
-            [0.0_f32, 0.0, 0.0, 1.0]
-                .into_iter()
-                .flat_map(f32::to_ne_bytes)
-                .collect()
+            self.empty_lut.clone()
         };
-        let lut_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Ika color grading LUT"),
-            contents: &lut_words,
-            usage: wgpu::BufferUsages::STORAGE,
-        });
 
         draw(
             device,
             encoder,
-            &self.0,
+            &self.pipeline,
+            &self.layout,
             FOREGROUND_GROUP,
             &[
                 wgpu::BindGroupEntry {

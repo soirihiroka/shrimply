@@ -19,7 +19,6 @@ shrimply-i18n-qt = { workspace = true }
 panko-core = { workspace = true }
 shrimply-media-info = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, default-features = true }
 shrimply-components-qt = { workspace = true }
 shrimply-editor-state = { workspace = true }

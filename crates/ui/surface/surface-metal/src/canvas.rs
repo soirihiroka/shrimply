@@ -1,4 +1,8 @@
-use ika::gpu::{canvas::Canvas, scene::GpuRenderer, wgpu};
+use ika::gpu::{
+    canvas::Canvas,
+    scene::{GpuRenderer, SurfacePresenter},
+    wgpu,
+};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLPixelFormat, MTLResource, MTLTexture,
@@ -13,7 +17,6 @@ struct Gpu {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
-    queue: wgpu::Queue,
     renderer: GpuRenderer,
 }
 
@@ -22,9 +25,7 @@ thread_local! {
 }
 
 pub struct CanvasRenderer {
-    surface: wgpu::Surface<'static>,
-    configuration: wgpu::SurfaceConfiguration,
-    configured: bool,
+    presenter: SurfacePresenter,
     layer: Retained<CAMetalLayer>,
 }
 
@@ -58,12 +59,12 @@ impl CanvasRenderer {
                 }))
                 .map_err(|error| format!("create Ika Metal device: {error}"))?;
             let renderer = GpuRenderer::new(device.clone(), queue.clone(), FORMAT);
+            ika::gpu::scene::set_shared_device(device.clone(), queue);
             let window = Self::with_surface(surface, &adapter, layer)?;
             *shared = Some(Gpu {
                 instance,
                 adapter,
                 device,
-                queue,
                 renderer,
             });
             Ok(window)
@@ -80,20 +81,8 @@ impl CanvasRenderer {
         adapter: &wgpu::Adapter,
         layer: Retained<CAMetalLayer>,
     ) -> Result<Self, String> {
-        let mut configuration = surface
-            .get_default_config(adapter, 1, 1)
-            .ok_or("WebGPU cannot present to this Metal layer")?;
-        let capabilities = surface.get_capabilities(adapter);
-        if !capabilities.formats.contains(&FORMAT) {
-            return Err("Ika Metal UI requires BGRA8 render attachments".into());
-        }
-        configuration.format = FORMAT;
-        Ok(Self {
-            surface,
-            configuration,
-            configured: false,
-            layer,
-        })
+        let presenter = SurfacePresenter::new(surface, adapter, &[FORMAT])?;
+        Ok(Self { presenter, layer })
     }
 
     pub fn layer(&self) -> &CAMetalLayer {
@@ -177,41 +166,10 @@ impl CanvasRenderer {
     }
 
     pub fn present(&mut self, canvas: &Canvas) -> Result<bool, String> {
-        let [width, height] = canvas.size();
-        if width == 0 || height == 0 {
-            return Ok(false);
-        }
         GPU.with_borrow_mut(|shared| {
             let gpu = shared.as_mut().expect("registered Ika Metal surface");
-            if !self.configured
-                || [self.configuration.width, self.configuration.height] != [width, height]
-            {
-                self.configuration.width = width;
-                self.configuration.height = height;
-                self.surface.configure(&gpu.device, &self.configuration);
-                self.configured = true;
-            }
-            let surface_texture = match self.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture) => texture,
-                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    self.configured = false;
-                    texture
-                }
-                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    self.configured = false;
-                    return Ok(false);
-                }
-                wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
-                    return Ok(false);
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err("Ika Metal surface texture failed validation".into());
-                }
-            };
-            let target = surface_texture.texture.create_view(&Default::default());
-            canvas.render(&mut gpu.renderer, &target, Default::default())?;
-            gpu.queue.present(surface_texture);
-            Ok(true)
+            self.presenter
+                .present(&mut gpu.renderer, canvas, Default::default())
         })
     }
 }

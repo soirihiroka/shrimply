@@ -56,6 +56,7 @@ pub fn initialize(directories: &[PathBuf], cache: &Path) -> Result<(), String> {
             if !configured {
                 return Err("Initialize native font resources".into());
             }
+            crate::set_host_font_resources(directories, cache);
             Ok((directories.to_vec(), cache.to_owned()))
         })
         .as_ref()

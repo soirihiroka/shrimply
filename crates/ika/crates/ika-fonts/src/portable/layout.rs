@@ -4,7 +4,7 @@ use crate::{Font, FontEpoch};
 use parley::{
     Brush, FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, RangedBuilder,
     StyleProperty,
-    fontique::{Blob, Collection, CollectionOptions, GenericFamily},
+    fontique::{Blob, Collection, CollectionOptions, FamilyId, GenericFamily},
     style::OverflowWrap,
 };
 use std::{
@@ -25,6 +25,8 @@ struct Context {
     faces: usize,
     #[cfg(not(target_arch = "wasm32"))]
     files: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    host_directories_loaded: bool,
     epoch: Option<FontEpoch>,
 }
 
@@ -35,6 +37,8 @@ thread_local! {
         faces: 0,
         #[cfg(not(target_arch = "wasm32"))]
         files: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        host_directories_loaded: false,
         epoch: None,
     });
 }
@@ -98,10 +102,18 @@ pub fn configure_web_fonts(sans: &str, monospace: &str) {
     });
 }
 
+fn usable_family_id(collection: &mut Collection, family: &str) -> Option<FamilyId> {
+    let id = collection.family_id(family)?;
+    collection
+        .family(id)
+        .filter(|info| !info.fonts().is_empty())
+        .map(|_| id)
+}
+
 pub fn family_available(family: &str) -> Result<bool, String> {
     CONTEXT.with_borrow_mut(|context| {
         context.sync()?;
-        Ok(context.fonts.collection.family_id(family).is_some())
+        Ok(usable_family_id(&mut context.fonts.collection, family).is_some())
     })
 }
 
@@ -128,6 +140,13 @@ impl Context {
         }
         drop(faces);
         #[cfg(not(target_arch = "wasm32"))]
+        if !self.host_directories_loaded
+            && let Some(directories) = crate::system_font_directories()
+        {
+            self.fonts.collection.load_fonts_from_paths(directories);
+            self.host_directories_loaded = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         for path in crate::application_font_files(self.files) {
             register(
                 &mut self.fonts,
@@ -141,7 +160,7 @@ impl Context {
                 (GenericFamily::Serif, sans),
                 (GenericFamily::Monospace, monospace),
             ] {
-                if let Some(id) = self.fonts.collection.family_id(family) {
+                if let Some(id) = usable_family_id(&mut self.fonts.collection, family) {
                     self.fonts
                         .collection
                         .set_generic_families(generic, [id].into_iter());
@@ -150,13 +169,55 @@ impl Context {
         }
         let collection = &mut self.fonts.collection;
         let sans = [
-            collection.family_id(Font::DEFAULT_SANS_SERIF_FAMILY),
+            usable_family_id(collection, Font::DEFAULT_SANS_SERIF_FAMILY),
             DEFAULTS
                 .get()
-                .and_then(|(fallback, _)| collection.family_id(fallback)),
+                .and_then(|(fallback, _)| usable_family_id(collection, fallback)),
         ];
         if sans.iter().any(Option::is_some) {
             collection.set_generic_families(GenericFamily::SansSerif, sans.into_iter().flatten());
+        }
+        let mut mono = Vec::new();
+        for family in [
+            Some(Font::DEFAULT_MONOSPACE_FAMILY),
+            DEFAULTS.get().map(|(_, fallback)| fallback.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(id) = usable_family_id(collection, family)
+                && !mono.contains(&id)
+            {
+                mono.push(id);
+            }
+        }
+        let existing_mono: Vec<_> = collection
+            .generic_families(GenericFamily::Monospace)
+            .collect();
+        for id in existing_mono {
+            if collection
+                .family(id)
+                .is_some_and(|info| !info.fonts().is_empty())
+                && !mono.contains(&id)
+            {
+                mono.push(id);
+            }
+        }
+        if mono.is_empty() {
+            for fallback in [
+                "Droid Sans Mono",
+                "DejaVu Sans Mono",
+                "Roboto Mono",
+                "Cutive Mono",
+            ] {
+                if let Some(id) = usable_family_id(collection, fallback) {
+                    mono.push(id);
+                    break;
+                }
+            }
+        }
+        if !mono.is_empty() {
+            collection.set_generic_families(GenericFamily::Monospace, mono.into_iter());
         }
         self.epoch = Some(epoch);
         Ok(())

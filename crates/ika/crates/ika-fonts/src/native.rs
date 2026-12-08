@@ -192,10 +192,13 @@ pub fn prepare(font: &Font, size: f64) -> Result<PreparedFont, String> {
         }
         Font::Asset(bytes) => {
             let face = typeface(bytes)?;
-            let mut file = tempfile::Builder::new()
-                .suffix(".ttf")
-                .tempfile()
-                .map_err(|error| error.to_string())?;
+            let mut builder = tempfile::Builder::new();
+            builder.suffix(".ttf");
+            let mut file = match crate::font_cache_directory() {
+                Some(directory) => builder.tempfile_in(directory),
+                None => builder.tempfile(),
+            }
+            .map_err(|error| error.to_string())?;
             file.write_all(bytes).map_err(|error| error.to_string())?;
             file.flush().map_err(|error| error.to_string())?;
             let map = file_map()?;

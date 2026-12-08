@@ -25,6 +25,7 @@ impl From<Vec<String>> for Font {
 impl Font {
     pub const DEFAULT_FAMILY: &'static str = "sans-serif";
     pub const DEFAULT_SANS_SERIF_FAMILY: &'static str = "Urbanist";
+    pub const DEFAULT_MONOSPACE_FAMILY: &'static str = "JetBrains Mono";
     pub fn family(preferred: &str, fallback: &str) -> Result<Self, String> {
         let mut families: Vec<String> = Vec::new();
         for list in [preferred, fallback] {

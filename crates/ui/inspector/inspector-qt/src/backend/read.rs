@@ -206,8 +206,7 @@ impl qobject::InspectorBackend {
             *backend.media_bin_selection.get_mut() = MediaBinSelection::default();
             backend.media_bin_project = media_bin_project;
         } else if backend.media_bin_project.is_some()
-            && let Some((_, files)) =
-                shrimply_inspector_ffi::media_bin_controls(&document.categories)
+            && let Some((_, files)) = document.media_bin()
         {
             backend
                 .media_bin_selection
@@ -267,9 +266,7 @@ impl qobject::InspectorBackend {
     }
 
     fn media_bin_controls(&self) -> Option<(&[InspectorControl], &[InspectorControl])> {
-        self.document()
-            .filter(|document| document.target == InspectorTarget::MediaBin)
-            .and_then(|document| shrimply_inspector_ffi::media_bin_controls(&document.categories))
+        self.document().and_then(InspectorDocument::media_bin)
     }
 
     pub fn media_bin_actions(&self) -> QStringList {
@@ -471,7 +468,7 @@ impl qobject::InspectorBackend {
 
     pub fn item_focus_available(&self, category: i32, item: i32) -> bool {
         self.document().is_some_and(|document| {
-            document.preview_item.is_some() && self.card(category, item).is_some()
+            crate::preview_item(document).is_some() && self.card(category, item).is_some()
         })
     }
 

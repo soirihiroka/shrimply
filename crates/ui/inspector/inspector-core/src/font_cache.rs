@@ -569,9 +569,10 @@ pub fn materialize_family(name: &str) -> Result<MaterializedFamily, String> {
         .map_err(database_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(database_error)?;
+    let temp_root = runtime_font_temp_root()?;
     let directory = tempfile::Builder::new()
         .prefix("shrimply-fonts-")
-        .tempdir()
+        .tempdir_in(&temp_root)
         .map_err(|error| format!("could not create runtime font directory: {error}"))?;
     let mut paths = Vec::with_capacity(files.len());
     for (filename, data) in files {
@@ -879,6 +880,13 @@ fn connection() -> Result<Connection, String> {
 
 fn cache_database_path() -> Result<PathBuf, String> {
     Ok(shrimply_path_core::cache_directory()?.join(CACHE_DATABASE_NAME))
+}
+
+pub(super) fn runtime_font_temp_root() -> Result<PathBuf, String> {
+    let directory = shrimply_path_core::cache_directory()?.join("fonts-runtime");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("could not create font temp directory: {error}"))?;
+    Ok(directory)
 }
 
 fn normalized_search(value: &str) -> String {

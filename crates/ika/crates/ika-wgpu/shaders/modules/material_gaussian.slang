@@ -1,3 +1,4 @@
+import color;
 import material_support;
 
 float4 straight(float4 color) {
@@ -6,11 +7,17 @@ float4 straight(float4 color) {
 }
 
 float3 svg_linear(float3 rgb) {
-    return select(rgb <= float3(0.04045), rgb / 12.92, pow((rgb + 0.055) / 1.055, float3(2.4)));
+    return float3(
+        srgb_to_linear_channel(rgb.r),
+        srgb_to_linear_channel(rgb.g),
+        srgb_to_linear_channel(rgb.b));
 }
 
 float3 svg_srgb(float3 rgb) {
-    return select(rgb <= float3(0.0031308), rgb * 12.92, 1.055 * pow(rgb, float3(1.0 / 2.4)) - 0.055);
+    return float3(
+        linear_channel_to_srgb(rgb.r),
+        linear_channel_to_srgb(rgb.g),
+        linear_channel_to_srgb(rgb.b));
 }
 
 float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, float2 uv, float sigma, float2 axis, bool linear_space, bool extend_edges) {

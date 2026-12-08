@@ -2,8 +2,8 @@
 mod changes;
 mod descriptor;
 pub use changes::{
-    FontChange, FontEpoch, application_font_files, application_font_revision, notify_subscribers,
-    subscribe,
+    FontChange, FontEpoch, application_font_files, application_font_revision, font_cache_directory,
+    notify_subscribers, set_host_font_resources, subscribe, system_font_directories,
 };
 pub use descriptor::Font;
 

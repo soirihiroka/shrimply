@@ -14,8 +14,10 @@ pub use commands::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod headless;
 pub mod materials;
+mod surface;
 #[cfg(not(target_arch = "wasm32"))]
-pub use headless::{bake_shader, copy_headless_frame};
+pub use headless::{bake_shader, copy_headless_frame, set_shared_device};
+pub use surface::SurfacePresenter;
 
 use crate::{RgbaReadback, texture_2d};
 
@@ -484,6 +486,14 @@ impl GpuRenderer {
         &self.device
     }
 
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
     /// Encode and submit a scene to the caller’s render attachment.
     pub fn render(
         &mut self,
@@ -493,6 +503,18 @@ impl GpuRenderer {
         clear: wgpu::Color,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         self.render_region(Region::full(size), commands, target, clear)
+    }
+
+    /// Encode and submit multiple command slices in one render pass.
+    pub fn render_slices(
+        &mut self,
+        size: [u32; 2],
+        slices: &[&[impl DrawCommand]],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let encoder = self.encode_slices(Region::full(size), slices, target, clear, None)?;
+        self.submit(encoder)
     }
 
     pub(crate) fn render_region(
@@ -550,10 +572,21 @@ impl GpuRenderer {
         clear: wgpu::Color,
         background: Option<&wgpu::TextureView>,
     ) -> Result<wgpu::CommandEncoder, String> {
+        self.encode_slices(region, &[commands], target, clear, background)
+    }
+
+    fn encode_slices(
+        &mut self,
+        region: Region,
+        slices: &[&[impl DrawCommand]],
+        target: &wgpu::TextureView,
+        clear: wgpu::Color,
+        background: Option<&wgpu::TextureView>,
+    ) -> Result<wgpu::CommandEncoder, String> {
         let mut frame = std::mem::take(&mut self.frame);
         let result = self.encode_frame(
             region,
-            commands,
+            slices,
             FrameTarget {
                 view: target,
                 clear,
@@ -573,7 +606,7 @@ impl GpuRenderer {
     fn encode_frame(
         &mut self,
         region: Region,
-        commands: &[impl DrawCommand],
+        slices: &[&[impl DrawCommand]],
         target: FrameTarget<'_>,
         frame: &mut FrameData,
     ) -> Result<wgpu::CommandEncoder, String> {
@@ -601,15 +634,20 @@ impl GpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Ika frame"),
             });
-        let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
-        self.collect(
-            commands,
-            region,
-            uses_backdrop,
-            frame,
-            &mut root,
-            &mut encoder,
-        )?;
+        let uses_backdrop = slices
+            .iter()
+            .flat_map(|commands| commands.iter())
+            .any(DrawCommand::reads_backdrop);
+        for commands in slices {
+            self.collect(
+                commands,
+                region,
+                uses_backdrop,
+                frame,
+                &mut root,
+                &mut encoder,
+            )?;
+        }
         if root
             .iter()
             .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))

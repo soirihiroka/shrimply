@@ -51,6 +51,8 @@ pub fn notify_subscribers() {
 /// Application font files already validated by the application's font provider.
 pub(crate) static APPLICATION_FILES: RwLock<Vec<std::path::PathBuf>> = RwLock::new(Vec::new());
 pub(crate) static APPLICATION_REVISION: AtomicU64 = AtomicU64::new(0);
+static SYSTEM_DIRECTORIES: OnceLock<Vec<std::path::PathBuf>> = OnceLock::new();
+static CACHE_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 pub fn application_font_revision() -> u64 {
     APPLICATION_REVISION.load(Ordering::Acquire)
@@ -61,4 +63,29 @@ pub fn application_font_files(from: usize) -> Vec<std::path::PathBuf> {
         .read()
         .expect("application font registry poisoned")[from..]
         .to_vec()
+}
+
+pub fn set_host_font_resources(
+    directories: &[std::path::PathBuf],
+    cache: &std::path::Path,
+) {
+    let mut updated = false;
+    if SYSTEM_DIRECTORIES.set(directories.to_vec()).is_ok() {
+        updated = true;
+    }
+    if CACHE_DIRECTORY.set(cache.to_path_buf()).is_ok() {
+        updated = true;
+    }
+    if updated {
+        APPLICATION_REVISION.fetch_add(1, Ordering::Release);
+        notify_subscribers();
+    }
+}
+
+pub fn system_font_directories() -> Option<&'static [std::path::PathBuf]> {
+    SYSTEM_DIRECTORIES.get().map(Vec::as_slice)
+}
+
+pub fn font_cache_directory() -> Option<&'static std::path::Path> {
+    CACHE_DIRECTORY.get().map(std::path::PathBuf::as_path)
 }
