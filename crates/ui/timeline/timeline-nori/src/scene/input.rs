@@ -484,21 +484,12 @@ impl Scene {
         if self.suspended {
             return false;
         }
-        let playing = player_state::snapshot(&self.player).playing;
         let mut changed = false;
         if let Some(point) = self.touch_input.poll_long_press() {
             self.event(Event::ContextMenu { point, touch: true });
             changed = true;
         }
-        if let Some(recording) = self.active_audio_recording.as_ref() {
-            if playing {
-                recording.maintain_duration(&self.player);
-            } else {
-                self.finish_audio_recording();
-                changed = true;
-            }
-        }
-        changed |= self.maintain_video_recording();
+        changed |= self.maintain_recording();
         changed |= self.poll_drop_preview();
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
@@ -541,18 +532,11 @@ impl Scene {
         self.suspend_capture(true);
     }
 
-    fn suspend_capture(&mut self, preserve_video: bool) {
+    fn suspend_capture(&mut self, preserve_recording: bool) {
         self.touch_input.cancel();
         self.cancel_touch_drag();
-        let playing = preserve_video
-            && self.video_recording_clock_active()
-            && player_state::snapshot(&self.player).playing;
-        self.finish_audio_recording();
-        if preserve_video {
-            if playing {
-                player_state::set_playing(&self.player, true);
-            }
-        } else {
+        if !preserve_recording {
+            self.finish_audio_recording();
             self.stop_video_recording();
         }
         self.suspended = true;
@@ -562,6 +546,23 @@ impl Scene {
         self.beat_cancel.store(true, Ordering::Relaxed);
         self.beat_updates = mpsc::channel().1;
         self.media_refresh.beats.set(true);
+    }
+
+    pub fn audio_recording_in_progress(&self) -> bool {
+        self.active_audio_recording.is_some()
+    }
+
+    pub fn maintain_recording(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(recording) = self.active_audio_recording.as_ref() {
+            if player_state::snapshot(&self.player).playing {
+                recording.maintain_duration(&self.player);
+            } else {
+                self.finish_audio_recording();
+                changed = true;
+            }
+        }
+        changed | self.maintain_video_recording()
     }
 
     pub(super) fn finish_audio_recording(&mut self) {
