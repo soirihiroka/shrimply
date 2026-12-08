@@ -538,24 +538,34 @@ fn read_json(value: &str) -> Result<Value, String> {
     serde_json::from_str(&source).map_err(|error| error.to_string())
 }
 
+fn normalize_local_path(value: &mut Value) -> Result<(), String> {
+    if let Some(path) = value.as_str() {
+        *value = json!(std::path::absolute(path).map_err(|error| error.to_string())?);
+    }
+    Ok(())
+}
+
 fn normalize_media_paths(name: &str, arguments: &mut Value) -> Result<(), String> {
     if matches!(name, "insert_files" | "replace_clip_source") {
         if name == "insert_files" {
             if let Some(files) = arguments.get_mut("files").and_then(Value::as_array_mut) {
                 for file in files {
-                    if let Some(source) = file.get("source").and_then(Value::as_str) {
-                        file["source"] =
-                            json!(std::path::absolute(source).map_err(|error| error.to_string())?);
+                    if let Some(source) = file.get_mut("source") {
+                        normalize_local_path(source)?;
                     }
                 }
             }
-        } else if let Some(source) = arguments.get("source").and_then(Value::as_str) {
-            arguments["source"] =
-                json!(std::path::absolute(source).map_err(|error| error.to_string())?);
+        } else if let Some(source) = arguments.get_mut("source") {
+            normalize_local_path(source)?;
         }
-        if let Some(root) = arguments.get("copy_root").and_then(Value::as_str) {
-            arguments["copy_root"] =
-                json!(std::path::absolute(root).map_err(|error| error.to_string())?);
+        if let Some(root) = arguments.get_mut("copy_root") {
+            normalize_local_path(root)?;
+        }
+    } else if name == "add_media_bin_files" {
+        if let Some(sources) = arguments.get_mut("sources").and_then(Value::as_array_mut) {
+            for source in sources {
+                normalize_local_path(source)?;
+            }
         }
     } else if name == "run_edit_script" {
         if let Some(operations) = arguments
@@ -563,7 +573,9 @@ fn normalize_media_paths(name: &str, arguments: &mut Value) -> Result<(), String
             .and_then(Value::as_array_mut)
         {
             for operation in operations {
-                if let Some(name @ ("insert_files" | "replace_clip_source")) = operation
+                if let Some(
+                    name @ ("insert_files" | "replace_clip_source" | "add_media_bin_files"),
+                ) = operation
                     .get("type")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
@@ -578,10 +590,9 @@ fn normalize_media_paths(name: &str, arguments: &mut Value) -> Result<(), String
     {
         for value in inputs.values_mut() {
             if value.get("kind").and_then(Value::as_str) == Some("audio")
-                && let Some(path) = value.get("path").and_then(Value::as_str)
+                && let Some(path) = value.get_mut("path")
             {
-                value["path"] =
-                    json!(std::path::absolute(path).map_err(|error| error.to_string())?);
+                normalize_local_path(path)?;
             }
         }
     }

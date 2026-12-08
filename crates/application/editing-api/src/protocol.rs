@@ -599,6 +599,13 @@ pub struct InsertFilesRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct AddMediaBinFilesRequest {
+    /// Local files to copy into the project.
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReplaceClipSourceRequest {
     /// Existing video clip; all timeline placement and effect properties are retained.
     pub address: ClipAddress,
@@ -1032,6 +1039,7 @@ pub enum EditOperation {
     ReorderTrack(ReorderTrackRequest),
     ReplaceText(TextReplaceRequest),
     InsertFiles(InsertFilesRequest),
+    AddMediaBinFiles(AddMediaBinFilesRequest),
     ReplaceClipSource(ReplaceClipSourceRequest),
     WriteProjectFile(WriteProjectFileRequest),
     MoveProjectFile(MoveProjectFileRequest),
