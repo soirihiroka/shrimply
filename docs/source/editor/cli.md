@@ -16,6 +16,25 @@ $ shrimply schema clips trim
 
 Use `--project PATH` to select a project and `--dry-run` to preview supported edits.
 
+## Find projects and active sessions
+
+`project list` uses the same search as the launcher. By default it includes recent
+local projects and projects on configured servers. Use `--server` to query a
+specific project server with your saved sign-in.
+
+```console
+$ shrimply project list --server http://localhost:27486 --query "Demo"
+$ shrimply project sessions list
+```
+
+`project sessions list` shows active editing services for the current Shrimply
+installation, including sessions for shared projects. Both commands return a `target`
+you can pass to `--project`.
+
+```console
+$ shrimply project get --project 'http://localhost:27486#PROJECT_UUID'
+```
+
 ## Render a project
 
 Render a `.shrimp` project without opening the editor. If the project has an
