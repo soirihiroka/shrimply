@@ -23,14 +23,17 @@ pub(super) fn presentation(
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("braw"))
     {
-        section.add(color_selector(
-            format!("{base}/use_embedded_braw_lut"),
-            "LUT source",
-            value.use_embedded_braw_lut.to_string(),
-            "edit-color-grading-lut",
-            modifier_id,
-            &[("false", "LUT file"), ("true", "Embedded")],
-        ));
+        section.add(
+            color_selector(
+                format!("{base}/use_embedded_braw_lut"),
+                "LUT source",
+                value.use_embedded_braw_lut.to_string(),
+                "edit-color-grading-lut",
+                modifier_id,
+                &[("false", "LUT file"), ("true", "Embedded")],
+            )
+            .tooltip("Use the look stored in the clip. An SDK sidecar takes precedence."),
+        );
     }
 
     if !value.use_embedded_braw_lut {
@@ -126,20 +129,27 @@ pub(super) fn presentation(
             );
         }
     }
-    section.add(super::modifier_scalar_control(
-        format!("{base}/lut_intensity"),
-        "LUT intensity",
-        &value.lut_intensity,
-        runtime,
-        NumberSpec {
-            minimum: 0.0,
-            maximum: 1.0,
-            drag_step: 0.01,
-            digits: 2,
-            unit: "",
-        },
-        false,
-    ));
+    if !value.use_embedded_braw_lut
+        || matches!(
+            shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
+            Ok(Some(_))
+        )
+    {
+        section.add(super::modifier_scalar_control(
+            format!("{base}/lut_intensity"),
+            "LUT intensity",
+            &value.lut_intensity,
+            runtime,
+            NumberSpec {
+                minimum: 0.0,
+                maximum: 1.0,
+                drag_step: 0.01,
+                digits: 2,
+                unit: "",
+            },
+            false,
+        ));
+    }
 
     for (field, label, channels, minimum, maximum) in [
         ("lift", "Lift", &value.lift, -1.0, 1.0),

@@ -37,7 +37,7 @@ mod vendor_cuda;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     DecodeControl, DecodeControls, DecodeMode, DecodeOutcome, DecodedVisual, NextFrame,
-    VideoDecoderSession,
+    VideoDecoderSession, braw_uses_sdk_sidecar,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

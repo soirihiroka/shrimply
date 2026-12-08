@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ika = { workspace = true, features = ["media", "loading"] }
+ika = { workspace = true, features = ["media", "loading", "video"] }
 shrimply-i18n.workspace = true
 ika-fonts = { workspace = true, features = ["native"] }
 ebi-runtime.workspace = true
