@@ -69,6 +69,8 @@ const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
 const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(3);
 const LIVE_VIDEO_FALLBACK_LONG_EDGE: u32 = 1280;
+const LIVE_VIDEO_FRAME_BUDGET: Duration = Duration::from_nanos(1_000_000_000 / 45);
+const LIVE_VIDEO_SLOW_FRAME_LIMIT: u8 = 8;
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
@@ -1692,6 +1694,7 @@ impl ActivePublishStream {
                     let mut allow_hardware = true;
                     let mut last_format = ((0, 0), (0, 0));
                     let mut long_edge = STREAM_MAX_LONG_EDGE;
+                    let mut slow_frames = 0_u8;
                     let mut seq = 1_u64;
                     while !enc_stop.load(Ordering::Acquire) {
                         let frame = runtime.block_on(async {
@@ -1703,6 +1706,7 @@ impl ActivePublishStream {
                                 let format = ((w, h), frame.display_dimensions());
                                 if last_format != format {
                                     long_edge = STREAM_MAX_LONG_EDGE;
+                                    slow_frames = 0;
                                 }
                                 if encoder.is_none() || last_format != format {
                                     let (width, height) = stream_dimensions(w, h, long_edge);
@@ -1718,14 +1722,28 @@ impl ActivePublishStream {
                                         }
                                     }
                                 }
-                                encoder
+                                let started = Instant::now();
+                                let encoded = encoder
                                     .as_mut()
                                     .expect("initialized live stream encoder")
                                     .encode_frame(
                                         &frame,
                                         capture_us,
                                         enc_kf.swap(false, Ordering::AcqRel),
-                                    )
+                                    );
+                                if encoded.as_ref().is_ok_and(|packets| {
+                                    packets.iter().any(|packet| {
+                                        packet.width.max(packet.height)
+                                            > LIVE_VIDEO_FALLBACK_LONG_EDGE
+                                    })
+                                }) {
+                                    slow_frames = if started.elapsed() > LIVE_VIDEO_FRAME_BUDGET {
+                                        slow_frames.saturating_add(1)
+                                    } else {
+                                        slow_frames.saturating_sub(1)
+                                    };
+                                }
+                                encoded
                             }
                             Err(_) => {
                                 let Some(encoder) = &mut encoder else {
@@ -1750,15 +1768,17 @@ impl ActivePublishStream {
                                 break;
                             }
                         };
-                        if packets.iter().any(|packet| {
+                        let exceeds_packet_limit = packets.iter().any(|packet| {
                             packet.data.len() + packet.alpha_zlib.len() > MAX_LIVE_FRAME_BYTES
-                        }) {
+                        });
+                        if exceeds_packet_limit || slow_frames >= LIVE_VIDEO_SLOW_FRAME_LIMIT {
                             if long_edge == LIVE_VIDEO_FALLBACK_LONG_EDGE {
                                 tracing::warn!(%item_id, "live preview packet exceeds server size limit");
                                 break;
                             }
-                            tracing::debug!(%item_id, "reducing live preview size to preserve alpha within the server packet budget");
+                            tracing::debug!(%item_id, exceeds_packet_limit, slow_frames, "reducing live preview resolution");
                             long_edge = LIVE_VIDEO_FALLBACK_LONG_EDGE;
+                            slow_frames = 0;
                             encoder = None;
                             continue;
                         }
