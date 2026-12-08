@@ -2,7 +2,9 @@ use crate::{export, player_state, project};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use shrimply_components_gtk::tr;
-use shrimply_components_gtk::ui::{EXPRESSION_FORMAT_ACTION, I18nMenuExt};
+use shrimply_components_gtk::ui::{
+    EXPRESSION_FORMAT_ACTION, I18nMenuExt, activate_code_editor_history,
+};
 use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
@@ -79,14 +81,16 @@ pub(crate) fn add(
         glib::Propagation::Proceed,
         move |_, key, _, modifiers| {
             let modifiers = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
-            (key == gdk::Key::s
-                && modifiers == gdk::ModifierType::CONTROL_MASK
-                && gtk::prelude::RootExt::focus(&window).is_some_and(|focus| {
-                    [EBI_SOURCE_SAVE_ACTION, EXPRESSION_FORMAT_ACTION]
-                        .into_iter()
-                        .any(|action| focus.activate_action(action, None).is_ok())
-                }))
-            .into()
+            gtk::prelude::RootExt::focus(&window)
+                .is_some_and(|focus| {
+                    activate_code_editor_history(&focus, key, modifiers)
+                        || (key == gdk::Key::s
+                            && modifiers == gdk::ModifierType::CONTROL_MASK
+                            && [EBI_SOURCE_SAVE_ACTION, EXPRESSION_FORMAT_ACTION]
+                                .into_iter()
+                                .any(|action| focus.activate_action(action, None).is_ok()))
+                })
+                .into()
         }
     ));
     window.add_controller(keys);

@@ -22,7 +22,13 @@ enum Key {
 
 pub struct Events {
     pub duration: Time,
+    pub source_extent: Option<Time>,
     pub index: Arc<panko_core::events::Index>,
+}
+impl Events {
+    pub fn source_duration(&self) -> Time {
+        self.source_extent.unwrap_or(Time::ZERO)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -84,6 +90,9 @@ impl ClipContext {
     }
     pub fn matches(&self, item: &VideoItem, canvas: CanvasSize) -> bool {
         self.id == item.id && self.context.matches(item, canvas, Time::ZERO)
+    }
+    pub fn parameters(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.context.parameters
     }
 }
 struct Published {
@@ -166,6 +175,7 @@ fn publish(key: Key, published: Published) {
         if registry.sources.get(&key).is_some_and(|previous| {
             previous.context == published.context
                 && previous.events.duration == published.events.duration
+                && previous.events.source_extent == published.events.source_extent
                 && previous.events.index == published.events.index
         }) {
             return;
@@ -228,6 +238,12 @@ pub fn for_item(item: &VideoItem, canvas: CanvasSize) -> Option<Arc<Events>> {
         .get(&Key::Import(item.file.path().into()))
         .filter(|value| valid(value))
         .map(|published| published.events.clone())
+}
+
+pub fn duration_for_item(item: &VideoItem, canvas: CanvasSize) -> Time {
+    for_item(item, canvas)
+        .as_deref()
+        .map_or(item.source_duration, Events::source_duration)
 }
 
 #[cfg(test)]

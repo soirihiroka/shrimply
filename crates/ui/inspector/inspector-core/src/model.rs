@@ -1247,18 +1247,25 @@ fn target_details(
             let (kind, start, end, natural_duration, source_offset, dimensions, file) = match item {
                 ItemRef::Comment(item) => ("Comment", item.start, item.end, None, None, None, None),
                 ItemRef::Caption(item) => ("Caption", item.start, item.end, None, None, None, None),
-                ItemRef::Video(item) => (
-                    video_title(item),
-                    item.start,
-                    item.end,
-                    (!(item.is_static_visual_media() || item.is_generated()))
-                        .then_some(item.source_duration),
-                    Some(item.time_offset),
-                    (item.source_width > 0 && item.source_height > 0)
-                        .then_some((item.source_width, item.source_height)),
-                    (!matches!(&item.content, VideoItemContent::FoldedSequence(_)))
-                        .then_some(item.file.path()),
-                ),
+                ItemRef::Video(item) => {
+                    let natural_duration = if item.is_static_visual_media() || item.is_generated() {
+                        None
+                    } else {
+                        shrimply_project_document::source_events::for_item(item, project.canvas_size)
+                            .map_or(Some(item.source_duration), |events| events.source_extent)
+                    };
+                    (
+                        video_title(item),
+                        item.start,
+                        item.end,
+                        natural_duration,
+                        Some(item.source_time_offset()),
+                        (item.source_width > 0 && item.source_height > 0)
+                            .then_some((item.source_width, item.source_height)),
+                        (!matches!(&item.content, VideoItemContent::FoldedSequence(_)))
+                            .then_some(item.file.path()),
+                    )
+                }
                 ItemRef::Audio(item) => (
                     audio_title(item),
                     item.start,

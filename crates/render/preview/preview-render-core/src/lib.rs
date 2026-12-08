@@ -396,6 +396,27 @@ impl Scene {
         self.request_frame();
     }
 
+    fn refresh_ebi_sources(&mut self, project: &Project) {
+        if self.ebi.is_empty() {
+            return;
+        }
+        let files = project.project_sources();
+        for item in project.video_items() {
+            if matches!(item.content, VideoItemContent::Ebi(_))
+                && let Some(source) = self.ebi.get_mut(&item.id)
+                && let Err(error) = source.refresh_project(
+                    item,
+                    project.canvas_size,
+                    project.fps,
+                    false,
+                    Some(&files),
+                )
+            {
+                tracing::warn!(item_id = %item.id, %error, "Could not refresh Ebi clip timing");
+            }
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.media.invalidate();
         self.paint_caches.clear();

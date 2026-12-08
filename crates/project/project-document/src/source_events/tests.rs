@@ -18,6 +18,7 @@ fn timing() -> GeneratedEventTiming {
 fn events() -> Events {
     Events {
         duration: Time::from_seconds(4),
+        source_extent: Some(Time::from_seconds(4)),
         index: finite_index(vec![0.into(), 1.into(), 3.into(), 4.into()]),
     }
 }
@@ -231,6 +232,7 @@ fn ebi_event_revisions_release_old_state_and_wake_without_registry_locks() {
             &clip,
             Events {
                 duration: Time::from_seconds(4),
+                source_extent: Some(Time::from_seconds(4)),
                 index: finite_index(vec![Fraction::new(index, 100u64)]),
             },
         );
@@ -256,6 +258,7 @@ fn ebi_event_lookup_benchmark() {
     let count = 100_000u64;
     let events = Events {
         duration: Time::from_seconds(100),
+        source_extent: Some(Time::from_seconds(100)),
         index: finite_index(
             (0..count)
                 .map(|index| Fraction::new(index, 1000u64))
