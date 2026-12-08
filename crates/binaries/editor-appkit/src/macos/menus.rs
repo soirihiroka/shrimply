@@ -192,6 +192,7 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
         let item =
             NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(editor.mtm()), identifier);
         item.setView(Some(&title.view));
+        item.setVisibilityPriority(objc2_app_kit::NSToolbarItemVisibilityPriorityHigh);
         item.setLabel(ns_string!("Project"));
         return Some(item);
     }

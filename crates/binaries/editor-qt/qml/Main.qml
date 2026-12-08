@@ -251,16 +251,25 @@ DesktopWindow {
             }
             property string message
         }
-        Item { id: projectCategories; visible: false }
-        Loader {
+        ColumnLayout {
             anchors.fill: parent
-            active: projectSettingsWindow.visible
-            sourceComponent: InspectorView {
-                projectDialog: true
-                categoryBarParent: projectCategories
-                onError: function(body) {
-                    projectSettingsError.message = body
-                    projectSettingsError.open()
+            Item {
+                id: projectCategories
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: childrenRect.width
+                implicitHeight: childrenRect.height
+            }
+            Loader {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: projectSettingsWindow.visible
+                sourceComponent: InspectorView {
+                    projectDialog: true
+                    categoryBarParent: projectCategories
+                    onError: function(body) {
+                        projectSettingsError.message = body
+                        projectSettingsError.open()
+                    }
                 }
             }
         }

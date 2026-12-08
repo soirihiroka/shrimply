@@ -1,35 +1,34 @@
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorSection, ProjectPresentation,
+    project::{INFO_PAGE, SETTINGS_PAGE},
 };
 
 use super::{CategoryIcon, InspectorCategory, InspectorListItem, detail_item};
 
 pub(super) fn categories(project: &ProjectPresentation) -> Vec<InspectorCategory> {
-    let mut settings = InspectorControl::new(ControlKind::ProjectSettings, "", "Project Settings")
+    let settings = InspectorControl::new(ControlKind::ProjectSettings, "", "Project Settings")
         .components(vec![
             project.canvas_size.width.to_string(),
             project.canvas_size.height.to_string(),
             panko_core::fraction_numerator(project.frame_rate).to_string(),
             panko_core::fraction_denominator(project.frame_rate).to_string(),
         ]);
-    settings.project_settings = Some(Box::new(
-        shrimply_inspector_core::project::settings_presentation(
-            project.canvas_size,
-            project.frame_rate,
-            false,
-        ),
-    ));
     let mut tags = InspectorControl::new(ControlKind::Tags, "/tags", "Tags");
     tags.values.clone_from(&project.tags);
-    vec![InspectorCategory {
-        key: "project",
-        label: "Project",
-        icon: CategoryIcon::Project,
-        items: vec![
-            InspectorListItem::Flat(InspectorSection {
+    vec![
+        InspectorCategory {
+            key: SETTINGS_PAGE.0,
+            label: SETTINGS_PAGE.1,
+            icon: CategoryIcon::Project,
+            items: vec![InspectorListItem::Flat(InspectorSection {
                 controls: vec![tags, settings],
-            }),
-            detail_item(&project.details()),
-        ],
-    }]
+            })],
+        },
+        InspectorCategory {
+            key: INFO_PAGE.0,
+            label: INFO_PAGE.1,
+            icon: CategoryIcon::Info,
+            items: vec![detail_item(&project.details())],
+        },
+    ]
 }

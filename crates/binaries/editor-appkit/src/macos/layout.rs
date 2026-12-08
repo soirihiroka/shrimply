@@ -6,13 +6,14 @@ use objc2_app_kit::{
     NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSImageScaling,
     NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSScrollView, NSScrollerStyle, NSSlider, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSStackViewDistribution,
-    NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSTextAlignment, NSTextField, NSView,
+    NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
 use shrimply_components_appkit::{
-    ActivityIndicator, EffectRole, EffectView, ScrollingColumn, sized_symbol,
+    ActivityIndicator, EffectRole, EffectView, ScrollingColumn, column_stack, row_stack,
+    sized_symbol,
 };
 use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
 use shrimply_preview_render_core::playback::toolbar::{self, RailSlot, SideRail};
@@ -74,6 +75,9 @@ pub fn button(icon: &str, label: &str, mtm: MainThreadMarker) -> Retained<NSButt
     let button =
         unsafe { NSButton::buttonWithImage_target_action(&symbol(icon, label), None, None, mtm) };
     button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+    button.setImagePosition(NSCellImagePosition::ImageOnly);
+    button.setImageScaling(NSImageScaling::ScaleNone);
+    button.setAlignment(NSTextAlignment::Center);
     button.setToolTip(Some(&NSString::from_str(label)));
     button.setEnabled(false);
     square(&button, BUTTON_SIZE);
@@ -187,22 +191,6 @@ fn circular_glass_button(button: &NSButton, mtm: MainThreadMarker) -> Retained<N
     glass.into()
 }
 
-pub fn stack(vertical: bool, mtm: MainThreadMarker) -> Retained<NSStackView> {
-    let view = NSStackView::initWithFrame(NSStackView::alloc(mtm), NSRect::ZERO);
-    view.setOrientation(if vertical {
-        NSUserInterfaceLayoutOrientation::Vertical
-    } else {
-        NSUserInterfaceLayoutOrientation::Horizontal
-    });
-    view.setAlignment(if vertical {
-        NSLayoutAttribute::Leading
-    } else {
-        NSLayoutAttribute::Top
-    });
-    view.setSpacing(0.0);
-    view
-}
-
 pub fn split_item(view: &NSView, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {
     let controller = NSViewController::new(mtm);
     controller.setView(view);
@@ -217,17 +205,16 @@ pub fn build(editor: &Editor) -> Layout {
         session.player_state.clone(),
         session.selection_state.clone(),
         session.property_clipboard.clone(),
-        Some(session.preview_focus.clone()),
+        shrimply_inspector_appkit::InspectorScope::Editor(session.preview_focus.clone()),
         session.preferences.clone(),
         mtm,
     );
 
     // GTK: preview tools on the left, playback strip directly below the viewer.
-    let preview_controls = stack(true, mtm);
+    let preview_controls = column_stack(f64::from(PREVIEW_RAIL.spacing), mtm);
     let preview_tools_hidden = !shrimply_editor_state::preferences::snapshot(&session.preferences)
         .preview_controls_visible;
     let padding = f64::from(PREVIEW_RAIL.padding);
-    preview_controls.setSpacing(f64::from(PREVIEW_RAIL.spacing));
     preview_controls.setAlignment(NSLayoutAttribute::CenterX);
     preview_controls.setEdgeInsets(NSEdgeInsets {
         top: padding,
@@ -313,7 +300,7 @@ pub fn build(editor: &Editor) -> Layout {
         .widthAnchor()
         .constraintEqualToConstant(f64::from(PREVIEW_RAIL.width))
         .setActive(true);
-    let viewer = stack(false, mtm);
+    let viewer = row_stack(0.0, mtm);
     viewer.addArrangedSubview(&preview_tools);
     let preview_canvas = canvas::new(
         canvas::Content::Preview(Box::new(canvas::preview::State::new(
@@ -454,7 +441,6 @@ pub fn build(editor: &Editor) -> Layout {
         NSLayoutPriorityDefaultLow,
         NSLayoutConstraintOrientation::Vertical,
     );
-    viewer.setDistribution(NSStackViewDistribution::Fill);
     preview_canvas.setContentHuggingPriority_forOrientation(
         NSLayoutPriorityDefaultLow,
         NSLayoutConstraintOrientation::Horizontal,
@@ -522,8 +508,7 @@ pub fn build(editor: &Editor) -> Layout {
             .bottomAnchor()
             .constraintEqualToAnchor(&preview_host.bottomAnchor()),
     ];
-    let preview_layout = stack(true, mtm);
-    preview_layout.setDistribution(NSStackViewDistribution::Fill);
+    let preview_layout = column_stack(0.0, mtm);
     preview_layout.addArrangedSubview(&preview_host);
     preview_layout.addArrangedSubview(&playbar);
     let preview_layout_constraints = vec![

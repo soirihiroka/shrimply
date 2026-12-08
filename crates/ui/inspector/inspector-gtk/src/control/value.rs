@@ -6,7 +6,10 @@ use std::{
 use adw::prelude::*;
 use shrimply_components_gtk::{
     tr,
-    ui::{ColorPicker, MultilineTextInput, Number2Picker, Number3Picker, labeled_string_selector},
+    ui::{
+        ColorPicker, MultilineTextInput, Number2Picker, Number2PickerParts, Number3Picker,
+        labeled_string_selector,
+    },
 };
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorTarget,
@@ -465,6 +468,40 @@ pub(super) fn text(
     attach(section, context, target, control, editor.widget().clone());
 }
 
+pub(crate) fn vector2_picker(
+    control: &InspectorControl,
+    on_change: impl Fn([f64; 2]) + 'static,
+    on_commit: impl Fn(f64) + Clone + 'static,
+) -> Number2PickerParts {
+    let [x, y] = vector_values(control)
+        .try_into()
+        .expect("two vector values");
+    let mut picker = Number2Picker::builder(x, y)
+        .minimum(control.number.minimum)
+        .maximum(control.number.maximum)
+        .drag_step(control.number.drag_step)
+        .digits(
+            control
+                .number
+                .digits
+                .try_into()
+                .expect("nonnegative digits"),
+        )
+        .width_chars(control.width_characters)
+        .unit_name(control.number.unit);
+    if let [x, y] = control.prefixes.as_slice() {
+        picker = picker.first_prefix(x).second_prefix(y);
+    }
+    if control.lock {
+        picker = picker.enable_lock();
+    }
+    picker
+        .on_change(move |values, _| on_change(values))
+        .on_first_commit(on_commit.clone())
+        .on_second_commit(on_commit)
+        .build_with_handles()
+}
+
 pub(super) fn vector(
     section: &InspectorSection,
     context: &InspectorContext,
@@ -490,30 +527,17 @@ pub(super) fn vector(
     };
     type SetRatio = Box<dyn Fn(&[f64])>;
     let (widget, handles, set_ratio): (_, Vec<_>, SetRatio) = match values.as_slice() {
-        [x, y] => {
-            let mut picker = Number2Picker::builder(*x, *y)
-                .minimum(control.number.minimum)
-                .maximum(control.number.maximum)
-                .drag_step(control.number.drag_step)
-                .digits(digits)
-                .width_chars(control.width_characters)
-                .unit_name(control.number.unit);
-            if let [x, y] = control.prefixes.as_slice() {
-                picker = picker.first_prefix(x).second_prefix(y);
-            }
-            if control.lock {
-                picker = picker.enable_lock();
-            }
+        [_, _] => {
             let controller = context.inspector_core.clone();
             let edited = control.clone();
             let edit_target = target.clone();
-            picker = picker.on_change(move |values, _| {
-                report(controller.set_basic_control_components(&edit_target, &edited, &values));
-            });
-            let parts = picker
-                .on_first_commit(commit.clone())
-                .on_second_commit(commit)
-                .build_with_handles();
+            let parts = vector2_picker(
+                &control,
+                move |values| {
+                    report(controller.set_basic_control_components(&edit_target, &edited, &values));
+                },
+                commit,
+            );
             (
                 parts.widget.clone(),
                 vec![parts.first.downgrade(), parts.second.downgrade()],

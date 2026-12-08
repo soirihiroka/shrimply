@@ -69,7 +69,7 @@ pub(super) fn settings(
 ) {
     use shrimply_components_gtk::{
         tr,
-        ui::{I18nAlertDialogExt, Number2Picker, StringChoice, labeled_string_selector},
+        ui::{I18nAlertDialogExt, labeled_string_selector},
     };
     use shrimply_inspector_core::project as shared;
     let model = control
@@ -91,16 +91,7 @@ pub(super) fn settings(
     let fps = labeled_string_selector(
         &model.frame_rate.label,
         &model.frame_rate.value,
-        model
-            .frame_rate
-            .values
-            .iter()
-            .zip(&model.frame_rate.labels)
-            .map(|(value, label)| StringChoice {
-                value: value.clone(),
-                label: label.clone(),
-            })
-            .collect(),
+        shrimply_inspector_ffi::control::choices(&model.frame_rate).collect(),
         move |value| {
             if let Ok(dirty) = controller
                 .stage_project_frame_rate(value.parse().expect("shared frame rate choice"))
@@ -111,43 +102,17 @@ pub(super) fn settings(
     );
     section.add_wide_control(fps.widget());
     let resolution = &model.resolution;
-    let [width, height] = resolution.components.as_slice() else {
-        panic!("resolution has two dimensions")
-    };
-    let [width_prefix, height_prefix] = resolution.prefixes.as_slice() else {
-        panic!("resolution has two prefixes")
-    };
     let controller = context.inspector_core.clone();
     let dimension_actions = actions.clone();
-    let mut dimensions = Number2Picker::builder(
-        width.parse().expect("project width"),
-        height.parse().expect("project height"),
-    )
-    .minimum(resolution.number.minimum)
-    .maximum(resolution.number.maximum)
-    .drag_step(resolution.number.drag_step)
-    .digits(
-        resolution
-            .number
-            .digits
-            .try_into()
-            .expect("nonnegative digits"),
-    )
-    .width_chars(resolution.width_characters)
-    .first_prefix(width_prefix)
-    .second_prefix(height_prefix);
-    if resolution.lock {
-        dimensions = dimensions.enable_lock();
-    }
-    let dimensions = dimensions
-        .on_change(move |values, _| {
-            if let Ok(dirty) = controller
-                .stage_project_dimensions(values[0].round() as u32, values[1].round() as u32)
-            {
+    let dimensions = super::control::vector2_picker(
+        resolution,
+        move |values| {
+            if let Ok(dirty) = controller.stage_project_resolution(values) {
                 dimension_actions.set_visible(dirty);
             }
-        })
-        .build_with_handles();
+        },
+        |_| {},
+    );
     section.add_control_row(&resolution.label, &dimensions.widget);
     section.add_wide_control(&actions);
     let controller = context.inspector_core.clone();
