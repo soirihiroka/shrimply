@@ -186,18 +186,7 @@ define_class!(
 
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
         fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSString, _inserting: bool) -> Option<Retained<NSToolbarItem>> {
-            let layout = self.ivars().layout.get()?;
-            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
-            if identifier == ns_string!("SettingsSearch") {
-                item.setView(Some(layout.search.as_deref()?.as_ref()));
-            } else if identifier == ns_string!("SettingsPage") {
-                item.setView(Some(&layout.compact));
-                item.setHidden(!layout.sidebar.isCollapsed());
-            } else {
-                return None;
-            }
-            item.setAutovalidates(false);
-            Some(item)
+            self.category_toolbar_item(identifier)
         }
     }
 
@@ -474,6 +463,22 @@ impl SettingsWindow {
         if let Some(on_close) = self.ivars().on_close.borrow_mut().take() {
             on_close();
         }
+    }
+
+    fn category_toolbar_item(&self, identifier: &NSString) -> Option<Retained<NSToolbarItem>> {
+        let layout = self.ivars().layout.get()?;
+        let item =
+            NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
+        if identifier == ns_string!("SettingsSearch") {
+            item.setView(Some(layout.search.as_deref()?.as_ref()));
+        } else if identifier == ns_string!("SettingsPage") {
+            item.setView(Some(&layout.compact));
+            item.setHidden(!layout.sidebar.isCollapsed());
+        } else {
+            return None;
+        }
+        item.setAutovalidates(false);
+        Some(item)
     }
 
     fn toolbar_identifiers(&self) -> Retained<NSArray<NSString>> {
