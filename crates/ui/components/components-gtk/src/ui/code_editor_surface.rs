@@ -36,6 +36,23 @@ fn pointer(controller: &impl IsA<gtk::EventController>, x: f64, y: f64) -> Point
 
 pub const EXPRESSION_FORMAT_ACTION: &str = "expression-editor.format";
 
+pub fn activate_code_editor_history(
+    widget: &impl IsA<gtk::Widget>,
+    key: gdk::Key,
+    modifiers: gdk::ModifierType,
+) -> bool {
+    let control = gdk::ModifierType::CONTROL_MASK;
+    let shift = gdk::ModifierType::SHIFT_MASK;
+    let modifiers = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
+    let action = match key {
+        gdk::Key::z | gdk::Key::Z if modifiers == control => "expression-editor.undo",
+        gdk::Key::z | gdk::Key::Z if modifiers == control | shift => "expression-editor.redo",
+        gdk::Key::y | gdk::Key::Y if modifiers == control => "expression-editor.redo",
+        _ => return false,
+    };
+    widget.activate_action(action, None).is_ok()
+}
+
 pub fn code_editor_surface(
     model: Rc<RefCell<Editor>>,
     changed: Rc<dyn Fn(String)>,
@@ -144,17 +161,23 @@ pub fn code_editor_surface(
         }
     });
     let actions = gtk::gio::SimpleActionGroup::new();
-    let format = gtk::gio::SimpleAction::new("format", None);
-    format.connect_activate(glib::clone!(
-        #[weak]
-        area,
-        #[strong]
-        update,
-        move |_, _| update(&area, &mut |editor| {
-            editor.command(Command::Format, false, false);
-        })
-    ));
-    actions.add_action(&format);
+    for (name, command) in [
+        ("format", Command::Format),
+        ("undo", Command::Undo),
+        ("redo", Command::Redo),
+    ] {
+        let action = gtk::gio::SimpleAction::new(name, None);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            area,
+            #[strong]
+            update,
+            move |_, _| update(&area, &mut |editor| {
+                editor.command(command, false, false);
+            })
+        ));
+        actions.add_action(&action);
+    }
     area.insert_action_group("expression-editor", Some(&actions));
 
     input.connect_commit(glib::clone!(
@@ -206,6 +229,9 @@ pub fn code_editor_surface(
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, flags| {
+            if activate_code_editor_history(&area, key, flags) {
+                return glib::Propagation::Stop;
+            }
             let extend = flags.contains(gdk::ModifierType::SHIFT_MASK);
             let control = flags.contains(gdk::ModifierType::CONTROL_MASK);
             let key_modifiers = modifiers(flags);
@@ -268,13 +294,6 @@ pub fn code_editor_surface(
                 }
                 gdk::Key::z if flags.contains(gdk::ModifierType::ALT_MASK) && !control => {
                     Command::ToggleWordWrap
-                }
-                gdk::Key::z | gdk::Key::Z if control => {
-                    if extend {
-                        Command::Redo
-                    } else {
-                        Command::Undo
-                    }
                 }
                 gdk::Key::slash if control => Command::ToggleComment,
                 _ => {

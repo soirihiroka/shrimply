@@ -1,18 +1,20 @@
 use super::*;
+use shrimply_project_document::source_events::Events;
+
+pub(super) fn marker(item: &project::VideoItem, events: Option<&Events>) -> NaturalEndMarker {
+    video_marker(
+        item,
+        events.map_or(item.source_duration, Events::source_duration),
+    )
+}
 
 pub(super) fn draw(
     draw: &TimelineDraw<'_>,
-    project: &Project,
     item: &project::VideoItem,
-    address: &project::ItemAddress,
+    events: Option<&Events>,
     y: f64,
 ) {
-    let Some(project::ItemRef::Video(source)) = project.item(address) else {
-        return;
-    };
-    let Some(events) =
-        shrimply_project_document::source_events::for_item(source, project.canvas_size)
-    else {
+    let Some(events) = events else {
         return;
     };
     let (from, to) = crate::math::visible_item_times(draw.view, draw.timeline_width);

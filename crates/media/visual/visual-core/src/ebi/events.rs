@@ -24,6 +24,13 @@ impl Publication {
             });
         }
     }
+    pub fn configure_clip(&self, clip: ClipContext, inputs: u64) {
+        *self.0.lock().expect("Ebi event publication poisoned") = Some(Configuration {
+            clip,
+            inputs,
+            fingerprint: None,
+        });
+    }
     pub fn update(&self, snapshot: &ebi_runtime::Snapshot) {
         if snapshot.preparing
             || snapshot.diagnostic.is_some()
@@ -51,6 +58,7 @@ impl Publication {
                 duration: Time {
                     seconds: prepared.animation.duration,
                 },
+                natural_duration: prepared.natural_duration().map(|seconds| Time { seconds }),
                 index: prepared.time_map.event_index(),
             },
         );

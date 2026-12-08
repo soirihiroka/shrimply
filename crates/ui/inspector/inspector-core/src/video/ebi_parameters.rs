@@ -101,7 +101,7 @@ impl Tracker {
         viewport: Viewport,
         files: &ProjectSources,
     ) -> Result<Option<source::Snapshot>, String> {
-        let VideoItemContent::Ebi(settings) = &item.content else {
+        let VideoItemContent::Ebi(_) = &item.content else {
             return Ok(None);
         };
         self.selected = Some((item.id, item.source_path().to_owned()));
@@ -117,8 +117,8 @@ impl Tracker {
             self.discovery = Some(source::Discovery::for_project(item, viewport, Some(files))?);
         }
         let discovery = self.discovery.as_ref().expect("Ebi discovery");
-        discovery.set_inputs(&settings.parameters)?;
-        Ok(discovery.observation()?.map(|o| o.snapshot()))
+        discovery.configure(item)?;
+        discovery.snapshot()
     }
 }
 

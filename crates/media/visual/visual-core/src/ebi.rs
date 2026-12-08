@@ -176,19 +176,14 @@ impl Source {
         self.poll_in_project(item, position, canvas, rate, strict, None)
     }
 
-    pub fn poll_in_project(
+    pub fn refresh_project(
         &mut self,
         item: &VideoItem,
-        position: Time,
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         strict: bool,
         files: Option<&ProjectSources>,
-    ) -> Result<Status, String> {
-        self.inspection = None;
-        if !strict {
-            self.export = None;
-        }
+    ) -> Result<Option<Arc<Prepared>>, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
             return Err("Ebi source received another clip type".into());
         };
@@ -203,9 +198,7 @@ impl Source {
             self.set_waker(wake);
         }
         if let Some(prepared) = settings.prepared_export::<Prepared>()? {
-            return self
-                .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
-                .map(Status::Ready);
+            return Ok(Some(prepared));
         }
         if self.project_files.as_ref() != files {
             if let Some(files) = files {
@@ -236,20 +229,42 @@ impl Source {
             self.runtime.set_inputs(settings.parameters.clone())?;
             self.parameters = settings.parameters.clone();
         }
-        if !strict && !self.published {
-            reflection::publish(item, &self.observation);
-            self.published = true;
+        if !strict {
+            if !self.published {
+                reflection::publish(item, &self.observation);
+                self.published = true;
+            }
+            let state = self.runtime.snapshot();
+            self.event_publication
+                .configure(item, canvas, state.requested_inputs);
+            self.event_publication.update(&self.runtime.snapshot());
+        }
+        Ok(None)
+    }
+
+    pub fn poll_in_project(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: Option<&ProjectSources>,
+    ) -> Result<Status, String> {
+        self.inspection = None;
+        if !strict {
+            self.export = None;
+        }
+        if let Some(prepared) = self.refresh_project(item, canvas, rate, strict, files)? {
+            return self
+                .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
+                .map(Status::Ready);
         }
         let pinned = self.export.as_ref().filter(|_| strict).cloned();
         let prepared = if let Some(prepared) = pinned {
             prepared
         } else {
             let mut state = self.runtime.snapshot();
-            if !strict {
-                self.event_publication
-                    .configure(item, canvas, state.requested_inputs);
-                self.event_publication.update(&state);
-            }
             // Exports wait for preparation; interactive preview never blocks on compilation.
             if strict && state.preparing {
                 const PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
