@@ -6,74 +6,98 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  build:
-    if: github.repository == 'soirihiroka/shrimply'
+  runtime:
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
-            sdk: Linux
             package: braw
             adapter: libshrimply-braw.so
-            worker: shrimply-braw-worker
           - runner: windows-2022
-            sdk: Win
             package: braw-windows-x86_64
             adapter: shrimply-braw.dll
-            worker: shrimply-braw-worker.exe
           - runner: macos-26
-            sdk: Mac
             package: braw-macos-arm64
             adapter: libshrimply-braw.dylib
-            worker: shrimply-braw-worker
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BRAW_PACKAGE: ${{ matrix.package }}
+      BRAW_ADAPTER: ${{ matrix.adapter }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-        with:
-          arch: x64
-
-      - name: Build the SDK adapter and worker
-        env:
-          BRAW_HEADERS: ${{ runner.os == 'Linux' && secrets.BRAW_6_LINUX_BUILD_HEADERS || secrets.BRAW_6_NATIVE_BUILD_HEADERS }}
-          SDK_PLATFORM: ${{ matrix.sdk }}
-          ADAPTER: ${{ matrix.adapter }}
-          WORKER: ${{ matrix.worker }}
+      - name: Verify the public package can decode a Pocket Cinema Camera 6K frame
         run: |
-          set -euo pipefail
-          umask 077
-          : "${BRAW_HEADERS:?Configure the Blackmagic RAW SDK headers for this runner.}"
-          sdk_dir="$RUNNER_TEMP/braw-sdk"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            sdk_dir="$(cygpath -m "$RUNNER_TEMP")/braw-sdk"
-            export LIBCLANG_PATH='C:\Program Files\LLVM\bin'
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
-            export MACOSX_DEPLOYMENT_TARGET=15.0
-          fi
-          python3 -c 'import base64,io,os,sys,zipfile; zipfile.ZipFile(io.BytesIO(base64.b64decode(os.environ["BRAW_HEADERS"]))).extractall(sys.argv[1])' "$sdk_dir"
-          unset BRAW_HEADERS
-          make -C vendor/nonfree-codec braw BRAW_HEADERS="$sdk_dir/$SDK_PLATFORM/Include" BUILD="$GITHUB_WORKSPACE/braw-build"
-          mkdir braw-artifact
-          cp "braw-build/$ADAPTER" "braw-build/$WORKER" braw-artifact/
-          file braw-artifact/*
-          status=0
-          message=$(braw-artifact/"$WORKER" verify r3d missing 2>&1) || status=$?
-          test "$status" = 1
-          printf '%s\n' "$message" | grep -F 'This worker cannot decode the requested codec'
+          python3 - <<'PY'
+          import ctypes as c
+          import hashlib, io, json, os, re, tempfile
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from zipfile import ZipFile
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: adapter-${{ matrix.package }}
-          path: braw-artifact/
-          if-no-files-found: error
+          package = os.environ['BRAW_PACKAGE']
+          base = 'https://github.com/soirihiroka/shrimply/releases/download/nonfree-codecs-v1'
+          with urlopen(f'{base}/{package}.json', timeout=30) as response:
+              catalog = json.load(response)
+          with urlopen(f'{base}/{package}-{catalog["sha256"]}.zip', timeout=30) as response:
+              payload = response.read()
+          assert len(payload) == catalog['size']
+          assert hashlib.sha256(payload).hexdigest() == catalog['sha256']
+          work = Path(tempfile.mkdtemp())
+          with ZipFile(io.BytesIO(payload)) as archive:
+              assert archive.read('END-USER-LICENSE.txt').decode() == catalog['agreement']
+              archive.extractall(work)
+          os.environ['BRAW_RUNTIME_DIR'] = str(work / 'BlackmagicRawAPI')
+
+          gallery = 'https://www.blackmagicdesign.com/products/blackmagicpocketcinemacamera/gallery'
+          sample = 'https://downloads.blackmagicdesign.com/products/blackmagicpocketcinemacamera/originals/end-of-the-world/The-End-of-the-World-Emerald-Lake-Original.zip'
+          sample_archive = work / 'sample.zip'
+          block_size = 4 * 1024 * 1024
+          with sample_archive.open('wb') as out:
+              total, position = 1, 0
+              while position < total:
+                  limit = min(position + block_size, total) - 1 if position else block_size - 1
+                  request = Request(sample, headers={'Referer': gallery, 'Range': f'bytes={position}-{limit}'})
+                  with urlopen(request, timeout=30) as response:
+                      payload = response.read()
+                      if response.status == 200 and position == 0:
+                          out.write(payload)
+                          break
+                      interval = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers['Content-Range'])
+                      assert interval, response.headers
+                      start, end, total = map(int, interval.groups())
+                      assert start == position and end - start + 1 == len(payload)
+                      out.write(payload)
+                      position = end + 1
+          with ZipFile(sample_archive) as archive:
+              name = next(name for name in archive.namelist() if name.endswith('.braw') and not name.startswith('__MACOSX/'))
+              raw_clip = work / 'sample.braw'
+              raw_clip.write_bytes(archive.read(name))
+
+          class Info(c.Structure):
+              _fields_ = [('width', c.c_uint32), ('height', c.c_uint32),
+                          ('rate_num', c.c_uint32), ('rate_den', c.c_uint32), ('frames', c.c_uint64)]
+
+          adapter = c.CDLL(str(work / os.environ['BRAW_ADAPTER']))
+          open_clip = adapter.shrimply_video_open_v1
+          open_clip.argtypes = [c.c_char_p, c.POINTER(c.c_void_p), c.POINTER(Info)]
+          read = adapter.shrimply_video_read_v1
+          read.argtypes = [c.c_void_p, c.c_uint64, c.c_void_p, c.c_size_t]
+          close = adapter.shrimply_video_close_v1
+          close.argtypes, close.restype = [c.c_void_p], None
+          handle, info = c.c_void_p(), Info()
+          assert (status := open_clip(str(raw_clip).encode(), c.byref(handle), c.byref(info))) == 0, status
+          try:
+              assert (info.width, info.height) == (6144, 3456)
+              length = info.width * info.height * 6
+              storage = c.create_string_buffer(length + 64)
+              aligned = (c.addressof(storage) + 63) & ~63
+              assert (status := read(handle, 0, aligned, length)) == 0, status
+              assert len(set(c.string_at(aligned, 4096))) > 8
+              print(f'{package}: decoded {info.width}x{info.height} RGB16')
+          finally:
+              close(handle)
+          PY
