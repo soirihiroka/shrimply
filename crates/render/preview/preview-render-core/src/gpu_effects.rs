@@ -801,6 +801,8 @@ fn apply(
     let bytes = count
         .checked_mul(size_of::<u32>())
         .ok_or("Effect buffer size overflow")?;
+    let mut stages = Vec::new();
+    let mut resources = vec![input.clone()];
     for effect in effects {
         let output = renderer.allocate(bytes)?;
         let scratch_bytes = bytes
@@ -809,6 +811,8 @@ fn apply(
         let scratch = (scratch_bytes != 0)
             .then(|| renderer.allocate(scratch_bytes))
             .transpose()?;
+        resources.push(output.clone());
+        resources.extend(scratch.iter().cloned());
         for pass in effect.passes(width, height) {
             let mut arguments = renderer.arguments(pass.kernel)?;
             for (name, value) in pass.arguments {
@@ -856,14 +860,14 @@ fn apply(
                     }),
                 )?;
             }
-            let mut resources = vec![input.clone(), output.clone()];
-            resources.extend(scratch.iter().cloned());
-            // The shared plan addresses exactly these canvas-sized RGBA buffers.
-            // One Metal queue preserves materialization and pass order; submissions
-            // retain every intermediate allocation through final-frame completion.
-            submissions.push(unsafe { renderer.dispatch(arguments, resources, [count, 1, 1]) }?);
+            stages.push(arguments);
         }
         input = output;
+    }
+    if !stages.is_empty() {
+        // The shared plan addresses exactly these canvas-sized RGBA buffers.
+        // Batch all passes into one command buffer while retaining intermediate buffers.
+        submissions.push(unsafe { renderer.dispatch_batch(&stages, resources, [count, 1, 1]) }?);
     }
     Ok((baked, input))
 }

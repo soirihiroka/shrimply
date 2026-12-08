@@ -556,7 +556,7 @@ impl Renderer {
     ///
     /// # Safety
     /// Every GPU address in the stages must reference a retained resource of sufficient size.
-    unsafe fn dispatch_batch<'a>(
+    pub unsafe fn dispatch_batch<'a>(
         &mut self,
         stages: impl IntoIterator<Item = &'a Arguments>,
         resources: Vec<Buffer>,

@@ -537,6 +537,66 @@ impl Renderer {
         unsafe { self.dispatch_with_textures(arguments, resources, extent, &[]) }
     }
 
+    /// Encode dependent compute stages into a single Metal command buffer.
+    ///
+    /// # Safety
+    /// Every GPU address in `stages` must reference a retained buffer in `resources`.
+    pub unsafe fn dispatch_batch<'a>(
+        &mut self,
+        stages: impl IntoIterator<Item = &'a Arguments>,
+        mut resources: Vec<Buffer>,
+        extent: [usize; 3],
+    ) -> Result<Submission, String> {
+        if extent.contains(&0) {
+            return Err("Metal dispatch dimensions must be nonzero".into());
+        }
+        let stages: Vec<&Arguments> = stages.into_iter().collect();
+        if stages.is_empty() {
+            return Err("Metal compute batch is empty".into());
+        }
+        let command = self
+            .context
+            .queue
+            .commandBuffer()
+            .ok_or("Could not create Metal compute command")?;
+        let encoder = command
+            .computeCommandEncoder()
+            .ok_or("Could not create Metal compute encoder")?;
+        for buffer in &resources {
+            let resource: &ProtocolObject<dyn MTLResource> =
+                ProtocolObject::from_ref(&**buffer.metal());
+            encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
+        }
+        for stage in stages {
+            let argument_buffer = self.upload(&stage.bytes)?;
+            let kernel = self.kernel(stage.layout.name)?;
+            encoder.setComputePipelineState(&kernel.pipeline);
+            unsafe {
+                encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
+            }
+            let arg_resource: &ProtocolObject<dyn MTLResource> =
+                ProtocolObject::from_ref(&**argument_buffer.metal());
+            encoder.useResource_usage(arg_resource, MTLResourceUsage::Read);
+            let [x, y, z] = kernel.layout.group;
+            encoder.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: extent[0],
+                    height: extent[1],
+                    depth: extent[2],
+                },
+                MTLSize {
+                    width: x,
+                    height: y,
+                    depth: z,
+                },
+            );
+            resources.push(argument_buffer);
+        }
+        encoder.endEncoding();
+        command.commit();
+        Ok(Submission::new(command, resources))
+    }
+
     unsafe fn dispatch_with_textures(
         &mut self,
         arguments: Arguments,

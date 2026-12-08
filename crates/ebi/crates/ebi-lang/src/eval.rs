@@ -418,6 +418,7 @@ pub(crate) struct Runtime<'a, 's> {
     font_keys: crate::cache::FontCache,
     #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
     default_sans_checked: bool,
+    #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
     default_monospace_checked: bool,
     expression_plans: ebi_core::cache::Cache<u64, plans::Plan>,
     cache_expressions: bool,
@@ -723,6 +724,7 @@ impl<'a, 's> Runtime<'a, 's> {
             ),
             #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
             default_sans_checked: false,
+            #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
             default_monospace_checked: false,
             expression_plans: ebi_core::cache::Cache::new(
                 limits.max_cache_bytes,

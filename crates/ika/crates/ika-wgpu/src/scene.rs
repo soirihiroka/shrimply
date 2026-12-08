@@ -760,9 +760,9 @@ impl GpuRenderer {
             let msaa = self
                 .scratch
                 .target(&self.device, self.format, msaa_kind, pass.size, 0);
-            let depth =
-                self.scratch
-                    .target(&self.device, self.format, depth_kind, pass.size, 0);
+            let depth = self
+                .scratch
+                .target(&self.device, self.format, depth_kind, pass.size, 0);
             {
                 let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ika layer"),

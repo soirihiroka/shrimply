@@ -852,13 +852,9 @@ impl<'a> FlatFrame<'a> {
                     } else {
                         scratch::Kind::TransientMultisample
                     };
-                    let multisample = gpu.scratch.target(
-                        &gpu.device,
-                        gpu.format,
-                        kind,
-                        size,
-                        level + 1,
-                    );
+                    let multisample =
+                        gpu.scratch
+                            .target(&gpu.device, gpu.format, kind, size, level + 1);
                     let image =
                         bind_image(&gpu.device, &gpu.image_layout, &gpu.sampler, &backdrop.view);
                     let seed = Draw {
