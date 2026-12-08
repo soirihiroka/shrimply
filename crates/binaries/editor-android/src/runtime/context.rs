@@ -38,7 +38,6 @@ impl Menu {
         let clip_speed = self.clip_speed.as_ref().map(|adjustment| {
             json!({
                 "multiplier": adjustment.multiplier,
-                "mixed": adjustment.mixed,
                 "minimum": ClipSpeedAdjustment::MINIMUM,
                 "maximum": ClipSpeedAdjustment::MAXIMUM,
             })

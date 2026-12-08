@@ -138,7 +138,6 @@ struct ClipSpeedDialogValues {
     double minimum;
     double maximum;
     double step;
-    bool mixed;
 };
 extern "C" ClipSpeedDialogValues shrimply_qt_clip_speed_dialog_values();
 extern "C" void shrimply_qt_finish_clip_speed_dialog(bool apply, double multiplier);
@@ -838,7 +837,7 @@ void TimelineSurface::handleActionResult(std::uint8_t result) {
     } else if (result == 8) {
         const auto values = shrimply_qt_clip_speed_dialog_values();
         emit clipSpeedDialogRequested(values.multiplier, values.minimum, values.maximum,
-                                      values.step, values.mixed);
+                                      values.step);
     }
     emit contextMenuItemsChanged();
     update();

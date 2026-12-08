@@ -12,7 +12,6 @@ pub struct ClipboardPaste {
 pub struct ClipSpeedAdjustment {
     clips: Vec<ItemAddress>,
     pub multiplier: f64,
-    pub mixed: bool,
 }
 
 impl ClipSpeedAdjustment {
@@ -362,24 +361,19 @@ impl Scene {
         let project = self.project.borrow();
         let mut clips = Vec::new();
         let mut first = None;
-        let mut mixed = false;
         for address in &self.context.selected {
             let speed = match project.item(address) {
                 Some(ItemRef::Video(item)) => item.playback_speed,
                 Some(ItemRef::Audio(item)) => item.playback_speed,
                 _ => continue,
             };
-            let speed = project::playback_speed_or_default(speed);
-            mixed |= speed != *first.get_or_insert(speed);
+            first.get_or_insert(speed);
             clips.push(address.clone());
         }
-        let multiplier = project::fraction_as_f64(first.ok_or("No audio or video clips selected")?)
+        let first = first.ok_or("No audio or video clips selected")?;
+        let multiplier = project::fraction_as_f64(project::playback_speed_or_default(first))
             .clamp(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM);
-        Ok(ClipSpeedAdjustment {
-            clips,
-            multiplier,
-            mixed,
-        })
+        Ok(ClipSpeedAdjustment { clips, multiplier })
     }
 
     pub fn apply_clip_speed(

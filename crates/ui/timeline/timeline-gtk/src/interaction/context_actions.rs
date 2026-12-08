@@ -230,13 +230,7 @@ fn show_clip_speed_dialog(
     scale.set_draw_value(true);
     scale.set_format_value_func(|_, value| format!("{value:.2}×"));
 
-    let dialog = adw::AlertDialog::new(
-        Some(tr!("Speed").as_ref()),
-        adjustment
-            .mixed
-            .then(|| tr!("Selected clips have different speeds."))
-            .as_deref(),
-    );
+    let dialog = adw::AlertDialog::new(Some(tr!("Speed").as_ref()), None);
     dialog.set_follows_content_size(false);
     dialog.set_content_width(400);
     dialog.set_extra_child(Some(&scale));

@@ -374,11 +374,6 @@ impl CanvasView {
 
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(shrimply_i18n::text("Speed").as_ref()));
-        if adjustment.mixed {
-            alert.setInformativeText(&NSString::from_str(
-                shrimply_i18n::text("Selected clips have different speeds.").as_ref(),
-            ));
-        }
         alert.setAccessoryView(Some(&accessory));
         alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Apply").as_ref()));
         alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Cancel").as_ref()));

@@ -1262,13 +1262,12 @@ DesktopWindow {
             timelineContextAnchor.y = y
             timelineContextMenu.present(timelineContextAnchor, bottomSheet)
         }
-        function onClipSpeedDialogRequested(multiplier, minimum, maximum, step, mixed) {
+        function onClipSpeedDialogRequested(multiplier, minimum, maximum, step) {
             timelineContextMenu.close()
             clipSpeedSlider.from = minimum
             clipSpeedSlider.to = maximum
             clipSpeedSlider.stepSize = step
             clipSpeedSlider.value = multiplier
-            clipSpeedDialog.mixed = mixed
             clipSpeedDialog.open()
         }
         function onTrackAddMenuRequested(x, y, bottomSheet) {
@@ -1316,7 +1315,6 @@ DesktopWindow {
 
     Dialog {
         id: clipSpeedDialog
-        property bool mixed: false
         title: backend.translate("Speed")
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -1329,12 +1327,6 @@ DesktopWindow {
         onRejected: timelineLoader.item?.finishClipSpeedDialog(false, clipSpeedSlider.value)
 
         contentItem: ColumnLayout {
-            Label {
-                Layout.fillWidth: true
-                visible: clipSpeedDialog.mixed
-                text: backend.translate("Selected clips have different speeds.")
-                wrapMode: Text.Wrap
-            }
             Label {
                 text: clipSpeedSlider.value.toLocaleString(Qt.locale(), "f", 2) + "×"
             }

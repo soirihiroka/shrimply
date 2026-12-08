@@ -1111,7 +1111,6 @@ pub struct ClipSpeedDialogValues {
     minimum: f64,
     maximum: f64,
     step: f64,
-    mixed: bool,
 }
 
 #[unsafe(no_mangle)]
@@ -1126,7 +1125,6 @@ pub extern "C" fn shrimply_qt_clip_speed_dialog_values() -> ClipSpeedDialogValue
                     minimum: ClipSpeedAdjustment::MINIMUM,
                     maximum: ClipSpeedAdjustment::MAXIMUM,
                     step: ClipSpeedAdjustment::STEP,
-                    mixed: adjustment.mixed,
                 }
             })
     })

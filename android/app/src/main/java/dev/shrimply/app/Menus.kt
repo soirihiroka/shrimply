@@ -288,7 +288,6 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
             title = { Text(tr("Speed")) },
             text = {
                 Column {
-                    if (adjustment.getBoolean("mixed")) Text(tr("Selected clips have different speeds."))
                     Text("%.2f×".format(value))
                     Slider(
                         value, { value = it }, enabled = enabled,
