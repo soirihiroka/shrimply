@@ -52,6 +52,7 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
     }
     match name {
         "get_editor_state" | "project_get" => value!(query::editor_state(snapshot)?),
+        "get_inspector" => crate::inspector::get(&snapshot.project, &decode!(GetInspectorRequest)),
         "list_project_files" => crate::text_files::list(
             &snapshot.project,
             decode!(ListProjectFilesRequest).prefix.as_deref(),
@@ -107,6 +108,7 @@ pub fn is_snapshot_query(name: &str) -> bool {
         name,
         "get_editor_state"
             | "project_get"
+            | "get_inspector"
             | "list_scopes"
             | "tracks_list"
             | "player_get"

@@ -37,6 +37,20 @@ macro_rules! command {
 
 pub static COMMANDS: &[Command] = &[
     command!(
+        "get_inspector",
+        "inspector get",
+        "Discover and read stored inspector properties by project, clip UUID, track UUID, and property ID, including TTS pronunciation glossary and modifier settings",
+        GetInspectorRequest,
+        true
+    ),
+    command!(
+        "set_inspector",
+        "inspector set",
+        "Edit a stored inspector property by ID with a JSON value, including TTS pronunciation glossary on an existing clip",
+        SetInspectorRequest,
+        false
+    ),
+    command!(
         "list_project_files",
         "project files list",
         "List project-owned text files and their digests",

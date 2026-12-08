@@ -790,7 +790,7 @@ fn card<T: Serialize>(
                 path.to_string(),
                 serde_json::to_value(default).expect("scene 3D default must serialize"),
             )],
-            fraction: None,
+            fractions: Vec::new(),
             commit_name,
             cancel_stabilization: false,
             paint_palette: false,

@@ -142,7 +142,7 @@ pub fn card(item: &shrimply_project_document::project::VideoItem) -> VideoCard {
     let mut card = VideoCard::new("pdf", "PDF", section);
     card.reset = Some(VideoReset {
         values: vec![(PAGE_PATH.to_string(), serde_json::Value::from(0))],
-        fraction: None,
+        fractions: Vec::new(),
         commit_name: "reset-pdf-page",
         cancel_stabilization: false,
         paint_palette: false,

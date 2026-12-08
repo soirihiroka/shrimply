@@ -187,5 +187,5 @@ There is no `thisComp`, `thisLayer`, or link to another property.
 Expressions cannot read keyframes, so `loopIn()`, `loopOut()`, and
 `valueAtTime()` have nothing to call.
 
-To loop a clip, open **Playback → Repeat** in the inspector
+To loop a clip that supports a repeat strategy, open **Options → Repeat** in the inspector
 and set **Strategy** to **Repeat** or **Ping Pong**.

@@ -5626,6 +5626,23 @@ id = "Iterasi pengoptimalan"
 pl = "Iteracje optymalizacji"
 ar = "تكرارات التحسين"
 
+["Options"]
+en = "Options"
+es = "Opciones"
+fr = "Options"
+de = "Optionen"
+ja = "オプション"
+zh-CN = "选项"
+zh-TW = "選項"
+ko = "옵션"
+ru = "Параметры"
+pt = "Opções"
+tr = "Seçenekler"
+it = "Opzioni"
+id = "Opsi"
+pl = "Opcje"
+ar = "الخيارات"
+
 ["Ordering"]
 en = "Ordering"
 es = "Orden"

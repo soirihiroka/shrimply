@@ -317,7 +317,7 @@ impl InspectorController {
         video
             .visual
             .iter()
-            .chain(&video.playback)
+            .chain(std::iter::once(&video.playback))
             .flat_map(|card| &card.section.controls)
             .find(|candidate| {
                 candidate.path == control.path

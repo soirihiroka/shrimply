@@ -4,33 +4,51 @@ use shrimply_project_document::project::{
     COMMON_FRAME_RATES, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
     MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, Time, VideoItem,
-    VisualMotionBlur,
+    VideoItemContent, VisualMotionBlur, default_playback_speed, native_playback_fps,
 };
 
 use crate::{ControlKind, InspectorControl, InspectorSection, NumberSpec};
 
-use super::VideoCard;
+use super::{VideoCard, VideoReset};
 
-pub fn speed(item: &VideoItem) -> VideoCard {
-    let value = shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
+pub(super) fn card(item: &VideoItem) -> VideoCard {
     let mut section = InspectorSection::default();
-    section.add(
-        InspectorControl::new(ControlKind::Fraction, "/playback_speed", "Value")
-            .components(fraction_components(value))
-            .number(NumberSpec {
-                drag_step: 0.05,
-                digits: 2,
-                unit: "x",
-                ..NumberSpec::default()
-            })
-            .width_characters(9)
-            .live_commit("video-speed"),
-    );
-    VideoCard::new("speed", "Speed", section).reset_fraction(
-        "/playback_speed",
-        shrimply_project_document::project::default_playback_speed(),
-        "video-speed",
-    )
+    let mut fractions = Vec::new();
+    if !(item.is_static_visual_media() || item.is_generated()) {
+        let value =
+            shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
+        let path = "/playback_speed";
+        section.add(
+            InspectorControl::new(ControlKind::Fraction, path, "Speed")
+                .components(fraction_components(value))
+                .number(NumberSpec {
+                    drag_step: 0.05,
+                    digits: 2,
+                    unit: "x",
+                    ..NumberSpec::default()
+                })
+                .width_characters(9)
+                .live_commit("video-speed"),
+        );
+        fractions.push((path, default_playback_speed()));
+    }
+    if !matches!(
+        item.content,
+        VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
+    ) {
+        let path = "/playback_fps";
+        section.add(frame_rate(path, item.playback_fps));
+        fractions.push((path, native_playback_fps()));
+    }
+    let mut card = VideoCard::new("playback", "Playback", section);
+    card.reset = Some(VideoReset {
+        values: Vec::new(),
+        fractions,
+        commit_name: "reset-video-playback",
+        cancel_stabilization: false,
+        paint_palette: false,
+    });
+    card
 }
 
 pub(super) fn set_fraction(
@@ -74,40 +92,22 @@ pub(super) fn set_fraction(
     Ok(true)
 }
 
-pub fn frame_rate(item: &VideoItem) -> VideoCard {
-    let mut choices = vec![(
-        fraction_text(shrimply_project_document::project::native_playback_fps()),
-        "Native".to_string(),
-    )];
+fn frame_rate(path: &str, fps: Fraction) -> InspectorControl {
+    let current = fraction_text(fps);
+    let mut choices = vec![(fraction_text(native_playback_fps()), "Native".to_string())];
     choices.extend(
         COMMON_FRAME_RATES
             .iter()
             .map(|rate| (fraction_text(rate.value), rate.label.to_string())),
     );
-    if choices
-        .iter()
-        .all(|(value, _)| value != &fraction_text(item.playback_fps))
-    {
+    if choices.iter().all(|(value, _)| value != &current) {
         choices.push((
-            fraction_text(item.playback_fps),
-            shrimply_project_document::project::fraction_as_label(item.playback_fps),
+            current.clone(),
+            shrimply_project_document::project::fraction_as_label(fps),
         ));
     }
-    let mut section = InspectorSection::default();
-    section.add(
-        crate::selector::selector(
-            "/playback_fps",
-            "FPS",
-            fraction_text(item.playback_fps),
-            choices,
-        )
-        .immediate_commit("video-frame-rate"),
-    );
-    VideoCard::new("frame-rate", "Frame rate", section).reset_fraction(
-        "/playback_fps",
-        shrimply_project_document::project::native_playback_fps(),
-        "reset-video-frame-rate",
-    )
+    crate::selector::selector(path, "Frame rate", current, choices)
+        .immediate_commit("video-frame-rate")
 }
 
 pub fn repeat(item: &VideoItem) -> VideoCard {
@@ -199,12 +199,7 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let result = match path {
-        "/repeat_strategy"
-            if matches!(
-                item.content,
-                shrimply_project_document::project::VideoItemContent::Ebi(_)
-            ) =>
-        {
+        "/repeat_strategy" if matches!(item.content, VideoItemContent::Ebi(_)) => {
             return Some(Err(
                 "Ebi repetition is defined in the source animation".into()
             ));

@@ -253,7 +253,7 @@ fn card(
 fn reset(path: &str, value: serde_json::Value, commit_name: &'static str) -> VideoReset {
     VideoReset {
         values: vec![(path.to_string(), value)],
-        fraction: None,
+        fractions: Vec::new(),
         commit_name,
         cancel_stabilization: false,
         paint_palette: false,

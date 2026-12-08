@@ -9,34 +9,23 @@ pub(super) fn categories(
     video: &VideoPresentation,
     details: &[InspectorDetail],
 ) -> Vec<InspectorCategory> {
-    let manim = video.manim.as_ref().into_iter().flat_map(manim_items);
     vec![
         InspectorCategory {
             key: "visual",
-            label: "Visual",
+            label: "Options",
             icon: CategoryIcon::Visual,
-            items: manim
-                .chain(
+            items: std::iter::once(item(video.playback.clone()))
+                .chain(video.manim.as_ref().into_iter().flat_map(manim_items))
+                .chain(video.visual.iter().cloned().map(item))
+                .chain(video.modifiers.iter().map(super::modifiers::visual))
+                .chain(std::iter::once(super::modifiers::menu(
+                    shrimply_inspector_core::ControlKind::VisualModifierMenu,
                     video
-                        .visual
+                        .modifier_choices
                         .iter()
-                        .cloned()
-                        .map(item)
-                        .chain(video.modifiers.iter().map(super::modifiers::visual))
-                        .chain(std::iter::once(super::modifiers::menu(
-                            shrimply_inspector_core::ControlKind::VisualModifierMenu,
-                            video.modifier_choices.iter().map(|c| {
-                                (c.key.clone(), c.label.to_string(), c.search_text.clone())
-                            }),
-                        ))),
-                )
+                        .map(|c| (c.key.clone(), c.label.to_string(), c.search_text.clone())),
+                )))
                 .collect(),
-        },
-        InspectorCategory {
-            key: "playback",
-            label: "Playback",
-            icon: CategoryIcon::Playback,
-            items: video.playback.iter().cloned().map(item).collect(),
         },
         InspectorCategory {
             key: "info",

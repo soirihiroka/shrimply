@@ -9,6 +9,7 @@ use shrimply_property_model::timeline_value::{
 };
 use uuid::Uuid;
 
+use crate::inspector::InspectorDocument;
 use crate::protocol::{
     DeleteKeyframesRequest, DeletePropertyExpressionRequest, KeyframeInput, KeyframeValue,
     UpsertKeyframesRequest, UpsertPropertyExpressionRequest,
@@ -252,8 +253,7 @@ fn edit_property(
     if !matches!(address.kind(), ItemKind::Video | ItemKind::Audio) {
         return Err("this clip does not contain timeline properties".into());
     }
-    let mut item = serde_json::to_value(project.item(address).ok_or("clip was not found")?)
-        .map_err(|error| error.to_string())?;
+    let mut item = address.read(project)?;
     let property = item
         .pointer_mut(path)
         .filter(|property| {
@@ -262,10 +262,6 @@ fn edit_property(
         })
         .ok_or_else(|| format!("timeline property {path} was not found"))?;
     edit(property)?;
-    project
-        .item_mut(address)
-        .expect("serialized clip must still exist")
-        .replace_from_json(item)
-        .map_err(|error| error.to_string())?;
+    address.replace(project, item)?;
     Ok(address.item_id())
 }

@@ -19,7 +19,7 @@ pub(super) fn categories(value: &Value, details: &[InspectorDetail]) -> Vec<Insp
         },
         InspectorCategory {
             key: "visual",
-            label: "Visual",
+            label: "Options",
             icon: CategoryIcon::Visual,
             items: vec![
                 layout_item(&caption).boxed(),

@@ -25,7 +25,7 @@ pub struct VideoPresentation {
     pub visual: Vec<VideoCard>,
     pub modifiers: Vec<crate::VisualModifierPresentation>,
     pub modifier_choices: Vec<crate::VisualModifierChoice>,
-    pub playback: Vec<VideoCard>,
+    pub playback: VideoCard,
     pub stream: Option<VideoStreamPresentation>,
     pub source_metadata: crate::info::SourceMetadata,
     pub blender: Option<BlenderSourcePresentation>,
@@ -92,7 +92,7 @@ pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoReset {
     pub values: Vec<(String, Value)>,
-    pub fraction: Option<(String, panko_core::Fraction)>,
+    pub fractions: Vec<(&'static str, panko_core::Fraction)>,
     pub commit_name: &'static str,
     pub cancel_stabilization: bool,
     pub paint_palette: bool,
@@ -134,35 +134,12 @@ impl VideoCard {
     }
 
     pub(crate) fn reset(
-        mut self,
+        self,
         path: impl Into<String>,
         value: Value,
         commit_name: &'static str,
     ) -> Self {
-        self.reset = Some(VideoReset {
-            values: vec![(path.into(), value)],
-            fraction: None,
-            commit_name,
-            cancel_stabilization: false,
-            paint_palette: false,
-        });
-        self
-    }
-
-    fn reset_fraction(
-        mut self,
-        path: impl Into<String>,
-        value: panko_core::Fraction,
-        commit_name: &'static str,
-    ) -> Self {
-        self.reset = Some(VideoReset {
-            values: Vec::new(),
-            fraction: Some((path.into(), value)),
-            commit_name,
-            cancel_stabilization: false,
-            paint_palette: false,
-        });
-        self
+        self.reset_fields([(path, value)], commit_name)
     }
 
     pub(crate) fn reset_fields(
@@ -175,7 +152,7 @@ impl VideoCard {
                 .into_iter()
                 .map(|(path, value)| (path.into(), value))
                 .collect(),
-            fraction: None,
+            fractions: Vec::new(),
             commit_name,
             cancel_stabilization: false,
             paint_palette: false,
@@ -224,14 +201,24 @@ impl InspectorController {
             return self.set_pdf_page(target, page, reset.commit_name);
         }
         let mut project = self.project.borrow_mut();
-        if let Some((path, value)) = &reset.fraction {
+        if !reset.fractions.is_empty() {
             let item = project
                 .video_item_mut(address)
                 .ok_or_else(|| "video item is no longer available".to_string())?;
-            if !playback::set_fraction(item, path, *value)? {
+            let mut updated = item.clone();
+            let mut changed = false;
+            let mut speed_changed = false;
+            for &(path, value) in &reset.fractions {
+                if playback::set_fraction(&mut updated, path, value)? {
+                    changed = true;
+                    speed_changed |= path == "/playback_speed";
+                }
+            }
+            if !changed {
                 return Ok(());
             }
-            let duration = (path == "/playback_speed").then(|| project.duration());
+            *item = updated;
+            let duration = speed_changed.then(|| project.duration());
             shrimply_project_document::project::commit_edit(&project, reset.commit_name);
             drop(project);
             player_state::refresh_project(
@@ -817,10 +804,7 @@ pub fn presentation(
     default_text_font: Option<&shrimply_property_model::FontFamily>,
 ) -> VideoPresentation {
     let value = serde_json::to_value(item).expect("video inspector item must serialize");
-    let static_visual = item.is_static_visual_media() || item.is_generated();
-
     let mut visual_items = Vec::new();
-    let mut playback_items = Vec::new();
 
     if let Some(live_card) = crate::live::video_card(address, item, runtime) {
         visual_items.push(live_card);
@@ -840,25 +824,6 @@ pub fn presentation(
     }
     if matches!(item.content, VideoItemContent::Pdf(_)) {
         visual_items.push(pdf::card(item));
-    }
-
-    if !static_visual {
-        playback_items.push(playback::speed(item));
-    }
-    if !matches!(
-        item.content,
-        VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
-    ) {
-        playback_items.push(playback::frame_rate(item));
-    }
-    if !matches!(
-        item.content,
-        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
-    ) {
-        playback_items.push(playback::motion_blur(item));
-    }
-    if !matches!(item.content, VideoItemContent::Ebi(_)) {
-        playback_items.push(playback::repeat(item));
     }
 
     if let VideoItemContent::Background(background) = &item.content {
@@ -892,6 +857,15 @@ pub fn presentation(
     if let Some(transform) = crate::transform::card(project, address, item, runtime) {
         visual_items.push(transform);
     }
+    if !matches!(
+        item.content,
+        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+    ) {
+        visual_items.push(playback::motion_blur(item));
+    }
+    if !matches!(item.content, VideoItemContent::Ebi(_)) {
+        visual_items.push(playback::repeat(item));
+    }
 
     VideoPresentation {
         item_id: item.id,
@@ -900,7 +874,7 @@ pub fn presentation(
         visual: visual_items,
         modifiers: crate::visual_modifier_presentations(project, address, item, runtime),
         modifier_choices: crate::visual_modifier_catalog(item),
-        playback: playback_items,
+        playback: playback::card(item),
         stream: matches!(item.content, VideoItemContent::Media).then_some(
             VideoStreamPresentation {
                 selected: item.track_id,

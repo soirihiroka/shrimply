@@ -1420,8 +1420,11 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
 }
 
 pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<(String, Value)> {
+    use shrimply_editing_api::inspector::{InspectorDocument, ProjectTarget};
     match target {
-        InspectorTarget::Project => Some(("Project".to_string(), serialize(project))),
+        InspectorTarget::Project => {
+            Some(("Project".to_string(), ProjectTarget.read(project).ok()?))
+        }
         InspectorTarget::MediaBin => Some(("Media Bin".to_owned(), Value::Null)),
         InspectorTarget::Performance => Some(("Performance".to_owned(), Value::Null)),
         InspectorTarget::Item(address) => {
@@ -1432,7 +1435,7 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
                 ItemRef::Video(item) => video_title(item),
                 ItemRef::Audio(item) => audio_title(item),
             };
-            Some((title.to_string(), serialize(&item)))
+            Some((title.to_string(), address.read(project).ok()?))
         }
         InspectorTarget::Transition { item, side } => {
             let (title, value) = match project.item(item)? {
@@ -1478,13 +1481,13 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
             Some((title.to_string(), value))
         }
         InspectorTarget::Track(address) => {
-            let (title, value) = match project.track(address)? {
-                TrackRef::Comment(track) => ("Comment Track", serialize(track)),
-                TrackRef::Caption(track) => ("Caption Track", serialize(track)),
-                TrackRef::Video(track) => ("Video Track", serialize(track)),
-                TrackRef::Audio(track) => ("Audio Track", serialize(track)),
+            let title = match project.track(address)? {
+                TrackRef::Comment(_) => "Comment Track",
+                TrackRef::Caption(_) => "Caption Track",
+                TrackRef::Video(_) => "Video Track",
+                TrackRef::Audio(_) => "Audio Track",
             };
-            Some((title.to_string(), value))
+            Some((title.to_string(), address.read(project).ok()?))
         }
     }
 }
@@ -1494,18 +1497,13 @@ pub(crate) fn replace_target(
     target: &InspectorTarget,
     value: Value,
 ) -> Result<(), String> {
+    use shrimply_editing_api::inspector::{InspectorDocument, ProjectTarget};
     match target {
         InspectorTarget::MediaBin | InspectorTarget::Performance => {
             return Err("the inspector view has no editable timeline target".into());
         }
-        InspectorTarget::Project => project
-            .replace_from_json(value)
-            .map_err(|error| format!("invalid inspector value: {error}"))?,
-        InspectorTarget::Item(address) => project
-            .item_mut(address)
-            .ok_or_else(|| "inspector item is no longer available".to_string())?
-            .replace_from_json(value)
-            .map_err(|error| format!("invalid inspector value: {error}"))?,
+        InspectorTarget::Project => ProjectTarget.replace(project, value)?,
+        InspectorTarget::Item(address) => address.replace(project, value)?,
         InspectorTarget::Transition { item, side } => match project
             .item_mut(item)
             .ok_or_else(|| "inspector transition is no longer available".to_string())?
@@ -1537,11 +1535,7 @@ pub(crate) fn replace_target(
                 return Err("captions do not have inspector transitions".to_string());
             }
         },
-        InspectorTarget::Track(address) => project
-            .track_mut(address)
-            .ok_or_else(|| "inspector track is no longer available".to_string())?
-            .replace_from_json(value)
-            .map_err(|error| format!("invalid inspector value: {error}"))?,
+        InspectorTarget::Track(address) => address.replace(project, value)?,
     }
     Ok(())
 }
