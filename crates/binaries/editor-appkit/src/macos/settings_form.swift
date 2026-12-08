@@ -5,11 +5,12 @@ import SwiftUI
 @_cdecl("shrimply_settings_layout")
 public func layoutSettings(
     _ windowPointer: UnsafeRawPointer, _ navigationPointer: UnsafeRawPointer,
-    _ formPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer?, _ donePointer: UnsafeRawPointer
+    _ formPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ donePointer: UnsafeRawPointer
 ) {
     let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
     let navigation = Unmanaged<NSScrollView>.fromOpaque(navigationPointer).takeUnretainedValue()
     let form = Unmanaged<NSView>.fromOpaque(formPointer).takeUnretainedValue()
+    let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
     let done = Unmanaged<NSButton>.fromOpaque(donePointer).takeUnretainedValue()
     let bounds = window.contentView!.bounds
     let content = NSView(frame: bounds)
@@ -25,26 +26,15 @@ public func layoutSettings(
         view.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(view)
     }
-    navigation.translatesAutoresizingMaskIntoConstraints = false
-    sidebar.addSubview(navigation)
-
-    let margin: CGFloat = 20
-    var formTop = content.topAnchor
-    var formTopInset: CGFloat = 0
-    if let searchPointer {
-        let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
-        search.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(search)
-        NSLayoutConstraint.activate([
-            search.topAnchor.constraint(equalTo: content.topAnchor, constant: margin),
-            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
-            search.widthAnchor.constraint(equalToConstant: 220),
-        ])
-        formTop = search.bottomAnchor
-        formTopInset = 8
+    for view in [search, navigation] {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(view)
     }
 
+    let margin: CGFloat = 20
     done.controlSize = .large
+    done.setButtonType(.momentaryPushIn)
+    done.bezelColor = .controlAccentColor
     done.keyEquivalent = "\r"
     window.contentView = content
     window.defaultButtonCell = done.cell as? NSButtonCell
@@ -56,9 +46,12 @@ public func layoutSettings(
         sidebar.topAnchor.constraint(equalTo: content.topAnchor),
         sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         sidebar.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.30),
+        search.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 14),
+        search.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+        search.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
         navigation.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
         navigation.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-        navigation.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 12),
+        navigation.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
         navigation.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
         divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
         divider.topAnchor.constraint(equalTo: content.topAnchor),
@@ -66,7 +59,7 @@ public func layoutSettings(
         divider.widthAnchor.constraint(equalToConstant: 1),
         form.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
         form.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-        form.topAnchor.constraint(equalTo: formTop, constant: formTopInset),
+        form.topAnchor.constraint(equalTo: content.topAnchor),
         form.bottomAnchor.constraint(equalTo: footer.topAnchor),
         footer.leadingAnchor.constraint(equalTo: form.leadingAnchor),
         footer.trailingAnchor.constraint(equalTo: form.trailingAnchor),
@@ -89,12 +82,15 @@ public func createSettingsForm() -> UnsafeMutableRawPointer {
 @MainActor
 @_cdecl("shrimply_settings_form_update")
 public func updateSettingsForm(
-    _ host: UnsafeRawPointer, _ page: UnsafeRawPointer, _ sections: UnsafeRawPointer
+    _ host: UnsafeRawPointer, _ page: UnsafeRawPointer, _ sections: UnsafeRawPointer, _ section: Int,
+    _ scrollRequest: UInt64
 ) {
     let view = settingsHost(host)
     view.rootView = SettingsForm(
         page: Unmanaged<NSString>.fromOpaque(page).takeUnretainedValue() as String,
         sections: Unmanaged<NSArray>.fromOpaque(sections).takeUnretainedValue() as? [[Any]] ?? [],
+        targetSection: section,
+        scrollRequest: scrollRequest,
         editor: view.rootView.editor
     )
 }
@@ -172,6 +168,8 @@ public func makeListControls(
 private struct SettingsForm: View {
     var page = ""
     var sections: [[Any]] = []
+    var targetSection = -1
+    var scrollRequest: UInt64 = 0
     @ObservedObject var editor = SettingsEditor()
 
     private var hasLists: Bool {
@@ -179,17 +177,24 @@ private struct SettingsForm: View {
     }
 
     var body: some View {
-        Group {
-            if hasLists {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        groups
+        ScrollViewReader { scroll in
+            Group {
+                if hasLists {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            groups
+                        }
+                        .padding(20)
                     }
-                    .padding(20)
+                } else {
+                    Form { groups }
+                        .formStyle(.grouped)
                 }
-            } else {
-                Form { groups }
-                    .formStyle(.grouped)
+            }
+            .onChange(of: scrollRequest, initial: true) {
+                if targetSection >= 0 {
+                    scroll.scrollTo(targetSection, anchor: .top)
+                }
             }
         }
         .id(page)
@@ -213,12 +218,14 @@ private struct SettingsForm: View {
                     .background(.fill.quaternary)
                     .clipShape(.rect(cornerRadius: 12))
                 }
+                .id(index)
             } else {
                 Section {
                     rows(section)
                 } header: {
                     heading(section)
                 }
+                .id(index)
             }
         }
     }
@@ -302,7 +309,7 @@ private struct SettingsRow: View {
             AppKitControl(view: view, fullWidth: false)
                 .controlSize(view is NSSwitch ? .mini : .small)
                 .disabled((view as? NSButton)?.isEnabled == false)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
                 .id(numberPicker ? nil : ObjectIdentifier(view))
         } else if let text = value as? String {
             Text(text)

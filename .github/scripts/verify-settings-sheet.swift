@@ -40,7 +40,7 @@ struct SettingsSheetCheck {
         let form = createSettingsForm()
         let page: NSString = "shortcuts:all"
         let sections: NSArray = [[["Editor"], ["Export media", "", "⌘E"], ["Settings", "", "⌘,"]]]
-        updateSettingsForm(form, Unmanaged.passUnretained(page).toOpaque(), Unmanaged.passUnretained(sections).toOpaque())
+        updateSettingsForm(form, Unmanaged.passUnretained(page).toOpaque(), Unmanaged.passUnretained(sections).toOpaque(), 0, 1)
         layoutSettings(
             Unmanaged.passUnretained(sheet).toOpaque(), Unmanaged.passUnretained(navigation).toOpaque(),
             form, Unmanaged.passUnretained(search).toOpaque(), Unmanaged.passUnretained(done).toOpaque()
@@ -65,6 +65,7 @@ struct SettingsSheetCheck {
                     sheet.standardWindowButton($0)?.isHidden ?? true
                 })
                 precondition(sheet.defaultButtonCell === done.cell)
+                precondition(done.keyEquivalent == "\r" && done.bezelColor != nil)
                 let content = sheet.contentView!
                 content.layoutSubtreeIfNeeded()
                 let summary = "Sheet content \(content.bounds), navigation \(navigation.frame), Done \(done.frame)"
@@ -76,6 +77,8 @@ struct SettingsSheetCheck {
                 )
                 precondition(abs(content.bounds.width - size.width) < 1, summary)
                 precondition(abs(navigation.frame.width - content.bounds.width * 0.30) < 1, summary)
+                precondition(search.frame.maxY > navigation.frame.maxY)
+                precondition(search.frame.maxX < navigation.frame.maxX && search.superview === navigation.superview)
                 precondition(done.frame.minY >= 0 && done.frame.maxY < 64, summary)
                 precondition(abs(done.alignmentRect(forFrame: done.frame).maxX - (content.bounds.maxX - 20)) < 1, summary)
                 print("Verified native sheet attachment, split sidebar and bottom-right Done. \(summary)")
