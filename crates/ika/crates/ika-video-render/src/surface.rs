@@ -6,6 +6,11 @@ mod graphics;
 pub use graphics::{Layer, Sampling};
 
 const GPU_TIMEOUT_NS: u64 = 5_000_000_000;
+// The Android UI thread can wait for its renderer to acknowledge a hidden window.
+#[cfg(target_os = "android")]
+const SURFACE_ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000 / 60;
+#[cfg(not(target_os = "android"))]
+const SURFACE_ACQUIRE_TIMEOUT_NS: u64 = GPU_TIMEOUT_NS;
 
 #[derive(Default, PartialEq)]
 enum Retirement {
@@ -358,7 +363,12 @@ impl Renderer {
             self.graphics = Some(graphics);
         }
         self.validate_timestamp(timestamp_ns);
-        let Some((index, suboptimal)) = self.acquire() else {
+        let acquire_timeout = if timestamp_ns.is_some() {
+            GPU_TIMEOUT_NS
+        } else {
+            SURFACE_ACQUIRE_TIMEOUT_NS
+        };
+        let Some((index, suboptimal)) = self.acquire(acquire_timeout) else {
             return Ok(false);
         };
         let command = self
@@ -447,13 +457,13 @@ impl Renderer {
         self.retirement = Retirement::FirstPresent;
     }
 
-    fn acquire(&mut self) -> Option<(usize, bool)> {
+    fn acquire(&mut self, timeout_ns: u64) -> Option<(usize, bool)> {
         self.wait_frame().expect("native surface fence timed out");
         unsafe {
             let _stage = shrimply_profiling::measure("GPU / Surface acquire image");
             match self.swapchain_api.acquire_next_image(
                 self.swapchain,
-                GPU_TIMEOUT_NS,
+                timeout_ns,
                 self.acquired,
                 vk::Fence::null(),
             ) {
@@ -472,6 +482,7 @@ impl Renderer {
                     self.recreate = true;
                     None
                 }
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => None,
                 Err(error) => panic!("acquire native surface image ({error})"),
             }
         }
