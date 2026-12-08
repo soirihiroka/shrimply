@@ -5,8 +5,10 @@ pub use shrimply_project_types::LiveVideoCodec;
 mod alpha;
 #[cfg(all(feature = "stream", target_os = "android"))]
 mod android;
+#[cfg(feature = "stream")]
+mod scaler;
 
-pub const STREAM_MAX_LONG_EDGE: u32 = 960;
+pub const STREAM_MAX_LONG_EDGE: u32 = 1280;
 
 #[derive(Clone, Debug)]
 pub struct LiveEncodedPacket {
@@ -42,13 +44,14 @@ pub fn stream_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u
 mod codec_impl {
     #[cfg(target_os = "android")]
     use super::android::EncoderSurface;
+    use super::scaler::FrameScaler;
     use super::*;
     use crate::live_preview::{CapturedFrame, PixelFormat, packed_rows};
     use ffmpeg::{codec, format::Pixel, frame, picture, software::scaling};
     use ffmpeg_next as ffmpeg;
 
-    const DEFAULT_STREAM_FPS: i32 = 24;
-    const DEFAULT_BITRATE_BPS: usize = 750_000;
+    const DEFAULT_STREAM_FPS: i32 = 60;
+    const DEFAULT_BITRATE_BPS: usize = 3_000_000;
     const RATE_CONTROL_BUFFER_BITS: usize = DEFAULT_BITRATE_BPS / 4;
     const KEYFRAME_INTERVAL_SECONDS: u32 = 2;
     const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
@@ -145,7 +148,7 @@ mod codec_impl {
         codec: LiveVideoCodec,
         hardware: bool,
         encoder: codec::encoder::video::Encoder,
-        scaler: Option<scaling::Context>,
+        scaler: FrameScaler,
         output_dims: (u32, u32),
         pixel: Pixel,
         input_frame: frame::Video,
@@ -178,7 +181,7 @@ mod codec_impl {
                 codec: opened.codec,
                 hardware: opened.hardware,
                 encoder: opened.encoder,
-                scaler: None,
+                scaler: FrameScaler::new()?,
                 output_dims,
                 pixel: opened.pixel,
                 input_frame: frame::Video::empty(),
@@ -355,36 +358,10 @@ mod codec_impl {
             } else {
                 Vec::new()
             };
-            let source_format = (source.format(), source.width(), source.height());
             let output_format = (self.pixel, self.output_dims.0, self.output_dims.1);
-            let encoded = if !with_alpha && source_format == output_format {
-                source
-            } else {
-                if self.scaler.as_ref().is_none_or(|scaler| {
-                    let input = scaler.input();
-                    (input.format, input.width, input.height) != source_format
-                }) {
-                    self.scaler = Some(
-                        scaling::Context::get(
-                            source_format.0,
-                            source_format.1,
-                            source_format.2,
-                            self.pixel,
-                            self.output_dims.0,
-                            self.output_dims.1,
-                            scaling::Flags::BILINEAR,
-                        )
-                        .map_err(|error| error.to_string())?,
-                    );
-                }
-                prepare_frame(&mut self.encoded_frame, output_format);
-                self.scaler
-                    .as_mut()
-                    .expect("scaler initialized")
-                    .run(source, &mut self.encoded_frame)
-                    .map_err(|error| error.to_string())?;
-                &mut self.encoded_frame
-            };
+            prepare_frame(&mut self.encoded_frame, output_format);
+            self.scaler.run(source, &mut self.encoded_frame)?;
+            let encoded = &mut self.encoded_frame;
             encoded.set_pts(Some(pts));
             encoded.set_kind(if self.force_keyframe {
                 picture::Type::I

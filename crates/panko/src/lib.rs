@@ -469,6 +469,12 @@ impl Color<u8> {
         self
     }
 
+    pub fn premultiply(self) -> Self {
+        let alpha = u16::from(self.a);
+        let channel = |value: u8| ((u16::from(value) * alpha + 127) / 255) as u8;
+        Self::new(channel(self.r), channel(self.g), channel(self.b), self.a)
+    }
+
     /// Convert premultiplied channels to straight alpha, retaining fully transparent bytes.
     pub fn unpremultiply(self) -> Self {
         if self.a == 0 || self.a == u8::MAX {

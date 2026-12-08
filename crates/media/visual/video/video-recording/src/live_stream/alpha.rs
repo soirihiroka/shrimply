@@ -1,10 +1,10 @@
 use std::{collections::VecDeque, io::Write};
 
-use ffmpeg_next::{format::Pixel, frame::Video, software::scaling};
+use ffmpeg_next::{format::Pixel, frame::Video};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use panko::Color;
 
-use super::STREAM_MAX_LONG_EDGE;
+use super::{STREAM_MAX_LONG_EDGE, scaler::FrameScaler};
 
 const MAX_PENDING_MASKS: usize = 64;
 
@@ -40,25 +40,15 @@ impl PendingMasks {
 
 pub(super) struct Resizer {
     pub(super) input: (Pixel, u32, u32),
-    scaler: scaling::Context,
+    scaler: FrameScaler,
     frame: Video,
 }
 
 impl Resizer {
     pub(super) fn new(input: (Pixel, u32, u32), output: (u32, u32)) -> Result<Self, String> {
-        let scaler = scaling::Context::get(
-            input.0,
-            input.1,
-            input.2,
-            input.0,
-            output.0,
-            output.1,
-            scaling::Flags::BILINEAR,
-        )
-        .map_err(|error| error.to_string())?;
         Ok(Self {
             input,
-            scaler,
+            scaler: FrameScaler::new()?,
             frame: Video::new(input.0, output.0, output.1),
         })
     }
@@ -72,18 +62,11 @@ impl Resizer {
         if !premultiplied {
             map_pixels(source, |pixel| {
                 if pixel[3] != u8::MAX {
-                    *pixel = Color::from_srgba(
-                        Color::<f32>::from(Color::from(*pixel))
-                            .premultiply()
-                            .to_array(),
-                    )
-                    .to_array();
+                    *pixel = Color::from(*pixel).premultiply().to_array();
                 }
             });
         }
-        self.scaler
-            .run(source, &mut self.frame)
-            .map_err(|error| error.to_string())?;
+        self.scaler.run(source, &mut self.frame)?;
         unpremultiply(&mut self.frame);
         Ok(&mut self.frame)
     }
