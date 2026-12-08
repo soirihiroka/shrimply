@@ -29,7 +29,7 @@ pub(super) fn presentation(
             value.use_embedded_braw_lut.to_string(),
             "edit-color-grading-lut",
             modifier_id,
-            &[("false", "LUT file"), ("true", "Embedded BRAW LUT")],
+            &[("false", "LUT file"), ("true", "Embedded")],
         ));
     }
 

@@ -157,15 +157,62 @@ impl ColorGradingSpec {
     }
 }
 
-/// Read a BRAW display LUT that the decoder has left unapplied.
-pub fn read_braw_grading_lut(reader: &mut (impl Read + Seek)) -> Result<CubeLut, &'static str> {
+/// Read the embedded look. An empty result means the decoder already applies it.
+pub fn read_braw_grading_lut(
+    reader: &mut (impl Read + Seek),
+) -> Result<Option<CubeLut>, &'static str> {
     let metadata = shrimply_braw::ClipIndex::parse(reader)?.metadata;
-    if metadata.embedded_lut.is_some() && metadata.apply_embedded_lut() {
-        return Err("The BRAW decoder already applies this clip's embedded LUT");
-    }
+    let applied = metadata.apply_embedded_lut();
     metadata
         .embedded_lut
+        .map(|lut| (!applied).then_some(lut))
         .ok_or("This BRAW clip has no embedded LUT")
+}
+
+/// Identify the look or technical conversion for a new BRAW grade.
+pub fn read_braw_input_transform(
+    reader: &mut (impl Read + Seek),
+) -> Result<BrawInputTransform, &'static str> {
+    use shrimply_braw::{DevelopOptions, Gamut, TransferCurve};
+
+    let metadata = shrimply_braw::ClipIndex::parse(reader)?.metadata;
+    if metadata.embedded_lut.is_some() {
+        return Ok(BrawInputTransform::Embedded);
+    }
+    let options = DevelopOptions::from_clip_metadata(&metadata);
+    let transfer = match options.transfer {
+        TransferCurve::Linear => ColorGradingTransfer::Linear,
+        TransferCurve::BmdFilmGen4 => ColorGradingTransfer::BmdFilmGen4,
+        TransferCurve::BmdFilmGen5 => ColorGradingTransfer::BmdFilmGen5,
+        TransferCurve::AcesCct => ColorGradingTransfer::AcesCct,
+        TransferCurve::BmdExtendedVideo => ColorGradingTransfer::BmdExtendedVideo,
+        TransferCurve::Rec709 => ColorGradingTransfer::Rec709,
+        TransferCurve::BmdCustom => return Ok(BrawInputTransform::AsShot),
+    };
+    let gamut = match options.gamut {
+        Gamut::Rec709 => ColorGradingGamut::Rec709,
+        Gamut::BmdWideGamutGen5 => ColorGradingGamut::BmdWideGamutGen5,
+        Gamut::P3D65 => ColorGradingGamut::P3D65,
+        Gamut::Rec2020 => ColorGradingGamut::Rec2020,
+    };
+    if gamut == ColorGradingGamut::Rec709
+        && matches!(
+            transfer,
+            ColorGradingTransfer::BmdExtendedVideo | ColorGradingTransfer::Rec709
+        )
+    {
+        return Ok(BrawInputTransform::AsShot);
+    }
+    Ok(BrawInputTransform::Convert { transfer, gamut })
+}
+
+pub enum BrawInputTransform {
+    Embedded,
+    Convert {
+        transfer: ColorGradingTransfer,
+        gamut: ColorGradingGamut,
+    },
+    AsShot,
 }
 
 struct CachedLut {

@@ -47,7 +47,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_inspector_core::InspectorTarget;
-use shrimply_project_document::project::{ItemAddress, Project, VideoItem};
+use shrimply_project_document::project::{ItemAddress, Project};
 
 type KeyframeGraphViewStates =
     Rc<RefCell<HashMap<String, shrimply_components_gtk::ui::SharedFrameGraphState>>>;
@@ -372,15 +372,30 @@ fn rebuild(
         }
         _ => None,
     };
-    let preview_item = if let InspectorTarget::Item(item) = &target
-        && let Some(video) = project.borrow().video_item(item)
-    {
-        validate_preview_focus(&state.preview_focus, item, video);
-        Some(item.clone())
+    let focused_preview = preview_focus::snapshot(&state.preview_focus);
+    let (preview_item, keep_focus) = if let InspectorTarget::Item(item) = &target {
+        let project = project.borrow();
+        project
+            .video_item(item)
+            .map(|video| {
+                let keep_focus = focused_preview.as_ref().is_some_and(|focused| {
+                    shrimply_inspector_core::item::valid_preview_focus(
+                        &focused.item,
+                        focused.target,
+                        item,
+                        video,
+                    )
+                });
+                (Some(item.clone()), keep_focus)
+            })
+            .unwrap_or_default()
     } else {
-        preview_focus::clear(&state.preview_focus);
-        None
+        (None, false)
     };
+    // Clearing focus synchronously cancels preview interactions and may edit the project.
+    if focused_preview.is_some() && !keep_focus {
+        preview_focus::clear(&state.preview_focus);
+    }
 
     let context = InspectorContext {
         inspector_core: state.core.clone(),
@@ -439,22 +454,4 @@ fn rebuild(
         let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
         adjustment.set_value(scroll_value.clamp(adjustment.lower(), max));
     });
-}
-
-fn validate_preview_focus(
-    preview_focus: &SharedPreviewFocus,
-    address: &ItemAddress,
-    item: &VideoItem,
-) {
-    let Some(focused) = preview_focus::snapshot(preview_focus) else {
-        return;
-    };
-    if !shrimply_inspector_core::item::valid_preview_focus(
-        &focused.item,
-        focused.target,
-        address,
-        item,
-    ) {
-        preview_focus::clear(preview_focus);
-    }
 }
