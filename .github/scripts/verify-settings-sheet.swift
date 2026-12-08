@@ -50,9 +50,7 @@ struct SettingsSheetCheck {
         parent.center()
         parent.makeKeyAndOrderFront(nil)
         app.activate()
-        sheet.setContentSize(size)
         sheet.contentView!.layoutSubtreeIfNeeded()
-        print("Before attaching: \(sheet.frame), content \(sheet.contentView!.bounds)")
         parent.beginSheet(sheet) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 precondition(parent.attachedSheet == nil)
