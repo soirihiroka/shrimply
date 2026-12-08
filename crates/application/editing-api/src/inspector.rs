@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use shrimply_project_document::project::{AudioSource, Project, normalize_tags};
-use shrimply_tts::TtsSettings;
+use shrimply_tts::{TtsSettings, TtsValue};
 use uuid::Uuid;
 
 use crate::edit::MutationResult;
@@ -143,21 +143,18 @@ trait Catalog: InspectorDocument + Sized + 'static {
     fn affected(&self, _project: &Project) -> Result<MutationResult, String> {
         Ok(MutationResult::default())
     }
-
-    fn writer(&self, root: &Value, property: &Property<'_>) -> Option<&'static Field<Self>> {
-        Self::WRITERS
-            .iter()
-            .find(|field| field.applies(root, &property.id, property.value))
-    }
 }
 
 impl<T: Catalog> Inspector for T {
     fn get(&self, project: &Project, id: Option<&str>) -> Result<Value, String> {
         let root = self.read(project)?;
-        let properties = properties(self, &root);
+        let properties = properties(self, &root, id);
         if let Some(id) = id {
-            return Ok(json!({"target": self.summary(), "property": find(properties, id)?}));
+            return Ok(
+                json!({"target": self.summary(), "property": find(properties, id)?.describe()}),
+            );
         }
+        let properties: Vec<_> = properties.iter().map(Property::describe).collect();
         Ok(json!({"target": self.summary(), "properties": properties}))
     }
 
@@ -167,15 +164,16 @@ impl<T: Catalog> Inspector for T {
         request: &SetInspectorRequest,
     ) -> Result<MutationResult, String> {
         let mut root = self.read(project)?;
-        let property = find(properties(self, &root), &request.property_id)?;
-        let field = self
-            .writer(&root, &property)
+        let id = &request.property_id;
+        let property = find(properties(self, &root, Some(id)), id)?;
+        let write = property
+            .write
             .ok_or_else(|| format!("inspector property {} is read-only", property.id))?;
         let path = property.pointer;
         if !replace_field(&mut root, &path, request.value.clone())? {
             return Ok(MutationResult::default());
         }
-        (field.write)(self, project, Edit { path: &path, root })?;
+        write(self, project, Edit { path: &path, root })?;
         self.affected(project)
     }
 }
@@ -342,9 +340,7 @@ impl Catalog for ClipAddress {
                 crate::edit::set_properties(project, &request).map(|_| ())
             },
         ),
-        Field::pattern(clip_field, |item, project, edit| {
-            item.replace(project, edit.root)
-        }),
+        Field::pattern(clip_field, set_clip_field),
     ];
 
     fn summary(&self) -> Value {
@@ -399,12 +395,17 @@ fn set_tts_input(
     let key = input_path
         .strip_prefix("/source/inputs/")
         .expect("TTS input key");
-    let value = decode(
+    let value: TtsValue = decode(
         edit.root
             .pointer_mut(input_path)
             .expect("edited TTS input")
             .take(),
     )?;
+    if let TtsValue::Number { value } = &value
+        && !panko_core::fraction_is_finite(*value)
+    {
+        return Err("TTS input number must be finite".into());
+    }
     tts_settings_mut(project, item)?
         .inputs
         .insert(key.replace("~1", "/").replace("~0", "~"), value);
@@ -413,7 +414,26 @@ fn set_tts_input(
 
 fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
     // Attachment, identity, collection structure and timeline geometry have separate operations.
-    const FIELDS: &[&str] = &["/text", "/enabled", "/beat_detection", "/speed_method"];
+    const FIELDS: &[&str] = &[
+        "/text",
+        "/color",
+        "/enabled",
+        "/beat_detection",
+        "/speed_method",
+        "/styling_enabled",
+        "/layout_enabled",
+        "/h_align",
+        "/v_align",
+        "/position_x",
+        "/position_y",
+        "/font",
+        "/font_scale",
+        "/writing_direction",
+        "/edge_style",
+        "/text_color",
+        "/background_color",
+        "/edge_color",
+    ];
     const GROUPS: &[&str] = &[
         "transform",
         "compositing",
@@ -425,7 +445,16 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
         "transitions",
         "color",
     ];
-    const CONTENT: &[&str] = &["text", "shape", "background", "pdf", "blender"];
+    const CONTENT: &[&str] = &[
+        "text",
+        "shape",
+        "background",
+        "pdf",
+        "blender",
+        "layered_image",
+        "obj",
+        "gaussian",
+    ];
     const READ_ONLY: &[&str] = &[
         "id",
         "kind",
@@ -441,7 +470,8 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
         "cache",
         "cache_key",
         "analysis",
-        "source",
+        "analysis_generation",
+        "track_id",
         "expression",
     ];
     let Some((group, _)) = id.strip_prefix('/').and_then(|id| id.split_once('/')) else {
@@ -451,7 +481,8 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
         && root["content"]["kind"]
             .as_str()
             .is_some_and(|kind| CONTENT.contains(&kind));
-    (GROUPS.contains(&group) || content)
+    let generator = group == "source" && root["source"]["kind"] == "generator";
+    (GROUPS.contains(&group) || content || generator)
         && !id.split('/').any(|segment| READ_ONLY.contains(&segment))
         && (matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_))
             || value
@@ -459,34 +490,77 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
                 .is_some_and(|values| !values.is_empty() && values.iter().all(Value::is_number)))
 }
 
-#[derive(serde::Serialize)]
-struct Property<'a> {
-    id: String,
-    #[serde(skip)]
-    pointer: String,
-    value: &'a Value,
-    writable: bool,
+fn set_clip_field(item: &ClipAddress, project: &mut Project, edit: Edit<'_>) -> Result<(), String> {
+    fn numbers_in_range(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number
+                .as_f64()
+                .is_some_and(|value| value.abs() <= f64::from(f32::MAX)),
+            Value::Array(values) => values.iter().all(numbers_in_range),
+            Value::Object(fields) => fields.values().all(numbers_in_range),
+            _ => true,
+        }
+    }
+
+    // Some stored JSON numbers narrow to f32 during deserialization.
+    let value = edit
+        .root
+        .pointer(edit.path)
+        .expect("edited inspector field");
+    if !numbers_in_range(value) {
+        return Err("inspector number is out of range".into());
+    }
+    item.replace(project, edit.root)
 }
 
-fn find<'a>(properties: Vec<Property<'a>>, id: &str) -> Result<Property<'a>, String> {
+struct Property<'a, T> {
+    id: String,
+    pointer: String,
+    value: &'a Value,
+    write: Option<Setter<T>>,
+}
+
+impl<T> Property<'_, T> {
+    fn describe(&self) -> Value {
+        json!({"id": self.id, "value": self.value, "writable": self.write.is_some()})
+    }
+}
+
+fn find<'a, T>(properties: Vec<Property<'a, T>>, id: &str) -> Result<Property<'a, T>, String> {
     properties
         .into_iter()
         .find(|property| property.id == id)
         .ok_or_else(|| format!("inspector property {id} was not found"))
 }
 
-fn properties<'a>(catalog: &impl Catalog, root: &'a Value) -> Vec<Property<'a>> {
-    fn visit<'a>(
-        catalog: &impl Catalog,
+fn properties<'a, T: Catalog>(
+    catalog: &T,
+    root: &'a Value,
+    requested: Option<&str>,
+) -> Vec<Property<'a, T>> {
+    fn visit<'a, T: Catalog>(
+        catalog: &T,
         root: &Value,
-        mut property: Property<'a>,
-        output: &mut Vec<Property<'a>>,
+        requested: Option<&str>,
+        mut property: Property<'a, T>,
+        output: &mut Vec<Property<'a, T>>,
     ) {
-        if !property.id.is_empty() && !catalog.include(&property.id) {
+        if !property.id.is_empty()
+            && (!catalog.include(&property.id)
+                || requested.is_some_and(|id| {
+                    id != property.id
+                        && !id
+                            .strip_prefix(property.id.as_str())
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                }))
+        {
             return;
         }
-        property.writable = catalog.writer(root, &property).is_some();
-        if property.writable {
+        property.write = T::WRITERS
+            .iter()
+            .find(|field| field.applies(root, &property.id, property.value))
+            .map(|field| field.write);
+        if property.write.is_some() {
             output.push(property);
             return;
         }
@@ -494,11 +568,12 @@ fn properties<'a>(catalog: &impl Catalog, root: &'a Value) -> Vec<Property<'a>> 
             visit(
                 catalog,
                 root,
+                requested,
                 Property {
                     id: format!("{}/{id}", property.id),
                     pointer: format!("{}/{pointer}", property.pointer),
                     value,
-                    writable: false,
+                    write: None,
                 },
                 output,
             );
@@ -528,11 +603,12 @@ fn properties<'a>(catalog: &impl Catalog, root: &'a Value) -> Vec<Property<'a>> 
     visit(
         catalog,
         root,
+        requested,
         Property {
             id: String::new(),
             pointer: String::new(),
             value: root,
-            writable: false,
+            write: None,
         },
         &mut output,
     );
