@@ -19,7 +19,6 @@ pub const MAX_FRAME_PIXEL_WIDTH: f64 = 32.0;
 pub const CLICK_DRAG_TOLERANCE: f64 = 2.0;
 pub const SCROLL_PIXELS_PER_STEP: f64 = 120.0;
 pub const WAVEFORM_POLL_INTERVAL: Duration = Duration::from_millis(33);
-pub const WAVEFORM_RELOAD_DELAY: Duration = Duration::from_millis(75);
 pub const BEAT_POLL_INTERVAL: Duration = Duration::from_millis(33);
 pub const RECORDING_DURATION_HEADROOM_SECONDS: i64 = 10;
 pub const VIDEO_RECORDING_POLL_INTERVAL: Duration = Duration::from_millis(33);

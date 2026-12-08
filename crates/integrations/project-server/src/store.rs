@@ -214,6 +214,12 @@ impl Store {
                  name TEXT NOT NULL,
                  opened_at INTEGER
              );
+             CREATE TABLE IF NOT EXISTS waveforms (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 key TEXT NOT NULL,
+                 bins BLOB NOT NULL,
+                 PRIMARY KEY (project, key)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS operation_receipts (
                  project TEXT NOT NULL REFERENCES projects(id),
                  operation TEXT NOT NULL,
@@ -437,6 +443,32 @@ impl Store {
         if let Err(error) = self.blobs.remove_uploads(id) {
             eprintln!("Could not remove uploads for deleted project {id}: {error:?}");
         }
+        Ok(())
+    }
+
+    pub(super) fn waveform(&self, project: Uuid, key: &str) -> Result<Vec<u8>, Failure> {
+        self.connection
+            .query_row(
+                "SELECT bins FROM waveforms WHERE project = ?1 AND key = ?2",
+                params![project.to_string(), key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Failure::Missing)
+    }
+
+    pub(super) fn put_waveform(
+        &mut self,
+        project: Uuid,
+        key: &str,
+        bins: &[u8],
+    ) -> Result<(), Failure> {
+        self.exists(project)?;
+        self.connection.execute(
+            "INSERT INTO waveforms (project, key, bins) VALUES (?1, ?2, ?3)
+             ON CONFLICT(project, key) DO NOTHING",
+            params![project.to_string(), key, bins],
+        )?;
         Ok(())
     }
 
@@ -811,7 +843,7 @@ fn document_media(project: &Project) -> Result<BTreeSet<String>, Failure> {
         .collect()
 }
 
-pub(super) fn typed_document(document: &Document) -> Result<Project, Failure> {
+fn typed_document(document: &Document) -> Result<Project, Failure> {
     if let Some(legacy) = document.get(LEGACY_CHECKPOINT_FIELD) {
         let Value::String(legacy) = legacy else {
             return Err(Failure::BadRequest("invalid legacy checkpoint".into()));

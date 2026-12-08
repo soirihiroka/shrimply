@@ -10,6 +10,8 @@ mod shrimply {
     }
 
     pub mod waveform {
+        pub const MAX_BINS: usize = 4 * 1024 * 1024;
+
         tonic::include_proto!("shrimply.waveform");
     }
 

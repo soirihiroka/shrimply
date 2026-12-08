@@ -70,13 +70,11 @@ fn finish_nested(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
     let Some(mut drag) = runtime.folded_drag.take() else {
         return false;
     };
-    let resized = !matches!(drag.kind, crate::folded_sequence::FoldedDragKind::Move);
     if !finish.moved {
         return true;
     }
     let kind = drag.key.kind();
     let mut project = finish.project.borrow_mut();
-    let waveform_signature = waveform::input_signature(&project);
     let selected = crate::dragging::finish_nested(
         &mut drag,
         &mut project,
@@ -90,7 +88,6 @@ fn finish_nested(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
     let Some(outcome) = selected else {
         return true;
     };
-    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
     let duration = project.duration();
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, outcome.commit_name);
@@ -108,12 +105,7 @@ fn finish_nested(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
         focused,
     );
     drop(project);
-    refresh(
-        finish.player_state,
-        kind,
-        duration,
-        resized || audio_waveforms,
-    );
+    refresh(finish.player_state, kind, duration);
     true
 }
 
@@ -187,14 +179,12 @@ fn finish_root(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
         return true;
     }
     let focused_identity = item_identity(&project, group.grabbed);
-    let waveform_signature = waveform::input_signature(&project);
     let Some(selection) = move_dragged_group(&mut project, &group) else {
         return true;
     };
     let focused_item = focused_identity.and_then(|item| item_key_for_identity(&project, item));
     let duration = project.duration();
-    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
-    let change = group_change(&group, duration, audio_waveforms);
+    let change = group_change(&group, duration);
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, "move-timeline-items");
     drop(project);
@@ -216,12 +206,10 @@ fn apply_item_drop(
     kind: TrackKind,
 ) -> bool {
     let mut project = finish.project.borrow_mut();
-    let waveform_signature = waveform::input_signature(&project);
     let Some(moved) = item_drop.apply(&mut project) else {
         return true;
     };
     let duration = project.duration();
-    let audio_waveforms = waveform_signature != waveform::input_signature(&project);
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, "move-timeline-item-between-tracks");
     drop(project);
@@ -233,7 +221,7 @@ fn apply_item_drop(
         Some(moved),
     );
     drop(project);
-    refresh(finish.player_state, kind, duration, audio_waveforms);
+    refresh(finish.player_state, kind, duration);
     true
 }
 
@@ -282,7 +270,7 @@ fn finish_resize(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
         ..ProjectChange::default()
     };
     for key in &selection {
-        mark_change(&mut change, key.kind, true);
+        mark_change(&mut change, key.kind);
     }
     project.normalize_clip_transitions();
     crate::project::commit_edit(&project, "resize-timeline-item");
@@ -299,40 +287,32 @@ fn finish_resize(runtime: &mut Scene, finish: &DragFinish<'_>) -> bool {
     true
 }
 
-fn refresh(
-    player_state: &SharedPlayerState,
-    kind: TrackKind,
-    duration: Time,
-    audio_waveforms: bool,
-) {
+fn refresh(player_state: &SharedPlayerState, kind: TrackKind, duration: Time) {
     let mut change = ProjectChange {
         duration: Some(duration),
         inspector: true,
         ..ProjectChange::default()
     };
-    mark_change(&mut change, kind, audio_waveforms);
+    mark_change(&mut change, kind);
     player_state::refresh_project(player_state, change);
 }
 
-fn group_change(group: &DraggedGroup, duration: Time, audio_waveforms: bool) -> ProjectChange {
+fn group_change(group: &DraggedGroup, duration: Time) -> ProjectChange {
     let mut change = ProjectChange {
         duration: Some(duration),
         ..ProjectChange::default()
     };
     for item in &group.items {
-        mark_change(&mut change, item.key.kind, audio_waveforms);
+        mark_change(&mut change, item.key.kind);
     }
     change
 }
 
-fn mark_change(change: &mut ProjectChange, kind: TrackKind, audio_waveforms: bool) {
+fn mark_change(change: &mut ProjectChange, kind: TrackKind) {
     match kind {
         TrackKind::Comment => {}
         TrackKind::Caption => change.captions = true,
         TrackKind::Video => change.video = true,
-        TrackKind::Audio => {
-            change.audio = true;
-            change.audio_waveforms |= audio_waveforms;
-        }
+        TrackKind::Audio => change.audio = true,
     }
 }

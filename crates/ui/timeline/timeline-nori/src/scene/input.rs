@@ -503,41 +503,10 @@ impl Scene {
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
         changed |= self.performance.updated();
-        if let Some(requested) = self.media_refresh.waveforms.get() {
-            if std::mem::take(&mut self.waveform_loading) {
-                self.waveform_cancel.cancel();
-                self.waveform_updates = mpsc::channel().1;
-            }
-            if requested.elapsed() >= WAVEFORM_RELOAD_DELAY {
-                self.media_refresh.waveforms.set(None);
-                self.reload_waveforms();
-                changed = true;
-            }
-        }
+        changed |= self.sync_waveforms();
         if self.media_refresh.beats.replace(false) {
             self.reload_beats();
             changed = true;
-        }
-        loop {
-            match self.waveform_updates.try_recv() {
-                Ok(update) => {
-                    waveform::apply_update(&mut self.waveforms, update);
-                    changed = true;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    if std::mem::take(&mut self.waveform_loading) {
-                        for item in waveform::items(&self.project.borrow()) {
-                            let entry = self.waveforms.entry(item.id).or_default();
-                            if entry.as_ref().is_some_and(waveform::Waveform::has_pending) {
-                                *entry = None;
-                            }
-                        }
-                        changed = true;
-                    }
-                    break;
-                }
-            }
         }
         while let Ok((key, update)) = self.beat_updates.try_recv() {
             audio::beat::apply_update(&mut self.beats, key, update);
@@ -558,7 +527,7 @@ impl Scene {
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
             || shrimply_editor_state::live_state::is_recording()
-            || (self.waveform_loading && self.wake.is_none())
+            || (self.waveforms.loading() && self.wake.is_none())
             || self.animating()
     }
 
@@ -589,14 +558,9 @@ impl Scene {
         self.suspended = true;
         self.clear_drop_preview();
         self.text_drop_preview = None;
-        self.waveform_cancel.cancel();
-        self.waveform_loading = false;
+        self.waveforms.cancel();
         self.beat_cancel.store(true, Ordering::Relaxed);
-        self.waveform_updates = mpsc::channel().1;
         self.beat_updates = mpsc::channel().1;
-        self.media_refresh
-            .waveforms
-            .set(Some(Instant::now() - WAVEFORM_RELOAD_DELAY));
         self.media_refresh.beats.set(true);
     }
 

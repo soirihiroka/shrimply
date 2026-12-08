@@ -282,13 +282,50 @@ impl Session {
                 revision,
                 project: Arc::new(before),
             };
-            let result = workspace
-                .publish(&client, head, after, &label, operation, &canceled)
-                .and_then(|(version, rewrites)| {
-                    let mut project = Arc::unwrap_or_clone(version.project);
-                    workspace.bind_media(&mut project, &client, &cache)?;
-                    Ok((version.revision, project, rewrites))
-                });
+            let recordings = after
+                .audio_items()
+                .filter(|item| item.has_recorded_live_media() && !item.file.has_bound_reader())
+                .map(|item| (item.id, item.file.clone()))
+                .collect::<HashMap<_, _>>();
+            let result =
+                workspace
+                    .publish(&client, head, after, &label, operation, &canceled)
+                    .and_then(|(version, rewrites)| {
+                        let mut project = Arc::unwrap_or_clone(version.project);
+                        workspace.bind_media(&mut project, &client, &cache)?;
+                        if !recordings.is_empty()
+                            && let Ok(runtime) = shrimply_rpc::client_runtime()
+                        {
+                            let density = waveform::chunks_per_second(project.fps);
+                            let clips: Vec<_> = project
+                                .audio_items()
+                                .filter_map(|item| {
+                                    let recording = recordings.get(&item.id)?.snapshot().ok();
+                                    let mut clip = item.clone();
+                                    if let Some(recording) = recording {
+                                        clip.file.bind_reader(recording.len(), move || {
+                                            recording.open_reader()
+                                        });
+                                    }
+                                    Some(clip)
+                                })
+                                .collect();
+                            let shared = (client.clone(), workspace.link().project_id);
+                            runtime.spawn(async move {
+                            for clip in clips {
+                                if let Err(error) = waveforms::load(
+                                    clip,
+                                    density,
+                                    Some(shared.clone()),
+                                    CancellationToken::new(),
+                                ).await {
+                                    tracing::debug!(%error, "Could not prepare recorded waveform");
+                                }
+                            }
+                        });
+                        }
+                        Ok((version.revision, project, rewrites))
+                    });
             let _ = sender.send_blocking(result);
         });
         let result = receiver

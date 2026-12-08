@@ -417,21 +417,27 @@ impl ProjectClient {
         decode_document(call(self.rpc(false).get(request))?)
     }
 
-    pub async fn waveforms(
-        &self,
-        id: Uuid,
-        inputs: &str,
-    ) -> Result<Streaming<shrimply_rpc::waveform::Update>, Status> {
-        let request = self
-            .request(rpc::WaveformRequest {
+    pub fn waveform(&self, id: Uuid, key: &str) -> Result<Option<Vec<u8>>, RequestError> {
+        let request = self.request(rpc::WaveformKey {
+            project: id.to_string(),
+            key: key.into(),
+        })?;
+        match call_raw(self.rpc(true).get_waveform(request)) {
+            Ok(peaks) => Ok(Some(peaks.bins)),
+            Err(error) if error.code() == tonic::Code::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn put_waveform(&self, id: Uuid, key: &str, bins: Vec<u8>) -> Result<(), RequestError> {
+        let request = self.request(rpc::WaveformUpload {
+            key: Some(rpc::WaveformKey {
                 project: id.to_string(),
-                inputs: Some(inputs.to_owned()),
-            })
-            .map_err(|error| Status::unauthenticated(error.to_string()))?;
-        self.rpc(true)
-            .waveforms(request)
-            .await
-            .map(Response::into_inner)
+                key: key.into(),
+            }),
+            bins,
+        })?;
+        call(self.rpc(true).put_waveform(request)).map(|_| ())
     }
 
     pub fn delete(&self, id: Uuid) -> Result<(), RequestError> {
