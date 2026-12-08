@@ -234,7 +234,7 @@ pub struct InspectorController {
     pub(crate) selection_state: SharedSelectionState,
     project_dialog: bool,
     pub(crate) preferences: Option<shrimply_editor_state::preferences::SharedPreferences>,
-    default_text_font: Rc<RefCell<Option<shrimply_property_model::FontFamily>>>,
+    pub(crate) project_fonts: Rc<RefCell<Option<crate::font_cache::ProjectFontActivation>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
     pub(crate) expression_cache: Rc<RefCell<shrimply_project_evaluation::TransformExpressionCache>>,
@@ -298,7 +298,7 @@ impl InspectorController {
             selection_state,
             project_dialog: false,
             preferences: None,
-            default_text_font: Rc::default(),
+            project_fonts: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
             expression_cache: Rc::new(RefCell::new(Default::default())),
@@ -343,13 +343,17 @@ impl InspectorController {
         self
     }
 
-    pub fn with_default_text_font(self, font: shrimply_property_model::FontFamily) -> Self {
-        self.set_default_text_font(font);
-        self
+    pub fn preferences(&self) -> &shrimply_editor_state::preferences::SharedPreferences {
+        self.preferences.as_ref().expect("inspector preferences must be configured")
     }
 
-    pub fn set_default_text_font(&self, font: shrimply_property_model::FontFamily) {
-        self.default_text_font.replace(Some(font));
+    pub fn with_project_fonts(self) -> Self {
+        let preferences = shrimply_editor_state::preferences::snapshot(self.preferences());
+        self.project_fonts.replace(crate::font_cache::activate_project_google_fonts(
+            &self.project.borrow(),
+            &preferences.default_text_font_family,
+        ));
+        self
     }
 
     pub fn with_analysis_backend(mut self, backend: InspectorAnalysisBackend) -> Self {
@@ -500,6 +504,10 @@ impl InspectorController {
         let runtime = target_runtime(&project, &self.player_state, &target);
         let video = match &target {
             InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
+                let preferences = self
+                    .preferences
+                    .as_ref()
+                    .map(shrimply_editor_state::preferences::snapshot);
                 let item = project
                     .video_item(address)
                     .expect("resolved video inspector target must remain available");
@@ -509,7 +517,7 @@ impl InspectorController {
                     item,
                     runtime,
                     camera_models,
-                    self.default_text_font.borrow().as_ref(),
+                    preferences.as_ref().map(|preferences| &preferences.default_text_font_family),
                 );
                 if let Some((card, inspection)) = self.ebi_presentation(item) {
                     video.visual.insert(0, card);
