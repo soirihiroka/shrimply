@@ -454,10 +454,6 @@ impl VideoSurface {
         drop(state);
         self.area.queue_render();
     }
-
-    pub fn queue_render(&self) {
-        self.area.queue_render();
-    }
 }
 
 fn attach_render(
