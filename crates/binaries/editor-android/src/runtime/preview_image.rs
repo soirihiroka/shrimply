@@ -4,6 +4,7 @@ use crate::bridge::export::write_document;
 use serde_json::{Value, json};
 use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_export_core::video::ExportProgress;
+use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use shrimply_preview_render_core::playback::toolbar::ContextRequest;
 use std::{
     path::PathBuf,
@@ -17,7 +18,7 @@ pub(super) struct PreviewImage {
 }
 
 enum Capture {
-    Preview(shrimply_preview_render_vulkan::worker::Frame),
+    Preview(PresentedFrame<shrimply_preview_render_vulkan::worker::Frame>),
     Selected {
         project: Box<shrimply_project_document::Project>,
         position: panko_core::Time,
@@ -29,7 +30,8 @@ enum Capture {
 impl Capture {
     fn png(self, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let png = match self {
-            Self::Preview(frame) => frame.png()?,
+            Self::Preview(PresentedFrame::Image(frame)) => frame.png()?,
+            Self::Preview(PresentedFrame::Clear(size)) => RgbaFrame::transparent(size).png()?,
             Self::Selected {
                 project,
                 position,

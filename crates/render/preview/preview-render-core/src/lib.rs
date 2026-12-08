@@ -124,6 +124,15 @@ pub struct FramePlan {
     pub height: u32,
 }
 
+impl FramePlan {
+    pub fn can_clear_preview(&self) -> bool {
+        !self.loading
+            && !self.contains_live_input
+            && self.layers.is_empty()
+            && self.external_layers.is_empty()
+    }
+}
+
 pub struct ExternalLayers {
     pub dependency: shrimply_visual_core::raster_modifiers::ExternalDependency,
     pub layers: Vec<Layer>,

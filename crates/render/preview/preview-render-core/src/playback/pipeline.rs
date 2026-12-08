@@ -83,13 +83,8 @@ enum Active {
 
 enum OcrJob {
     Waiting,
-    Running {
-        request: Request,
-        server: String,
-    },
-    Done {
-        server: String,
-    },
+    Running { request: Request, server: String },
+    Done { server: String },
 }
 
 struct Request {

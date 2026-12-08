@@ -2,7 +2,7 @@
 use crate::CompositeAccuracy;
 use panko_core::{Fraction, Time};
 use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
-use shrimply_project_document::project::Project;
+use shrimply_project_document::project::{CanvasSize, Project};
 use shrimply_project_evaluation::FrameAudioAnalysis;
 use std::{
     collections::VecDeque,
@@ -286,6 +286,7 @@ pub enum VideoEvent<F> {
         render_generation: u64,
     },
     Clear {
+        size: CanvasSize,
         audio_analysis: FrameAudioAnalysis,
         position: Time,
         revision: u64,
@@ -453,6 +454,11 @@ pub trait PendingGpuFrame {
     fn into_frame(self, serial: u64) -> (Self::Frame, FrameAudioAnalysis);
 }
 
+pub enum PreviewSubmission<P> {
+    Frame(P),
+    Clear(FrameAudioAnalysis),
+}
+
 pub trait GpuCompositor {
     type Pending: PendingGpuFrame;
 
@@ -477,7 +483,7 @@ pub trait GpuCompositor {
         project: &Project,
         position: Time,
         accuracy: CompositeAccuracy,
-    ) -> Result<Option<Self::Pending>, String>;
+    ) -> Result<Option<PreviewSubmission<Self::Pending>>, String>;
 }
 
 pub fn schedule_sam2_analysis<F, S, Build>(
@@ -510,9 +516,10 @@ struct GpuRequest {
 }
 
 struct PendingSubmission<P> {
-    frame: P,
+    output: PreviewSubmission<P>,
     request: GpuRequest,
     revision: u64,
+    size: CanvasSize,
     exclusion: Option<Uuid>,
     submitted: Instant,
 }
@@ -550,7 +557,12 @@ pub fn run_gpu_worker<C, F>(
     let mut serial = 0_u64;
     compositor.schedule_analysis(&project, &mut channels);
     loop {
-        let next = if request.is_some() || !pending.is_empty() {
+        let next = if pending
+            .front()
+            .is_some_and(|submission| matches!(submission.output, PreviewSubmission::Clear(_)))
+        {
+            None
+        } else if request.is_some() || !pending.is_empty() {
             match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
                 Ok(command) => Some(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -625,34 +637,67 @@ pub fn run_gpu_worker<C, F>(
         if let Err(error) = compositor.poll_deferred() {
             let _ = channels.event_tx.try_send(VideoEvent::Error(error));
         }
-        while let Some(frame) = pending.front() {
-            match frame.frame.completed() {
-                Ok(false) => break,
-                Err(error) => {
-                    let _ = channels.event_tx.try_send(VideoEvent::Error(error));
-                    pending.pop_front();
-                    continue;
+        while let Some(submission) = pending.front() {
+            if let PreviewSubmission::Frame(frame) = &submission.output {
+                match frame.completed() {
+                    Ok(false) => break,
+                    Err(error) => {
+                        let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                        pending.pop_front();
+                        continue;
+                    }
+                    Ok(true) => {}
                 }
-                Ok(true) => {}
+                shrimply_profiling::record(
+                    "GPU compositor / GPU completion and polling",
+                    submission.submitted.elapsed(),
+                );
             }
-            let pending_frame = pending.pop_front().expect("polled GPU frame disappeared");
-            shrimply_profiling::record(
-                "GPU compositor / GPU completion and polling",
-                pending_frame.submitted.elapsed(),
-            );
-            let current = pending_frame.request;
+            let submission = pending
+                .pop_front()
+                .expect("polled preview submission disappeared");
+            let current = submission.request;
             if channels.cancel_generation.load(Ordering::Acquire) == current.generation
-                && pending_frame.exclusion == exclusion
+                && submission.exclusion == exclusion
             {
-                shrimply_profiling::increment("GPU compositor / GPU frames completed");
                 let elapsed = current.started.elapsed();
-                let loading = pending_frame.frame.loading();
-                let settled = pending_frame.frame.settled();
-                serial = serial
-                    .checked_add(1)
-                    .expect("GPU presentation serial overflow");
-                let (frame, audio_analysis) = pending_frame.frame.into_frame(serial);
-                let frame = F::from(frame);
+                let (event, loading) = match submission.output {
+                    PreviewSubmission::Frame(frame) => {
+                        shrimply_profiling::increment("GPU compositor / GPU frames completed");
+                        let loading = frame.loading();
+                        let settled = frame.settled();
+                        serial = serial
+                            .checked_add(1)
+                            .expect("GPU presentation serial overflow");
+                        let (frame, audio_analysis) = frame.into_frame(serial);
+                        (
+                            VideoEvent::Frame {
+                                frame: F::from(frame),
+                                audio_analysis,
+                                position: current.position,
+                                revision: submission.revision,
+                                excluded_item_id: exclusion,
+                                accuracy: current.accuracy,
+                                settled,
+                                render_elapsed: elapsed,
+                                render_generation: current.generation,
+                            },
+                            loading,
+                        )
+                    }
+                    PreviewSubmission::Clear(audio_analysis) => (
+                        VideoEvent::Clear {
+                            size: submission.size,
+                            audio_analysis,
+                            position: current.position,
+                            revision: submission.revision,
+                            excluded_item_id: exclusion,
+                            render_elapsed: elapsed,
+                            render_generation: current.generation,
+                        },
+                        false,
+                    ),
+                };
                 if current.accuracy.continuous_playback()
                     && let Some(observer) = &channels.playback_observer
                 {
@@ -663,21 +708,7 @@ pub fn run_gpu_worker<C, F>(
                         project_fps: project.fps,
                     });
                 }
-                publish_render_event(
-                    &channels.event_tx,
-                    VideoEvent::Frame {
-                        frame,
-                        audio_analysis,
-                        position: current.position,
-                        revision: pending_frame.revision,
-                        excluded_item_id: exclusion,
-                        accuracy: current.accuracy,
-                        settled,
-                        render_elapsed: elapsed,
-                        render_generation: current.generation,
-                    },
-                    current.accuracy,
-                );
+                publish_render_event(&channels.event_tx, event, current.accuracy);
                 if loading {
                     publish_render_event(
                         &channels.event_tx,
@@ -720,9 +751,9 @@ pub fn run_gpu_worker<C, F>(
             }
         }
         match rendered {
-            Ok(Some(frame)) => {
+            Ok(Some(output)) => {
                 if current.accuracy.continuous_playback()
-                    && !frame.loading()
+                    && !matches!(&output, PreviewSubmission::Frame(frame) if frame.loading())
                     && let Some(observer) = &channels.playback_observer
                 {
                     observer(PlaybackRenderEvent::Submitted {
@@ -731,9 +762,10 @@ pub fn run_gpu_worker<C, F>(
                     });
                 }
                 pending.push_back(PendingSubmission {
-                    frame,
+                    output,
                     request: current,
                     revision,
+                    size: project.canvas_size,
                     exclusion,
                     submitted: Instant::now(),
                 });

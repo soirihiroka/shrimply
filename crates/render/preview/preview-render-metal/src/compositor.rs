@@ -2,7 +2,7 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FramePlan, Scene, Source, capture::RgbaFrame,
+    CompositeAccuracy, FramePlan, Scene, Source, capture::RgbaFrame, worker::PreviewSubmission,
 };
 use shrimply_project_document::project::{CanvasSize, Project};
 use std::collections::{HashMap, HashSet};
@@ -303,7 +303,10 @@ impl Compositor {
     }
 
     pub fn needs_update(&self) -> bool {
-        self.pending.is_some() || self.queued.is_some() || self.scene.needs_update()
+        self.pending.is_some()
+            || self.queued.is_some()
+            || !self.deferred_submissions.is_empty()
+            || self.scene.needs_update()
     }
     pub fn poll_deferred(&mut self) -> Result<(), String> {
         objc2::rc::autoreleasepool(|_| {
@@ -323,7 +326,7 @@ impl Compositor {
         project: &Project,
         time: Time,
         accuracy: shrimply_preview_render_core::CompositeAccuracy,
-    ) -> Result<Option<Pending>, String> {
+    ) -> Result<Option<PreviewSubmission<Pending>>, String> {
         objc2::rc::autoreleasepool(|_| {
             if let Some(plan) = self.scene.prepare(project, time, accuracy)? {
                 self.queued = Some((0, plan));
@@ -331,7 +334,15 @@ impl Compositor {
             let Some((_, plan)) = self.queued.take() else {
                 return Ok(None);
             };
-            self.render_plan(0, plan, true)
+            if self.background_alpha == 0 && plan.can_clear_preview() {
+                self.sources.begin_frame();
+                self.layered_sources.clear();
+                self.retain_used_sources(&HashSet::new());
+                return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
+            }
+            Ok(self
+                .render_plan(0, plan, true)?
+                .map(PreviewSubmission::Frame))
         })
     }
 
@@ -428,13 +439,7 @@ impl Compositor {
             return Ok(None);
         };
         effect_submissions.append(&mut self.deferred_submissions);
-        self.sources.retain_used();
-        self.manim_slots
-            .retain(|item_id, _| used_manim.contains(item_id));
-        if let Some(manim) = &mut self.manim {
-            let active = self.manim_slots.values().copied().collect::<Vec<_>>();
-            manim.retain_slots(&active);
-        }
+        self.retain_used_sources(&used_manim);
         let frame = self
             .compute
             .as_mut()
@@ -471,6 +476,17 @@ impl Compositor {
             effect_submissions,
         }))
     }
+
+    fn retain_used_sources(&mut self, used_manim: &HashSet<uuid::Uuid>) {
+        self.sources.retain_used();
+        self.manim_slots
+            .retain(|item_id, _| used_manim.contains(item_id));
+        if let Some(manim) = &mut self.manim {
+            let active = self.manim_slots.values().copied().collect::<Vec<_>>();
+            manim.retain_slots(&active);
+        }
+    }
+
     fn render_layers(
         &mut self,
         source_layers: &[shrimply_preview_render_core::Layer],

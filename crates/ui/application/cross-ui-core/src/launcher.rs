@@ -3,10 +3,10 @@ use shrimply_editing_runtime::attached::BuildVersion;
 pub use shrimply_editing_runtime::attached::restart_local_service;
 use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
 use shrimply_project_document::project;
+use shrimply_project_service::catalog::search;
 pub use shrimply_project_service::catalog::{
     ProjectCatalog, ProjectEntry, ProjectSource, list as load_projects, local_catalog,
 };
-use shrimply_project_service::catalog::search;
 use shrimply_project_types::CanvasSize;
 use std::path::{Path, PathBuf};
 use std::process::Command;

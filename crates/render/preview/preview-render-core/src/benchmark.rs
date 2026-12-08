@@ -217,6 +217,7 @@ pub fn run<F: Send + 'static>(
                             position: rendered, ..
                         }) if rendered == position => {
                             cleared_frames += 1;
+                            completed_frame = None;
                             break;
                         }
                         _ => {}

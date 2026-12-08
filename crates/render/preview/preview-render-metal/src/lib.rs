@@ -20,9 +20,11 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
+    CompositeAccuracy, FrameAudioAnalysis, Scene,
+    capture::{PresentedFrame, RgbaFrame},
+    worker::*,
 };
-use shrimply_project_document::project::Project;
+use shrimply_project_document::project::{CanvasSize, Project};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
     thread,
@@ -92,16 +94,16 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
 /// UI-thread presentation cache for the latest completed Metal preview frame.
 #[derive(Default)]
 pub struct Presenter {
-    frame: Option<Frame>,
+    frame: Option<PresentedFrame<Frame>>,
 }
 
 impl Presenter {
     pub fn set_frame(&mut self, frame: Frame) {
-        self.frame = Some(frame);
+        self.frame = Some(PresentedFrame::Image(frame));
     }
 
-    pub fn clear(&mut self) {
-        self.frame = None;
+    pub fn clear(&mut self, size: CanvasSize) {
+        self.frame = Some(PresentedFrame::Clear(size));
     }
 
     pub fn has_frame(&self) -> bool {
@@ -110,15 +112,21 @@ impl Presenter {
 
     /// Read CPU pixels only when the user explicitly captures the displayed frame.
     pub fn capture_rgba(&self) -> Result<Option<RgbaFrame>, String> {
-        self.frame
-            .as_ref()
-            .map(|frame| capture::rgba(&frame.buffer, frame.size))
-            .transpose()
+        match &self.frame {
+            Some(PresentedFrame::Image(frame)) => {
+                capture::rgba(&frame.buffer, frame.size).map(Some)
+            }
+            Some(PresentedFrame::Clear(size)) => Ok(Some(RgbaFrame::transparent(*size))),
+            None => Ok(None),
+        }
     }
 
     /// The latest immutable playback texture, after all producer command buffers completed.
     pub fn texture(&self) -> Option<&Retained<ProtocolObject<dyn MTLTexture>>> {
-        self.frame.as_ref().map(|frame| &frame.texture)
+        self.frame
+            .as_ref()
+            .and_then(PresentedFrame::image)
+            .map(|frame| &frame.texture)
     }
 }
 
@@ -213,7 +221,7 @@ impl GpuCompositor for compositor::Compositor {
         project: &Project,
         position: Time,
         accuracy: CompositeAccuracy,
-    ) -> Result<Option<compositor::Pending>, String> {
+    ) -> Result<Option<PreviewSubmission<compositor::Pending>>, String> {
         compositor::Compositor::render_preview(self, project, position, accuracy)
     }
 }

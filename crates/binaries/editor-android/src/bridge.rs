@@ -15,6 +15,7 @@ use ndk::native_window::NativeWindow;
 use panko_core as math;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
+use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -839,11 +840,11 @@ fn run_project(
                 use shrimply_preview_render_core::worker::VideoEvent;
                 preview_texture = match event {
                     VideoEvent::Frame { frame, .. } => {
-                        runtime.preview_frame = Some(frame.clone());
+                        runtime.preview_frame = Some(PresentedFrame::Image(frame.clone()));
                         Some(frame.display)
                     }
-                    VideoEvent::Clear { .. } => {
-                        runtime.preview_frame = None;
+                    VideoEvent::Clear { size, .. } => {
+                        runtime.preview_frame = Some(PresentedFrame::Clear(size));
                         None
                     }
                     _ => unreachable!("preview visual event"),
@@ -1396,6 +1397,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
                     std::path::Path::new(&path),
                 )?;
                 let project = shrimply_preview_render_core::benchmark::scene(project, &kind)?;
+                let size = project.canvas_size;
                 let report = shrimply_preview_render_core::benchmark::run(
                     project,
                     count,
@@ -1410,7 +1412,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
                 )?;
                 std::fs::write(
                     shrimply_path_core::cache_directory()?.join("pipeline-last-frame.png"),
-                    report.frame.ok_or("No visible benchmark frame")?.png()?,
+                    match report.frame {
+                        Some(frame) => frame.png()?,
+                        None => RgbaFrame::transparent(size).png()?,
+                    },
                 )
                 .map_err(|error| error.to_string())?;
                 Ok(report.text)

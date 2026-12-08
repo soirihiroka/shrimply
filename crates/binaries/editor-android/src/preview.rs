@@ -47,6 +47,7 @@ impl Frame {
             source_frame: runtime
                 .preview_frame
                 .as_ref()
+                .and_then(shrimply_preview_render_core::capture::PresentedFrame::image)
                 .and_then(|frame| frame.source_frame),
             texture,
             canvas_size: panko::uvec2(size.width, size.height),

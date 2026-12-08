@@ -4,6 +4,7 @@ use panko_core::{Time, time_from_frame};
 use serde_json::{Value, json};
 use shrimply_player_core::{self as player, SharedPlayerState};
 use shrimply_preview_interaction_nori::surface::Surface;
+use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{Project, time_format};
 use std::{
     sync::{Arc, Mutex},
@@ -57,7 +58,7 @@ pub(crate) struct Runtime {
     #[cfg(target_os = "android")]
     wake: Arc<dyn Fn() + Send + Sync>,
     #[cfg(target_os = "android")]
-    pub preview_frame: Option<shrimply_preview_render_vulkan::worker::Frame>,
+    pub preview_frame: Option<PresentedFrame<shrimply_preview_render_vulkan::worker::Frame>>,
     #[cfg(target_os = "android")]
     preview_image: Option<preview_image::PreviewImage>,
     pub native_palette: Option<palette::NativePalette>,

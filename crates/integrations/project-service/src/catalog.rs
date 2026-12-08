@@ -49,7 +49,6 @@ impl ProjectEntry {
             .or_else(|| self.path.clone())
             .ok_or_else(|| "catalog entry has no project location".into())
     }
-
 }
 
 pub fn search(query: &str) -> impl Fn(&ProjectEntry) -> bool {
@@ -152,7 +151,10 @@ pub fn list_server(server: &str) -> Result<ProjectCatalog, String> {
         servers: vec![ProjectSource::new(server)],
     });
     if let Some(error) = &catalog.servers[0].error {
-        return Err(format!("Could not list projects on {}: {error}", catalog.servers[0].url));
+        return Err(format!(
+            "Could not list projects on {}: {error}",
+            catalog.servers[0].url
+        ));
     }
     Ok(catalog)
 }
@@ -182,16 +184,18 @@ fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
     });
     for (mut source, entries) in remote {
         match entries {
-            Ok(entries) => catalog.projects.extend(entries.into_iter().map(|entry| ProjectEntry {
-                name: entry.name,
-                tags: Vec::new(),
-                path: None,
-                remote: Some(ProjectLink {
-                    server: source.url.clone(),
-                    project_id: entry.id,
-                }),
-                opened_at: entry.opened_at,
-            })),
+            Ok(entries) => catalog
+                .projects
+                .extend(entries.into_iter().map(|entry| ProjectEntry {
+                    name: entry.name,
+                    tags: Vec::new(),
+                    path: None,
+                    remote: Some(ProjectLink {
+                        server: source.url.clone(),
+                        project_id: entry.id,
+                    }),
+                    opened_at: entry.opened_at,
+                })),
             Err(error) => source.error = Some(error),
         }
         catalog.servers.push(source);

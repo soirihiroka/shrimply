@@ -9388,6 +9388,8 @@ dependencies = [
  "serde_json",
  "shrimply-audio-engine",
  "shrimply-background",
+ "shrimply-compute-client",
+ "shrimply-dependency-queue",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-layered-image-loader",

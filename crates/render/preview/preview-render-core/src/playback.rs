@@ -505,11 +505,10 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                         settled,
                         ..
                     } => {
-                        let capture = (excluded_item_id.is_none()
-                            && accuracy.content_accurate()
-                            && *settled)
-                            .then(|| frame.text_capture())
-                            .flatten();
+                        let capture =
+                            (excluded_item_id.is_none() && accuracy.content_accurate() && *settled)
+                                .then(|| frame.text_capture())
+                                .flatten();
                         pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
                     }
                     VideoEvent::Clear { revision, .. } => {

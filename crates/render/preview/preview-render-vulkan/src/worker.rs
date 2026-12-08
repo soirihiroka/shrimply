@@ -126,17 +126,27 @@ impl GpuCompositor for Compositor {
         project: &Project,
         position: Time,
         accuracy: CompositeAccuracy,
-    ) -> Result<Option<PreviewFrame>, String> {
-        let prepared = {
+    ) -> Result<Option<PreviewSubmission<PreviewFrame>>, String> {
+        let plan = {
             let _measurement = shrimply_profiling::measure("Vulkan compositor / Prepare scene");
             self.prepare(project, position, accuracy)?
         };
-        prepared
-            .map(|plan| {
-                let _measurement = shrimply_profiling::measure("Vulkan compositor / Submit frame");
-                Compositor::render(self, plan)
-            })
-            .transpose()
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        if plan.can_clear_preview() {
+            #[cfg(target_os = "android")]
+            {
+                self.display = None;
+            }
+            self.begin_frame();
+            self.retain_used_sources();
+            return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
+        }
+        let _measurement = shrimply_profiling::measure("Vulkan compositor / Submit frame");
+        Compositor::render(self, plan)
+            .map(PreviewSubmission::Frame)
+            .map(Some)
     }
 }
 
