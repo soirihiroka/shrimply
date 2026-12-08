@@ -4,6 +4,7 @@ use panko_core::{Time, time_from_frame};
 use serde_json::{Value, json};
 use shrimply_player_core::{self as player, SharedPlayerState};
 use shrimply_preview_interaction_nori::surface::Surface;
+#[cfg(target_os = "android")]
 use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{Project, time_format};
 use std::{

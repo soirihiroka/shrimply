@@ -451,7 +451,7 @@ pub trait PendingGpuFrame {
     fn completed(&self) -> Result<bool, String>;
     fn loading(&self) -> bool;
     fn settled(&self) -> bool;
-    fn into_frame(self, serial: u64) -> (Self::Frame, FrameAudioAnalysis);
+    fn into_frame(self) -> (Self::Frame, FrameAudioAnalysis);
 }
 
 pub enum PreviewSubmission<P> {
@@ -554,7 +554,6 @@ pub fn run_gpu_worker<C, F>(
     let mut request: Option<GpuRequest> = None;
     let mut last_request: Option<GpuRequest> = None;
     let mut pending: VecDeque<PendingSubmission<C::Pending>> = VecDeque::new();
-    let mut serial = 0_u64;
     compositor.schedule_analysis(&project, &mut channels);
     loop {
         let next = if pending
@@ -666,10 +665,7 @@ pub fn run_gpu_worker<C, F>(
                         shrimply_profiling::increment("GPU compositor / GPU frames completed");
                         let loading = frame.loading();
                         let settled = frame.settled();
-                        serial = serial
-                            .checked_add(1)
-                            .expect("GPU presentation serial overflow");
-                        let (frame, audio_analysis) = frame.into_frame(serial);
+                        let (frame, audio_analysis) = frame.into_frame();
                         (
                             VideoEvent::Frame {
                                 frame: F::from(frame),

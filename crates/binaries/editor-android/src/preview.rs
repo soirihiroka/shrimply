@@ -7,6 +7,7 @@ use ika_video_render::{
 use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
 use shrimply_preview_interaction_nori::{captions, guides, surface};
 use shrimply_preview_provider_nori::{Color, Rect, math};
+use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{CaptionItem, Time};
 
 #[derive(Clone, PartialEq)]
@@ -27,7 +28,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    pub fn new(runtime: &Runtime, texture: Option<Texture>) -> Self {
+    pub fn new(runtime: &Runtime) -> Self {
         let project = runtime.backend.project();
         let size = project.as_ref().map_or_else(
             || shrimply_project_document::Project::default().canvas_size,
@@ -43,13 +44,13 @@ impl Frame {
         } else {
             position
         };
+        let image = runtime
+            .preview_frame
+            .as_ref()
+            .and_then(PresentedFrame::image);
         Self {
-            source_frame: runtime
-                .preview_frame
-                .as_ref()
-                .and_then(shrimply_preview_render_core::capture::PresentedFrame::image)
-                .and_then(|frame| frame.source_frame),
-            texture,
+            source_frame: image.and_then(|frame| frame.source_frame),
+            texture: image.map(|frame| frame.display.clone()),
             canvas_size: panko::uvec2(size.width, size.height),
             background: shrimply_cross_ui_theme::current().window_bg,
             padding: guides::padding_px(

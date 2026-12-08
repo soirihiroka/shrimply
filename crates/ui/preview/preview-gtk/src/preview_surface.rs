@@ -426,11 +426,7 @@ impl VideoSurface {
             height,
             pixels,
         } = match &state.frame {
-            Some(PresentedFrame::Image(frame)) => RgbaFrame {
-                width: i32::try_from(frame.width).map_err(|_| "preview width is too large")?,
-                height: i32::try_from(frame.height).map_err(|_| "preview height is too large")?,
-                pixels: frame.rgba_bytes()?,
-            },
+            Some(PresentedFrame::Image(frame)) => frame.capture_rgba()?,
             Some(PresentedFrame::Clear(size)) => RgbaFrame::transparent(*size),
             None => return Ok(None),
         };
