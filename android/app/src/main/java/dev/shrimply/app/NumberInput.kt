@@ -52,13 +52,13 @@ import org.json.JSONObject
 
 @Composable
 internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, step: Int,
-    enabled: Boolean, onValueChange: (Int) -> Unit) {
+    enabled: Boolean, unit: String = "", showLabel: Boolean = true, onValueChange: (Int) -> Unit) {
     val focus = LocalFocusManager.current
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     val typography = MaterialTheme.typography.bodyMedium.copy(
         color = MaterialTheme.colorScheme.onSurface, fontFeatureSettings = "tnum")
-    InspectorField(label, minimumFieldWidth = 120.dp) { modifier ->
+    InspectorField(if (showLabel) label else "", minimumFieldWidth = 120.dp) { modifier ->
         InspectorInput(modifier, enabled) {
             val decrease = tr("Decrease")
             val increase = tr("Increase")
@@ -71,7 +71,7 @@ internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, 
                     draft = text
                     text.toIntOrNull()?.let { onValueChange(it.coerceIn(minimum, maximum)) }
                 }
-            }, enabled = enabled, singleLine = true, textStyle = typography,
+            }, enabled = enabled, singleLine = true, textStyle = typography.copy(textAlign = TextAlign.End),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
@@ -79,6 +79,7 @@ internal fun NumberInput(label: String, value: Int, minimum: Int, maximum: Int, 
                     if (it.isFocused && !editing) draft = value.toString()
                     editing = it.isFocused
                 })
+            if (unit.isNotEmpty()) Text(unit, color = MaterialTheme.colorScheme.onSurfaceVariant)
             IconButton(onClick = { focus.clearFocus(); onValueChange((value + step).coerceAtMost(maximum)) },
                 enabled = enabled && value < maximum, modifier = Modifier.semantics { contentDescription = increase }) {
                 Text("+", style = typography)

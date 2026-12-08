@@ -1,3 +1,4 @@
+use rust_i18n::t;
 use std::borrow::Cow;
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -29,7 +30,7 @@ pub fn init_locales(candidates: &[String]) {
 }
 
 pub fn text(key: &str) -> Cow<'_, str> {
-    _rust_i18n_try_translate(&rust_i18n::locale(), key).unwrap_or(Cow::Borrowed(key))
+    t!(key)
 }
 
 pub fn text_args(key: &str, args: &[(&str, String)]) -> String {

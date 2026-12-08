@@ -342,7 +342,8 @@ impl CanvasView {
         field.setFrameSize(NSSize::new(240.0, field.fittingSize().height));
 
         let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(shrimply_i18n::text("Speed").as_ref()));
+        let title = shrimply_timeline_nori::ContextMenuAction::AdjustClipSpeed.text();
+        alert.setMessageText(&NSString::from_str(title.as_ref()));
         alert.setAccessoryView(Some(&field));
         alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Apply").as_ref()));
         alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Cancel").as_ref()));

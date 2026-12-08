@@ -29,6 +29,12 @@ Item {
     Layout.minimumWidth: implicitWidth
     implicitHeight: Math.max(displayButton.implicitHeight, editor.implicitHeight)
 
+    function commitValue() {
+        if (backend.editing)
+            backend.commitText(editor.text)
+        return backend.value
+    }
+
     function configureBackend() {
         backend.configure(value, minimum, maximum, dragStep, dragPixels, digits)
         updateBackendValue()

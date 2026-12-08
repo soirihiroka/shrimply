@@ -261,8 +261,7 @@ internal fun ProjectMenuItems(menu: JSONObject, dismiss: () -> Unit, activate: (
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TimelineContextMenu(timeline: TimelineSession, projectPath: String, menu: JSONObject,
-    enabled: Boolean, command: (String, Array<out Pair<String, Any>>) -> Unit) {
+internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpOffset, command: (String, Array<out Pair<String, Any>>) -> Unit) {
     val context = LocalContext.current
     val dismiss = { command("context_dismiss", emptyArray()) }
     val clipboardRequest = menu.optJSONObject("clipboard")
@@ -278,21 +277,19 @@ internal fun TimelineContextMenu(timeline: TimelineSession, projectPath: String,
         command(request.getJSONObject("command").getString("op"), arguments)
     }
     if (clipboardRequest != null) return
-    menu.optJSONObject("clip_speed")?.let { control ->
-        val serial = menu.getLong("serial")
+    menu.optJSONObject("clip_speed")?.let { speed ->
+        var value by remember(menu.getLong("serial")) { mutableIntStateOf(speed.getInt("value")) }
         AlertDialog(
             onDismissRequest = dismiss,
             modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
             properties = DialogProperties(usePlatformDefaultWidth = false),
-            title = { Text(tr("Speed")) },
+            title = { Text(speed.getString("title")) },
             text = {
-                key(serial) {
-                    NumberInput(timeline, control, enabled, trailing = null, send = {},
-                        request = { payload -> timeline.request(payload.put("project_path", projectPath).put("serial", serial)) })
-                }
+                NumberInput(speed.getString("title"), value, speed.getInt("minimum"), speed.getInt("maximum"),
+                    speed.getInt("step"), enabled, unit = speed.getString("unit"), showLabel = false) { value = it }
             },
             confirmButton = {
-                TextButton(enabled = enabled, onClick = { command("context_apply_speed", emptyArray()) }) {
+                TextButton(enabled = enabled, onClick = { command("context_apply_speed", arrayOf("value" to value)) }) {
                     Text(tr("Apply"))
                 }
             },
@@ -333,7 +330,7 @@ internal fun TimelineContextMenu(timeline: TimelineSession, projectPath: String,
         confirmButton = { TextButton(enabled = enabled, onClick = { command("context_delete", emptyArray()) }) { Text(tr("Delete")) } },
         dismissButton = { TextButton(enabled = enabled, onClick = dismiss) { Text(tr("Cancel")) } })
     else AdaptiveMenu(expanded = true, bottomSheet = bottomSheet, dismiss = dismiss,
-        offset = timeline.menuOrigin + DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp), atPoint = true, content = content)
+        offset = origin + DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp), atPoint = true, content = content)
 }
 
 /** Search eligibility and matching are the same Rust selector contract used by GTK. */

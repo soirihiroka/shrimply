@@ -1256,12 +1256,14 @@ DesktopWindow {
             timelineContextAnchor.y = y
             timelineContextMenu.present(timelineContextAnchor, bottomSheet)
         }
-        function onClipSpeedDialogRequested(percentage, minimum, maximum, step) {
+        function onClipSpeedDialogRequested(title, percentage, minimum, maximum, step) {
             timelineContextMenu.close()
+            clipSpeedDialog.title = title
             clipSpeedInput.minimum = minimum
             clipSpeedInput.maximum = maximum
             clipSpeedInput.dragStep = step
             clipSpeedInput.value = percentage
+            clipSpeedInput.configureBackend()
             clipSpeedDialog.open()
         }
         function onTrackAddMenuRequested(x, y, bottomSheet) {
@@ -1309,22 +1311,20 @@ DesktopWindow {
 
     Dialog {
         id: clipSpeedDialog
-        title: backend.translate("Speed")
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(340, parent.width - 32)
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedInput.value)
-        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, clipSpeedInput.value)
+        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedInput.commitValue())
+        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, 0)
 
         contentItem: NumberPicker {
             id: clipSpeedInput
             digits: 0
             unitName: "%"
             Accessible.name: clipSpeedDialog.title
-            onEdited: function(value) { clipSpeedInput.value = value }
         }
         footer: DialogButtonBox {
             Button {

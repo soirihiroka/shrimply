@@ -44,7 +44,8 @@ signals:
     void timelineLayoutChanged();
     void contextMenuItemsChanged();
     void contextMenuRequested(qreal x, qreal y, bool bottomSheet);
-    void clipSpeedDialogRequested(qreal percentage, qreal minimum, qreal maximum, qreal step);
+    void clipSpeedDialogRequested(const QString &title, qreal percentage, qreal minimum,
+                                  qreal maximum, qreal step);
     void trackAddMenuItemsChanged();
     void trackAddMenuRequested(qreal x, qreal y, bool bottomSheet);
     void trackImportRequested();

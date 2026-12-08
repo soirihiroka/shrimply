@@ -226,13 +226,14 @@ fn show_clip_speed_dialog(
         .drag_step(ClipSpeedAdjustment::STEP)
         .digits(ClipSpeedAdjustment::DIGITS)
         .unit_name(ClipSpeedAdjustment::UNIT)
-        .on_change({
+        .on_commit({
             let percentage = percentage.clone();
             move |value| percentage.set(value)
         })
         .build();
 
-    let dialog = adw::AlertDialog::new(Some(tr!("Speed").as_ref()), None);
+    let title = shrimply_timeline_nori::ContextMenuAction::AdjustClipSpeed.text();
+    let dialog = adw::AlertDialog::new(Some(title.as_ref()), None);
     dialog.set_follows_content_size(false);
     dialog.set_content_width(340);
     dialog.set_extra_child(Some(&field));

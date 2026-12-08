@@ -788,11 +788,18 @@ void TimelineSurface::setContextMenuControl(int index, qreal value) {
 }
 
 void TimelineSurface::activateContextMenuItem(int index) {
-    if (index < 0 || index >= contextMenuItems().size()) {
+    const auto items = contextMenuItems();
+    if (index < 0 || index >= items.size()) {
         return;
     }
     const std::uint8_t result =
         shrimply_qt_timeline_activate_context_menu_item(static_cast<std::size_t>(index));
+    if (result == 8) {
+        const auto values = shrimply_qt_clip_speed_dialog_values();
+        const auto title = items.at(index).toMap().value(QStringLiteral("label")).toString();
+        emit clipSpeedDialogRequested(title, values.percentage, values.minimum, values.maximum,
+                                      values.step);
+    }
     handleActionResult(result);
 }
 
@@ -840,10 +847,6 @@ void TimelineSurface::handleActionResult(std::uint8_t result) {
         shrimply_qt_timeline_paste_clipboard_text(
             reinterpret_cast<const std::uint8_t *>(text.constData()),
             static_cast<std::size_t>(text.size()));
-    } else if (result == 8) {
-        const auto values = shrimply_qt_clip_speed_dialog_values();
-        emit clipSpeedDialogRequested(values.percentage, values.minimum, values.maximum,
-                                      values.step);
     }
     emit contextMenuItemsChanged();
     update();
