@@ -315,7 +315,7 @@ pub fn sampling(
     sync_writes = "by_key",
     companions = false
 )]
-pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Arc<CubeLut>, String> {
+pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Option<Arc<CubeLut>>, String> {
     if !source
         .path()
         .extension()
@@ -327,7 +327,7 @@ pub fn embedded_braw_lut(source: AssetSnapshot) -> Result<Arc<CubeLut>, String> 
     let mut reader = source.open_reader().map_err(|error| error.to_string())?;
     let lut = shrimply_render_core::read_braw_grading_lut(&mut reader)?;
     source.verify_current()?;
-    Ok(Arc::new(lut))
+    Ok(lut.map(Arc::new))
 }
 
 fn operation(
@@ -433,7 +433,7 @@ fn operation(
                         Default::default(),
                         Default::default(),
                         Default::default(),
-                        Some(embedded_braw_lut(source.snapshot()?)?),
+                        embedded_braw_lut(source.snapshot()?)?,
                     )
                 } else {
                     (
