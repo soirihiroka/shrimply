@@ -1,4 +1,4 @@
-use crate::edit::{ResolvedScope, resolve_scope};
+use crate::edit::{ResolvedScope, resolve_scope, validate_media_bin_sources};
 mod replace_source;
 pub use replace_source::{bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob};
 
@@ -196,6 +196,16 @@ pub fn prepare(
                 default_visual_duration,
                 Some(project_path),
             ),
+            EditOperation::AddMediaBinFiles(request) => import_bin_files(
+                &mut prepared,
+                &request.sources,
+                project_path,
+                default_visual_duration,
+            )
+            .map(|paths| MutationResult {
+                details: Some(serde_json::json!({ "paths": paths })),
+                ..Default::default()
+            }),
             EditOperation::ReplaceClipSource(request) => replace_source::apply(
                 &mut prepared,
                 request,
@@ -528,37 +538,48 @@ pub fn add_bin_files(
     project_path: &Path,
     default_duration: Time,
 ) -> Result<PreparedEdit, String> {
-    if sources.is_empty() {
-        return Err("Drop at least one file".into());
-    }
-    for source in sources {
-        let source = source.as_ref();
-        if !source.is_file() {
-            return Err(format!("Choose a regular file: {}", source.display()));
-        }
-    }
     let mut prepared = PreparedEdit::new(project);
+    import_bin_files(&mut prepared, sources, project_path, default_duration)?;
+    prepared.project.validate()?;
+    Ok(prepared)
+}
+
+fn import_bin_files(
+    prepared: &mut PreparedEdit,
+    sources: &[impl AsRef<Path>],
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<Vec<String>, String> {
+    validate_media_bin_sources(sources)?;
+    let mut paths = Vec::with_capacity(sources.len());
     let mut regular = Vec::new();
-    for source in sources {
+    for (index, source) in sources.iter().enumerate() {
         let source = source.as_ref();
         if native::file_kind(source) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
         {
-            import_ebi(&mut prepared, source, None, project_path, default_duration)?;
+            let info = import_ebi(prepared, source, None, project_path, default_duration)?;
+            paths.push((
+                index,
+                info.project_file.ok_or("Ebi import has no project path")?,
+            ));
         } else {
-            regular.push(bin_entry(
-                source.to_str().ok_or("source path must be UTF-8")?,
+            regular.push((
+                index,
+                bin_entry(source.to_str().ok_or("source path must be UTF-8")?),
             ));
         }
     }
     if !regular.is_empty() {
-        let (sources, stages) = stage_sources(&regular, false, None, project_path)?;
+        let (indices, entries): (Vec<_>, Vec<_>) = regular.into_iter().unzip();
+        let (sources, stages) = stage_sources(&entries, false, None, project_path)?;
         prepared.staged.extend(stages);
-        for source in sources {
-            prepared.project.register_asset(Asset::new(source.stored))?;
+        for (index, source) in indices.into_iter().zip(sources) {
+            let path = prepared.project.register_asset(Asset::new(source.stored))?;
+            paths.push((index, path));
         }
     }
-    prepared.project.validate()?;
-    Ok(prepared)
+    paths.sort_unstable_by_key(|(index, _)| *index);
+    Ok(paths.into_iter().map(|(_, path)| path).collect())
 }
 
 pub struct BinFilePlacement {

@@ -50,6 +50,21 @@ pub fn source_replacement_target(
     Ok(address.clone())
 }
 
+pub(crate) fn validate_media_bin_sources(
+    sources: &[impl AsRef<std::path::Path>],
+) -> Result<(), String> {
+    if sources.is_empty() {
+        return Err("Provide at least one source file".into());
+    }
+    for source in sources {
+        let source = source.as_ref();
+        if !source.is_file() {
+            return Err(format!("Choose a regular file: {}", source.display()));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct ResolvedScope {
     pub(crate) logical: SequenceScopeId,
@@ -109,8 +124,9 @@ pub fn apply_non_import(
         EditOperation::DuplicateClip(request) => crate::extra::duplicate(project, request),
         EditOperation::ReorderTrack(request) => crate::extra::reorder(project, request),
         EditOperation::ReplaceText(request) => crate::text::apply(project, request),
-        EditOperation::InsertFiles(_) => {
-            Err("insert_files must be handled by the native importer".to_string())
+        EditOperation::InsertFiles(_) | EditOperation::AddMediaBinFiles(_) => {
+            let name: &str = operation.into();
+            Err(format!("{name} must be handled by the native importer"))
         }
         EditOperation::ReplaceClipSource(_) => {
             Err("replace_clip_source must be handled by the native importer".into())
