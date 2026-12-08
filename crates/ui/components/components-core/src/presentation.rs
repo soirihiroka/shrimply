@@ -2,6 +2,8 @@
 use serde_json::{Value, json};
 use shrimply_i18n::{text, text_args};
 
+use crate::number::{NumberConfig, format_value};
+
 /// Exact numeric constraints shared by native configuration rows.
 pub struct NumberField {
     pub key: &'static str,
@@ -10,6 +12,22 @@ pub struct NumberField {
     pub maximum: &'static str,
     pub step: &'static str,
     pub digits: usize,
+}
+
+pub fn number_input_field(config: &NumberConfig, value: panko_core::Fraction, unit: &str) -> Value {
+    json!({
+        "display": format_value(config, value),
+        "edit_value": value.to_string(),
+        "prefix": "",
+        "suffix": unit,
+        "icon": "",
+        "icon_rotation": 0,
+        "digits": config.digits,
+        "minimum": config.minimum.to_string(),
+        "maximum": config.maximum.to_string(),
+        "drag_step": config.drag_step.to_string(),
+        "keyboard": "decimal"
+    })
 }
 
 pub fn tag_editor(tags: &[String]) -> Value {

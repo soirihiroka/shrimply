@@ -13,17 +13,8 @@ pub fn menu_model(contract: &ContextMenu) -> gio::Menu {
                 ContextMenuEntry::Action(item) => {
                     let action = format!("timeline.{}", item.key());
                     let menu_item =
-                        shrimply_components_gtk::ui::menu_item_i18n(contract.label(*item), &action);
-                    let icon = match item.action {
-                        shrimply_timeline_nori::ContextMenuAction::Copy => {
-                            Some("edit-copy-symbolic")
-                        }
-                        shrimply_timeline_nori::ContextMenuAction::Paste => {
-                            Some("edit-paste-symbolic")
-                        }
-                        _ => None,
-                    };
-                    if let Some(icon) = icon {
+                        gio::MenuItem::new(Some(contract.label(*item).as_ref()), Some(&action));
+                    if let Some(icon) = item.action.icon() {
                         menu_item.set_icon(&gio::ThemedIcon::new(icon));
                     }
                     section.append_item(&menu_item);

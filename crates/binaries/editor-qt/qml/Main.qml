@@ -1149,8 +1149,7 @@ DesktopWindow {
                     roleValue: 1
                     delegate: MenuItem {
                         required property var modelData
-                        text: modelData.label === "Speed" || modelData.label === "Paste"
-                            ? backend.translate(modelData.label) : modelData.label
+                        text: backend.translate(modelData.label)
                         icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
                         icon.color: highlighted ? palette.highlightedText : palette.buttonText
                         onTriggered: timelineLoader.item.activateTrackAddMenuItem(modelData.index)
@@ -1186,16 +1185,11 @@ DesktopWindow {
                     roleValue: 1
                     delegate: MenuItem {
                         required property var modelData
-                        text: backend.translate(modelData.label)
+                        text: modelData.label
                         enabled: modelData.enabled
                         checkable: modelData.checkable
                         checked: modelData.checked
-                        icon.source: modelData.label === "Copy"
-                            ? "qrc:/shrimply/icons/edit-copy-symbolic.svg"
-                            : modelData.label === "Cut"
-                            ? "qrc:/shrimply/icons/edit-cut-symbolic.svg"
-                            : modelData.label === "Paste"
-                            ? "qrc:/shrimply/icons/edit-paste-symbolic.svg" : ""
+                        icon.source: modelData.icon ? "qrc:/shrimply/icons/" + modelData.icon + ".svg" : ""
                         onTriggered: timelineLoader.item.activateContextMenuItem(modelData.index)
                     }
                 }
@@ -1262,12 +1256,12 @@ DesktopWindow {
             timelineContextAnchor.y = y
             timelineContextMenu.present(timelineContextAnchor, bottomSheet)
         }
-        function onClipSpeedDialogRequested(multiplier, minimum, maximum, step) {
+        function onClipSpeedDialogRequested(percentage, minimum, maximum, step) {
             timelineContextMenu.close()
-            clipSpeedSlider.from = minimum
-            clipSpeedSlider.to = maximum
-            clipSpeedSlider.stepSize = step
-            clipSpeedSlider.value = multiplier
+            clipSpeedInput.minimum = minimum
+            clipSpeedInput.maximum = maximum
+            clipSpeedInput.dragStep = step
+            clipSpeedInput.value = percentage
             clipSpeedDialog.open()
         }
         function onTrackAddMenuRequested(x, y, bottomSheet) {
@@ -1318,23 +1312,19 @@ DesktopWindow {
         title: backend.translate("Speed")
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(400, parent.width - 32)
+        width: Math.min(340, parent.width - 32)
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        onOpened: clipSpeedSlider.forceActiveFocus()
-        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedSlider.value)
-        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, clipSpeedSlider.value)
+        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedInput.value)
+        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, clipSpeedInput.value)
 
-        contentItem: ColumnLayout {
-            Label {
-                text: clipSpeedSlider.value.toLocaleString(Qt.locale(), "f", 2) + "×"
-            }
-            Slider {
-                id: clipSpeedSlider
-                Layout.fillWidth: true
-                Accessible.name: clipSpeedDialog.title
-            }
+        contentItem: NumberPicker {
+            id: clipSpeedInput
+            digits: 0
+            unitName: "%"
+            Accessible.name: clipSpeedDialog.title
+            onEdited: function(value) { clipSpeedInput.value = value }
         }
         footer: DialogButtonBox {
             Button {

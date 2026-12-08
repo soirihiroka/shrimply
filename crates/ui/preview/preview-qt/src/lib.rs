@@ -835,11 +835,37 @@ pub unsafe extern "C" fn shrimply_qt_timeline_context_menu_label(
                     surfaces.timeline.context_menu().label(*item)
                 }
                 Some(shrimply_timeline_qt::MenuEntry::Control(control)) => control.label(),
-                Some(shrimply_timeline_qt::MenuEntry::Separator) | None => "",
+                Some(shrimply_timeline_qt::MenuEntry::Separator) | None => "".into(),
             }
-            .to_owned()
+            .into_owned()
         })
     });
+    unsafe { write_menu_text(&label, output, capacity) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// When `capacity` is nonzero, `output` must point to `capacity` writable bytes.
+pub unsafe extern "C" fn shrimply_qt_timeline_context_menu_icon(
+    index: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    let icon = SURFACES.with_borrow(|surfaces| {
+        surfaces
+            .as_ref()
+            .and_then(|surfaces| surfaces.timeline_menu.entries().get(index))
+            .and_then(|entry| match entry {
+                shrimply_timeline_qt::MenuEntry::Action(item) => item.action.icon(),
+                _ => None,
+            })
+            .unwrap_or_default()
+    });
+    unsafe { write_menu_text(icon, output, capacity) }
+}
+
+unsafe fn write_menu_text(label: &str, output: *mut u8, capacity: usize) -> usize {
     let bytes = label.as_bytes();
     if capacity > 0 {
         let length = bytes.len().min(capacity - 1);
@@ -1107,7 +1133,7 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
 #[repr(C)]
 #[derive(Default)]
 pub struct ClipSpeedDialogValues {
-    multiplier: f64,
+    percentage: f64,
     minimum: f64,
     maximum: f64,
     step: f64,
@@ -1121,7 +1147,7 @@ pub extern "C" fn shrimply_qt_clip_speed_dialog_values() -> ClipSpeedDialogValue
             .and_then(|surfaces| surfaces.clip_speed_adjustment.as_ref())
             .map_or_else(ClipSpeedDialogValues::default, |adjustment| {
                 ClipSpeedDialogValues {
-                    multiplier: adjustment.multiplier,
+                    percentage: adjustment.percentage,
                     minimum: ClipSpeedAdjustment::MINIMUM,
                     maximum: ClipSpeedAdjustment::MAXIMUM,
                     step: ClipSpeedAdjustment::STEP,
@@ -1131,14 +1157,14 @@ pub extern "C" fn shrimply_qt_clip_speed_dialog_values() -> ClipSpeedDialogValue
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_finish_clip_speed_dialog(apply: bool, multiplier: f64) {
+pub extern "C" fn shrimply_qt_finish_clip_speed_dialog(apply: bool, percentage: f64) {
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
             return;
         };
         if let Some(adjustment) = surfaces.clip_speed_adjustment.take()
             && apply
-            && let Err(error) = surfaces.timeline.apply_clip_speed(&adjustment, multiplier)
+            && let Err(error) = surfaces.timeline.apply_clip_speed(&adjustment, percentage)
         {
             surfaces.context_action_error = error;
             surfaces.timeline_error_pending = true;

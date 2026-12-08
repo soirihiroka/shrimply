@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use panko_core::{Fraction, fraction_as_f64, fraction_scaled_integer};
 use serde_json::{Value, json};
 use shrimply_components_core::number::{self, NumberConfig, NumberDrag};
+use shrimply_components_core::presentation::number_input_field;
 use shrimply_i18n::text;
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorEditTransaction, InspectorTarget,
@@ -79,12 +80,35 @@ fn config(control: &InspectorControl, value: Fraction) -> NumberConfig {
 }
 
 pub(super) fn presentation(control: &InspectorControl, values: &[Fraction], locked: bool) -> Value {
-    let fields = values.iter().enumerate().map(|(axis,value)| {
-        let config = config(control,*value);
-        let degrees = if control.prefix_icon_rotates {i64::from(shrimply_components_core::math::number_rotation(fraction_as_f64(*value),control.prefix_icon_rotation_offset_degrees))} else {0};
-        json!({"axis":axis,"display":number::format_value(&config,*value),"edit_value":value.to_string(),"prefix":control.prefixes.get(axis).map_or("",String::as_str),"suffix":if control.suffix.is_empty() {control.number.unit} else {&control.suffix},
-            "icon":control.prefix_icon,"icon_rotation":degrees,"digits":config.digits,"minimum":config.minimum.to_string(),"maximum":config.maximum.to_string(),"drag_step":config.drag_step.to_string(),"keyboard":if control.kind == ControlKind::Fraction {"text"} else {"decimal"}})
-    }).collect::<Vec<_>>();
+    let fields = values
+        .iter()
+        .enumerate()
+        .map(|(axis, value)| {
+            let config = config(control, *value);
+            let degrees = if control.prefix_icon_rotates {
+                i64::from(shrimply_components_core::math::number_rotation(
+                    fraction_as_f64(*value),
+                    control.prefix_icon_rotation_offset_degrees,
+                ))
+            } else {
+                0
+            };
+            let unit = if control.suffix.is_empty() {
+                control.number.unit
+            } else {
+                &control.suffix
+            };
+            let mut field = number_input_field(&config, *value, unit);
+            field["axis"] = json!(axis);
+            field["prefix"] = json!(control.prefixes.get(axis).map_or("", String::as_str));
+            field["icon"] = json!(control.prefix_icon);
+            field["icon_rotation"] = json!(degrees);
+            if control.kind == ControlKind::Fraction {
+                field["keyboard"] = json!("text");
+            }
+            field
+        })
+        .collect::<Vec<_>>();
     json!({"interaction_active":false,"fields":fields,"lock":control.lock.then(||json!({"checked":locked,"label":text("Lock ratio"),"icon":if locked {"padlock2-symbolic"} else {"padlock2-open-symbolic"}}))})
 }
 

@@ -514,9 +514,9 @@ impl ToolkitTimeline {
     pub fn apply_clip_speed(
         &mut self,
         adjustment: &ClipSpeedAdjustment,
-        multiplier: f64,
+        percentage: f64,
     ) -> Result<(), String> {
-        self.scene.apply_clip_speed(adjustment, multiplier)
+        self.scene.apply_clip_speed(adjustment, percentage)
     }
     pub fn activate_context_menu_action(
         &mut self,

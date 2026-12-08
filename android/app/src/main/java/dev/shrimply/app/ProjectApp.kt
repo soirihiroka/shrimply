@@ -367,7 +367,7 @@ internal fun ProjectApp(
     TimelineService(timeline, files)
     VideoRecordingAction(timeline) { error = it }
     if (project != null) event.optJSONObject("timeline")?.optJSONObject("context")?.let { menu ->
-        TimelineContextMenu(menu, !busy, timeline.menuOrigin) { operation, arguments ->
+        TimelineContextMenu(timeline, project.getString("path"), menu, !busy) { operation, arguments ->
             command(operation, arrayOf("project_path" to project.getString("path"), "serial" to menu.getLong("serial"), *arguments))
         }
     }

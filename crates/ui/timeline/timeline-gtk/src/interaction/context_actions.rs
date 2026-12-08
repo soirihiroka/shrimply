@@ -71,7 +71,7 @@ pub(crate) fn show_timeline_item_context_menu(
     let custom_children = controls
         .map(|control| {
             let row = adw::ActionRow::builder()
-                .title(tr!(control.label()).as_ref())
+                .title(control.label().as_ref())
                 .build();
             let scale = gtk::Scale::with_range(
                 gtk::Orientation::Horizontal,
@@ -220,20 +220,22 @@ fn show_clip_speed_dialog(
     runtime: &Rc<RefCell<TimelineRuntime>>,
     adjustment: ClipSpeedAdjustment,
 ) {
-    let scale = gtk::Scale::with_range(
-        gtk::Orientation::Horizontal,
-        ClipSpeedAdjustment::MINIMUM,
-        ClipSpeedAdjustment::MAXIMUM,
-        ClipSpeedAdjustment::STEP,
-    );
-    scale.set_value(adjustment.multiplier);
-    scale.set_draw_value(true);
-    scale.set_format_value_func(|_, value| format!("{value:.2}×"));
+    let percentage = Rc::new(std::cell::Cell::new(adjustment.percentage));
+    let field = shrimply_components_gtk::ui::NumberPicker::builder(adjustment.percentage)
+        .accepted_range(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM)
+        .drag_step(ClipSpeedAdjustment::STEP)
+        .digits(ClipSpeedAdjustment::DIGITS)
+        .unit_name(ClipSpeedAdjustment::UNIT)
+        .on_change({
+            let percentage = percentage.clone();
+            move |value| percentage.set(value)
+        })
+        .build();
 
     let dialog = adw::AlertDialog::new(Some(tr!("Speed").as_ref()), None);
     dialog.set_follows_content_size(false);
-    dialog.set_content_width(400);
-    dialog.set_extra_child(Some(&scale));
+    dialog.set_content_width(340);
+    dialog.set_extra_child(Some(&field));
     dialog.add_responses_i18n(&[("cancel", "Cancel"), ("apply", "Apply")]);
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("apply"));
@@ -247,7 +249,7 @@ fn show_clip_speed_dialog(
             let result = runtime
                 .borrow_mut()
                 .scene
-                .apply_clip_speed(&adjustment, scale.value());
+                .apply_clip_speed(&adjustment, percentage.get());
             if let Err(error) = result {
                 show_error_dialog(&area, "Timeline edit failed", &error);
             }

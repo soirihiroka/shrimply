@@ -385,7 +385,8 @@ impl Runtime {
             | "context_delete"
             | "context_dismiss"
             | "context_clipboard"
-            | "context_apply_speed" => self.context_request(request),
+            | "context_apply_speed"
+            | "context_speed_number" => self.context_request(request),
             "performance" | "performance_clear" | "performance_copy" => Ok(
                 shrimply_inspector_ffi::remote::performance_request(operation),
             ),

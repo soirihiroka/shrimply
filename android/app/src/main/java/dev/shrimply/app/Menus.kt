@@ -261,7 +261,8 @@ internal fun ProjectMenuItems(menu: JSONObject, dismiss: () -> Unit, activate: (
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpOffset, command: (String, Array<out Pair<String, Any>>) -> Unit) {
+internal fun TimelineContextMenu(timeline: TimelineSession, projectPath: String, menu: JSONObject,
+    enabled: Boolean, command: (String, Array<out Pair<String, Any>>) -> Unit) {
     val context = LocalContext.current
     val dismiss = { command("context_dismiss", emptyArray()) }
     val clipboardRequest = menu.optJSONObject("clipboard")
@@ -277,26 +278,21 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         command(request.getJSONObject("command").getString("op"), arguments)
     }
     if (clipboardRequest != null) return
-    menu.optJSONObject("clip_speed")?.let { adjustment ->
-        var value by remember(menu.getLong("serial")) {
-            mutableFloatStateOf(adjustment.getDouble("multiplier").toFloat())
-        }
+    menu.optJSONObject("clip_speed")?.let { control ->
+        val serial = menu.getLong("serial")
         AlertDialog(
             onDismissRequest = dismiss,
-            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp).fillMaxWidth(),
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
             properties = DialogProperties(usePlatformDefaultWidth = false),
             title = { Text(tr("Speed")) },
             text = {
-                Column {
-                    Text("%.2f×".format(value))
-                    Slider(
-                        value, { value = it }, enabled = enabled,
-                        valueRange = adjustment.getDouble("minimum").toFloat()..adjustment.getDouble("maximum").toFloat(),
-                    )
+                key(serial) {
+                    NumberInput(timeline, control, enabled, trailing = null, send = {},
+                        request = { payload -> timeline.request(payload.put("project_path", projectPath).put("serial", serial)) })
                 }
             },
             confirmButton = {
-                TextButton(enabled = enabled, onClick = { command("context_apply_speed", arrayOf("value" to value)) }) {
+                TextButton(enabled = enabled, onClick = { command("context_apply_speed", emptyArray()) }) {
                     Text(tr("Apply"))
                 }
             },
@@ -310,7 +306,7 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
     val content: @Composable () -> Unit = {
         if (menu.optBoolean("radio")) {
             val entries = sections.getJSONArray(0).objects()
-            ChoiceMenuItems(entries.map { tr(it.getString("label")) },
+            ChoiceMenuItems(entries.map { it.getString("label") },
                 selected = entries.indexOfFirst { it.optBoolean("checked") },
                 radioRows = true, enabled = enabled) { activate(entries[it]) }
         } else for (sectionIndex in 0 until sections.length()) {
@@ -318,12 +314,12 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
             val section = sections.getJSONArray(sectionIndex)
             for (index in 0 until section.length()) {
                 val entry = section.getJSONObject(index)
-                if (entry.has("action")) DropdownMenuItem(text = { Text(tr(entry.getString("label"))) },
+                if (entry.has("action")) DropdownMenuItem(text = { Text(entry.getString("label")) },
                     trailingIcon = if (entry.isNull("checked")) null else { { Checkbox(checked = entry.getBoolean("checked"), onCheckedChange = null) } },
                     enabled = enabled && entry.getBoolean("enabled"), onClick = { activate(entry) }) else {
                     var value by remember(menu.getLong("serial"), sectionIndex, index, entry.getDouble("value")) { mutableFloatStateOf(entry.getDouble("value").toFloat()) }
                     Column(Modifier.widthIn(min = 240.dp).padding(horizontal = 16.dp)) {
-                        Text(tr(entry.getString("label")))
+                        Text(entry.getString("label"))
                         Slider(value, { value = it }, enabled = enabled,
                             valueRange = entry.getDouble("minimum").toFloat()..entry.getDouble("maximum").toFloat(),
                             onValueChangeFinished = { command("context_control", arrayOf("section" to sectionIndex, "control" to entry.getInt("control"), "value" to value)) })
@@ -337,7 +333,7 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         confirmButton = { TextButton(enabled = enabled, onClick = { command("context_delete", emptyArray()) }) { Text(tr("Delete")) } },
         dismissButton = { TextButton(enabled = enabled, onClick = dismiss) { Text(tr("Cancel")) } })
     else AdaptiveMenu(expanded = true, bottomSheet = bottomSheet, dismiss = dismiss,
-        offset = origin + DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp), atPoint = true, content = content)
+        offset = timeline.menuOrigin + DpOffset(menu.getDouble("x").dp, menu.getDouble("y").dp), atPoint = true, content = content)
 }
 
 /** Search eligibility and matching are the same Rust selector contract used by GTK. */

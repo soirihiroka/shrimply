@@ -1,10 +1,13 @@
 use super::Runtime;
+use clip_speed::ClipSpeedDraft;
 use serde_json::{Value, json};
 use shrimply_components_nori::Vec2;
 use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuEntry, ContextMenuRequest,
-    scene::{ClipSpeedAdjustment, KeyAction, TrackDeletion},
+    scene::{KeyAction, TrackDeletion},
 };
+
+mod clip_speed;
 
 pub(super) struct Menu {
     serial: u64,
@@ -14,7 +17,7 @@ pub(super) struct Menu {
     deletion: Option<TrackDeletion>,
     delete_count: Option<usize>,
     clipboard: Option<ContextMenuRequest>,
-    clip_speed: Option<ClipSpeedAdjustment>,
+    clip_speed: Option<ClipSpeedDraft>,
     keys: Vec<KeyAction>,
 }
 
@@ -35,13 +38,7 @@ impl Menu {
             .model
             .actions()
             .any(|item| matches!(item.action, ContextMenuAction::SelectRecordingSource(_)));
-        let clip_speed = self.clip_speed.as_ref().map(|adjustment| {
-            json!({
-                "multiplier": adjustment.multiplier,
-                "minimum": ClipSpeedAdjustment::MINIMUM,
-                "maximum": ClipSpeedAdjustment::MAXIMUM,
-            })
-        });
+        let clip_speed = self.clip_speed.as_ref().map(ClipSpeedDraft::control);
         json!({"clipboard":clipboard,"serial":self.serial,"radio":radio,"bottom_sheet":!radio && shrimply_components_core::layout::menu_uses_bottom_sheet(if self.touch { "touch" } else { "pointer" }),"x":self.point.x,"y":self.point.y,"sections":sections,"delete_count":self.delete_count,"clip_speed":clip_speed})
     }
 }
@@ -156,12 +153,17 @@ impl Runtime {
                 )?;
             }
             "context_apply_speed" => {
-                let value = request["value"].as_f64().ok_or("Invalid clip speed")?;
-                let adjustment = menu
-                    .clip_speed
+                menu.clip_speed
                     .as_ref()
-                    .ok_or("The clip speed dialog is closed")?;
-                scene.apply_clip_speed(adjustment, value)?;
+                    .ok_or("The speed dialog is closed")?
+                    .apply(scene)?;
+            }
+            "context_speed_number" => {
+                return menu
+                    .clip_speed
+                    .as_mut()
+                    .ok_or("The speed dialog is closed")?
+                    .input(request);
             }
             "context_control" => {
                 let section = request["section"]
@@ -229,7 +231,7 @@ impl Runtime {
         match request {
             ContextMenuRequest::AdjustClipSpeed => {
                 let menu = self.context_menu.as_mut().expect("open context request");
-                menu.clip_speed = Some(scene.clip_speed_adjustment()?);
+                menu.clip_speed = Some(ClipSpeedDraft::new(scene.clip_speed_adjustment()?));
                 menu.model = ContextMenu::default();
                 return Ok(true);
             }

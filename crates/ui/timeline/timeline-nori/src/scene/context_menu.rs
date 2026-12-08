@@ -144,7 +144,7 @@ impl Scene {
             _ => None,
         };
         if let Some((kind, default, selected, devices)) = recording {
-            let mut names = vec![default.into()];
+            let mut names = vec![shrimply_i18n::text(default).into_owned()];
             let mut sources = vec![None];
             for (id, name) in devices {
                 sources.push(Some(id));

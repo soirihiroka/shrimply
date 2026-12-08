@@ -65,6 +65,15 @@ pub enum ContextMenuRequest {
 pub const TIMELINE_CLIPBOARD_MARKER: &str = "shrimply timeline items";
 
 impl ContextMenuAction {
+    pub const fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Copy => Some("edit-copy-symbolic"),
+            Self::Cut => Some("edit-cut-symbolic"),
+            Self::Paste => Some("edit-paste-symbolic"),
+            _ => None,
+        }
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::ShowTools => "show-tools",
@@ -191,9 +200,9 @@ pub enum ContextMenuControl {
 }
 
 impl ContextMenuControl {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::AudioTrackGain { .. } => "Gain Offset",
+            Self::AudioTrackGain { .. } => shrimply_i18n::text("Gain Offset"),
         }
     }
 
@@ -241,10 +250,12 @@ pub struct ContextMenu {
 }
 
 impl ContextMenu {
-    pub fn label(&self, item: ContextMenuItem) -> &str {
+    pub fn label(&self, item: ContextMenuItem) -> std::borrow::Cow<'_, str> {
         match item.action {
-            ContextMenuAction::SelectRecordingSource(index) => &self.source_names[index],
-            action => action.label(),
+            ContextMenuAction::SelectRecordingSource(index) => {
+                self.source_names[index].as_str().into()
+            }
+            action => shrimply_i18n::text(action.label()),
         }
     }
 

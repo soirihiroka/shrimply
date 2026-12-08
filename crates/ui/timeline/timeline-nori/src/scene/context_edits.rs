@@ -11,13 +11,15 @@ pub struct ClipboardPaste {
 /// The clips and initial value captured when the speed dialog opens.
 pub struct ClipSpeedAdjustment {
     clips: Vec<ItemAddress>,
-    pub multiplier: f64,
+    pub percentage: f64,
 }
 
 impl ClipSpeedAdjustment {
-    pub const MINIMUM: f64 = 0.25;
-    pub const MAXIMUM: f64 = 4.0;
-    pub const STEP: f64 = 0.01;
+    pub const MINIMUM: f64 = 25.0;
+    pub const MAXIMUM: f64 = 400.0;
+    pub const STEP: f64 = 1.0;
+    pub const DIGITS: usize = 0;
+    pub const UNIT: &str = "%";
 }
 
 impl Scene {
@@ -371,20 +373,20 @@ impl Scene {
             clips.push(address.clone());
         }
         let first = first.ok_or("No audio or video clips selected")?;
-        let multiplier = project::fraction_as_f64(project::playback_speed_or_default(first))
+        let percentage = math::clip_speed_percentage(project::playback_speed_or_default(first))
             .clamp(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM);
-        Ok(ClipSpeedAdjustment { clips, multiplier })
+        Ok(ClipSpeedAdjustment { clips, percentage })
     }
 
     pub fn apply_clip_speed(
         &mut self,
         adjustment: &ClipSpeedAdjustment,
-        multiplier: f64,
+        percentage: f64,
     ) -> Result<(), String> {
-        if !(ClipSpeedAdjustment::MINIMUM..=ClipSpeedAdjustment::MAXIMUM).contains(&multiplier) {
+        if !(ClipSpeedAdjustment::MINIMUM..=ClipSpeedAdjustment::MAXIMUM).contains(&percentage) {
             return Err("Clip speed is out of range".into());
         }
-        let speed = math::clip_speed_fraction(multiplier);
+        let speed = math::clip_speed_fraction(percentage);
         let mut edited = self.project.borrow().clone();
         let mut changed = false;
         for address in &adjustment.clips {
