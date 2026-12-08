@@ -434,7 +434,7 @@ mod codec_impl {
         // An encoder can retain its input. Allocate a replacement instead of
         // copying pixels we are about to overwrite into a writable buffer.
         if (frame.format(), frame.width(), frame.height()) != (pixel, width, height)
-            || unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_ptr()) } == 0
+            || unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_mut_ptr()) } == 0
         {
             *frame = frame::Video::new(pixel, width, height);
         }
