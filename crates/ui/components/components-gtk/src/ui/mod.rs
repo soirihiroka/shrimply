@@ -59,6 +59,6 @@ pub use shrimply_components_core::selector::{matches_query, search_rank};
 pub use single_line_text_input::{SingleLineTextInput, SingleLineTextInputBuilder};
 pub use split_button::split_button;
 pub use switch_row::switch_row;
-pub use tabs::{stack_tabs, tabs};
+pub use tabs::{bind_stack_tabs, stack_tabs, tabs};
 pub use tag_editor::tag_editor;
 pub use tag_pill::tag_pill;

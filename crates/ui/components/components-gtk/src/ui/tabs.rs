@@ -4,6 +4,13 @@ pub fn stack_tabs(
     stack: &gtk::Stack,
     toggles: impl IntoIterator<Item = adw::Toggle>,
 ) -> adw::ToggleGroup {
+    bind_stack_tabs(stack, toggles).0
+}
+
+pub fn bind_stack_tabs(
+    stack: &gtk::Stack,
+    toggles: impl IntoIterator<Item = adw::Toggle>,
+) -> (adw::ToggleGroup, gtk::glib::Binding) {
     let selector = adw::ToggleGroup::builder()
         .hexpand(true)
         .homogeneous(true)
@@ -16,12 +23,12 @@ pub fn stack_tabs(
     for toggle in toggles {
         selector.add(toggle);
     }
-    stack
+    let binding = stack
         .bind_property("visible-child-name", &selector, "active-name")
         .bidirectional()
         .sync_create()
         .build();
-    selector
+    (selector, binding)
 }
 
 pub fn tabs(pages: impl IntoIterator<Item = (String, String, gtk::Widget)>) -> gtk::Widget {
