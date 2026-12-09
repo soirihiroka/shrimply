@@ -423,7 +423,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     } else {
                         loading_position
                     };
-                    render_loading = Some(loading || !settled);
+                    render_loading = Some(!settled);
                     elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
