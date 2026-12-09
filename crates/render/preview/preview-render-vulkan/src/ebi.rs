@@ -1,5 +1,5 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
-use super::{Buffer, Compositor, Renderer, Scene, Submission};
+use super::{Buffer, Renderer, Scene, Submission};
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
 use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
@@ -19,26 +19,26 @@ pub(super) fn scene() -> Scene {
     }
 }
 
-impl Compositor {
-    pub(super) fn render_generated(
-        &mut self,
-        frame: &GeneratedFrame,
-        bounded: bool,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<(Buffer, Region), String> {
-        if self.ebi_gpu.is_none() {
-            self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
-        }
-        let result = self
-            .ebi_gpu
-            .as_mut()
-            .expect("initialized Ebi GPU output")
-            .render(&mut self.renderer, frame, bounded, submissions);
-        if result.is_err() {
-            self.ebi_gpu = None;
-        }
-        result
+pub(super) fn render_generated(
+    renderer: &mut Renderer,
+    output: &mut Option<Output>,
+    frame: &GeneratedFrame,
+    bounded: bool,
+    submissions: &mut Vec<Submission>,
+) -> Result<(Buffer, Region), String> {
+    if output.is_none() {
+        *output = Some(Output::new(renderer.device_uuid())?);
     }
+    let result = output.as_mut().expect("initialized Ebi GPU output").render(
+        renderer,
+        frame,
+        bounded,
+        submissions,
+    );
+    if result.is_err() {
+        *output = None;
+    }
+    result
 }
 
 pub(super) struct Output {

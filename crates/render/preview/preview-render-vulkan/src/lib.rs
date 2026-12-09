@@ -87,7 +87,7 @@ pub struct Compositor {
     live_native: Option<(u64, Buffer, bool)>,
     #[cfg(target_os = "android")]
     used_live_native: bool,
-    layered_sources: HashMap<(String, usize), Buffer>,
+    layered_sources: layered_image::SourceCache,
     used_layered_sources: HashSet<(String, usize)>,
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
@@ -489,7 +489,13 @@ impl Compositor {
                     let bounded = viewport_canvases.is_none_or(|canvases| canvases[index])
                         && frame.canvas_bounds_supported()
                         && layer.accepts_bounded_canvas();
-                    let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
+                    let (buffer, region) = ebi::render_generated(
+                        &mut self.renderer,
+                        &mut self.ebi_gpu,
+                        frame,
+                        bounded,
+                        submissions,
+                    )?;
                     generated_region = bounded.then_some(region);
                     buffer
                 }
@@ -520,6 +526,16 @@ impl Compositor {
                     &mut self.layered_sources,
                     &mut self.used_layered_sources,
                     submissions,
+                    |renderer, frame, submissions| {
+                        let (buffer, region) = ebi::render_generated(
+                            renderer,
+                            &mut self.ebi_gpu,
+                            frame,
+                            false,
+                            submissions,
+                        )?;
+                        Ok((buffer, region.size[0] as usize * size_of::<u32>()))
+                    },
                 )?,
                 Source::Gaussian(plan) => self.renderer.gaussian(
                     &plan.session,

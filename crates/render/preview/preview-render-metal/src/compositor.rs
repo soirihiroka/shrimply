@@ -5,6 +5,10 @@ use shrimply_preview_render_core::{
     worker::PreviewSubmission,
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
+use shrimply_visual_core::{
+    ebi::gpu::MetalOutput,
+    generated::{GeneratedFrame, Region},
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{
@@ -24,6 +28,21 @@ type RasterLayer = (
     shrimply_render_metal::Buffer,
 );
 type ScopeTexture = (Arc<ItemAddress>, PreviewTexture);
+
+fn render_generated(
+    renderer: &mut crate::gpu::Renderer,
+    output: &mut Option<MetalOutput>,
+    frame: &GeneratedFrame,
+    bounded: bool,
+) -> Result<((crate::gpu::Buffer, usize), Region), String> {
+    if output.is_none() {
+        *output = Some(MetalOutput::new(renderer)?);
+    }
+    output
+        .as_mut()
+        .expect("Metal canvas renderer")
+        .render(renderer, frame, bounded)
+}
 
 /// Accurate frame capture with cooperative cancellation between GPU polls.
 pub fn render_png_cancelable(
@@ -137,7 +156,7 @@ pub(super) struct Compositor {
     presented: Option<Presented>,
     revision: u64,
     sources: super::sources::Sources,
-    layered_sources: HashMap<(String, usize), shrimply_render_metal::Buffer>,
+    layered_sources: crate::layered_image::SourceCache,
     used_layered_sources: HashSet<(String, usize)>,
     manim: Option<shrimply_manim_metal::Renderer>,
     gaussian: Option<shrimply_3dgs_metal::Renderer>,
@@ -553,16 +572,12 @@ impl Compositor {
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
                     let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
-                    let compute = self.compute.as_mut().expect("initialized Metal compositor");
-                    if self.ebi_gpu.is_none() {
-                        self.ebi_gpu =
-                            Some(shrimply_visual_core::ebi::gpu::MetalOutput::new(compute)?);
-                    }
-                    let ((buffer, pitch), region) = self
-                        .ebi_gpu
-                        .as_mut()
-                        .expect("Metal canvas renderer")
-                        .render(compute, frame, bounded)?;
+                    let ((buffer, pitch), region) = render_generated(
+                        self.compute.as_mut().expect("initialized Metal compositor"),
+                        &mut self.ebi_gpu,
+                        frame,
+                        bounded,
+                    )?;
                     generated_region = bounded.then_some(region);
                     (buffer, Some(pitch))
                 }
@@ -633,6 +648,10 @@ impl Compositor {
                         &mut self.layered_sources,
                         &mut self.used_layered_sources,
                         effect_submissions,
+                        |renderer, frame, _| {
+                            render_generated(renderer, &mut self.ebi_gpu, frame, false)
+                                .map(|(output, _)| output)
+                        },
                     )?,
                     None,
                 ),

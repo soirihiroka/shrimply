@@ -1,13 +1,24 @@
 use crate::gpu::{Buffer, Renderer, Submission};
-use shrimply_visual_core::layered_image::Prepared;
+use shrimply_project_document::project::CanvasSize;
+use shrimply_visual_core::{
+    generated::GeneratedFrame,
+    layered_image::{self, LayerContent, Prepared},
+};
 use std::collections::{HashMap, HashSet};
+
+pub type SourceCache = HashMap<(String, usize), (Buffer, u64)>;
 
 pub fn composite(
     renderer: &mut Renderer,
     plan: &Prepared,
-    sources: &mut HashMap<(String, usize), Buffer>,
+    sources: &mut SourceCache,
     used_sources: &mut HashSet<(String, usize)>,
     submissions: &mut Vec<Submission>,
+    mut render_svg: impl FnMut(
+        &mut Renderer,
+        &GeneratedFrame,
+        &mut Vec<Submission>,
+    ) -> Result<(Buffer, usize), String>,
 ) -> Result<Buffer, String> {
     let width = plan.document.width.max(1);
     let height = plan.document.height.max(1);
@@ -30,18 +41,35 @@ pub fn composite(
     let output_count = u64::try_from(pixel_count)
         .map_err(|_| "Layered image pixel count exceeds the shared Slang ABI")?;
 
-    for (index, layer) in plan.document.layers.iter().enumerate() {
-        if layer.rgba.len() != byte_count {
-            return Err(format!(
-                "Layered image layer {} has {} RGBA bytes, expected {byte_count}",
-                layer.name,
-                layer.rgba.len()
-            ));
-        }
+    let indices = plan.layers.iter().flat_map(|layer| {
+        std::iter::once(layer.source).chain(layer.clipping_base.map(|(index, _)| index))
+    });
+    for index in indices {
         let key = (plan.source_key.clone(), index);
         used_sources.insert(key.clone());
         if let std::collections::hash_map::Entry::Vacant(entry) = sources.entry(key) {
-            let source = renderer.upload(&layer.rgba)?;
+            let layer = plan
+                .document
+                .layers
+                .get(index)
+                .ok_or("Layered image plan references a missing source")?;
+            let source = match &layer.content {
+                LayerContent::Rgba(rgba) => {
+                    if rgba.len() != byte_count {
+                        return Err(format!(
+                            "Layered image layer {} has {} RGBA bytes, expected {byte_count}",
+                            layer.name,
+                            rgba.len()
+                        ));
+                    }
+                    (renderer.upload(rgba)?, pitch)
+                }
+                LayerContent::Svg(svg) => {
+                    let frame = layered_image::svg_layer(svg.clone(), CanvasSize { width, height });
+                    let (buffer, pitch) = render_svg(renderer, &frame, submissions)?;
+                    (buffer, pitch as u64)
+                }
+            };
             entry.insert(source);
         }
     }
@@ -52,7 +80,7 @@ pub fn composite(
         .into_parts();
     submissions.push(clear);
     for layer in &plan.layers {
-        let source = sources
+        let (source, source_pitch) = sources
             .get(&(plan.source_key.clone(), layer.source))
             .cloned()
             .ok_or("Shared LayeredImage plan references a missing source layer")?;
@@ -62,7 +90,7 @@ pub fn composite(
                 sources
                     .get(&(plan.source_key.clone(), index))
                     .cloned()
-                    .map(|buffer| (buffer, opacity))
+                    .map(|(buffer, pitch)| (buffer, pitch, opacity))
                     .ok_or("Shared LayeredImage plan references a missing clipping base")
             })
             .transpose()?;
@@ -73,13 +101,16 @@ pub fn composite(
                 "params.clipping_base",
                 &clipping
                     .as_ref()
-                    .map_or(0, |(buffer, _)| buffer.address())
+                    .map_or(0, |(buffer, _, _)| buffer.address())
                     .to_ne_bytes(),
             )?
-            .set("params.source_pitch", &pitch.to_ne_bytes())?
+            .set("params.source_pitch", &source_pitch.to_ne_bytes())?
             .set(
                 "params.clipping_base_pitch",
-                &clipping.as_ref().map_or(0, |_| pitch).to_ne_bytes(),
+                &clipping
+                    .as_ref()
+                    .map_or(0, |(_, pitch, _)| *pitch)
+                    .to_ne_bytes(),
             )?
             .set("params.width", &width.to_ne_bytes())?
             .set("params.opacity", &layer.opacity.to_ne_bytes())?
@@ -87,7 +118,7 @@ pub fn composite(
                 "params.clipping_base_opacity",
                 &clipping
                     .as_ref()
-                    .map_or(1.0, |(_, opacity)| *opacity)
+                    .map_or(1.0, |(_, _, opacity)| *opacity)
                     .to_ne_bytes(),
             )?
             .set("params.noise_seed", &layer.noise_seed.to_ne_bytes())?
@@ -95,7 +126,7 @@ pub fn composite(
             .set("output", &output.address().to_ne_bytes())?
             .set("output_count", &output_count.to_ne_bytes())?;
         let mut resources = vec![source, output.clone()];
-        resources.extend(clipping.map(|(buffer, _)| buffer));
+        resources.extend(clipping.map(|(buffer, _, _)| buffer));
         submissions.push(unsafe { renderer.dispatch(arguments, resources, [pixel_count, 1, 1]) }?);
     }
     Ok(output)

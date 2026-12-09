@@ -3,21 +3,22 @@ use std::sync::Arc;
 
 use shrimply_asset::Asset;
 
+pub use kra_parser::LayerContent;
 pub use shrimply_render_core::LayerBlendMode as BlendMode;
 
 pub struct LayeredImage {
     pub width: u32,
     pub height: u32,
-    pub layers: Vec<BitmapLayer>,
+    pub layers: Vec<ImageLayer>,
     pub groups: Vec<LayerGroup>,
     pub entries: Vec<LayerEntry>,
 }
 
-pub struct BitmapLayer {
+pub struct ImageLayer {
     pub path: String,
     pub name: String,
     pub parent: Option<u32>,
-    pub rgba: Vec<u8>,
+    pub content: LayerContent,
     pub visible: bool,
     pub opacity: u8,
     pub blend_mode: BlendMode,
@@ -77,11 +78,11 @@ fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
             let duplicate = duplicates.entry(base.clone()).or_default();
             let path = format!("{base}#{duplicate}");
             *duplicate += 1;
-            Ok(BitmapLayer {
+            Ok(ImageLayer {
                 path,
                 name: layer.name.clone(),
                 parent: layer.parent,
-                rgba: layer.rgba.clone(),
+                content: LayerContent::Rgba(layer.rgba.clone()),
                 visible: layer.visible,
                 opacity: layer.opacity,
                 blend_mode: psd_blend_mode(&layer.blend_mode)?,
@@ -162,7 +163,7 @@ fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
     let mut duplicates = HashMap::<String, u32>::new();
     let layers = document
         .layers
-        .iter()
+        .into_iter()
         .map(|layer| {
             let mut names = parent_names(layer.parent);
             names.push(layer.name.clone());
@@ -170,11 +171,11 @@ fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
             let duplicate = duplicates.entry(base.clone()).or_default();
             let path = format!("{base}#{duplicate}");
             *duplicate += 1;
-            Ok(BitmapLayer {
+            Ok(ImageLayer {
                 path,
-                name: layer.name.clone(),
+                name: layer.name,
                 parent: layer.parent,
-                rgba: layer.rgba.clone(),
+                content: layer.content,
                 visible: layer.visible,
                 opacity: layer.opacity,
                 blend_mode: kra_blend_mode(&layer.blend_mode)?,
