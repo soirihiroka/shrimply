@@ -131,6 +131,17 @@ jobs:
           xattr -cr "${MACOS_APP}"
           codesign --force --deep --sign - "${MACOS_APP}"
 
+      - name: Probe AppKit playback submissions
+        shell: bash
+        run: |
+          system_profiler SPDisplaysDataType
+          bash .github/scripts/appkit-playback-probe.sh "$PWD/${MACOS_APP}/Contents/MacOS" "$RUNNER_TEMP/playback"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: appkit-playback-probe
+          path: ${{ runner.temp }}/playback/*.log
+
       - name: Verify application bundle
         shell: bash
         run: |

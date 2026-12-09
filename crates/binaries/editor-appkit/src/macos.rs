@@ -10,6 +10,7 @@ mod loading;
 mod media;
 mod menu_sheet;
 mod menus;
+mod playback_probe;
 mod project_chrome;
 mod save;
 mod scopes;
@@ -331,6 +332,7 @@ define_class!(
                 self.poll_preview_startup();
                 return;
             }
+            playback_probe::tick(session);
             let layout = self.ivars().layout.get().expect("layout installed");
             let preferences = shrimply_editor_state::preferences::snapshot(&session.preferences);
             if self.ivars().editor_layout.get() != Some(preferences.editor_layout) {
