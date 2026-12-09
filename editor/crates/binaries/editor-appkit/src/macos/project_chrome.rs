@@ -100,14 +100,15 @@ impl Title {
                 .constraintEqualToAnchor(&name.widthAnchor())
                 .setActive(true);
         }
+        for control in [&*leading, &name, &settings] {
+            view.addArrangedSubview(control);
+        }
         for container in [&leading, &name] {
             container
                 .heightAnchor()
                 .constraintEqualToAnchor(&settings.heightAnchor())
                 .setActive(true);
-            view.addArrangedSubview(container);
         }
-        view.addArrangedSubview(&settings);
         name.widthAnchor()
             .constraintGreaterThanOrEqualToConstant(MIN_NAME_WIDTH)
             .setActive(true);

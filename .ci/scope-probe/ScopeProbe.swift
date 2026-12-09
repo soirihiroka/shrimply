@@ -1,8 +1,18 @@
 import AppKit
 
 @MainActor
+final class ScopesController: NSSplitViewController {
+    override func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect, ofDividerAt index: Int) -> NSRect {
+        let rect = super.splitView(splitView, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAt: index)
+        guard !rect.isEmpty else { return rect }
+        return splitView.isVertical ? rect.insetBy(dx: -5, dy: 0) : rect.insetBy(dx: 0, dy: -5)
+    }
+}
+
+@MainActor
 class ScopePane {
-    let controller = NSSplitViewController()
+    let controller: NSSplitViewController
+    let fixed: Bool
     let plot = NSView()
     let viewer = NSStackView()
     let video: NSSplitViewItem
@@ -10,7 +20,9 @@ class ScopePane {
     var saved: [CGFloat] = [0, 0]
     var previousSize = NSSize.zero
 
-    init() {
+    init(fixed: Bool) {
+        self.fixed = fixed
+        controller = fixed ? ScopesController() : NSSplitViewController()
         let rail = NSView()
         rail.widthAnchor.constraint(equalToConstant: 44).isActive = true
         let canvas = NSView()
@@ -85,8 +97,14 @@ class ScopePane {
             split.isVertical = !stack
         }
         let videoMin = stack ? total / 2 : 360
-        video.minimumThickness = videoMin
-        scopes.minimumThickness = min(80, max(0, total - videoMin - split.dividerThickness))
+        if fixed {
+            let limit = max(0, total - videoMin - 1)
+            scopes.minimumThickness = min(80, limit)
+            scopes.maximumThickness = limit
+        } else {
+            video.minimumThickness = videoMin
+            scopes.minimumThickness = min(80, max(0, total - videoMin - split.dividerThickness))
+        }
         if changed && !scopes.isCollapsed {
             let target = prefer()
             split.adjustSubviews()
@@ -128,7 +146,7 @@ struct Main {
         app.setActivationPolicy(.regular)
         app.finishLaunching()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 480), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        let pane = ScopePane()
+        let pane = ScopePane(fixed: CommandLine.arguments.contains("fixed"))
         window.contentViewController = pane.controller
         window.center()
         window.makeKeyAndOrderFront(nil)

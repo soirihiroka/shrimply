@@ -4,24 +4,48 @@ use ika::gpu::{
     waveform::{Mode, Options, Waveform},
     wgpu::TextureView,
 };
-use objc2::{MainThreadOnly, rc::Retained, sel};
+use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
     NSColor, NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
-    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer,
+    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
     NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
     NSSplitViewItemCollapseBehavior, NSView,
 };
-use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
-use shrimply_components_core::layout::{
-    MIN_PREVIEW_WIDTH, SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked,
-};
+use objc2_foundation::{NSInsetRect, NSObjectProtocol, NSRect, NSSize, NSString, ns_string};
+use shrimply_components_core::layout::{SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked};
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, RefCell};
 
+const DIVIDER_GRAB_MARGIN: f64 = 5.0;
+
+define_class!(
+    #[unsafe(super(NSSplitViewController))]
+    #[thread_kind = MainThreadOnly]
+    struct ScopesController;
+
+    unsafe impl NSObjectProtocol for ScopesController {}
+
+    impl ScopesController {
+        #[unsafe(method(splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:))]
+        fn divider_rect(&self, split: &NSSplitView, proposed: NSRect, drawn: NSRect, index: isize) -> NSRect {
+            let rect: NSRect = unsafe {
+                msg_send![super(self), splitView: split, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAtIndex: index]
+            };
+            if rect.is_empty() {
+                return rect;
+            }
+            if split.isVertical() {
+                NSInsetRect(rect, -DIVIDER_GRAB_MARGIN, 0.0)
+            } else {
+                NSInsetRect(rect, 0.0, -DIVIDER_GRAB_MARGIN)
+            }
+        }
+    }
+);
+
 pub(super) struct Scopes {
     pub split: Retained<NSSplitViewController>,
-    video: Retained<NSSplitViewItem>,
     item: Retained<NSSplitViewItem>,
     view: Retained<NSView>,
     menu: Retained<NSMenu>,
@@ -75,7 +99,8 @@ impl Scopes {
         };
         view.addGestureRecognizer(&press);
 
-        let split = NSSplitViewController::new(mtm);
+        let split: Retained<ScopesController> =
+            unsafe { msg_send![ScopesController::alloc(mtm), init] };
         split.splitView().setVertical(true);
         split
             .splitView()
@@ -93,8 +118,7 @@ impl Scopes {
         item.setCollapsed(true);
 
         Self {
-            split,
-            video,
+            split: split.into_super(),
             item,
             view,
             menu,
@@ -183,15 +207,10 @@ impl Scopes {
             split.setVertical(!stacked);
         }
         let total = if stacked { size.height } else { size.width };
-        let video_min = if stacked {
-            total / 2.0
-        } else {
-            f64::from(MIN_PREVIEW_WIDTH)
-        };
-        self.video.setMinimumThickness(video_min);
-        self.item.setMinimumThickness(
-            (total - video_min - split.dividerThickness()).clamp(0.0, f64::from(SCOPES_MIN_EXTENT)),
-        );
+        let limit = scopes_extent(total as f32, stacked, f32::MAX);
+        self.item
+            .setMinimumThickness(f64::from(SCOPES_MIN_EXTENT.min(limit)));
+        self.item.setMaximumThickness(f64::from(limit));
         if changed && !self.item.isCollapsed() {
             let (total, extent) = self.set_preferred_extent();
             split.adjustSubviews();
