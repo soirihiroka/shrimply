@@ -329,3 +329,45 @@ fn scaled_frame_count(frames: usize, playback_speed: Fraction) -> usize {
         .saturating_div(denominator)
         .min(usize::MAX as u128) as usize
 }
+
+#[cfg(test)]
+#[test]
+fn playback_worker_reanchors_tempo_after_missing_device_buffers() {
+    use super::output::TransportKind;
+
+    ffmpeg_next::init().expect("FFmpeg");
+    let sample_rate = 48_000;
+    let start = 4_800;
+    let cursor = 9_600;
+    let output = OutputState::new(48_000, 2, Arc::default());
+    let transport = output.begin_transport(TransportKind::Playback, start, 26_400);
+    transport.cursor_frame.store(cursor, Ordering::Release);
+    let speed = Fraction::from(2_u64);
+    let mut state = WorkerState {
+        project: Project::default(),
+        sessions: HashMap::new(),
+        transport: Some(transport),
+        mode: FillMode::Play {
+            next_output_frame: start,
+            next_timeline_frame: start,
+        },
+        sample_rate,
+        playback_speed: speed,
+        tempo: None,
+    };
+    let (_sender, receiver) = mpsc::channel();
+    let result = fill_play(&mut state, &output, start, start, &receiver).unwrap();
+    let ControlFlow::Continue(FillMode::Play {
+        next_output_frame,
+        next_timeline_frame,
+    }) = result
+    else {
+        panic!("playback should resume after the underrun");
+    };
+    let elapsed_output = (cursor - start) as usize + frames_for_ms(sample_rate, CHUNK_MS);
+    assert_eq!(
+        next_timeline_frame,
+        start + scaled_frame_count(elapsed_output, speed) as u64
+    );
+    assert!(next_output_frame >= cursor);
+}

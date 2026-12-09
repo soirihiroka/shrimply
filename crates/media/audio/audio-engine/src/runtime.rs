@@ -1,7 +1,6 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -9,7 +8,7 @@ use panko_core::{Fraction, Time, time_from_sample_frame};
 use shrimply_project_document::project::{Project, unscaled_time_delta};
 
 use super::SharedAudioLevels;
-use super::output::{self, OutputState, PlaybackWindow, TransportKind};
+use super::output::{self, OutputState, TransportKind};
 use super::worker::{self, AudioCommand};
 
 pub(super) struct AudioRuntime {
@@ -54,22 +53,11 @@ impl AudioRuntime {
             config.buffer_size,
         );
 
-        let window = Arc::new(RwLock::new(Arc::new(PlaybackWindow::new())));
-        let duration_frames = Arc::new(AtomicU64::new(
+        let output_state = OutputState::new(
             project.duration().as_sample_frame(sample_rate),
-        ));
-        let failure = Arc::new(Mutex::new(None));
-        let recoverable_error_log = Arc::new(Mutex::new(None));
-        let output_state = OutputState {
-            window,
-            shutting_down: Arc::new(AtomicBool::new(false)),
-            transport: Arc::default(),
-            duration_frames,
             output_channels,
             levels,
-            failure,
-            recoverable_error_log,
-        };
+        );
         let stream = output::build_stream(
             &device,
             &config,

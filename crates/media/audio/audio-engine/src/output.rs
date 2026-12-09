@@ -55,6 +55,23 @@ pub(super) struct Transport {
 }
 
 impl OutputState {
+    pub(super) fn new(
+        duration_frames: u64,
+        output_channels: usize,
+        levels: SharedAudioLevels,
+    ) -> Self {
+        Self {
+            window: Arc::new(RwLock::new(Arc::new(PlaybackWindow::new()))),
+            shutting_down: Arc::default(),
+            transport: Arc::default(),
+            duration_frames: Arc::new(AtomicU64::new(duration_frames)),
+            output_channels,
+            levels,
+            failure: Arc::default(),
+            recoverable_error_log: Arc::default(),
+        }
+    }
+
     pub(super) fn observe_failure(&self, report_render_error: bool) -> Option<PlaybackFailure> {
         let mut failure = self.failure.lock().expect("audio failure lock poisoned");
         if failure.as_ref().is_some_and(|failure| failure.render_error) {
@@ -393,16 +410,7 @@ mod tests {
     #[test]
     fn playback_output_stops_at_its_own_endpoint_and_discards_old_audio() {
         for end in [3, 12] {
-            let state = OutputState {
-                window: Arc::new(RwLock::new(Arc::new(PlaybackWindow::new()))),
-                shutting_down: Arc::default(),
-                transport: Arc::default(),
-                duration_frames: Arc::new(AtomicU64::new(6)),
-                output_channels: 2,
-                levels: Arc::default(),
-                failure: Arc::default(),
-                recoverable_error_log: Arc::default(),
-            };
+            let state = OutputState::new(6, 2, Arc::default());
             let old = state.begin_transport(TransportKind::Playback, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
