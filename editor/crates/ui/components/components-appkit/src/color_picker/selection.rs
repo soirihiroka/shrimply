@@ -1,6 +1,7 @@
 use super::{Draft, native_color};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
+use objc2::runtime::Bool;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSBezierPath, NSColor, NSCompositingOperation, NSDownArrowFunctionKey,
@@ -199,7 +200,7 @@ pub(super) fn swatch_image(
     radius: f64,
     selected: bool,
 ) -> Retained<NSImage> {
-    let draw = RcBlock::new(move |bounds| {
+    let draw = RcBlock::new(move |bounds: NSRect| {
         NSGraphicsContext::saveGraphicsState_class();
         capsule(bounds, radius).addClip();
         if color.a < u8::MAX {
@@ -218,7 +219,7 @@ pub(super) fn swatch_image(
             stroke_selection(&mark);
         }
         NSGraphicsContext::restoreGraphicsState_class();
-        true
+        Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(size, true, &draw)
 }

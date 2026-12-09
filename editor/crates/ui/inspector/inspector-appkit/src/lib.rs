@@ -359,6 +359,7 @@ impl State {
     ) -> Retained<NSView> {
         use block2::RcBlock;
         use objc2::MainThreadOnly;
+        use objc2::runtime::Bool;
         use objc2_app_kit::{
             NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
             NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
@@ -425,7 +426,7 @@ impl State {
                         NSPoint::new(bounds.origin.x, bounds.mid().y - size.height / 2.0),
                         size,
                     ));
-                    true
+                    Bool::YES
                 });
                 let padded = NSImage::imageWithSize_flipped_drawingHandler(
                     NSSize::new(size.width + 8.0, size.height),
