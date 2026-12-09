@@ -665,8 +665,6 @@ impl Editor {
     }
 
     fn sync_panels(&self) {
-        use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext};
-
         let ivars = self.ivars();
         let layout = ivars.layout.get().expect("layout must exist");
         let fullscreen = ivars.fullscreen_preview.get();
@@ -697,20 +695,13 @@ impl Editor {
                 layout.root_split.sync_preferred_thickness(&layout.timeline);
             }
             let generation = layout.root_split.begin_animation();
-            let timeline = layout.timeline.clone();
-            let changes =
-                block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
-                    unsafe { context.as_ref() }.setDuration(layout_split::PANEL_ANIMATION_SECONDS);
-                    unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
-                    timeline.animator().setCollapsed(timeline_collapsed);
-                });
             let split = layout.root_split.clone();
             let completion = block2::RcBlock::new(move || {
                 if split.finish_animation(generation) {
                     split.restore();
                 }
             });
-            NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion));
+            layout_split::animate_collapse(&layout.timeline, timeline_collapsed, Some(&completion));
         } else {
             layout.root_split.cancel_animation();
             layout.timeline.setCollapsed(timeline_collapsed);

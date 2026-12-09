@@ -258,7 +258,7 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
         ),
         "timeline" => (
             "Toggle Timeline",
-            "bottom-sheet-symbolic",
+            "panel-bottom-symbolic",
             sel!(toggleTimeline:),
         ),
         "scopes" => (

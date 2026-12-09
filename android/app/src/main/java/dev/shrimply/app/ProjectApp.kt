@@ -84,7 +84,6 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private val ExpandedWidth = 840.dp
-private val PaneHandleTargetSize = 48.dp
 private val TimelineMinimumHeight = 120.dp
 private val OverlayInspectorMinimumWidth = 384.dp
 private const val MaximumTimelineFraction = 0.75f
@@ -989,7 +988,6 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     var scopesOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     var rgbParade by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
-    var scopeWidth by rememberSaveable { mutableFloatStateOf(320f) }
     val context = LocalContext.current
     val previewControls = timeline.snapshot.value.getJSONObject("preview_controls")
     val toolRail = remember(timeline) { EditorToolRail(previewControls.getJSONObject("rail")) }
@@ -1125,7 +1123,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                     val controls = listOf(
                         Triple("sidebar-show-symbolic", tr("Toggle Inspector"), inspectorOpen) to
                             { checked: Boolean -> viewChange(JSONObject().put("inspector_visible", checked)) {} },
-                        Triple("bottom-sheet-symbolic", tr("Toggle Timeline"), timelineOpen) to
+                        Triple("panel-bottom-symbolic", tr("Toggle Timeline"), timelineOpen) to
                             { checked: Boolean -> viewChange(JSONObject().put("timeline_visible", checked)) {} },
                         Triple("sidebar-show-right-symbolic", tr("Toggle Scopes"), scopesOpen) to
                             { checked: Boolean -> scopesOpen = checked },
@@ -1165,39 +1163,20 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.previewBackground) {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val previewCompact = NativeLayout.compactControls(maxWidth.value, maxHeight.value)
-                                val maxScopeWidth = maxWidth.value / 2
-                                val minScopeWidth = minOf(80f, maxScopeWidth)
-                                val visibleScopeWidth = scopeWidth.coerceIn(minScopeWidth, maxScopeWidth).dp
                                 Column(Modifier.fillMaxSize()) {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    PreviewWithScopes(
+                                        scopesOpen && !fullscreen,
+                                        paneDividerSize,
+                                        divider,
+                                        Modifier.weight(1f).fillMaxWidth(),
+                                        scopes = { ScopesPane(timeline, rgbParade, { rgbParade = it }, onError, Modifier.fillMaxSize()) },
+                                    ) {
                                         Row(Modifier.fillMaxSize()) {
                                             if (!fullscreen) PreviewControls(timeline, previewControls, toolRail, previewCompact, pendingOperation)
                                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                                 NativePreview(timeline, Modifier.fillMaxSize())
                                                 PreviewContextMenu(timeline)
                                             }
-                                            if (scopesOpen && !fullscreen) {
-                                                VerticalDivider(thickness = paneDividerSize, color = divider)
-                                                ScopesPane(timeline, rgbParade, { rgbParade = it }, onError,
-                                                    Modifier.width(visibleScopeWidth).fillMaxHeight())
-                                            }
-                                        }
-                                        if (scopesOpen && !fullscreen) {
-                                            val interaction = remember { MutableInteractionSource() }
-                                            VerticalDragHandle(
-                                                modifier = Modifier.align(Alignment.CenterEnd)
-                                                    .offset(x = -visibleScopeWidth + PaneHandleTargetSize / 2)
-                                                    .size(PaneHandleTargetSize)
-                                                    .draggable(
-                                                        state = rememberDraggableState { delta ->
-                                                            scopeWidth = (visibleScopeWidth.value - delta / density)
-                                                                .coerceIn(minScopeWidth, maxScopeWidth)
-                                                        },
-                                                        orientation = Orientation.Horizontal,
-                                                        interactionSource = interaction,
-                                                    ),
-                                                interactionSource = interaction,
-                                            )
                                         }
                                     }
                                     Transport(playback, enabled, command, previewCompact, fullscreen) { fullscreen = !fullscreen }
