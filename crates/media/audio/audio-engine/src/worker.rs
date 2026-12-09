@@ -243,7 +243,8 @@ fn fill_play(
     } else {
         (next_output_frame, next_timeline_frame)
     };
-    if next_output_frame >= fill_until {
+    let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
+    if next_output_frame >= fill_until || next_timeline_frame >= duration_frames {
         match command_rx.recv_timeout(Duration::from_millis(IDLE_WAIT_MS)) {
             Ok(command) => {
                 if handle_command(command, state, shared) {
@@ -254,14 +255,6 @@ fn fill_play(
             Err(RecvTimeoutError::Disconnected) => return Ok(ControlFlow::Break(())),
         }
         return Ok(ControlFlow::Continue(state.mode));
-    }
-
-    let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
-    if next_timeline_frame >= duration_frames {
-        return Ok(ControlFlow::Continue(FillMode::Play {
-            next_output_frame,
-            next_timeline_frame,
-        }));
     }
 
     let frames = frames_for_ms(state.sample_rate, CHUNK_MS)
