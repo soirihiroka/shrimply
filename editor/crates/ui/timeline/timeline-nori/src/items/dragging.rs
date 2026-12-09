@@ -80,42 +80,39 @@ pub fn update_dragged_group(
     let hover_track = (y >= RULER_HEIGHT)
         .then(|| crate::math::track_row_at_y(content_y))
         .flatten()
-        .and_then(|row| {
+        .map(|row| {
             // An inserted row can shift the track beneath a stationary pointer.
-            let target = group
+            group
                 .hover_track
                 .filter(|(previous, _)| *previous == row)
-                .map(|(_, target)| target)
-                .or_else(|| {
-                    drag_track_at_y(project, group.grabbed.kind, &group.new_tracks, content_y)
-                })?;
-            Some((row, target))
+                .unwrap_or_else(|| (row, drag_track_row(project, &group.new_tracks, row)))
         });
     group.hover_track = hover_track;
-    let Some((_, target)) = hover_track else {
+    let offset = match hover_track {
+        Some((_, DragTrackRow::Provisional(key))) if key.kind == group.grabbed.kind => {
+            let delta = key.track_index as isize
+                - group.grabbed.track_index as isize
+                - track_offset(group, key.kind);
+            for offset in &mut group.track_offsets {
+                offset.offset += delta;
+            }
+            resolve_dragged_group(project, group, previous_position);
+            return;
+        }
+        Some((_, DragTrackRow::Original(row))) => {
+            target_track_at_y(project, group.grabbed.kind, row_y(row)).map(|(index, edge)| {
+                index as isize - isize::from(edge == Some(0)) - group.grabbed.track_index as isize
+            })
+        }
+        _ => None,
+    };
+    let Some(offset) = offset else {
         group.valid_drop = false;
         group.new_tracks.clear();
         group.preview_status = DragPreviewStatus::Blocked;
         return;
     };
-    match target {
-        DragTrackTarget::Base {
-            index,
-            insert_at_start,
-        } => {
-            let offset =
-                index as isize - isize::from(insert_at_start) - group.grabbed.track_index as isize;
-            set_track_offsets(project, group, offset);
-        }
-        DragTrackTarget::Provisional(index) => {
-            let delta = index as isize
-                - group.grabbed.track_index as isize
-                - track_offset(group, group.grabbed.kind);
-            for offset in &mut group.track_offsets {
-                offset.offset += delta;
-            }
-        }
-    }
+    set_track_offsets(project, group, offset);
 
     resolve_dragged_group(project, group, previous_position);
 }

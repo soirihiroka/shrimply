@@ -341,15 +341,7 @@ fn existing_track_index(
     kind: TrackKind,
     target_track_index: usize,
 ) -> Option<usize> {
-    let new_tracks = new_track_indices(group, kind);
-    if new_tracks.contains(&target_track_index) {
-        return None;
-    }
-    let inserted_before = new_tracks
-        .iter()
-        .filter(|index| **index <= target_track_index)
-        .count();
-    target_track_index.checked_sub(inserted_before)
+    original_track_index(target_track_index, new_track_indices(group, kind))
 }
 
 pub fn placement_indicators(placements: &[ItemPlacement]) -> Vec<DragIndicator> {
@@ -574,14 +566,24 @@ pub fn target_existing_track_index(
     new_track_indices: &[usize],
     placement: ItemPlacement,
 ) -> Option<usize> {
-    if new_track_indices.contains(&placement.target_track_index) {
-        return None;
+    original_track_index(
+        placement.target_track_index,
+        new_track_indices.iter().copied(),
+    )
+}
+
+pub(crate) fn original_track_index(
+    target: usize,
+    inserted: impl IntoIterator<Item = usize>,
+) -> Option<usize> {
+    let mut inserted_before = 0;
+    for index in inserted {
+        if index == target {
+            return None;
+        }
+        inserted_before += usize::from(index < target);
     }
-    let inserted_before = new_track_indices
-        .iter()
-        .filter(|index| **index <= placement.target_track_index)
-        .count();
-    placement.target_track_index.checked_sub(inserted_before)
+    target.checked_sub(inserted_before)
 }
 
 pub use shrimply_timeline_edit::edit::time_ranges_collide;

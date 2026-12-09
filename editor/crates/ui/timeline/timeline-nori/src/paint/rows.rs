@@ -253,18 +253,16 @@ pub fn track_count(project: &Project, kind: TrackKind) -> usize {
 }
 
 #[derive(Clone, Copy)]
-pub enum DragTrackTarget {
-    Provisional(usize),
-    Base { index: usize, insert_at_start: bool },
+pub(crate) enum DragTrackRow {
+    Provisional(TrackKey),
+    Original(usize),
 }
 
-pub fn drag_track_at_y(
+pub(crate) fn drag_track_row(
     project: &Project,
-    kind: TrackKind,
     virtual_tracks: &[(TrackKind, usize)],
-    y: f64,
-) -> Option<DragTrackTarget> {
-    let row = crate::math::track_row_at_y(y)?;
+    row: usize,
+) -> DragTrackRow {
     let mut inserted_before = 0;
     for &track in virtual_tracks {
         let Some(virtual_row) = projected_row_for_virtual_track(project, virtual_tracks, track)
@@ -272,16 +270,14 @@ pub fn drag_track_at_y(
             continue;
         };
         if virtual_row == row {
-            return (track.0 == kind).then_some(DragTrackTarget::Provisional(track.1));
+            return DragTrackRow::Provisional(TrackKey {
+                kind: track.0,
+                track_index: track.1,
+            });
         }
         inserted_before += usize::from(virtual_row < row);
     }
-    let base_y = y - inserted_before as f64 * TRACK_HEIGHT;
-    let (index, edge) = target_track_at_y(project, kind, base_y)?;
-    Some(DragTrackTarget::Base {
-        index,
-        insert_at_start: edge == Some(0),
-    })
+    DragTrackRow::Original(row.saturating_sub(inserted_before))
 }
 
 pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> Option<usize> {

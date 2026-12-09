@@ -751,20 +751,13 @@ pub fn preview_row_for_track(
     kind: TrackKind,
     track_index: usize,
 ) -> Option<usize> {
-    let virtual_track = (kind, track_index);
-    if virtual_tracks.contains(&virtual_track) {
-        return visual_row_for_virtual_track(project, virtual_tracks, virtual_track);
-    }
-    let inserted_before = virtual_tracks
+    let inserted = virtual_tracks
         .iter()
-        .filter(|&&(track_kind, index)| track_kind == kind && index < track_index)
-        .count();
-    visual_row_for_track(
-        project,
-        kind,
-        track_index.checked_sub(inserted_before)?,
-        virtual_tracks,
-    )
+        .filter_map(|&(track_kind, index)| (track_kind == kind).then_some(index));
+    match items::original_track_index(track_index, inserted) {
+        Some(index) => visual_row_for_track(project, kind, index, virtual_tracks),
+        None => visual_row_for_virtual_track(project, virtual_tracks, (kind, track_index)),
+    }
 }
 
 pub fn active_virtual_tracks(
