@@ -12,6 +12,7 @@ pub struct Frame {
     pub scope: Option<ScopeFrame>,
     pub width: u32,
     pub height: u32,
+    pub scaled_preview: bool,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     contains_live_input: bool,
 }
@@ -78,6 +79,7 @@ impl PendingGpuFrame for PreviewFrame {
                 scope: rendered.scope,
                 width: rendered.width,
                 height: rendered.height,
+                scaled_preview: rendered.scaled_preview,
                 ebi_sources: rendered.ebi_sources,
                 contains_live_input: rendered.contains_live_input,
             },
