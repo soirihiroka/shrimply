@@ -30,9 +30,8 @@ impl InlineSnapshot {
         let after = &editor.source()[caret..];
         (editor.focused()
             && !editor.find_visible()
-            && editor.selection_utf16().is_empty()
-            && editor.composition_utf16().is_none()
-            && editor.source().len() <= 16 * 1024
+            && editor.buffer.text.selection().is_empty()
+            && editor.buffer.composition.is_none()
             && (after.is_empty() || after.starts_with(['\r', '\n'])))
         .then(|| Self {
             revision: editor.revision(),
