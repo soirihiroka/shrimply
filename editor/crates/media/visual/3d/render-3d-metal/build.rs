@@ -4,8 +4,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
-    let shaders =
-        manifest.join("../../../../../../core/crates/media/visual/3d/render-3d-core/shaders");
+    let shaders = manifest.join("../render-3d-core/shaders");
     let source = shaders.join("obj_compute.slang");
     println!("cargo:rerun-if-changed={}", source.display());
     println!(

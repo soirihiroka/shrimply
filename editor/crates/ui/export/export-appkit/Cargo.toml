@@ -11,4 +11,4 @@ objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 shrimply-export-core = { workspace = true, default-features = true }
 shrimply-export-metal = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }

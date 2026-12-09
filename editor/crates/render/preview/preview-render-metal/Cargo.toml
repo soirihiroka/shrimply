@@ -16,7 +16,7 @@ shrimply-visual-frame.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-visual-core = { workspace = true }
 shrimply-affine-l1-stabilization.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 panko-core = { workspace = true }
 panko-geometry = { workspace = true }
 panko-media = { workspace = true }

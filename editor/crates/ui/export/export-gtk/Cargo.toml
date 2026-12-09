@@ -9,7 +9,7 @@ panko.workspace = true
 gtk.workspace = true
 shrimply-export-core = { workspace = true, default-features = true }
 panko-core = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-editor-state = { workspace = true }
 shrimply-components-gtk = { workspace = true }
 tracing.workspace = true

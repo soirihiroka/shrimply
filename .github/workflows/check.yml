@@ -5,12 +5,12 @@ on:
     branches: [main]
     paths-ignore: &outside-editor
       - "editor/crates/ebi/crates/ebi-presenter/**"
-      - "core/crates/ika/crates/ika-video/src/browser.rs"
+      - "editor/crates/ika/crates/ika-video/src/browser.rs"
       - "editor/crates/ebi/crates/ebi-web/**"
       - "editor/crates/ebi/editors/**"
       - "editor/crates/ebi/web/**"
-      - "core/crates/ika/crates/ika-video/web/**"
-      - "core/crates/ika/crates/ika-video/Makefile"
+      - "editor/crates/ika/crates/ika-video/web/**"
+      - "editor/crates/ika/crates/ika-video/Makefile"
       - "project-server/**"
       - "vendor/libcodec/shrimply-prores/**"
       - "vendor/libcodec/shrimply-video-codec/src/web.c"

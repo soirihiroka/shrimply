@@ -21,7 +21,7 @@ ffmpeg-next.workspace = true
 shrimply-video-decoder.workspace = true
 shrimply-video-recording.workspace = true
 shrimply-visual-frame.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-property-model.workspace = true
 shrimply-manim-state = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
@@ -33,7 +33,7 @@ tracing.workspace = true
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-preview-interaction-nori = { workspace = true }
 shrimply-visual-core = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko-geometry = { workspace = true }
 panko = { workspace = true }
 shrimply-i18n = { workspace = true }

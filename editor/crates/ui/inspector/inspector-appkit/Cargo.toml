@@ -16,7 +16,7 @@ shrimply-inspector-core = { workspace = true, default-features = false }
 shrimply-inspector-ffi = { workspace = true }
 panko = { workspace = true }
 panko-core = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-editor-state = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-timeline-edit = { workspace = true }

@@ -39,7 +39,7 @@ svgtypes = { version = "0.16", optional = true }
 quick-xml = { workspace = true, optional = true }
 pango = { workspace = true, optional = true }
 lyon_path = { version = "1", optional = true }
-ika-icons = { path = "../../../editor/crates/ika-icons", optional = true }
+ika-icons = { path = "../ika-icons", optional = true }
 ika-image = { path = "crates/ika-image", optional = true }
 ika-layout = { path = "crates/ika-layout", optional = true }
 ika-video = { path = "crates/ika-video", optional = true }

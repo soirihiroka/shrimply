@@ -3684,6 +3684,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-braw",
+ "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -5749,6 +5750,7 @@ dependencies = [
 name = "panko-media"
 version = "0.1.0"
 dependencies = [
+ "autodiff",
  "hashbrown 0.17.2",
  "libm",
  "num-traits",
@@ -5758,7 +5760,6 @@ dependencies = [
  "panko-interpolation",
  "serde",
  "shrimply-project-types",
- "shrimply-render-core",
 ]
 
 [[package]]
@@ -7623,12 +7624,9 @@ dependencies = [
  "panko",
  "rayon",
  "serde",
- "serde_json",
  "shrimply-3d-control-core",
  "shrimply-asset",
  "shrimply-property-model",
- "shrimply-render-core",
- "shrimply-slang-build",
  "shrimply-transform-3d",
 ]
 
@@ -7640,8 +7638,19 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "shrimply-3dgs-core",
+ "shrimply-3dgs-shaders",
  "shrimply-asset",
  "shrimply-render-metal",
+ "shrimply-slang-build",
+]
+
+[[package]]
+name = "shrimply-3dgs-shaders"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "serde_json",
+ "shrimply-3dgs-core",
  "shrimply-slang-build",
 ]
 
@@ -7652,6 +7661,7 @@ dependencies = [
  "ash",
  "rayon",
  "shrimply-3dgs-core",
+ "shrimply-3dgs-shaders",
  "shrimply-asset",
  "tracing",
 ]
@@ -9636,7 +9646,7 @@ dependencies = [
  "num-traits",
  "panko",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-timeline-value",
  "uuid",
 ]
@@ -9713,11 +9723,11 @@ dependencies = [
 name = "shrimply-render-core"
 version = "0.1.0"
 dependencies = [
- "autodiff",
  "ika-compositing",
  "num-traits",
  "panko",
  "panko-geometry",
+ "panko-media",
  "serde",
  "serde_json",
  "shrimply-slang-build",
@@ -10056,7 +10066,7 @@ dependencies = [
  "panko-geometry",
  "panko-interpolation",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-transform-3d",
  "unicode-segmentation",
  "uuid",
@@ -10268,12 +10278,12 @@ name = "shrimply-visual-modifiers"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
- "ika-compositing",
  "panko",
  "panko-geometry",
  "serde",
  "serde_json",
  "shrimply-preview-provider-nori",
+ "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",
  "strum 0.28.0",

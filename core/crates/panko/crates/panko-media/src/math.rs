@@ -1,3 +1,5 @@
+pub mod audio;
+
 use autodiff::F;
 use num_traits::Float;
 
@@ -34,7 +36,6 @@ pub fn rotate_degrees(value: panko::Vec2, degrees: f32) -> panko::Vec2 {
 pub fn shape_alpha_mask_feather_half_width(size: panko::Vec2, feather: f32) -> f32 {
     size.max(panko::Vec2::ZERO).min_element() * feather.clamp(0.0, 1.0) * 0.25
 }
-
 
 #[inline(always)]
 pub fn rounded_rectangle_distance(
@@ -80,7 +81,6 @@ pub fn point_in_polygon(point: panko::Vec2, vertices: &[panko::Vec2]) -> bool {
     }
     inside
 }
-
 
 #[inline(always)]
 pub fn decoration_outset(

@@ -12,7 +12,8 @@ pub use shrimply_transform_3d::{
     COLMAP_TRACKING_MODEL, Camera3D, CameraSource, ColmapCameraModel, ColmapQuality,
     MAX_EXPOSURE_EV, MAX_F_STOP, MIN_EXPOSURE_EV, MIN_F_STOP, Projection,
     ResolvedTransform3D as Transform, RotationOrder, TrackingCameraSource, TrackingSettings,
-    Transform3D, VGGT_SLAM_TRACKING_MODEL, camera_world, focal_length_mm, rotation_degrees, vertical_fov_degrees,
+    Transform3D, VGGT_SLAM_TRACKING_MODEL, camera_world, focal_length_mm, rotation_degrees,
+    vertical_fov_degrees,
 };
 
 pub type AnimatedVec3 = TimelineValue<Vec3>;

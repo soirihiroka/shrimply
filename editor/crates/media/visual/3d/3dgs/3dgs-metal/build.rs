@@ -19,8 +19,7 @@ fn main() {
         return;
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
-    let shaders =
-        manifest.join("../../../../../../../core/crates/media/visual/3d/3dgs/3dgs-core/shaders");
+    let shaders = manifest.join("../3dgs-shaders/shaders");
     let source = shaders.join("gaussian.slang");
     println!("cargo:rerun-if-changed={}", source.display());
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("build output directory"));

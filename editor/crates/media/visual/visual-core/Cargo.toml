@@ -19,7 +19,7 @@ uuid.workspace = true
 panko-media = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }
 shrimply-project-evaluation = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-blender-core = { workspace = true }
@@ -29,10 +29,10 @@ shrimply-mesh-flow-stabilization = { workspace = true }
 cached.workspace = true
 tracing.workspace = true
 pango = { workspace = true, features = ["v1_57"] }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-path-core.workspace = true
 shrimply-compute-client = { workspace = true }
-shrimply-text-3d = { workspace = true, default-features = true }
+shrimply-text-3d = { workspace = true, features = ["mesh"] }
 shrimply-shape-3d = { workspace = true }
 shrimply-render-3d-core = { workspace = true }
 shrimply-scene-3d = { workspace = true }

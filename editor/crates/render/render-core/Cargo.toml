@@ -7,6 +7,7 @@ build = "build.rs"
 [dependencies]
 num-traits.workspace = true
 panko = { workspace = true }
+panko-geometry.workspace = true
 panko-media.workspace = true
 ika-compositing.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }

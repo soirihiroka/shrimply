@@ -1,12 +1,25 @@
 [workspace]
 resolver = "3"
 members = [
+    "editor/crates/media/visual/3d/3dgs/3dgs-shaders",
+    "editor/crates/ika",
+    "editor/crates/ika/crates/ika-2d",
+    "editor/crates/ika/crates/ika-animation",
+    "editor/crates/ika/crates/ika-compositing",
     "editor/crates/ika-icons",
+    "editor/crates/ika/crates/ika-image",
+    "editor/crates/ika/crates/ika-layout",
+    "editor/crates/ika/crates/ika-video",
+    "editor/crates/ika/crates/ika-wgpu",
     "editor/crates/nori",
+    "editor/crates/dependency-queue",
     "editor/crates/application/cli",
     "editor/crates/application/player-core",
     "editor/crates/application/local-ipc",
     "editor/crates/project-service",
+    "editor/crates/gpu/vulkan/gpu-vulkan",
+    "editor/crates/gpu/denoise/denoise-metal",
+    "editor/crates/gpu/metal/gpu-metal",
     "editor/crates/media/visual/3d/3dgs/3dgs-vulkan",
     "editor/crates/binaries/editor-appkit",
     "editor/crates/binaries/editor-qt",
@@ -18,6 +31,7 @@ members = [
     "editor/crates/media/audio/lip-sync",
     "editor/crates/media/audio/transcription",
     "editor/crates/ui/tts/tts-gtk",
+    "editor/crates/diagnostics/profiling",
     "editor/crates/media/visual/blender/blender-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
@@ -62,10 +76,14 @@ members = [
     "editor/crates/media/visual/layered-image/layered-image-loader",
     "editor/crates/media/visual/layered-image/parser/kra-parser",
     "editor/crates/media/visual/layered-image/parser/psd-parser",
+    "editor/crates/render/render-core",
     "editor/crates/render/render-metal",
+    "editor/crates/ika/crates/ika-video-render",
+    "editor/crates/gpu/slang/slang-build",
     "editor/crates/media/visual/stabilization/affine-l1-stabilization",
     "editor/crates/media/visual/stabilization/mesh-flow-stabilization",
     "editor/crates/application/editor-state",
+    "editor/crates/diagnostics/process-reporting",
     "editor/crates/recent-projects",
     "editor/crates/timeline-edit",
     "editor/crates/ui/timeline/timeline-nori",
@@ -114,6 +132,8 @@ members = [
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
     "editor/crates/media/visual/3d/3dgs/3dgs-metal",
+    "editor/crates/gpu/denoise/denoise-oidn",
+    "editor/crates/media/visual/3d/render-3d-core",
     "editor/crates/media/visual/3d/render-3d-metal",
 ]
 default-members = ["editor/crates/binaries/editor-gtk", "editor/crates/binaries/launcher-gtk"]
@@ -123,9 +143,11 @@ exclude = ["core", "project-server", "external/vtracer", "editor/crates/ebi", "v
 version = "0.2.1"
 
 [workspace.dependencies]
-ika = { path = "core/crates/ika" }
+shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shaders" }
+ika = { path = "editor/crates/ika" }
 nori = { path = "editor/crates/nori" }
-shrimply-dependency-queue = { path = "core/crates/dependency-queue" }
+shrimply-dependency-queue = { path = "editor/crates/dependency-queue" }
+bytemuck = "1"
 futures-util = "0.3"
 hyper-util = "0.1"
 http = "1"
@@ -135,10 +157,14 @@ tower = "0.5"
 rustls = "0.23"
 rustls-platform-verifier = "0.7.1"
 tokio-util = "0.7"
+jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
+imgalifier-heif = { version = "0.1.0", default-features = false, features = ["hevc"] }
+imgalifier-avif = "0.1.0"
 ebi-cli = { path = "editor/crates/ebi/crates/ebi-cli" }
 ebi-lsp = { path = "editor/crates/ebi/crates/ebi-lsp" }
-ika-fonts = { path = "core/crates/ika/crates/ika-fonts" }
-ika-video = { path = "core/crates/ika/crates/ika-video" }
+ika-fonts = { path = "core/crates/ika-fonts" }
+ika-compositing = { path = "editor/crates/ika/crates/ika-compositing" }
+ika-video = { path = "editor/crates/ika/crates/ika-video" }
 ebi-core = { path = "editor/crates/ebi/crates/ebi-core" }
 ebi-data = { path = "editor/crates/ebi/crates/ebi-data", default-features = false }
 ebi-editor = { path = "editor/crates/ebi/crates/ebi-editor" }
@@ -151,9 +177,10 @@ regex = "1"
 shrimply-cli = { path = "editor/crates/application/cli" }
 shrimply-trust-core = { path = "core/crates/trust-core" }
 shrimply-caption-export-core = { path = "editor/crates/render/export/caption-export-core" }
-shrimply-gpu-vulkan = { path = "core/crates/gpu/vulkan/gpu-vulkan" }
-shrimply-denoise-metal = { path = "core/crates/gpu/denoise/denoise-metal" }
-shrimply-gpu-metal = { path = "core/crates/gpu/metal/gpu-metal" }
+shrimply-gpu-vulkan = { path = "editor/crates/gpu/vulkan/gpu-vulkan" }
+shrimply-denoise-metal = { path = "editor/crates/gpu/denoise/denoise-metal" }
+shrimply-gpu-metal = { path = "editor/crates/gpu/metal/gpu-metal" }
+shrimply-3dgs-vulkan = { path = "editor/crates/media/visual/3d/3dgs/3dgs-vulkan" }
 kra-parser = { package = "shrimply-kra-parser", path = "editor/crates/media/visual/layered-image/parser/kra-parser" }
 psd-parser = { package = "shrimply-psd-parser", path = "editor/crates/media/visual/layered-image/parser/psd-parser" }
 shrimply-3dgs-core = { path = "core/crates/media/visual/3d/3dgs/3dgs-core" }
@@ -176,6 +203,7 @@ shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-cross-ui-core = { path = "editor/crates/ui/application/cross-ui-core" }
 shrimply-cross-ui-theme = { path = "editor/crates/ui/theme/cross-ui-theme" }
 shrimply-decoder-pool = { path = "editor/crates/media/visual/video/decoder-pool" }
+shrimply-denoise-oidn = { path = "editor/crates/gpu/denoise/denoise-oidn" }
 shrimply-discrete-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
 shrimply-player-core = { path = "editor/crates/application/player-core" }
@@ -239,9 +267,9 @@ shrimply-preview-render-core = { path = "editor/crates/render/preview/preview-re
 shrimply-preview-render-metal = { path = "editor/crates/render/preview/preview-render-metal" }
 shrimply-preview-render-vulkan = { path = "editor/crates/render/preview/preview-render-vulkan" }
 shrimply-preview-runtime = { path = "editor/crates/render/preview/preview-runtime" }
-shrimply-process-reporting = { path = "core/crates/diagnostics/process-reporting" }
+shrimply-process-reporting = { path = "editor/crates/diagnostics/process-reporting" }
 shrimply-recent-projects = { path = "editor/crates/recent-projects" }
-shrimply-profiling = { path = "core/crates/diagnostics/profiling" }
+shrimply-profiling = { path = "editor/crates/diagnostics/profiling" }
 shrimply-project-service = { path = "editor/crates/project-service" }
 shrimply-project-protocol = { path = "core/crates/project-protocol" }
 shrimply-rpc = { path = "core/crates/rpc" }
@@ -250,15 +278,15 @@ shrimply-project-evaluation = { path = "editor/crates/project-evaluation" }
 shrimply-project-types = { path = "core/crates/project-types" }
 shrimply-property-model = { path = "core/crates/property-model" }
 shrimply-property-transfer = { path = "editor/crates/property-transfer" }
-shrimply-render-3d-core = { path = "core/crates/media/visual/3d/render-3d-core" }
+shrimply-render-3d-core = { path = "editor/crates/media/visual/3d/render-3d-core" }
 shrimply-render-3d-metal = { path = "editor/crates/media/visual/3d/render-3d-metal" }
-shrimply-render-core = { path = "core/crates/render/render-core" }
+shrimply-render-core = { path = "editor/crates/render/render-core" }
 shrimply-render-metal = { path = "editor/crates/render/render-metal" }
-ika-video-render = { path = "core/crates/ika/crates/ika-video-render", default-features = false }
+ika-video-render = { path = "editor/crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }
 shrimply-scene-3d = { path = "core/crates/media/visual/3d/scene-3d" }
 shrimply-shape-3d = { path = "core/crates/media/visual/3d/shape-3d" }
-shrimply-slang-build = { path = "core/crates/gpu/slang/slang-build" }
+shrimply-slang-build = { path = "editor/crates/gpu/slang/slang-build" }
 shrimply-surface-gl = { path = "editor/crates/ui/surface/surface-gl" }
 shrimply-surface-metal = { path = "editor/crates/ui/surface/surface-metal" }
 shrimply-text-3d = { path = "core/crates/media/visual/3d/text-3d", default-features = false }
@@ -292,11 +320,14 @@ cxx-qt-build = "0.10"
 cxx-qt-lib = "0.10"
 shrimply-pocketsphinx = { path = "vendor/pocketsphinx" }
 shrimply-rhubarb-lip-sync = { path = "vendor/rhubarb-lip-sync" }
+cc = "1"
 deep_filter = { path = "vendor/deepfilternet/libDF" }
 earshot = "2"
 easyfft = "0.4"
 ffmpeg-next = "9.1"
 flate2 = "1"
+fraction = "0.17"
+imbl = "7"
 good_lp = { version = "1", default-features = false, features = ["highs"] }
 glib = "0.22"
 gio = "0.22"
@@ -307,6 +338,9 @@ half = "2"
 hashbrown = { version = "0.17", features = ["serde"] }
 itertools = "0.15"
 libc = "0.2"
+lyon_tessellation = "1"
+usvg = { version = "0.50", default-features = false }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 log = "0.4"
 lzf = "1"
 moxcms = "0.9"
@@ -320,6 +354,7 @@ block2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-metal = "0.3"
+objc2-metal-performance-shaders = { version = "0.3", default-features = false, features = ["std", "MPSRayIntersector", "MPSSVGF"] }
 objc2-quartz-core = "0.3"
 objc2-core-video = "0.3"
 objc2-core-ml = "0.3"
@@ -334,6 +369,7 @@ pango = "0.22"
 parley = { version = "0.14", default-features = false, features = ["std"] }
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 png = "0.18"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 poppler = { package = "poppler-rs", version = "0.26", features = ["v0_82"] }
 psd = "0.3"
 quick-xml = "0.42"
@@ -358,6 +394,7 @@ tar = "0.4"
 tempfile = "3"
 tracing = "0.1"
 strum = "0.28"
+tracing-subscriber = "0.3"
 tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
 tract-core = "0.23"
 tract-onnx = "0.23"
@@ -371,6 +408,7 @@ uuid = "1"
 vtracer = { path = "external/vtracer/crates/vtracer" }
 wayland-client = "0.31"
 wayland-protocols = "0.32"
+naga = { version = "31", features = ["wgsl-in"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 windows = "0.101"
 windows-future = "0.101"

@@ -19,7 +19,7 @@ panko = { workspace = true }
 shrimply-playback-performance = { workspace = true }
 shrimply-paint-edit-nori = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-components-nori = { workspace = true }
 shrimply-editor-state = { workspace = true }
 tracing.workspace = true

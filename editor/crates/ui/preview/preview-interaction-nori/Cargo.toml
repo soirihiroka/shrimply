@@ -19,7 +19,7 @@ shrimply-project-evaluation = { workspace = true }
 shrimply-visual-core = { workspace = true }
 shrimply-3dgs-core = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }

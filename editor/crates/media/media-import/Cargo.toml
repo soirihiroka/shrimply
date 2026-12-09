@@ -19,12 +19,12 @@ panko-core = { workspace = true }
 percent-encoding = "2"
 serde_json.workspace = true
 shrimply-pdf.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-resource-pipeline = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-layered-image-loader.workspace = true
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 uuid = { workspace = true, features = ["v4"] }
 url.workspace = true
 tracing.workspace = true

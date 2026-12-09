@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 
-#[path = "../../../../../../core/crates/ika/crates/ika-fonts/tests/support/registered.rs"]
+#[path = "../../../../../../core/crates/ika-fonts/tests/support/registered.rs"]
 mod font_file;
 use ebi_runtime::{Runtime, Snapshot};
 use std::{

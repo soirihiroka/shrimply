@@ -19,7 +19,7 @@ shrimply-manim-ir = { workspace = true }
 shrimply-manim-bridge = { workspace = true }
 panko = { workspace = true }
 panko-core = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 tracing.workspace = true
 uuid.workspace = true
 wgpu.workspace = true

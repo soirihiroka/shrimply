@@ -16,7 +16,7 @@ panko-core = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-media-info.workspace = true
 shrimply-project-document = { workspace = true, default-features = false }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 uuid.workspace = true
 
 [dev-dependencies]

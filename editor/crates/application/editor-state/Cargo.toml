@@ -14,7 +14,7 @@ panko-core = { workspace = true }
 shrimply-player-core.workspace = true
 shrimply-preferences-core = { workspace = true }
 shrimply-project-types.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-process-reporting = { workspace = true }
 tracing.workspace = true

@@ -141,8 +141,13 @@ impl Renderer {
         let height = height.max(1);
         self.ensure_uploaded(session)?;
         self.ensure_target(width, height)?;
-        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(params, session.cloud(), width, height)
-            .map_err(|error| error.to_string())?;
+        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(
+            params,
+            session.cloud(),
+            width,
+            height,
+        )
+        .map_err(|error| error.to_string())?;
         self.uniform.write(std::slice::from_ref(&uniforms))?;
         self.update_descriptors();
 

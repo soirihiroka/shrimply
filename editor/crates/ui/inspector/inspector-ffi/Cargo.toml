@@ -15,8 +15,8 @@ shrimply-property-model = { workspace = true }
 shrimply-inspector-core = { workspace = true, default-features = false }
 panko-core = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 uuid.workspace = true
 shrimply-timeline-nori.workspace = true
 shrimply-tts.workspace = true

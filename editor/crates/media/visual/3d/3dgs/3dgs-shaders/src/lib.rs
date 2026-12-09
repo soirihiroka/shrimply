@@ -33,8 +33,7 @@ impl shader::GaussianUniforms {
         }
         let source_to_scene = Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0));
         let model = params.model.matrix_with_source(source_to_scene);
-        let camera_world =
-            camera_world(params.camera.position, params.camera.rotation_degrees);
+        let camera_world = camera_world(params.camera.position, params.camera.rotation_degrees);
         let object_to_camera = camera_world.inverse() * model;
         let camera_in_object = model.inverse().transform_point3(params.camera.position);
         if !object_to_camera.is_finite() || !camera_in_object.is_finite() {
@@ -49,13 +48,8 @@ impl shader::GaussianUniforms {
         let aperture_radius = if params.camera.projection == Projection::Perspective
             && params.camera.focus_distance > 0.0
         {
-            (focal_length_mm(vertical_fov.to_degrees() as f64) as f32
-                / 1_000.0)
-                / (2.0
-                    * params
-                        .camera
-                        .f_stop
-                        .clamp(MIN_F_STOP, MAX_F_STOP))
+            (focal_length_mm(vertical_fov.to_degrees() as f64) as f32 / 1_000.0)
+                / (2.0 * params.camera.f_stop.clamp(MIN_F_STOP, MAX_F_STOP))
         } else {
             0.0
         };
@@ -65,7 +59,8 @@ impl shader::GaussianUniforms {
             .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
         let orthographic_width = orthographic_height * width as f32 / height as f32;
         let exposure = 2.0f32.powf(
-            params.camera
+            params
+                .camera
                 .exposure_ev
                 .clamp(MIN_EXPOSURE_EV, MAX_EXPOSURE_EV),
         );
@@ -104,12 +99,14 @@ impl shader::GaussianUniforms {
                 cloud.spherical_harmonic_degree as f32,
             ],
             camera_lens: [
-                params.camera
+                params
+                    .camera
                     .focus_distance
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE),
                 aperture_radius.max(0.0),
                 if params.camera.projection == Projection::Fisheye {
-                    params.camera
+                    params
+                        .camera
                         .vertical_fov_degrees
                         .clamp(1.0, 360.0)
                         .to_radians()

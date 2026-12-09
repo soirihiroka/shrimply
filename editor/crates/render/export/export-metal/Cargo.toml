@@ -9,5 +9,5 @@ shrimply-export-core = { workspace = true, default-features = true }
 panko-core = { workspace = true }
 shrimply-preview-render-metal = { workspace = true }
 shrimply-render-metal.workspace = true
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 tracing.workspace = true

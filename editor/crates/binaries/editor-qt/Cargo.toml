@@ -22,7 +22,7 @@ panko-core = { workspace = true }
 shrimply-preview-qt = { workspace = true }
 shrimply-preview-render-core.workspace = true
 shrimply-preferences-qt = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-application-qt = { workspace = true }
 shrimply-components-qt = { workspace = true }
 shrimply-editor-state = { workspace = true }

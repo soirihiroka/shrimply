@@ -13,7 +13,6 @@ on:
       - "project-server/**"
       - "vendor/deepfilternet/libDF/**"
       - "vendor/deepfilternet/models/**"
-      - "vendor/libcodec/shrimply-braw/**"
       - "vendor/pocketsphinx/**"
       - "vendor/rhubarb-lip-sync/**"
       - "vendor/rubberband/**"

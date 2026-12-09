@@ -34,7 +34,7 @@ shrimply-playback-performance = { workspace = true }
 shrimply-preferences-core = { workspace = true }
 shrimply-preferences-gtk = { workspace = true }
 shrimply-property-transfer = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-project-service.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-editor-state = { workspace = true }
@@ -44,7 +44,7 @@ shrimply-timeline-gtk = { workspace = true }
 shrimply-transcription = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-components-gtk = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 tracing.workspace = true
 uuid.workspace = true
 

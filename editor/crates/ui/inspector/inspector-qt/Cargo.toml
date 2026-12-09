@@ -19,13 +19,13 @@ shrimply-i18n-qt = { workspace = true }
 panko-core = { workspace = true }
 shrimply-media-info = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-components-qt = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-compute-client = { workspace = true }
 shrimply-timeline-edit = { workspace = true }
 shrimply-tts = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 shrimply-visual-core = { workspace = true }
 serde_json.workspace = true
 uuid.workspace = true

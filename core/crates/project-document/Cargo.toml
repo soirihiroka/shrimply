@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["editor", "preview"]
 editor = []
 preview = ["dep:shrimply-paint-edit-nori", "dep:shrimply-preview-provider-nori", "shrimply-paint-model/expressions", "shrimply-visual-modifiers/preview", "shrimply-visual-modifiers/text-mesh"]
 

@@ -33,7 +33,7 @@ shrimply-pdf = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-project-service.workspace = true
 shrimply-project-types.workspace = true
 shrimply-compute-client = { workspace = true }
@@ -41,12 +41,12 @@ shrimply-render-3d-core.workspace = true
 shrimply-scene-3d = { workspace = true }
 shrimply-shape-3d = { workspace = true }
 shrimply-editor-state = { workspace = true }
-shrimply-text-3d = { workspace = true, default-features = true }
+shrimply-text-3d = { workspace = true, features = ["mesh"] }
 shrimply-timeline-edit = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-video-generation.workspace = true
 shrimply-visual-core = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 strum.workspace = true
 tempfile.workspace = true
 tracing.workspace = true

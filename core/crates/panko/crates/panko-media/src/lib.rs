@@ -1,13 +1,12 @@
 pub mod decode_order;
-pub mod math {
-    pub mod audio;
-}
+pub mod math;
 use hashbrown::{HashMap, HashSet};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
+pub use math::*;
 pub use panko::{Color, LayerBlendMode};
 pub use panko_core::{
     Fraction, GenericFraction, Sign, Time, fraction_denominator, fraction_numerator,
@@ -18,8 +17,6 @@ pub use panko_geometry::{
     regular_polygon_vertices, star_vertices,
 };
 use shrimply_project_types::{AudioClipTransitionCurve, CanvasSize, TransitionSide};
-pub mod math;
-pub use math::*;
 
 pub fn background_noise_epoch(position: Time, interval_seconds: f32) -> u32 {
     const MIN_INTERVAL_SECONDS: f32 = 0.001;

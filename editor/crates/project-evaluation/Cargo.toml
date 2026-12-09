@@ -13,8 +13,8 @@ panko-media = { workspace = true }
 panko = { workspace = true }
 panko-core = { workspace = true }
 shrimply-paint-geometry = { workspace = true }
-shrimply-project-document = { workspace = true, default-features = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-scene-3d = { workspace = true }
-shrimply-visual-modifiers = { workspace = true, default-features = true }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
