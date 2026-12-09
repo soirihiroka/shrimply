@@ -73,7 +73,10 @@ impl Runtime {
                 .project()
                 .ok_or("Open a project first")?
                 .clone();
-            self.render_image_capture(project, self.preview_position(), None)
+            let position = self
+                .presented_capture_position()
+                .ok_or("The preview is updating. Capture again when it is ready.")?;
+            self.render_image_capture(project, position, None)
         } else {
             Capture::Preview(frame)
         };
@@ -238,6 +241,16 @@ impl Runtime {
     }
 
     pub(super) fn preview_image_available(&self) -> bool {
-        self.preview_frame.is_some() && self.preview_image.is_none()
+        self.preview_image.is_none()
+            && self.preview_frame.as_ref().is_some_and(|frame| {
+                frame.image().is_none_or(|image| {
+                    !image.scaled_preview || self.presented_capture_position().is_some()
+                })
+            })
+    }
+
+    fn presented_capture_position(&self) -> Option<panko_core::Time> {
+        self.preview_interaction
+            .presented_position(super::player::snapshot(&self.player).revision)
     }
 }
