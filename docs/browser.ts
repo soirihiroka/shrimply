@@ -1,9 +1,9 @@
 import { createRouter, intentPreload, query, useLocation, useNavigate } from "@solidjs/router";
 import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
-import { addCodeBlockCopy, updateCodeBlockLayout } from "../crates/ebi/web/code-copy";
-import { formatEbiTranscript, highlightSource } from "../crates/ebi/web/code-highlight";
-import { loadEbiRuntime, mountPlaygrounds } from "../crates/ebi/web/playground";
+import { addCodeBlockCopy, updateCodeBlockLayout } from "../editor/crates/ebi/web/code-copy";
+import { formatEbiTranscript, highlightSource } from "../editor/crates/ebi/web/code-highlight";
+import { loadEbiRuntime, mountPlaygrounds } from "../editor/crates/ebi/web/playground";
 import { closeHeaderControls, searchForm, searchInput } from "./header";
 
 const script = document.currentScript as HTMLScriptElement | null;

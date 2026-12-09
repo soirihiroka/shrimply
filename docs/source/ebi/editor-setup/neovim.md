@@ -9,7 +9,7 @@ Clone the Shrimply repository and add this to `init.lua`, using the absolute
 path to your checkout.
 
 ```lua
-vim.opt.runtimepath:prepend('/path/to/shrimply/crates/ebi/editors/neovim')
+vim.opt.runtimepath:prepend('/path/to/shrimply/editor/crates/ebi/editors/neovim')
 vim.lsp.enable('ebi')
 ```
 

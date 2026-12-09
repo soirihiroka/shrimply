@@ -2,6 +2,12 @@
 
 Contributions of code, documentation, translations, and other improvements are welcome.
 
+## Rust workspaces
+
+- `core/crates/` contains shared project models, media code, and rendering libraries. Its workspace is `core/Cargo.toml`.
+- `editor/crates/` contains editor packages and Ebi. The root `Cargo.toml` builds the editors, and Ebi also has its own workspace.
+- `project-server/crates/` contains the standalone project server. `make project-server-check` uses its workspace and lockfile under `project-server/`.
+
 ## AI Policy
 
 AI-assisted contributions are welcome. AI disclosures are appreciated but not required.
@@ -10,7 +16,7 @@ You are responsible for understanding, reviewing, and testing everything you sub
 
 ## Translations
 
-Interface translations live in [`crates/i18n/locales`](crates/i18n/locales). Preserve placeholders such as `%{count}` when translating strings.
+Interface translations live in [`core/crates/i18n/locales`](core/crates/i18n/locales). Preserve placeholders such as `%{count}` when translating strings.
 
 Do **not** contribute to languages you are not fluent in. Maintainers can ask Claude or ChatGPT themselves.
 

@@ -1,4 +1,4 @@
-import { addCodeBlockCopy } from "../crates/ebi/web/code-copy";
+import { addCodeBlockCopy } from "../editor/crates/ebi/web/code-copy";
 import "./header";
 
 addCodeBlockCopy(document);

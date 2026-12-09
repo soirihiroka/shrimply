@@ -1,6 +1,6 @@
 # Zed
 
-The Zed extension (`crates/ebi/editors/zed`) connects directly to
+The Zed extension (`editor/crates/ebi/editors/zed`) connects directly to
 `shrimply ebi lsp` over stdio. To point at a custom binary or project, add
 to Zed's `settings.json`:
 
@@ -27,6 +27,6 @@ to Zed's `settings.json`:
 Build and install locally from the repository root:
 
 ```console
-$ make -C crates/ebi/editors/zed target
-$ make -C crates/ebi/editors/zed install
+$ make -C editor/crates/ebi/editors/zed target
+$ make -C editor/crates/ebi/editors/zed install
 ```

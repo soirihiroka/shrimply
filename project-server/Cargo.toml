@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/server",
+]
+
+[workspace.package]
+version = "0.2.1"
+
+[workspace.dependencies]
+base64 = "0.23"
+bytes = "1"
+futures-util = "0.3"
+http = "1"
+http-body-util = "0.1"
+mdns-sd = { version = "0.22", default-features = false }
+rmp-serde = "1"
+rusqlite = "0.43"
+serde = "1"
+serde-value = "0.7"
+serde_json = "1"
+shrimply-media-info = { path = "../core/crates/media-info" }
+shrimply-project-document = { path = "../core/crates/project-document", default-features = false }
+shrimply-project-protocol = { path = "../core/crates/project-protocol" }
+shrimply-project-types = { path = "../core/crates/project-types" }
+shrimply-resource-pipeline = { path = "../core/crates/resource-pipeline" }
+shrimply-rpc = { path = "../core/crates/rpc" }
+tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
+tokio-util = "0.7"
+tonic = "0.14.9"
+tower = "0.5"
+url = "2"
+uuid = "1"

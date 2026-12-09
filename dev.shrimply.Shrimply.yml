@@ -200,7 +200,7 @@ modules:
       # ManimPango has no Linux wheel. Build it with the SDK for the runtime Python.
       - |
         set -eu
-        worker=/app/share/shrimply/crates/media/visual/manim/manim-bridge/python
+        worker=/app/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
         uv=build-tools/uv/uv
         SOURCE_DATE_EPOCH=315532800 "$uv" build --wheel --python /usr/bin/python3.14 --no-python-downloads --no-create-gitignore \
           --out-dir "$worker/wheels" build-tools/manimpango/manimpango-0.7.1.tar.gz

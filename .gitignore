@@ -30,13 +30,15 @@ __pycache__/
 *.o
 *.lock
 !/Cargo.lock
-!/crates/ebi/Cargo.lock
+!/core/Cargo.lock
+!/project-server/Cargo.lock
+!/editor/crates/ebi/Cargo.lock
 !/vendor/libcodec/shrimply-aac/Cargo.lock
 !/vendor/nonfree-codec/worker/Cargo.lock
 !/flake.lock
 !/compute-server/uv.lock
 !/docs/bun.lock
-!/crates/media/visual/manim/manim-bridge/python/uv.lock
+!/editor/crates/media/visual/manim/manim-bridge/python/uv.lock
 /docs/build/
 /docs/node_modules/
 /.cloudflare/cache/

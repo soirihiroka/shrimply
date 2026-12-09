@@ -104,8 +104,8 @@ APPKIT_APP := $(CARGO_TARGET_DIR)/debug/Shrimply.app
 APPKIT_DEPLOYMENT_TARGET ?= 15.0
 RSVG_CONVERT ?= rsvg-convert
 LIP_SYNC_LICENSE_DIR := $(DATADIR)/licenses/shrimply
-ICON_LICENSES := $(wildcard crates/ika/crates/ika-icons/catalogs/*-LICENSE)
-MANIM_WORKER_RESOURCE_DIR := $(PREFIX)/share/shrimply/crates/media/visual/manim/manim-bridge/python
+ICON_LICENSES := $(wildcard editor/crates/ika-icons/catalogs/*-LICENSE)
+MANIM_WORKER_RESOURCE_DIR := $(PREFIX)/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
 MANIM_SOURCE_RESOURCE_DIR := $(PREFIX)/share/shrimply/external/manim
 
 FEDORA_PACKAGES := \
@@ -222,9 +222,9 @@ build: appkit-ffmpeg appkit-icon
 	cp vendor/rubberband/COPYING "$(APPKIT_APP)/Contents/Resources/licenses/Rubber-Band.txt"
 	cp vendor/libvpx/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/libvpx.txt"
 	cp vendor/libvpx/PATENTS "$(APPKIT_APP)/Contents/Resources/licenses/libvpx-PATENTS.txt"
-	cp crates/panko/src/css/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
-	cp crates/panko/src/css/NOTICE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
-	cp crates/panko/crates/panko-media/LICENSE-FunDSP "$(APPKIT_APP)/Contents/Resources/licenses/FunDSP.txt"
+	cp core/crates/panko/src/css/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
+	cp core/crates/panko/src/css/NOTICE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
+	cp core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(APPKIT_APP)/Contents/Resources/licenses/FunDSP.txt"
 	cp $(ICON_LICENSES) "$(APPKIT_APP)/Contents/Resources/licenses/"
 
 dev: dev-mac
@@ -313,7 +313,7 @@ qt-components-showcase: qt-native-deps
 	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) run -p $(QT_COMPONENTS_DEMO_PACKAGE)
 
 ebi-check:
-	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C crates/ebi check CARGO="$(CARGO)"
+	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
 
 ifeq ($(HOST_OS),Linux)
 ifeq ($(SHRIMPLY_FFMPEG_PREFIX),)
@@ -324,34 +324,37 @@ else
 PROJECT_SERVER_ENV = $(HOST_MEDIA_ENV)
 endif
 
-project-server:
-	$(PROJECT_SERVER_ENV) $(CARGO) build -p shrimply-project-server
+PROJECT_SERVER_ARGS = --manifest-path project-server/Cargo.toml --locked --target-dir "$(CARGO_TARGET_DIR)"
 
-PROJECT_SERVER_LOCK ?= --locked
+project-server:
+	$(PROJECT_SERVER_ENV) $(CARGO) build $(PROJECT_SERVER_ARGS)
+
 dev-project-server:
 	mkdir -p "$(CARGO_TARGET_DIR)"
-	$(PROJECT_SERVER_ENV) $(CARGO) run $(PROJECT_SERVER_LOCK) -p shrimply-project-server -- 127.0.0.1:27486 "$(CARGO_TARGET_DIR)/project-server-dev.sqlite"
+	$(PROJECT_SERVER_ENV) $(CARGO) run $(PROJECT_SERVER_ARGS) -- 127.0.0.1:27486 "$(CARGO_TARGET_DIR)/project-server-dev.sqlite"
 
 project-server-release:
-	$(PROJECT_SERVER_ENV) $(CARGO) build $(PROJECT_SERVER_LOCK) --release -p shrimply-project-server
+	$(PROJECT_SERVER_ENV) $(CARGO) build $(PROJECT_SERVER_ARGS) --release
 
 project-server-check:
-	$(PROJECT_SERVER_ENV) $(CARGO) clippy --locked -p shrimply-project-server --all-targets $(ARGS) -- -D warnings
+	$(PROJECT_SERVER_ENV) $(CARGO) clippy $(PROJECT_SERVER_ARGS) --all-targets $(ARGS) -- -D warnings
 
 project-server-smoke:
-	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_LOCK) -p shrimply-project-server --test grpc_smoke $(ARGS)
+	$(PROJECT_SERVER_ENV) $(CARGO) test $(PROJECT_SERVER_ARGS) --test grpc_smoke $(ARGS)
 
 compute-server-check:
 	$(MAKE) -C compute-server check
 
 manim:
-	uv run --directory crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
+	uv run --directory editor/crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
 
 manim-python-check:
-	uv run --python 3.14 --project crates/media/visual/manim/manim-bridge/python pyrefly check --python-version 3.14 --search-path external/manim crates/media/visual/manim/manim-bridge/python/shrimply_manim
+	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python pyrefly check --python-version 3.14 --search-path external/manim editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim
 
 fmt fmt-check:
 	$(CARGO) fmt $(if $(filter fmt-check,$@),--check)
+	$(CARGO) fmt --manifest-path core/Cargo.toml $(if $(filter fmt-check,$@),--check)
+	$(CARGO) fmt --manifest-path project-server/Cargo.toml $(if $(filter fmt-check,$@),--check)
 
 lint: native-deps
 	$(DEV_BUILD_ENV) $(CARGO) clippy -p $(EDITOR_PACKAGE) -p $(LAUNCHER_PACKAGE) --lib --bins -- -D warnings
@@ -398,9 +401,9 @@ endif
 	$(INSTALL) -Dm644 vendor/rhubarb-lip-sync/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Rhubarb-Lip-Sync.txt"
 	$(INSTALL) -Dm644 vendor/vision/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/OpenCV-Vision.txt"
 	$(INSTALL) -Dm644 vendor/rubberband/COPYING "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Rubber-Band.txt"
-	$(INSTALL) -Dm644 crates/panko/src/css/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color.txt"
-	$(INSTALL) -Dm644 crates/panko/src/css/NOTICE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color-NOTICE.txt"
-	$(INSTALL) -Dm644 crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
+	$(INSTALL) -Dm644 core/crates/panko/src/css/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color.txt"
+	$(INSTALL) -Dm644 core/crates/panko/src/css/NOTICE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color-NOTICE.txt"
+	$(INSTALL) -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	$(INSTALL) -m644 $(ICON_LICENSES) "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/"
 	sed -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
 	@if test -z "$(DESTDIR)"; then \

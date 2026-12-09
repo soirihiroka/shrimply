@@ -1,0 +1,16 @@
+[package]
+name = "shrimply-paint-model"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+expressions = ["shrimply-paint-interpolation/expressions"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+shrimply-asset = { workspace = true }
+shrimply-paint-interpolation = { workspace = true }
+shrimply-timeline-value = { workspace = true }
+panko = { workspace = true }
+panko-geometry = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }

@@ -7,7 +7,7 @@ if [ "$#" -ne 1 ] || [ -z "$1" ]; then
 fi
 
 source_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-worker=crates/media/visual/manim/manim-bridge/python
+worker=editor/crates/media/visual/manim/manim-bridge/python
 for file in "$worker/pyproject.toml" "$worker/uv.lock" external/manim/manimlib/__init__.py; do
     if [ ! -f "$source_root/$file" ]; then
         printf 'Missing Manim worker resource: %s\n' "$source_root/$file" >&2

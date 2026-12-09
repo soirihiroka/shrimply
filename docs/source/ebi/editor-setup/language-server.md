@@ -16,4 +16,4 @@ Save the buffer to see live values.
 ## Other LSP editors
 
 Any editor with a standard stdio LSP client can run `shrimply ebi lsp` (or
-a standalone `ebi-lsp` built with `make -C crates/ebi lsp-build`).
+a standalone `ebi-lsp` built with `make -C editor/crates/ebi lsp-build`).

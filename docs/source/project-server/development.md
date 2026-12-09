@@ -16,11 +16,11 @@ protocol 6 projects. Run `make project-server-check` to lint the Rust server.
 
 ## Build the Docker image
 
-From the repository root (with the bundled icon submodules initialized), build
-the container from your checkout.
+Build the container from the repository root. The server uses its own Cargo
+workspace and lockfile under `project-server/`.
 
 ```console
-$ docker buildx build --load -f Dockerfile.project-server \
+$ docker buildx build --load -f project-server/Dockerfile \
     --build-arg SHRIMPLY_BUILD_GIT_HASH="$(git rev-parse HEAD)" \
     -t shrimply-project:local .
 ```

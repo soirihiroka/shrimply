@@ -8,7 +8,7 @@ AUTHOR: ishto
 
 ---
 
-COLLECTION: Fluent UI System Icons (crates/ika/crates/ika-icons/catalogs)
+COLLECTION: Fluent UI System Icons (editor/crates/ika-icons/catalogs)
 SOURCE: https://github.com/microsoft/fluentui-system-icons
 VERSION: 1.1.347
 LICENSE: MIT License
@@ -16,7 +16,7 @@ AUTHOR: Microsoft
 
 ---
 
-COLLECTION: Material Symbols (crates/ika/crates/ika-icons/catalogs)
+COLLECTION: Material Symbols (editor/crates/ika-icons/catalogs)
 SOURCE: https://github.com/google/material-design-icons, distributed in @material-symbols/svg-400 0.50.0
 LICENSE: Apache License 2.0
 AUTHOR: Google
@@ -37,7 +37,7 @@ AUTHOR: Stephen Ruiz Ltd.
 
 ---
 
-COMPONENT: FunDSP-derived filter and limiter math (crates/panko/crates/panko-media)
+COMPONENT: FunDSP-derived filter and limiter math (core/crates/panko/crates/panko-media)
 SOURCE: https://github.com/SamiPerttu/fundsp
 VERSION: 0.23.0
 LICENSE: MIT License

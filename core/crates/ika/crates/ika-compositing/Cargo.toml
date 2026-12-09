@@ -1,0 +1,20 @@
+[package]
+name = "ika-compositing"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+native = ["dep:serde_json", "dep:shrimply-slang-build"]
+gpu = ["dep:wgpu", "dep:shrimply-slang-build"]
+
+[dependencies]
+panko.workspace = true
+serde.workspace = true
+shrimply-braw = { path = "../../../../../vendor/libcodec/shrimply-braw", default-features = false }
+shrimply-resource-pipeline.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[build-dependencies]
+serde_json = { workspace = true, optional = true }
+shrimply-slang-build = { workspace = true, optional = true }

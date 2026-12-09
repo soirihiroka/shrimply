@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-presenter", "crates/ebi-web", "crates/ebi-editor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+ika = { path = "../../../core/crates/ika" }
+nori = { path = "../nori" }
+ika-fonts = { path = "../../../core/crates/ika/crates/ika-fonts" }
+shrimply-resource-pipeline = { path = "../../../core/crates/resource-pipeline" }
+shrimply-asset = { path = "../../../core/crates/asset" }
+panko = { path = "../../../core/crates/panko" }
+panko-geometry = { path = "../../../core/crates/panko/crates/panko-geometry" }
+panko-core = { path = "../../../core/crates/panko/crates/panko-core" }
+panko-interpolation = { path = "../../../core/crates/panko/crates/panko-interpolation" }
+ebi-core = { path = "crates/ebi-core" }
+ebi-data = { path = "crates/ebi-data", default-features = false }
+ebi-editor = { path = "crates/ebi-editor" }
+ebi-lang = { path = "crates/ebi-lang", default-features = false }
+ebi-render = { path = "crates/ebi-render" }
+ebi-runtime = { path = "crates/ebi-runtime" }
+shrimply-cross-ui-theme = { path = "../ui/theme/cross-ui-theme" }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+pollster = "1"
+lyon_path = "1"
+web-time = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = "0.3"
+usvg = { version = "0.50", default-features = false }
+parley = { version = "0.14", default-features = false, features = ["std"] }
+png = "0.18"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+fraction = { version = "0.17", features = ["with-serde-support"] }
+num-traits = "0.2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+toml = "1"
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+turso_core = { version = "=0.8.4", default-features = false, features = ["fs", "json", "uuid"] }
+turso_parser = "=0.8.4"
+serde_yaml_ng = "0.10"
+notify = "9"
+imbl = { version = "7.0.2", features = ["serde"] }
+regex = "1"
+
+[profile.release]
+lto = "thin"
+

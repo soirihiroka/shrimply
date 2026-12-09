@@ -1,0 +1,45 @@
+REPO_ROOT := $(abspath ../../../../..)
+FFMPEG := $(REPO_ROOT)/external/ffmpeg
+LIBCODEC_WEB := $(REPO_ROOT)/vendor/libcodec/shrimply-video-codec/src/web.c
+BUILD ?= $(REPO_ROOT)/target/ika-video-wasm
+OUTPUT ?= $(BUILD)/pkg
+EMCC ?= emcc
+BUN ?= bun
+ZLIB_FLAGS := -sUSE_ZLIB=1
+FFMPEG_INPUTS := $(FFMPEG)/configure $(FFMPEG)/RELEASE
+ARCHIVES := libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a
+
+.DELETE_ON_ERROR:
+.PHONY: web
+web: $(OUTPUT)/ika-video-worker.js $(OUTPUT)/ika-ffmpeg.js
+
+$(BUILD)/config.h: $(FFMPEG_INPUTS) Makefile
+	mkdir -p "$(BUILD)"
+	cd "$(BUILD)" && "$(FFMPEG)/configure" \
+		--arch=wasm32 --target-os=none --enable-cross-compile --cc="$(EMCC)" \
+		--ar=emar --ranlib=emranlib --nm=emnm --disable-asm --disable-inline-asm \
+		--disable-everything --disable-autodetect --disable-programs --disable-doc \
+		--disable-avfilter --disable-avdevice --disable-swresample \
+		--disable-pthreads --disable-network --disable-runtime-cpudetect --enable-zlib \
+		--enable-small --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,ogg,asf,ivf,gif,apng,mxf,nut,dv \
+		--enable-decoder=h264,hevc,vp8,vp9,av1,ffv1,prores,apng,gif,png,mpeg1video,mpeg2video,mpeg4,theora,dvvideo,mjpeg,wmv1,wmv2,wmv3,vc1,huffyuv,lagarith,utvideo,dnxhd,cfhd,rawvideo \
+		--enable-parser=h264,hevc,vp8,vp9,av1,mpegvideo,mpeg4video,mjpeg,vc1 \
+		--extra-cflags="-msimd128 $(ZLIB_FLAGS)" --extra-ldflags="$(ZLIB_FLAGS)"
+	grep -qx '#define CONFIG_APNG_DECODER 1' "$(BUILD)/config_components.h"
+
+$(BUILD)/archives: $(BUILD)/config.h
+	$(MAKE) -C "$(BUILD)" $(ARCHIVES)
+	touch "$@"
+
+$(OUTPUT)/ika-ffmpeg.js: $(LIBCODEC_WEB) Makefile $(BUILD)/archives
+	mkdir -p "$(OUTPUT)"
+	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" "$(LIBCODEC_WEB)" \
+		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
+		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
+		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \
+		-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free \
+		-o "$@"
+
+$(OUTPUT)/ika-video-worker.js: web/worker.ts
+	mkdir -p "$(OUTPUT)"
+	$(BUN) build web/worker.ts --target browser --format esm --outfile "$@"

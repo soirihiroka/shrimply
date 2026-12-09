@@ -135,9 +135,9 @@ rustPlatform.buildRustPackage {
       "$out/share/licenses/shrimply/OpenCV-Vision.txt"
     install -Dm644 vendor/rubberband/COPYING \
       "$out/share/licenses/shrimply/Rubber-Band.txt"
-    install -Dm644 crates/panko/crates/panko-media/LICENSE-FunDSP \
+    install -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP \
       "$out/share/licenses/shrimply/FunDSP.txt"
-    install -m644 crates/ika/crates/ika-icons/catalogs/*-LICENSE "$out/share/licenses/shrimply/"
+    install -m644 editor/crates/ika-icons/catalogs/*-LICENSE "$out/share/licenses/shrimply/"
 
     install -Dm644 assets/icons/dev.shrimply.Shrimply.svg \
       "$out/share/icons/hicolor/scalable/apps/dev.shrimply.Shrimply.svg"
