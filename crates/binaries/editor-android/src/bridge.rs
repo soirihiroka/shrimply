@@ -887,6 +887,18 @@ fn run_project(
             runtime.foreground && preview_viewport.visible && scope_viewport.visible;
         if let Some(media) = &runtime.media {
             media.sync_scope_selection(scopes_visible.then_some(&runtime.backend.selection));
+            let extent = (!scopes_visible && preview_viewport.visible).then(|| {
+                let size = runtime
+                    .preview_interaction
+                    .overlay()
+                    .map(|overlay| overlay.viewport.content_rect.size() * preview_viewport.density);
+                if let Some(size) = size {
+                    [size.x.ceil() as u32, size.y.ceil() as u32]
+                } else {
+                    [preview_viewport.width, preview_viewport.height]
+                }
+            });
+            media.set_preview_extent(extent);
         }
         changed |= readonly_request_changed;
         if let Some(update) = runtime.poll_preview_media() {

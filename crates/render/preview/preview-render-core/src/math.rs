@@ -31,3 +31,41 @@ pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
             _ => false,
         }
 }
+
+/// Fit simple interactive video layers to the preview's physical pixel extent.
+#[cfg(any(
+    target_os = "linux",
+    windows,
+    target_os = "android",
+    target_os = "macos"
+))]
+pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u32, u32) {
+    let size = (plan.width, plan.height);
+    let Some([width, height]) = bounds.filter(|bounds| !bounds.contains(&0)) else {
+        return size;
+    };
+    if (plan.width <= width && plan.height <= height)
+        || !plan.accuracy.continuous_playback()
+        || plan.accuracy.content_accurate()
+        || can_use_layer_buffer(plan, 0)
+        || !plan.external_layers.is_empty()
+        || !plan.layers.iter().all(|layer| {
+            !layer.has_effects()
+                && layer.morph_scene.is_none()
+                && matches!(
+                    layer.source,
+                    crate::Source::Image(_) | crate::Source::Video(_)
+                )
+                && shrimply_render_core::normal_rgba_layer(&layer.parameters)
+        })
+    {
+        return size;
+    }
+    let w = u64::from(plan.width);
+    let h = u64::from(plan.height);
+    if u64::from(width) * h <= u64::from(height) * w {
+        (width, ((h * u64::from(width) / w) as u32).max(1))
+    } else {
+        (((w * u64::from(height) / h) as u32).max(1), height)
+    }
+}
