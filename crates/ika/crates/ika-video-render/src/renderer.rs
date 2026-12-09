@@ -280,10 +280,7 @@ impl Renderer {
         Ok(())
     }
     pub fn warmup(&mut self) -> Result<(), String> {
-        use shrimply_render_core::VideoSampleMethod;
-        let mut arguments = self.arguments("composite_normal_rgba")?;
-        arguments.specialization =
-            (1 << VideoSampleMethod::Nearest as u32) | (1 << VideoSampleMethod::Bicubic as u32);
+        let arguments = self.arguments("composite_normal_rgba")?;
         self.kernel(&arguments, self.pipeline_layout).map(|_| ())
     }
     fn kernel(
@@ -880,11 +877,7 @@ impl Renderer {
             .set("layer_count", &(parameters.len() as u64).to_ne_bytes())?
             .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
-        let sampler_options = parameters
-            .iter()
-            .fold(0, |mask, layer| mask | (1 << layer.sample_method as u32));
         if normal {
-            arguments.specialization = sampler_options;
             arguments
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?;
@@ -893,31 +886,35 @@ impl Renderer {
             }?;
             return Ok(Frame { submission, output });
         }
-        arguments.specialization = parameters.iter().fold(sampler_options, |mask, layer| {
+        arguments.specialization = parameters.iter().fold(0, |mask, layer| {
             use shrimply_render_core::{LayerBlendMode, TextureAddressMode};
-            mask | if layer.address_mode == TextureAddressMode::Transparent {
-                0
-            } else {
-                GENERAL_ADDRESS
-            } | if matches!(
-                layer.blend_mode,
-                LayerBlendMode::Normal | LayerBlendMode::PassThrough
-            ) {
-                0
-            } else {
-                ADVANCED_BLEND
-            } | if layer.motion_sample_count == 0 {
-                0
-            } else {
-                MOTION_SAMPLES
-            } | if matches!(
-                layer.address_mode,
-                TextureAddressMode::BlurredMirror | TextureAddressMode::Stochastic
-            ) {
-                EXTENDED_BORDER
-            } else {
-                0
-            }
+            mask | (1 << layer.sample_method as u32)
+                | if layer.address_mode == TextureAddressMode::Transparent {
+                    0
+                } else {
+                    GENERAL_ADDRESS
+                }
+                | if matches!(
+                    layer.blend_mode,
+                    LayerBlendMode::Normal | LayerBlendMode::PassThrough
+                ) {
+                    0
+                } else {
+                    ADVANCED_BLEND
+                }
+                | if layer.motion_sample_count == 0 {
+                    0
+                } else {
+                    MOTION_SAMPLES
+                }
+                | if matches!(
+                    layer.address_mode,
+                    TextureAddressMode::BlurredMirror | TextureAddressMode::Stochastic
+                ) {
+                    EXTENDED_BORDER
+                } else {
+                    0
+                }
         });
         if aligned {
             arguments.specialization |= ALIGNED_RGBA;
