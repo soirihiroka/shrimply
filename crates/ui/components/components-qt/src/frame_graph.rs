@@ -1274,9 +1274,15 @@ extern "C" fn shrimply_qt_frame_graph_renderer_new(graph: *const c_void) -> *mut
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn shrimply_qt_frame_graph_renderer_free(renderer: *mut c_void) {
+unsafe extern "C" fn shrimply_qt_frame_graph_renderer_free(
+    renderer: *mut c_void,
+    context_current: bool,
+) {
     assert!(!renderer.is_null(), "Qt passed a null frame graph renderer");
-    drop(unsafe { Box::from_raw(renderer.cast::<QtFrameGraphRenderer>()) });
+    let mut renderer = unsafe { Box::from_raw(renderer.cast::<QtFrameGraphRenderer>()) };
+    if context_current {
+        renderer.renderer.destroy();
+    }
 }
 
 #[unsafe(no_mangle)]

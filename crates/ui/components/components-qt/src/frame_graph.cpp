@@ -5,6 +5,7 @@
 #include <chrono>
 
 #include <QGuiApplication>
+#include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QPalette>
@@ -15,7 +16,7 @@
 #include <cstdint>
 
 extern "C" void *shrimply_qt_frame_graph_renderer_new(const void *graph);
-extern "C" void shrimply_qt_frame_graph_renderer_free(void *renderer);
+extern "C" void shrimply_qt_frame_graph_renderer_free(void *renderer, bool context_current);
 extern "C" int shrimply_qt_frame_graph_render(
     void *renderer, std::uint32_t width, std::uint32_t height, float scale,
     float red, float green, float blue, float alpha, bool dark);
@@ -36,7 +37,7 @@ public:
     }
 
     ~FrameGraphRenderer() override {
-        shrimply_qt_frame_graph_renderer_free(renderer_);
+        shrimply_qt_frame_graph_renderer_free(renderer_, QOpenGLContext::currentContext() != nullptr);
     }
 
     QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
