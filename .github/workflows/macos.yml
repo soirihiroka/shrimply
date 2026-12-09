@@ -37,7 +37,7 @@ jobs:
           done
       - name: Compare dual video with native vector overlays
         run: |
-          system_profiler SPDisplaysDataType
+          system_profiler SPDisplaysDataType || true
           bash .github/scripts/playback-benchmark.sh \
             "$RUNNER_TEMP/baseline/Shrimply.app/Contents/MacOS/shrimply" \
             "$RUNNER_TEMP/candidate/Shrimply.app/Contents/MacOS/shrimply" \
