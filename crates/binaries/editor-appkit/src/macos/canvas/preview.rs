@@ -162,7 +162,15 @@ impl CanvasView {
             &session.player_state,
             "preview redraw",
             move || alive.strong_count() > 0,
-            move |_| {
+            move |event| {
+                if matches!(event, player_state::PlayerEvent::State(change)
+                if change == (player_state::StateChange {
+                    position: Some(player_state::PositionChange::Playback),
+                    ..Default::default()
+                })) {
+                    // Playback visuals and their overlays follow completed frames.
+                    return;
+                }
                 if let Some(dirty) = dirty.upgrade() {
                     dirty.set(true);
                 }
