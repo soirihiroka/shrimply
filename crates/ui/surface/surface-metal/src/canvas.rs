@@ -81,7 +81,8 @@ impl CanvasRenderer {
         adapter: &wgpu::Adapter,
         layer: Retained<CAMetalLayer>,
     ) -> Result<Self, String> {
-        let presenter = SurfacePresenter::new(surface, adapter, &[FORMAT])?;
+        let presenter =
+            SurfacePresenter::new(surface, adapter, &[FORMAT], wgpu::PresentMode::Fifo)?;
         Ok(Self { presenter, layer })
     }
 

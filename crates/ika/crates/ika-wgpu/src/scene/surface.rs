@@ -14,6 +14,7 @@ impl SurfacePresenter {
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
         preferred_formats: &[wgpu::TextureFormat],
+        present_mode: wgpu::PresentMode,
     ) -> Result<Self, String> {
         let mut configuration = surface
             .get_default_config(adapter, 1, 1)
@@ -25,6 +26,9 @@ impl SurfacePresenter {
             .find(|format| capabilities.formats.contains(format))
             .ok_or("Native surface does not support a compatible Ika pixel format")?;
         configuration.format = format;
+        if capabilities.present_modes.contains(&present_mode) {
+            configuration.present_mode = present_mode;
+        }
         Ok(Self {
             surface,
             configuration,
