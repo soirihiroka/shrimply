@@ -3,10 +3,7 @@ use crate::{
     preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod},
 };
 use ika::draw::Corners;
-use ika_video_render::{
-    opengl::Presenter,
-    preview::{Composition, ImageSampling, WaveformInput},
-};
+use ika_video_render::preview::{Composition, ImageSampling, WaveformInput};
 use panko::{Affine2, Color, IVec2, Vec2};
 use shrimply_preview_interaction_nori::surface::{
     BackgroundAppearance, draw_background, video_sampling,
@@ -14,22 +11,11 @@ use shrimply_preview_interaction_nori::surface::{
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 use shrimply_project_document::project::ItemAddress;
 
+pub use ika_video_render::opengl::Presenter;
 pub use ika_video_render::preview::WaveformMode;
 
-fn presenter() -> Result<Presenter, String> {
+pub fn presenter() -> Result<Presenter, String> {
     Presenter::new(gl_loader::context(), gl_loader::proc_address)
-}
-
-pub struct ScopePresenter(Presenter);
-
-impl ScopePresenter {
-    pub fn new() -> Result<Self, String> {
-        presenter().map(Self)
-    }
-
-    pub fn destroy(self) {
-        self.0.destroy();
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -108,7 +94,7 @@ impl VideoRenderer {
 
     pub fn render_scope(
         &mut self,
-        presenter: &mut ScopePresenter,
+        presenter: &mut Presenter,
         size: [u32; 2],
         frame: Option<&Frame>,
         target: Option<&ItemAddress>,
@@ -128,14 +114,6 @@ impl VideoRenderer {
                 }),
             (None, _) => WaveformInput::Empty,
         };
-        presenter
-            .0
-            .present(&composition.waveform(size, input, mode)?)
-    }
-
-    pub fn release_scope(&mut self) {
-        if let Some((composition, _)) = &mut self.0 {
-            composition.release_waveform();
-        }
+        presenter.present(&composition.waveform(size, input, mode)?)
     }
 }

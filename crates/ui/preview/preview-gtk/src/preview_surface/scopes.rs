@@ -1,6 +1,6 @@
 use super::*;
 use shrimply_components_gtk::tr;
-use shrimply_preview_runtime::renderer::{ScopePresenter, WaveformMode};
+use shrimply_preview_runtime::renderer::{self, Presenter, WaveformMode};
 
 const PANE_WIDTH: i32 = 320;
 
@@ -24,13 +24,7 @@ pub(super) fn sync_target(
 }
 
 pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
-    let area = gtk::GLArea::builder()
-        .allowed_apis(gdk::GLAPI::GL)
-        .auto_render(false)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    area.set_required_version(3, 3);
+    let area = gpu_area();
     area.update_property(&[gtk::accessible::Property::Label(
         tr!("RGB color scope").as_ref(),
     )]);
@@ -67,16 +61,13 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     content.set_margin_bottom(8);
     content.append(&mode);
     content.append(&plot_row);
-    let pane = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    pane.set_width_request(PANE_WIDTH);
-    pane.set_visible(false);
-    pane.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    pane.append(&content);
+    content.set_width_request(PANE_WIDTH);
+    content.set_visible(false);
 
     let state = preview.state.clone();
     state.borrow().scope_area.set(Some(&area));
 
-    let presenter = Rc::new(RefCell::new(None::<ScopePresenter>));
+    let presenter = Rc::new(RefCell::new(None::<Presenter>));
     let draw_presenter = presenter.clone();
     let draw_state = state.clone();
     area.connect_render(move |area, _| {
@@ -102,7 +93,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         let mut presenter = draw_presenter.borrow_mut();
         let result = (|| {
             if presenter.is_none() {
-                *presenter = Some(ScopePresenter::new()?);
+                *presenter = Some(renderer::presenter()?);
             }
             renderer.render_scope(
                 presenter.as_mut().expect("initialized scope presenter"),
@@ -124,20 +115,18 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     area.connect_map(move |_| {
         sync_target(&mut map_state.borrow_mut(), &project.borrow(), &selection)
     });
-    let unmap_state = state.clone();
-    area.connect_unmap(move |area| {
-        let mut state = unmap_state.borrow_mut();
+    area.connect_unmap(move |_| {
+        let mut state = state.borrow_mut();
         if state.scope_target.take().is_some() {
             state.media.set_scope_target(None);
         }
-        if let Some(renderer) = &mut state.renderer {
-            renderer.release_scope();
-        }
+    });
+    area.connect_unrealize(move |area| {
         if let Some(presenter) = presenter.borrow_mut().take() {
             area.make_current();
             presenter.destroy();
         }
     });
 
-    pane
+    content
 }

@@ -126,6 +126,19 @@ struct Presentation {
     settled: bool,
 }
 
+fn gpu_area() -> gtk::GLArea {
+    let area = gtk::GLArea::builder()
+        .allowed_apis(gdk::GLAPI::GL)
+        .auto_render(false)
+        .has_depth_buffer(false)
+        .has_stencil_buffer(false)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    area.set_required_version(3, 3);
+    area
+}
+
 impl PreviewController {
     /// Widget-owned callbacks retain the shared state without retaining their widget.
     pub(crate) fn weak(&self) -> impl Fn() -> Option<Self> + 'static + use<> {
@@ -158,16 +171,8 @@ impl PreviewController {
         media: PreviewMedia,
         read_only: bool,
     ) -> Self {
-        let area = gtk::GLArea::builder()
-            .allowed_apis(gdk::GLAPI::GL)
-            .auto_render(false)
-            .has_depth_buffer(false)
-            .has_stencil_buffer(false)
-            .hexpand(true)
-            .vexpand(true)
-            .focusable(true)
-            .build();
-        area.set_required_version(3, 3);
+        let area = gpu_area();
+        area.set_focusable(true);
         let preference = preferences_store::snapshot(&preferences);
         let state = Rc::new(RefCell::new(VideoSurfaceState {
             ebi_inspector: Default::default(),

@@ -22,7 +22,7 @@ pub use sam2::Sam2ProxyFrameSource;
 
 use gpu::{Buffer, Renderer, Submission};
 use panko_core::Time;
-use shrimply_preview_render_core::{FramePlan, Layer, Scene, Source};
+use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
 use std::{
@@ -391,7 +391,7 @@ impl Compositor {
                     for (endpoint, layer) in
                         [&morph.outgoing, &morph.incoming].into_iter().zip(&layers)
                     {
-                        if endpoint.scope_source {
+                        if endpoint.scope_source.is_some() {
                             *scope = Some(scope_image(layer));
                         }
                     }
@@ -533,10 +533,20 @@ impl Compositor {
                 }
                 (parameters, buffer)
             };
-            if layer.scope_source
-                && let Some(scope) = scope.as_deref_mut()
-            {
-                *scope = Some(scope_image(&rendered));
+            if let Some(scope) = scope.as_deref_mut() {
+                match &layer.scope_source {
+                    Some(ScopeSource::Current) => *scope = Some(scope_image(&rendered)),
+                    Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {
+                        self.layers(
+                            std::slice::from_ref(endpoint.as_ref()),
+                            size,
+                            external_masks,
+                            submissions,
+                            Some(scope),
+                        )?;
+                    }
+                    None => {}
+                }
             }
             result.push(rendered);
         }

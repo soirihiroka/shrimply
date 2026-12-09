@@ -28,7 +28,7 @@ use shrimply_project_evaluation::{
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 
 pub struct Layer {
-    pub scope_source: bool,
+    pub scope_source: Option<ScopeSource>,
     pub parameters: Nv12LayerParams,
     pub transform: shrimply_render_core::math::Mat3,
     pub source: Source,
@@ -41,6 +41,11 @@ pub struct Layer {
     pub alpha_mask: Option<shrimply_visual_core::alpha_mask::ResolvedShapeAlphaMask>,
     pub video_mask: Option<VideoMask>,
     pub stabilization: Option<shrimply_visual_core::stabilization::StabilizationWarp>,
+}
+
+pub enum ScopeSource {
+    Current,
+    VectorMorphEndpoint(Box<Layer>),
 }
 
 impl Layer {

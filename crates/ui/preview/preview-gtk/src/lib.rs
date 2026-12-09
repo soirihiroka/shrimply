@@ -288,9 +288,21 @@ fn player(
     controls_host.set_vexpand(true);
     controls_host.append(&side_controls);
     controls_host.append(&video_overlay);
+    let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    layout.set_hexpand(true);
+    layout.set_vexpand(true);
     let scopes = scope_toggle.map(|toggle| {
         let pane = preview_surface::scopes::pane(&video_surface);
-        controls_host.append(&pane);
+        let split = gtk::Paned::new(gtk::Orientation::Horizontal);
+        controls_host
+            .set_width_request(shrimply_components_gtk::layout::MIN_PREVIEW_WIDTH as i32 / 2);
+        split.set_start_child(Some(&controls_host));
+        split.set_end_child(Some(&pane));
+        split.set_shrink_start_child(false);
+        split.set_shrink_end_child(true);
+        split.set_resize_start_child(true);
+        split.set_resize_end_child(false);
+        layout.append(&split);
         let weak = pane.downgrade();
         toggle.connect_toggled(move |button| {
             if let Some(pane) = weak.upgrade() {
@@ -299,10 +311,9 @@ fn player(
         });
         pane
     });
-    let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    layout.set_hexpand(true);
-    layout.set_vexpand(true);
-    layout.append(&controls_host);
+    if scopes.is_none() {
+        layout.append(&controls_host);
+    }
     layout.append(&playbar_controls);
     playback_shortcuts::attach(video_surface.widget(), Some(preferences.clone()), {
         let player = player_state.clone();

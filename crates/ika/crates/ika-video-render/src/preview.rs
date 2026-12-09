@@ -169,11 +169,6 @@ impl Composition {
         self.present_canvas(recording, true)
     }
 
-    pub fn release_waveform(&mut self) {
-        self.waveform = None;
-        self.scope_output = None;
-    }
-
     fn present_canvas(&mut self, recording: Canvas, scope: bool) -> Result<DisplayFrame, String> {
         let size = recording.size();
         let surface = if scope {
