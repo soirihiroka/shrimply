@@ -1,4 +1,5 @@
 import { editorHeight, editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
+import { editorPaint, type EditorGpu } from "./editor-paint";
 const graphemes = new Intl.Segmenter();
 const isMac = navigator.platform.startsWith("Mac");
 const minDiagnosticWidth = 2;
@@ -107,8 +108,8 @@ type TextUpdate = Event & {
   selectionEnd: number;
 };
 
-export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void) {
-  const context = canvas.getContext("2d")!;
+export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, model: EditorModel, signal: AbortSignal, onSourceChange: (source: string) => void, createGpu?: () => Promise<EditorGpu | undefined>) {
+  const paint = editorPaint(canvas, editorFont, signal, () => draw(), createGpu);
   const viewport = canvas.parentElement!;
   const scroller = viewport.parentElement!;
   const editor = scroller.parentElement!;
@@ -458,7 +459,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
 
   function textWidth(text: string) {
-    return context.measureText(text.replaceAll("\t", "    ")).width;
+    return paint.measure(text.replaceAll("\t", "    "));
   }
 
   function position(offset: number, hint?: Hit) {
@@ -485,22 +486,22 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }
 
   function draw(reveal = false, refreshFind = true) {
+    try {
+      drawFrame(reveal, refreshFind);
+    } catch (error) {
+      if (!paint.fallback()) throw error;
+      drawFrame(reveal, refreshFind);
+    }
+  }
+
+  function drawFrame(reveal: boolean, refreshFind: boolean) {
     const width = scroller.clientWidth;
     if (signal.aborted || !width) return;
-    context.font = editorFont;
     syncText(width);
     if (refreshFind && !findBar.hidden) showFind();
     const height = scroller.clientHeight;
     if (!height) return;
-    const ratio = devicePixelRatio;
-    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-      canvas.width = Math.round(width * ratio);
-      canvas.height = Math.round(height * ratio);
-    }
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.font = editorFont;
-    context.textBaseline = "middle";
-    context.clearRect(0, 0, width, height);
+    paint.begin(width, height, devicePixelRatio);
 
     const [anchor, cursor] = model.selection();
     const first = Math.min(anchor, cursor);
@@ -526,23 +527,19 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       highlightSelection = highlightState;
     }
     if (focused) {
-      context.fillStyle = syntaxColor("current-line");
-      context.fillRect(0, inset + caret.row * rowHeight - top, width, rowHeight);
+      paint.rect(0, inset + caret.row * rowHeight - top, width, rowHeight, syntaxColor("current-line"));
     }
 
     const firstRow = Math.max(0, Math.floor((top - inset) / rowHeight));
     const lastRow = Math.min(rows.length, Math.ceil((top + height - inset) / rowHeight));
-    context.save();
-    context.beginPath();
-    context.rect(gutterWidth, 0, Math.max(0, width - gutterWidth), height);
-    context.clip();
+    paint.clip(gutterWidth, Math.max(0, width - gutterWidth), height);
     for (const [index, { indent, body }] of caretHighlights.guides.entries()) {
       if (model.display_offset(body.end, false) <= rows[firstRow]?.start || model.display_offset(body.start, true) > rows[lastRow - 1]?.end) continue;
       const first = position(body.start).row;
       const last = position(body.end - 1).row;
       const x = textInset + textWidth(source.slice(indent.start, indent.end)) - scrollLeft;
-      context.fillStyle = syntaxColor(index === caretHighlights.active_guide ? "active-guide" : "guide");
-      context.fillRect(x, inset + first * rowHeight - top, 1, (last - first + 1) * rowHeight);
+      paint.rect(x, inset + first * rowHeight - top, 1, (last - first + 1) * rowHeight,
+        syntaxColor(index === caretHighlights.active_guide ? "active-guide" : "guide"));
     }
     const visibleRange = ({ start, end }: TextRange) => ({
       start: model.display_offset(start, true), end: model.display_offset(end, false),
@@ -582,24 +579,21 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       const y = inset + i * rowHeight - top;
       const { start, end, hardBreak, runs } = rows[i];
       for (const [ranges, outline] of highlights) {
-        context.fillStyle = syntaxColor("occurrence");
-        context.strokeStyle = syntaxColor("bracket");
-        context.lineWidth = 1;
+        const color = syntaxColor(outline ? "bracket" : "occurrence");
         for (const range of ranges) {
           if (range.start >= end || range.end <= start) continue;
           const left = textWidth(displayed.slice(start, Math.max(start, range.start)));
           const right = textWidth(displayed.slice(start, Math.min(end, range.end)));
           const x = textInset + left - scrollLeft;
-          if (outline) context.strokeRect(x + 0.5, y + 1.5, Math.max(1, right - left - 1), rowHeight - 3);
-          else context.fillRect(x, y, right - left, rowHeight);
+          if (outline) paint.rect(x + 0.5, y + 1.5, Math.max(1, right - left - 1), rowHeight - 3, color, true);
+          else paint.rect(x, y, right - left, rowHeight, color);
         }
       }
       if (selection && !selectedMatch &&
           selection.end > start && (selection.start < end || hardBreak && selection.start === end)) {
         const from = textWidth(displayed.slice(start, Math.max(selection.start, start)));
         const to = textWidth(displayed.slice(start, Math.min(selection.end, end)));
-        context.fillStyle = syntaxColor("selection");
-        context.fillRect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
+        paint.rect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight, syntaxColor("selection"));
       }
       for (const match of matches) {
         if (match.start === match.end
@@ -607,63 +601,45 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
           : match.start >= end || match.end <= start) continue;
         const from = textWidth(displayed.slice(start, Math.max(match.start, start)));
         const to = textWidth(displayed.slice(start, Math.min(match.end, end)));
-        context.fillStyle = syntaxColor(match.active ? "active-find" : "find");
-        context.fillRect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight);
+        paint.rect(textInset + from - scrollLeft, y, Math.max(2, to - from), rowHeight, syntaxColor(match.active ? "active-find" : "find"));
       }
       let x = textInset - scrollLeft;
       for (const [kind, text] of runs) {
         const advance = textWidth(text);
-        context.fillStyle = syntaxColor(kind);
-        context.fillText(text.replaceAll("\t", "    "), x, y + rowHeight / 2);
+        paint.text(text.replaceAll("\t", "    "), x, y + rowHeight / 2, syntaxColor(kind));
         x += advance;
       }
       for (const [from, to, kind] of underlines) {
         if (from >= end && !(hardBreak && from === end) || to <= start) continue;
         const left = textWidth(displayed.slice(start, Math.max(start, from)));
         const right = textWidth(displayed.slice(start, Math.min(end, to)));
-        context.fillStyle = syntaxColor(kind);
-        context.fillRect(textInset + left - scrollLeft, y + rowHeight - 2, Math.max(minDiagnosticWidth, right - left), 1.5);
+        paint.rect(textInset + left - scrollLeft, y + rowHeight - 2, Math.max(minDiagnosticWidth, right - left), 1.5, syntaxColor(kind));
       }
     }
 
     const caretX = textInset + caret.x - scrollLeft;
     const caretY = inset + caret.row * rowHeight - top;
     if (focused) {
-      context.fillStyle = syntaxColor("");
-      context.fillRect(caretX, caretY + 3, 1.5, rowHeight - 6);
+      paint.rect(caretX, caretY + 3, 1.5, rowHeight - 6, syntaxColor(""));
     }
-    context.restore();
+    paint.endClip();
     if (gutterWidth) {
-      context.save();
-      context.textAlign = "right";
-      context.fillStyle = context.strokeStyle = syntaxColor("");
-      context.lineWidth = 1.25;
+      const color = syntaxColor("");
       for (let i = firstRow; i < lastRow; i++) {
         const gutter = rows[i].gutter;
         if (!gutter) continue;
         const y = inset + (i + 0.5) * rowHeight - top;
         if (lineNumbers) {
-          context.globalAlpha = focused && i === caret.row ? 0.8 : 0.48;
-          context.fillText(String(gutter.number), gutterWidth - (foldControls ? foldWidth : 0), y);
+          const label = String(gutter.number);
+          const x = gutterWidth - (foldControls ? foldWidth : 0) - textWidth(label);
+          paint.text(label, x, y, color, focused && i === caret.row ? 0.8 : 0.48);
         }
         if (foldControls && gutter.folded !== null) {
-          context.globalAlpha = 0.6;
-          const x = gutterWidth - foldWidth / 2;
-          context.beginPath();
-          if (gutter.folded) {
-            context.moveTo(x - 2, y - 3);
-            context.lineTo(x + 1, y);
-            context.lineTo(x - 2, y + 3);
-          } else {
-            context.moveTo(x - 3, y - 1.5);
-            context.lineTo(x, y + 1.5);
-            context.lineTo(x + 3, y - 1.5);
-          }
-          context.stroke();
+          paint.fold(gutterWidth - foldWidth / 2, y, gutter.folded, color);
         }
       }
-      context.restore();
     }
+    paint.finish();
     if (edit) {
       if (edit.text !== source) edit.updateText(0, edit.text.length, source);
       edit.updateSelection(first, last);

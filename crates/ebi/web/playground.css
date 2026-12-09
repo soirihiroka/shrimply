@@ -124,6 +124,11 @@
   touch-action: pan-x pan-y pinch-zoom;
   -webkit-touch-callout: none;
 }
+.ebi-editor-viewport .ebi-editor-gpu {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
 .ebi-scrollbar {
   --expanded: 0;
   --thickness: calc(3px + 5px * var(--expanded));

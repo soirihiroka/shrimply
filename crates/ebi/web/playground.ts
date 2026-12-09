@@ -5,6 +5,7 @@ import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evalua
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
 import { inspectorTextLayer } from "./inspector-gpu";
+import type { EditorGpu } from "./editor-paint";
 
 type Evaluator = {
   evaluate(source: string, overrides: string): Promise<Evaluation>;
@@ -15,6 +16,7 @@ type EbiWeb = {
   load_editor_font(): Promise<void>;
   configure_video_worker(url: string): void;
   CodeEditor: new (source: string) => EditorModel;
+  EditorGpu: { create(canvas: HTMLCanvasElement): Promise<EditorGpu> };
   Evaluator: new (width: number, height: number, frameRate: number, captureResult: boolean) => Evaluator;
   Player: { create(canvas: HTMLCanvasElement, loadDefaultFonts: boolean): Promise<Player> };
 };
@@ -74,6 +76,7 @@ function setupExample(
   ebi: EbiWeb,
   frameRate: Promise<number>,
   createInspector: ((canvas: HTMLCanvasElement) => Promise<Player>) | undefined,
+  createEditorGpu: (() => Promise<EditorGpu | undefined>) | undefined,
   signal: AbortSignal,
   onInteract?: () => void,
 ) {
@@ -106,7 +109,7 @@ function setupExample(
   let evaluating: Promise<void> | undefined;
   let shown: Evaluation | undefined;
 
-  const showSourceError = connectEditor(editor, menu, model, signal, schedule);
+  const showSourceError = connectEditor(editor, menu, model, signal, schedule, createEditorGpu);
   scroll.scrollTo(scrollLeft, scrollTop);
   editor.inert = false;
   if (hadFocus) editor.focus({ preventScroll: true });
@@ -261,6 +264,15 @@ async function mountAll(
   const ebi = await runtime(base);
   if (signal.aborted) return;
   const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
+  let editorDevice: Promise<EditorGpu | undefined> | undefined;
+  const createEditorGpu = () => editorDevice ??= ebi.EditorGpu.create(document.createElement("canvas")).then(device => {
+    if (signal.aborted) {
+      device.free();
+      return undefined;
+    }
+    signal.addEventListener("abort", () => device.free(), { once: true });
+    return device;
+  }).catch(() => undefined);
 
   type SetupHandle = ReturnType<typeof setupExample>;
   const mounted = new Map<HTMLElement, SetupHandle>();
@@ -270,7 +282,8 @@ async function mountAll(
   function ensureMounted(example: Example, onInteract?: () => void) {
     let handle = mounted.get(example.root);
     if (!handle) {
-      handle = setupExample(example, ebi, frameRate, hasGpu ? createPlayer : undefined, signal, onInteract);
+      handle = setupExample(example, ebi, frameRate, hasGpu ? createPlayer : undefined,
+        hasGpu ? createEditorGpu : undefined, signal, onInteract);
       mounted.set(example.root, handle);
     }
     return handle;

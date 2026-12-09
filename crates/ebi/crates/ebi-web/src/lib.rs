@@ -8,6 +8,7 @@ use panko_core::{Time, frame_count, nonnegative_frame_index};
 use std::{sync::Arc, time::Duration};
 use wasm_bindgen::prelude::*;
 mod editor;
+mod editor_gpu;
 mod evaluation;
 mod fonts;
 mod playback;
@@ -95,6 +96,22 @@ fn acquire_frame(
     }
 }
 
+fn browser_surface(
+    instance: &wgpu::Instance,
+    adapter: &wgpu::Adapter,
+    canvas: web_sys::HtmlCanvasElement,
+) -> Result<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration), JsError> {
+    let (width, height) = (canvas.width().max(1), canvas.height().max(1));
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|error| JsError::new(&format!("Create Ebi WebGPU canvas: {error}")))?;
+    let mut configuration = surface
+        .get_default_config(adapter, width, height)
+        .ok_or_else(|| JsError::new("WebGPU cannot present to this canvas"))?;
+    configuration.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+    Ok((surface, configuration))
+}
+
 #[wasm_bindgen]
 pub struct Player {
     surface: wgpu::Surface<'static>,
@@ -120,16 +137,10 @@ impl Player {
             fonts::load_defaults().await?;
         }
         let (width, height) = (canvas.width(), canvas.height());
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(|error| JsError::new(&format!("Create Ebi WebGPU canvas: {error}")))?;
+        let (surface, configuration) = browser_surface(&instance, &adapter, canvas)?;
         let (device, queue) = request_device(&adapter).await?;
         let evaluator = Evaluator::for_viewport(width, height, frame_rate, false)?;
         validate_surface_size(&device, width, height)?;
-        let mut configuration = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or_else(|| JsError::new("WebGPU cannot present to this canvas"))?;
-        configuration.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &configuration);
         let mut renderer = Renderer::default();
