@@ -1,5 +1,5 @@
 use super::{
-    Editor,
+    Editor, layout,
     layout_split::{Dimension, LayoutSplit, PANEL_ANIMATION_SECONDS},
 };
 use block2::RcBlock;
@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSBox, NSBoxType, NSColor, NSShadow,
-    NSSplitView, NSSplitViewDelegate, NSSplitViewDividerStyle, NSTitlePosition, NSView,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSShadow, NSSplitView,
+    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use shrimply_editor_state::preferences::{self, SharedPreferences};
@@ -175,13 +175,11 @@ impl InspectorSplit {
         split.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let inspector_content = pane(inspector, mtm);
         inspector_content.setClipsToBounds(true);
-        let surface = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::ZERO);
-        surface.setBoxType(NSBoxType::Custom);
-        surface.setTitlePosition(NSTitlePosition::NoTitle);
-        surface.setBorderWidth(0.0);
-        surface.setContentViewMargins(NSSize::ZERO);
-        surface.setFillColor(&NSColor::windowBackgroundColor().colorWithAlphaComponent(1.0));
-        surface.setContentView(Some(&inspector_content));
+        let surface = layout::filled_pane(
+            &inspector_content,
+            &NSColor::windowBackgroundColor().colorWithAlphaComponent(1.0),
+            mtm,
+        );
         surface.setWantsLayer(true);
         surface.setClipsToBounds(false);
         let inspector: Retained<NSView> = surface.into_super();

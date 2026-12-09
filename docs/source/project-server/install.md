@@ -14,7 +14,7 @@ SHRIMPLY_PROJECT_SERVER_PASSWORD=replace-with-a-strong-password
 
 Save `compose.yaml` next to `project-server.env`:
 
-```yaml
+```docker-compose
 services:
   shrimply-project-server:
     image: ghcr.io/soirihiroka/shrimply-project:dev
@@ -152,7 +152,7 @@ recreates it on startup) into the project server container and set
 `SHRIMPLY_PROJECT_SERVER_MAINTENANCE_SOCKET=/maintenance/manager.sock` in
 `project-server.env`:
 
-```yaml
+```docker-compose
     volumes:
       - shrimply-projects:/data
       - ./project-server-maintenance:/maintenance

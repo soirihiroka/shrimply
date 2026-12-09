@@ -1,6 +1,7 @@
 import { chmod, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { EbiCodeTools } from "../crates/ebi/web/code-highlight";
 import { ebiRuntimeKey } from "./ebi-runtime-key";
 
 const workspace = resolve(import.meta.dir, "../crates/ebi");
@@ -69,8 +70,8 @@ async function buildRuntime() {
   // Browsers block module imports and fetch() from file pages. Pack a classic script for those pages.
   const local = join(pkg, "local-runtime.entry.js");
   const gzip = Buffer.from(await Bun.file(join(pkg, "ebi_web_bg.wasm.gz")).bytes()).toString("base64");
-  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, load_editor_font } from "./ebi_web.js";
-window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, load_editor_font, gzip: ${JSON.stringify(gzip)} };`);
+  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font } from "./ebi_web.js";
+window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font, gzip: ${JSON.stringify(gzip)} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],
@@ -101,11 +102,9 @@ if (ready) {
   await buildRuntime();
   await Bun.write(stamp, key);
 }
-const api = await import(pathToFileURL(join(pkg, "ebi_web.js")).href) as {
+export const ebiCodeTools = await import(pathToFileURL(join(pkg, "ebi_web.js")).href) as EbiCodeTools & {
   initSync(options: { module: Uint8Array }): unknown;
-  highlight_source(source: string, language?: string): [kind: string, text: string][];
 };
-api.initSync({ module: await Bun.file(join(pkg, "ebi_web_bg.wasm")).bytes() });
+ebiCodeTools.initSync({ module: await Bun.file(join(pkg, "ebi_web_bg.wasm")).bytes() });
 
-export const { highlight_source: highlightSource } = api;
 export const playground = output;

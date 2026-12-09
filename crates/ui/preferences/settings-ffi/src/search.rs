@@ -53,8 +53,8 @@ pub(super) fn register(document: &mut Value, query: &str, placeholder: &str) {
         let category = page["id"].clone();
         let name = label(page).to_owned();
         let icon = page["icon"].clone();
-        let searchable = page["searchable"] != false;
-        if searching && searchable && matches(query, &[], page) {
+        let searchable = searching && page["searchable"] != false;
+        if searching && matches(query, &[], page) {
             results.push(json!({"category":category,"label":name,"icon":icon}));
         }
         for (section, group) in page["controls"]
@@ -64,7 +64,6 @@ pub(super) fn register(document: &mut Value, query: &str, placeholder: &str) {
             .enumerate()
         {
             let title = label(group).to_owned();
-            let searchable = searching && group["searchable"].as_bool().unwrap_or(searchable);
             if searchable && !title.is_empty() && title != name && matches(query, &[&name], group) {
                 results.push(json!({
                     "category":category,"label":title,"context":name,"icon":icon,"section":section

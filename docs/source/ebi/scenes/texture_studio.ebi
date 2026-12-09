@@ -1,29 +1,66 @@
 # Generate and edit 2D textures without input files.
-let checker = (Texture(size = [2, 2],
-    pixels = [Color("#33383E"), Color("#454C54"), Color("#454C54"), Color("#33383E")])
-    .resize(size = [32, 32], filter = "nearest").tile(size = [384, 192]))
-let tinted = checker.blend(other = Texture(size = [384, 192], fill = Oklch(0.68, 0.12, 220deg)), amount = 0.55)
+let checker = (
+    Texture(
+        size = [2, 2],
+        pixels = [Color("#33383E"), Color("#454C54"), Color("#454C54"), Color("#33383E")]
+    ).resize(size = [32, 32], filter = "nearest").tile(size = [384, 192])
+)
+let tinted = checker.blend(
+    other = Texture(size = [384, 192], fill = Oklch(0.68, 0.12, 220deg)),
+    amount = 0.55
+)
 let badge = Texture(size = [160, 160]).draw(
     <Box w-100 h-64 rounded-xl fill="blue3" x_align={Align.Center} y_align={Align.Center}>
         <Text font_size={15pt} fill="light1">EBI</Text>
     </Box>
 )
 let composite = checker.composite(badge.rotate(18deg, filter = "triangle"), at = [100, 2])
-let edited = (tinted.crop(min = [32, 20], size = [256, 128]).resize(size = [384, 192], filter = "lanczos3")
-    .hue(65deg).contrast(factor = 1.18).saturation(factor = 1.3))
+let edited = (
+    tinted
+        .crop(min = [32, 20], size = [256, 128])
+        .resize(size = [384, 192], filter = "lanczos3")
+        .hue(65deg)
+        .contrast(factor = 1.18)
+        .saturation(factor = 1.3)
+)
 
 fn Card(title: String, detail: String, texture: Texture, position: List<Percent, 2>): Element {
     return <Box w-540 h-330 position={position} x_align={Align.Center} y_align={Align.Center}>
-        <Image absolute src={texture} width={350pt} height={175pt}/>
-        <Text absolute position={[0pt,-115pt]} font_size={19pt} fill="light1">{title}</Text>
-        <Text absolute position={[0pt,115pt]} font_size={12pt} fill="light4">{detail}</Text>
+        <Image absolute src={texture} width={350pt} height={175pt} />
+        <Text absolute position={[0pt, -115pt]} font_size={19pt} fill="light1">{title}</Text>
+        <Text absolute position={[0pt, 115pt]} font_size={12pt} fill="light4">{detail}</Text>
     </Box>
 }
-let title = <Text position={[0%,-45%]} font_size={29pt} fill="light1">Texture studio</Text>
-let subtitle = <Text position={[0%,-38%]} font_size={13pt} fill="light4">Perceptual color · immutable image operations</Text>
-let first = <Card title="Checkerboard" detail="A two-by-two raster, enlarged and tiled" texture={checker} position={[-25%,-13%]}/>
-let second = <Card title="Tinted tiles" detail="Perceptual blend over a solid color" texture={tinted} position={[25%,-13%]}/>
-let third = <Card title="Alpha + transforms" detail="Draw, rotate, and composite a badge" texture={composite} position={[-25%,26%]}/>
-let fourth = <Card title="Pillow-style editing" detail="Crop · Lanczos resize · hue · contrast · saturation" texture={edited} position={[25%,26%]}/>;
+let title = <Text position={[0%, -45%]} font_size={29pt} fill="light1">Texture studio</Text>
+let subtitle = <Text
+    position={[0%, -38%]}
+    font_size={13pt}
+    fill="light4"
+    text={"Perceptual color · immutable image operations"}
+/>
+let first = <Card
+    title="Checkerboard"
+    detail="A two-by-two raster, enlarged and tiled"
+    texture={checker}
+    position={[-25%, -13%]}
+/>
+let second = <Card
+    title="Tinted tiles"
+    detail="Perceptual blend over a solid color"
+    texture={tinted}
+    position={[25%, -13%]}
+/>
+let third = <Card
+    title="Alpha + transforms"
+    detail="Draw, rotate, and composite a badge"
+    texture={composite}
+    position={[-25%, 26%]}
+/>
+let fourth = <Card
+    title="Pillow-style editing"
+    detail="Crop · Lanczos resize · hue · contrast · saturation"
+    texture={edited}
+    position={[25%, 26%]}
+/>;
 [title, subtitle, first, second, third, fourth].fade_in(duration = 400ms)
 wait(3s)

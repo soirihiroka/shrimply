@@ -932,7 +932,7 @@ DesktopWindow {
                                 value: scopeSplit.openExtent * scopeSplit.progress
                                 when: !scopeSplit.resizing && !scopeSplit.trackingDivider
                             }
-                            color: window.palette.base
+                            color: "black"
 
                             ScopeSurface {
                                 id: scopeSurface

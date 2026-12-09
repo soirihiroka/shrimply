@@ -34,6 +34,7 @@ impl AndroidOutput {
         &mut self,
         frame: &GeneratedFrame,
         extent: CanvasExtent,
+        premultiplied: bool,
         mut upload: impl FnMut(&VideoFrame, &HardwareInput, Option<SyncFd>) -> Result<SyncFd, String>,
     ) -> Result<(&HardwareOutput, Region, SyncFd), String> {
         let recording = frame.record_canvas(extent)?;
@@ -117,8 +118,14 @@ impl AndroidOutput {
             }
             Source::Canvas(_) => {
                 let (canvas, _) = recording.expect("generated canvas");
-                let pixels = renderer.record_canvas_region(&canvas, region)?;
-                renderer.convert(&pixels, &view)?;
+                if premultiplied {
+                    renderer
+                        .renderer
+                        .render_canvas_region(&canvas, &view, region)?;
+                } else {
+                    let pixels = renderer.record_canvas_region(&canvas, region)?;
+                    renderer.convert(&pixels, &view)?;
+                }
             }
         }
         let ready = target.output.release(&renderer.device, &renderer.queue)?;

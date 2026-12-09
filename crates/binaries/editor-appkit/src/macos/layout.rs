@@ -6,8 +6,8 @@ use objc2_app_kit::{
     NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSImageScaling,
     NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSScrollView, NSScrollerStyle, NSSlider, NSSplitViewController,
-    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSTextAlignment, NSTextField, NSView,
-    NSViewController,
+    NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSTextAlignment, NSTextField,
+    NSTitlePosition, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 pub use shrimply_components_appkit::symbol;
@@ -190,6 +190,21 @@ fn circular_glass_button(button: &NSButton, mtm: MainThreadMarker) -> Retained<N
         constraint.setActive(true);
     }
     glass.into()
+}
+
+pub(super) fn filled_pane(
+    content: &NSView,
+    color: &NSColor,
+    mtm: MainThreadMarker,
+) -> Retained<NSBox> {
+    let pane = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::ZERO);
+    pane.setBoxType(NSBoxType::Custom);
+    pane.setTitlePosition(NSTitlePosition::NoTitle);
+    pane.setBorderWidth(0.0);
+    pane.setContentViewMargins(NSSize::ZERO);
+    pane.setFillColor(color);
+    pane.setContentView(Some(content));
+    pane
 }
 
 pub fn split_item(view: &NSView, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {

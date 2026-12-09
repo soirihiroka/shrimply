@@ -270,9 +270,7 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
     };
     let item =
         NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(editor.mtm()), identifier);
-    let is_export = identifier_name == "export";
-    item.setNavigational(!is_export);
-    item.setBordered(is_export);
+    item.setBordered(true);
     let label = shrimply_i18n::text(label);
     let title = NSString::from_str(&label);
     item.setLabel(&title);

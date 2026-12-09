@@ -46,7 +46,9 @@ button { border: 0; cursor: pointer; }
   background-color: var(--control-fill);
   border-radius: var(--button-radius);
   transition: background-color var(--control-motion) ease;
-  &:hover { background-color: var(--control-hover); }
+  @media (hover: hover) {
+    &:hover { background-color: var(--control-hover); }
+  }
   &:active { background-color: var(--control-pressed); }
   &:focus-visible { outline-offset: -2px; }
 }
@@ -153,6 +155,7 @@ button { border: 0; cursor: pointer; }
     inset-block-start: 0;
   }
   body:has(#nav-toggle[aria-expanded="true"]) { overflow: hidden; }
+  .site main { isolation: isolate; }
   .site:has(> .site-header #nav-toggle:not([hidden])) > :is(.sidebar, .sidebar-scrim) {
     position: fixed;
     inset-block: var(--header-height) 0;

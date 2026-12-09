@@ -178,7 +178,10 @@ impl Drop for HardwareImage {
 const UNSAMPLEABLE_IMAGE: &str = "Android hardware buffer cannot be sampled on this GPU";
 
 enum ReleaseTo<'a> {
-    WebGpu(&'a SyncSemaphore),
+    WebGpu {
+        semaphore: &'a SyncSemaphore,
+        premultiplied: bool,
+    },
     Egl(&'a SyncSemaphore),
 }
 
@@ -187,6 +190,7 @@ impl Renderer {
         &mut self,
         buffer: &HardwareBuffer,
         ready: SyncFd,
+        premultiplied: bool,
     ) -> Result<(Buffer, SyncFd, Submission), String> {
         self.retire_native_transfers()?;
         let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
@@ -200,7 +204,10 @@ impl Renderer {
                 || Ok(ready.0),
                 // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
                 None,
-                Some(ReleaseTo::WebGpu(&done)),
+                Some(ReleaseTo::WebGpu {
+                    semaphore: &done,
+                    premultiplied,
+                }),
             )?
             .ok_or(UNSAMPLEABLE_IMAGE)?;
         let fence = done.export()?;
@@ -438,7 +445,7 @@ impl Renderer {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let (producer, producer_layout) = if matches!(release_to, Some(ReleaseTo::WebGpu(_))) {
+        let (producer, producer_layout) = if matches!(release_to, Some(ReleaseTo::WebGpu { .. })) {
             (
                 vk::QUEUE_FAMILY_EXTERNAL,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -483,18 +490,26 @@ impl Renderer {
             (crop[3] - crop[1]) as f32,
         ];
         let dimensions = [description.width as f32, description.height as f32];
+        let premultiplied = matches!(
+            release_to,
+            Some(ReleaseTo::WebGpu {
+                premultiplied: true,
+                ..
+            })
+        );
         let mut arguments = self.arguments("sample_image_to_rgba")?;
         arguments
             .set("output", &output.address().to_ne_bytes())?
             .set("width", &size.0.to_ne_bytes())?
             .set("height", &size.1.to_ne_bytes())?
             .set("crop", &crop.map(f32::to_ne_bytes).concat())?
-            .set("source_size", &dimensions.map(f32::to_ne_bytes).concat())?;
+            .set("source_size", &dimensions.map(f32::to_ne_bytes).concat())?
+            .set("premultiplied", &u32::from(premultiplied).to_ne_bytes())?;
         let ready =
             unsafe { SyncSemaphore::from_fd(&self.device.instance, &self.device.raw, ready()?) }?;
         let wait = ready.as_ref().map(|semaphore| (semaphore.raw(), 0));
         let signal = release_to.map(|release| match release {
-            ReleaseTo::WebGpu(semaphore) | ReleaseTo::Egl(semaphore) => (semaphore.raw(), 0),
+            ReleaseTo::WebGpu { semaphore, .. } | ReleaseTo::Egl(semaphore) => (semaphore.raw(), 0),
         });
         let mut submission = unsafe {
             self.dispatch_bound(

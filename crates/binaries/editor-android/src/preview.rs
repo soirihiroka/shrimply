@@ -164,7 +164,7 @@ impl Preview {
             .as_ref()
             .expect("initialized Android waveform")
             .draw(&canvas);
-        presenter.present(gpu, &canvas, shrimply_cross_ui_theme::current().view_bg)
+        presenter.present(gpu, &canvas, Waveform::BACKGROUND)
     }
 
     pub(crate) fn draw(

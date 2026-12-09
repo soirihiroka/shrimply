@@ -89,10 +89,17 @@ fn render_native(
     frame: &GeneratedFrame,
     extent: CanvasExtent,
 ) -> Result<(Buffer, Region, Submission), String> {
-    let (target, region, ready) = output.render(frame, extent, |input, target, ready| {
-        native.copy_video_to_hardware(&input.frame, &target.buffer, ready)
-    })?;
-    let (buffer, ready, submission) = native.import_rgba_hardware(&target.buffer, ready)?;
+    // Viewport canvases can render into the shared attachment directly. The
+    // native import already packs a buffer and can straighten alpha in that pass.
+    let premultiplied = frame.viewport_raster
+        && frame.canvas_bounds_supported()
+        && frame.render_size != frame.canvas_size;
+    let (target, region, ready) =
+        output.render(frame, extent, premultiplied, |input, target, ready| {
+            native.copy_video_to_hardware(&input.frame, &target.buffer, ready)
+        })?;
+    let (buffer, ready, submission) =
+        native.import_rgba_hardware(&target.buffer, ready, premultiplied)?;
     output.complete_transfer(ready);
     Ok((buffer, region, submission))
 }

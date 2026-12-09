@@ -287,36 +287,37 @@ open class SettingsActivity : ComponentActivity() {
         if (category != null && handlesPrompts) SideEffect { model.settingsCategory = category.getString("id") }
         val controls: @Composable (List<JSONObject>, JSONObject?) -> Unit = { entries, position ->
             entries.forEachIndexed { index, control -> key(control.getString("id")) {
-                SearchTarget(position?.optInt("section", -1) == index) {
-                InspectorControl(timeline, control, enabled, send,
-                    { error("Preference file controls require a native picker command") }, settings = true,
-                    submitEditor = { command ->
-                        if (command.optString("action") != "project_server_sign_in") model.settings.request(command)
-                        else {
+                val targetRow = position?.takeIf { it.optInt("section", -1) == index }
+                SearchTarget(targetRow != null && targetRow.isNull("row")) {
+                    InspectorControl(timeline, control, enabled, send,
+                        { error("Preference file controls require a native picker command") }, settings = true,
+                        submitEditor = { command ->
+                            if (command.optString("action") != "project_server_sign_in") model.settings.request(command)
+                            else {
+                                projectServerAccess()
+                                val initial = model.settings.request(command).getJSONObject("project_server_sign_in")
+                                val result = if (initial.getBoolean("pending")) {
+                                    model.settings.snapshot.first {
+                                        it?.getJSONObject("project_server_sign_in")?.getBoolean("pending") == false
+                                    }!!.getJSONObject("project_server_sign_in")
+                                } else initial
+                                if (!result.isNull("error")) error(result.getString("error"))
+                            }
+                        }, discover = { command ->
                             projectServerAccess()
-                            val initial = model.settings.request(command).getJSONObject("project_server_sign_in")
-                            val result = if (initial.getBoolean("pending")) {
-                                model.settings.snapshot.first {
-                                    it?.getJSONObject("project_server_sign_in")?.getBoolean("pending") == false
-                                }!!.getJSONObject("project_server_sign_in")
-                            } else initial
-                            if (!result.isNull("error")) error(result.getString("error"))
-                        }
-                    }, discover = { command ->
-                        projectServerAccess()
-                        val lock = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
-                            ?.createMulticastLock("shrimply-project-discovery")
-                        lock?.acquire()
-                        try {
-                            val initial = model.settings.request(command).getJSONObject("project_server_discovery")
-                            if (!initial.optBoolean("pending")) initial
-                            else model.settings.snapshot.first {
-                                it?.optJSONObject("project_server_discovery")?.optBoolean("pending") == false
-                            }!!.getJSONObject("project_server_discovery")
-                        } finally {
-                            lock?.release()
-                        }
-                    })
+                            val lock = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                                ?.createMulticastLock("shrimply-project-discovery")
+                            lock?.acquire()
+                            try {
+                                val initial = model.settings.request(command).getJSONObject("project_server_discovery")
+                                if (!initial.optBoolean("pending")) initial
+                                else model.settings.snapshot.first {
+                                    it?.optJSONObject("project_server_discovery")?.optBoolean("pending") == false
+                                }!!.getJSONObject("project_server_discovery")
+                            } finally {
+                                lock?.release()
+                            }
+                        }, searchRow = targetRow?.optInt("row", -1) ?: -1)
                 }
             } }
         }
@@ -712,7 +713,7 @@ private fun CategorySearchResults(document: JSONObject, enabled: Boolean, open: 
 }
 
 @Composable
-private fun SearchTarget(active: Boolean, content: @Composable () -> Unit) {
+internal fun SearchTarget(active: Boolean, content: @Composable () -> Unit) {
     if (!active) {
         content()
         return
@@ -740,8 +741,14 @@ internal fun CategorySettingsDialog(
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var target by remember { mutableStateOf<JSONObject?>(null) }
+    var hadQuery by remember { mutableStateOf(false) }
     LaunchedEffect(query, searchModel != null) {
-        if (searchModel != null) search(searchModel.searchCommand(query))
+        val hasQuery = !query.isNullOrBlank()
+        if (searchModel != null && (hasQuery || hadQuery)) {
+            hadQuery = true
+            search(searchModel.searchCommand(query))
+            hadQuery = hasQuery
+        }
     }
     val current = pages.firstOrNull { it.optString("id") == selected } ?: pages.firstOrNull()
     val close = { if (query != null) query = null else dismiss() }
@@ -753,7 +760,7 @@ internal fun CategorySettingsDialog(
                     Box(Modifier.weight(1f)) {
                         CategorySearchHeader(document?.optString("title") ?: title, searchModel, query, { query = it })
                     }
-                    document?.optJSONObject("header_action")?.let {
+                    document?.optJSONObject("header_action")?.takeIf { query == null }?.let {
                         TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) }
                     }
                     IconButton(dismiss) {
@@ -819,7 +826,7 @@ internal fun CategorySettingsDialog(
 
 @Composable
 private fun ShortcutRecorder(model: JSONObject, failure: String?, saving: Boolean, dismiss: () -> Unit, submit: (JSONObject) -> Unit) {
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val focus = remember { FocusRequester() }
     var recorded by remember(model) { mutableStateOf<JSONObject?>(null) }
     AlertDialog(
         onDismissRequest = { if (!saving) dismiss() },

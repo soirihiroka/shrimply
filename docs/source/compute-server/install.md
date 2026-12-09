@@ -11,7 +11,7 @@ Container Toolkit and [Docker Compose 2.30.0 or later](https://docs.docker.com/r
 Save [`compose.yaml`](https://raw.githubusercontent.com/soirihiroka/shrimply/main/compute-server/compose.yaml)
 in its own directory:
 
-```yaml
+```docker-compose
 name: server
 
 services:

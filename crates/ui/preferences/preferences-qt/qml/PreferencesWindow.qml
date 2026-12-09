@@ -244,7 +244,7 @@ DesktopWindow {
         enabled: !!root.document.search && !editor.visible && !recorder.visible && !notice.visible && !copilotLogin.visible
         onActivated: root.editSearch()
     }
-    Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }
+    Timer { interval: 400; repeat: true; running: (root.visible && !root.customPage) || root.finishWhenIdle; onTriggered: root.refresh() }
 
     ColumnLayout {
         anchors.fill: parent

@@ -201,7 +201,7 @@ impl Composition {
         };
         let recording = Canvas::new(size);
         waveform.draw(&self.device, &self.queue, &recording, sample, mode)?;
-        self.present_canvas(&recording, Color::TRANSPARENT, true)
+        self.present_canvas(&recording, ika_wgpu::waveform::Waveform::BACKGROUND, true)
     }
 
     fn present_canvas(

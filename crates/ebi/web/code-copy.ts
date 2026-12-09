@@ -29,16 +29,21 @@ function copyCode(source: () => string) {
   return control;
 }
 
+export function updateCodeBlockLayout(wrapper: Element, source: string) {
+  wrapper.toggleAttribute("data-single-line", !source.trimEnd().includes("\n"));
+}
+
 export function addCodeBlockCopy(root: ParentNode) {
   for (const code of root.querySelectorAll("pre > code")) {
     if (code.closest(".ebi-editor")) continue;
     const block = code.parentElement!;
-    const source = code.textContent ?? "";
     const wrapper = document.createElement("div");
     wrapper.className = "code-block";
-    wrapper.toggleAttribute("data-single-line", !source.trimEnd().includes("\n"));
-    const text = code.classList.contains("language-console") ? source.replace(/\n$/, "") : source;
-    const copy = copyCode(() => text);
+    updateCodeBlockLayout(wrapper, code.textContent);
+    const copy = copyCode(() => {
+      const source = code.textContent;
+      return code.classList.contains("language-console") ? source.replace(/\n$/, "") : source;
+    });
     block.replaceWith(wrapper);
     wrapper.append(block, copy);
   }

@@ -103,7 +103,7 @@ export function mountPreview(
   let paused = false;
   let position = 0;
   let lastFrame = 0;
-  let nextFrameAt: number | undefined;
+  let playbackClock: { startedAt: number; lastTick: number } | undefined;
   let seekTime: number | undefined;
   let frame = 0;
   let drawing: Promise<void> | undefined;
@@ -146,7 +146,7 @@ export function mountPreview(
     playback.setAttribute("aria-label", action);
     playback.title = action;
     icon.setAttribute("d", paused ? playIcon : pauseIcon);
-    nextFrameAt = undefined;
+    playbackClock = undefined;
     if (hoveringPreview) showControls();
     schedule();
   }
@@ -198,7 +198,7 @@ export function mountPreview(
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
         seekTime = indefinite ? seekTime ?? position : Math.min(seekTime ?? position, duration);
-        nextFrameAt = undefined;
+        playbackClock = undefined;
         if (!timeline.hidden) timeline.max = String(duration / 1000);
         applied = evaluation;
       }
@@ -217,9 +217,12 @@ export function mountPreview(
       let time = seek ?? position;
       let playbackFrame: number | undefined;
       const step = 1000 / frameRate;
-      if (advancing) {
-        if (nextFrameAt !== undefined && now + step / 2 < nextFrameAt) return;
-        const next = lastFrame + 1;
+      const clock = advancing ? (playbackClock ??= { startedAt: now, lastTick: 0 }) : undefined;
+      const tick = clock ? Math.round((now - clock.startedAt) / step) : 0;
+      if (clock) {
+        if (tick <= clock.lastTick) return;
+        // Skip display intervals that elapsed while the renderer was busy.
+        const next = lastFrame + tick - clock.lastTick;
         playbackFrame = indefinite ? next : next % frameCount;
         const start = playbackFrame * step;
         // Sample the center of each frame, including the final partial frame.
@@ -229,10 +232,11 @@ export function mountPreview(
       const redrawing = resizing && !firstFrame && seek === undefined && lastFrame >= 0;
       const frameIndex = redrawing ? BigInt(lastFrame) : playbackFrame === undefined ? undefined : BigInt(playbackFrame);
       let painted = await renderer.draw_async(time, playing && (firstFrame || advancing || redrawing), firstFrame, frameIndex);
-      if (advancing && !painted && renderer.video_pending) {
+      if (clock && !painted && renderer.video_pending) {
         // A decoder reply just after rAF can still make this display deadline.
         await new Promise<void>((resolve) => setTimeout(resolve, step / 8));
-        if (activeSignal.aborted || requested !== evaluation || seekTime !== undefined || paused) return;
+        if (activeSignal.aborted || requested !== evaluation || seekTime !== undefined ||
+            clock !== playbackClock || Math.round((performance.now() - clock.startedAt) / step) > tick) return;
         painted = await renderer.draw_async(time, true, false, frameIndex);
       }
       if (activeSignal.aborted || requested !== evaluation) return;
@@ -244,7 +248,10 @@ export function mountPreview(
         }
         if (resizing || advancing) return;
       }
-      nextFrameAt = advancing ? Math.max((nextFrameAt ?? now) + step, now) : undefined;
+      if (clock) clock.lastTick = tick;
+      else if (firstFrame || seek !== undefined) {
+        playbackClock = !paused && onScreen ? { startedAt: performance.now(), lastTick: 0 } : undefined;
+      }
       position = time;
       if (!redrawing) lastFrame = playbackFrame ?? Number(renderer.frame_index(time));
       if (!indefinite) lastFrame = Math.min(lastFrame, frameCount - 1);
@@ -290,7 +297,7 @@ export function mountPreview(
   const visibility = new IntersectionObserver(([entry]) => {
     if (activeSignal.aborted) return;
     onScreen = entry.isIntersecting;
-    nextFrameAt = undefined;
+    playbackClock = undefined;
     if (onScreen && !failed) {
       preparePlayer();
     } else if (!onScreen) {
@@ -300,6 +307,7 @@ export function mountPreview(
     schedule();
   });
   visibility.observe(canvas);
+  document.addEventListener("visibilitychange", () => { playbackClock = undefined; }, { signal: activeSignal });
   addEventListener("resize", resize, { signal: activeSignal });
   watchPixelDensity();
   playback.addEventListener("click", () => setPaused(!paused), { signal: activeSignal });

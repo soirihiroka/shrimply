@@ -1,8 +1,9 @@
 import { createRouter, intentPreload, query, useLocation, useNavigate } from "@solidjs/router";
 import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
-import { addCodeBlockCopy } from "../crates/ebi/web/code-copy";
-import { mountPlaygrounds } from "../crates/ebi/web/playground";
+import { addCodeBlockCopy, updateCodeBlockLayout } from "../crates/ebi/web/code-copy";
+import { formatEbiTranscript, highlightSource } from "../crates/ebi/web/code-highlight";
+import { loadEbiRuntime, mountPlaygrounds } from "../crates/ebi/web/playground";
 import { closeHeaderControls, searchForm, searchInput } from "./header";
 
 const script = document.currentScript as HTMLScriptElement | null;
@@ -82,7 +83,45 @@ function activate(search: string) {
   initSearch(content, search);
   initToc(content, session.signal);
   addCodeBlockCopy(content);
+  formatEbiBlocks(content, session.signal);
   mountPlaygrounds(content, playground, session.signal);
+}
+
+function formatEbiBlocks(content: HTMLElement, signal: AbortSignal) {
+  const blocks = content.querySelectorAll<HTMLElement>("pre > code:is(.language-ebi, .language-ebi-repl)");
+  if (!blocks.length) return;
+  // Pages with only static samples need the Ebi runtime once a sample is near the viewport.
+  const observer = new IntersectionObserver((entries) => {
+    const visible = entries.filter(({ isIntersecting }) => isIntersecting);
+    if (!visible.length) return;
+    for (const { target } of visible) observer.unobserve(target);
+    void loadEbiRuntime(playground).then((ebi) => {
+      if (signal.aborted) return;
+      for (const { target: code } of visible) {
+        try {
+          if (code.classList.contains("language-ebi-repl")) {
+            const transcript = code.cloneNode(true) as Element;
+            for (const prompt of transcript.querySelectorAll("[data-prompt]")) {
+              prompt.replaceWith(prompt.getAttribute("data-prompt")!);
+            }
+            const html = formatEbiTranscript(ebi, transcript.textContent);
+            if (html !== code.innerHTML) code.innerHTML = html;
+          } else {
+            const formatted = ebi.format_source(code.textContent);
+            if (formatted === code.textContent) continue;
+            code.innerHTML = highlightSource(ebi, formatted);
+          }
+          updateCodeBlockLayout(code.closest(".code-block")!, code.textContent);
+        } catch (error) {
+          console.warn("Could not format an Ebi documentation sample", error);
+        }
+      }
+    }).catch((error) => {
+      if (!signal.aborted) console.warn("Could not load the Ebi formatter", error);
+    });
+  }, { rootMargin: "160px 0px" });
+  for (const code of blocks) observer.observe(code);
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
 }
 
 const initial = { id: currentId, content: content.cloneNode(true) as HTMLElement, title: document.title };

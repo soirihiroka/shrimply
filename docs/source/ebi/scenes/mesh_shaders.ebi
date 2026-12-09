@@ -61,27 +61,51 @@ let finish: Finish = {
     color = Color("#e38e65"),
     bands = decode<Array<Number>>(Data([0.2, 0.4])),
 }
-let ball = Sphere(radius=60pt, samples=24, v_samples=16, smooth=true)
+let ball = Sphere(radius = 60pt, samples = 24, v_samples = 16, smooth = true)
 mut turn = 0
 sig phase = 2 * TAU * turn
-sig head = Mesh3D(ball.points, ball.triangles, normals=ball.normals,
-    vertex=breathe(phase=phase), fragment=clay(finish=finish))
-let detail = Mesh3D(ball.points, ball.triangles, normals=ball.normals, fragment=detail_clay(finish=finish))
-let ring = Mesh3D(vertex_count=96, triangle_count=96, generate_vertex=ring_vertex(radius=68pt),
-    generate_triangle=ring_triangle, fill=Color("#fbcc80"))
-let eyes = Sphere(radius=10pt, samples=12, v_samples=8, smooth=true, fill=Color("#513129"))
+sig head = Mesh3D(
+    ball.points,
+    ball.triangles,
+    normals = ball.normals,
+    vertex = breathe(phase = phase),
+    fragment = clay(finish = finish)
+)
+let detail = Mesh3D(
+    ball.points,
+    ball.triangles,
+    normals = ball.normals,
+    fragment = detail_clay(finish = finish)
+)
+let ring = Mesh3D(
+    vertex_count = 96,
+    triangle_count = 96,
+    generate_vertex = ring_vertex(radius = 68pt),
+    generate_triangle = ring_triangle,
+    fill = Color("#fbcc80")
+)
+let eyes = Sphere(
+    radius = 10pt,
+    samples = 12,
+    v_samples = 8,
+    smooth = true,
+    fill = Color("#513129")
+)
 
 <Box w-full h-full fill="#182028">
-    <Scene3D w-full h-full camera={Camera3D(azimuth=-12deg + 26deg * turn,
-        elevation=12deg, perspective=true)}>
+    <Scene3D
+        w-full
+        h-full
+        camera={Camera3D(azimuth = -12deg + 26deg * turn, elevation = 12deg, perspective = true)}
+    >
         {ring}
         {head}
-        {Transform3D(detail, translation=[0pt, -58pt, 9pt], scale=0.45)}
-        {Transform3D(detail, translation=[0pt, 58pt, 9pt], scale=0.45)}
-        {Transform3D(detail, translation=[46pt, 0pt, -24pt], scale=0.50)}
-        {Transform3D(eyes, translation=[53pt, -21pt, 13pt])}
-        {Transform3D(eyes, translation=[53pt, 21pt, 13pt])}
+        {Transform3D(detail, translation = [0pt, -58pt, 9pt], scale = 0.45)}
+        {Transform3D(detail, translation = [0pt, 58pt, 9pt], scale = 0.45)}
+        {Transform3D(detail, translation = [46pt, 0pt, -24pt], scale = 0.50)}
+        {Transform3D(eyes, translation = [53pt, -21pt, 13pt])}
+        {Transform3D(eyes, translation = [53pt, 21pt, 13pt])}
     </Scene3D>
 </Box>
 
-animate(turn, to=1, duration=3s, ease="smooth")
+animate(turn, to = 1, duration = 3s, ease = "smooth")

@@ -13,7 +13,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     )]);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.add_css_class("view");
+    content.add_css_class("preview-scopes");
     content.append(&area);
     content.set_visible(false);
     let mode = attach_mode_menu(&content, &area);

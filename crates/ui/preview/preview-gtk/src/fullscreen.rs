@@ -4,7 +4,11 @@ use shrimply_components_gtk::ui::I18nWidgetExt;
 use shrimply_preview_interaction_nori::fullscreen::{CONTROLS_HIDE_DELAY, ControlsMotion};
 const CONTROLS_CLASS: &str = "preview-fullscreen-controls";
 
-const CONTROLS_CSS: &str = "
+const PREVIEW_CSS: &str = "
+box.preview-scopes {
+    background-color: black;
+}
+
 box.preview-fullscreen-controls {
     border-radius: 22px;
     padding: 4px 8px;
@@ -394,7 +398,7 @@ pub(super) fn install_css() {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{CONTROLS_CSS}{}", rail::css()));
+    provider.load_from_string(&format!("{PREVIEW_CSS}{}", rail::css()));
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,

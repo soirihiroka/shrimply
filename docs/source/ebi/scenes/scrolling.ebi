@@ -1,13 +1,23 @@
 # A fixed native viewport; the source and its syntax tree remain shared while it scrolls.
 let title = <Text font_size={28pt} position={[0%, -37%]}>Scroll to the code that matters.</Text>
-let code = <Code src="./code_view_sample.ebi" width={78%} height={55%}
-    font_size={20pt} position={[0%, 5%]} />
-let caption = <Text font_size={14pt} position={[0%, 40%]} fill="light4">Clipped native paths · bounded offsets · cached reverse playback</Text>
-Animation(children=[title])
-Animation(children=[code])
-Animation(children=[caption])
+let code = <Code
+    src="./code_view_sample.ebi"
+    width={78%}
+    height={55%}
+    font_size={20pt}
+    position={[0%, 5%]}
+/>
+let caption = <Text
+    font_size={14pt}
+    position={[0%, 40%]}
+    fill="light4"
+    text={"Clipped native paths · bounded offsets · cached reverse playback"}
+/>
+Animation(children = [title])
+Animation(children = [code])
+Animation(children = [caption])
 wait(500ms)
-code.scroll_to(line=16, align="center", duration=1s)
+code.scroll_to(line = 16, align = "center", duration = 1s)
 wait(500ms)
-code.range(name="twice").scroll_to( align="start", duration=800ms)
+code.range(name = "twice").scroll_to(align = "start", duration = 800ms)
 wait(1s)

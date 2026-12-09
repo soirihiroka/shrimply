@@ -16,7 +16,18 @@ use shrimply_i18n::text;
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use std::path::{Path, PathBuf};
 
-pub fn project_navigation(query: &str, history: bool) -> Value {
+pub fn project_location_label(path: &Path) -> &'static str {
+    if matches!(
+        shrimply_project_service::SharedWorkspace::open(path),
+        Ok(Some(_))
+    ) {
+        "Host"
+    } else {
+        "Project File"
+    }
+}
+
+pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
     use preferences::remote::{category_document, category_page};
     let page = |id, label, icon, color, fields: &[(&str, &[&str])]| {
         let controls: Vec<_> = fields
@@ -45,7 +56,7 @@ pub fn project_navigation(query: &str, history: bool) -> Value {
             &[
                 ("Tracks", &[]),
                 ("Duration", &[]),
-                ("Project File", &["Host", "Location"]),
+                (location, &["Location"]),
             ],
         ),
     ];

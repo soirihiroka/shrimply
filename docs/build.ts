@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../crates/ebi/web/playground-markup";
-import { bindings, playground } from "./ebi-web";
+import { bindings, ebiCodeTools, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { movedPages, pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
@@ -71,14 +71,16 @@ export async function renderSite() {
           element(element) {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
-            const { code, language } = block;
+            const { language } = block;
             if (!language || language === "text" || language === "plain") return;
             const mode = playgroundModes.get(language);
+            let code = block.code;
             let html: string;
             try {
+              if (mode || language === "ebi") code = ebiCodeTools.format_source(code);
               html = highlightCode(code, mode ? "ebi" : language);
             } catch (cause) {
-              throw new Error(`Could not highlight ${language} in ${file}`, { cause });
+              throw new Error(`Could not render ${language} code block ${codeIndex} in ${file}`, { cause });
             }
             if (mode) {
               const active = mode !== "animation" || animationCount++ === 0;

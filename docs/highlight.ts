@@ -1,39 +1,36 @@
 import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
 import { INITIAL, Registry, type IGrammar, type IRawGrammar } from "vscode-textmate";
-import { highlightSource } from "./ebi-web";
-
-function renderToken(kind: string | undefined, text: string) {
-  const safe = Bun.escapeHTML(text);
-  return kind && safe ? `<span class="syntax-${kind}">${safe}</span>` : safe;
-}
+import { formatEbiTranscript, highlightSource, highlightTranscript, renderToken } from "../crates/ebi/web/code-highlight";
+import { ebiCodeTools } from "./ebi-web";
 
 export function highlightCode(code: string, language: string) {
   if (language === "env" || language === ".env") language = "dotenv";
   const grammar = grammars.get(language);
   if (grammar) return highlightGrammar(code, grammar);
-  if (language === "console") return highlightTranscript(code, "bash", /^\$ (?:[^\n]*\\\n)*[^\n]*/gm, /^\$ /);
-  if (language === "ebi-repl") return highlightTranscript(code, "ebi", /^> [^\n]*(?:\n\.\.\. [^\n]*)*/gm, /^(?:> |\.\.\. )/);
-
-  return highlightSource(code, language).map(([kind, text]) => renderToken(kind, text)).join("");
+  if (language === "console") {
+    return highlightTranscript(code, /^\$ (?:[^\n]*\\\n)*[^\n]*/gm, /^\$ /, (source) => highlightCode(source, "bash"));
+  }
+  if (language === "ebi-repl") return formatEbiTranscript(ebiCodeTools, code);
+  if (language === "docker-compose") return highlightSource(ebiCodeTools, code, "yaml", renderComposeToken);
+  return highlightSource(ebiCodeTools, code, language);
 }
 
-function highlightTranscript(code: string, language: string, inputs: RegExp, prompt: RegExp) {
+function renderComposeToken(kind: string | undefined, text: string) {
+  if (kind === "property") return renderToken("entity", text);
+  if (kind !== "string") return renderToken(kind, text);
+
+  const value = text.startsWith('"') || text.startsWith("'") ? "string" : undefined;
+  // Consume escaped dollars and color variable names independently of their defaults.
+  const substitutions = /\$\$|\$(?:\{(?=[A-Za-z_]\w*(?:\}|:?[+?-])))?([A-Za-z_]\w*)/g;
   let html = "";
   let offset = 0;
-  for (const { 0: input, index } of code.matchAll(inputs)) {
-    html += Bun.escapeHTML(code.slice(offset, index));
-    const lines = input.split("\n").map((line) => {
-      const prefix = line.match(prompt)?.[0] ?? "";
-      return { prefix, text: line.slice(prefix.length) };
-    });
-    const source = lines.map(({ text }) => text).join("\n");
-    html += highlightCode(source, language).split("\n").map((line, index) => {
-      const { prefix } = lines[index];
-      return prefix ? `<span class="syntax-prompt" data-prompt="${Bun.escapeHTML(prefix)}" aria-hidden="true"></span>${line}` : line;
-    }).join("\n");
-    offset = index + input.length;
+  for (const { 0: match, 1: name, index } of text.matchAll(substitutions)) {
+    if (!name) continue;
+    const end = index + match.length;
+    html += renderToken(value, text.slice(offset, end - name.length)) + renderToken("variable", name);
+    offset = end;
   }
-  return html + Bun.escapeHTML(code.slice(offset));
+  return html + renderToken(value, text.slice(offset));
 }
 
 const definitions = new Map<string, IRawGrammar>([
