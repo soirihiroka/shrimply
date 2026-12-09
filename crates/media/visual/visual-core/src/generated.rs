@@ -4,6 +4,7 @@ pub use ika::gpu::scene::Region;
 use shrimply_project_document::project::CanvasSize;
 use shrimply_project_evaluation::TransformExpressionCache;
 use shrimply_visual_modifiers::text_mask::{TextMaskDirection, TextMaskPartialMode};
+use std::num::NonZeroU32;
 
 /// Notification that a prepared visual source revision is available.
 pub type SourceWake = std::sync::Arc<dyn Fn() + Send + Sync>;
@@ -51,6 +52,7 @@ pub enum CanvasContentKey {
     Text(crate::text::RasterKey),
     Shape(crate::shape::RasterKey),
     Svg(u64, [u32; 2]),
+    Paint(u64, Box<[u32]>),
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -95,10 +97,14 @@ impl GeneratedFrame {
     }
 }
 
-pub fn canvas_region(canvas: &Canvas, bounded: bool) -> Result<Region, String> {
+fn canvas_region(canvas: &Canvas, bounded: bool) -> Result<Region, String> {
     Ok(if bounded {
+        const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
         // Empty, transparent recordings have no native surface of their own.
-        canvas.content_region()?.unwrap_or(Region::full([1, 1]))
+        canvas.content_region()?.map_or_else(
+            || Region::full([1, 1]),
+            |region| region.padded_to(TARGET_ALIGNMENT, canvas.size()),
+        )
     } else {
         Region::full(canvas.size())
     })
