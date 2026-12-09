@@ -526,12 +526,15 @@ impl Compositor {
                     },
                     submissions,
                 )?;
-                // Native YCbCr decoder and live-camera imports have no alpha channel.
-                // Effects may introduce transparency, so only untouched sources retain this fact.
-                let opaque_native = matches!(layer.source, Source::Video(_));
+                // Effects may introduce transparency even on an opaque source.
+                let opaque = match &layer.source {
+                    Source::Video(_) => true,
+                    Source::Image(image) if result.is_empty() => image.is_opaque(),
+                    _ => false,
+                };
                 #[cfg(target_os = "android")]
-                let opaque_native = opaque_native || opaque_live;
-                if opaque_native && !layer.has_effects() {
+                let opaque = opaque || opaque_live;
+                if opaque && !layer.has_effects() {
                     parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
                 }
                 (parameters, buffer)

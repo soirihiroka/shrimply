@@ -6,6 +6,7 @@ use shrimply_preview_render_core::{
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{
     Arc,
@@ -53,6 +54,7 @@ pub(super) struct Pending {
     height: u32,
     revision: u64,
     effect_submissions: Vec<shrimply_render_metal::Submission>,
+    presentation: Option<Rc<shrimply_render_metal::Submission>>,
 }
 
 impl Pending {
@@ -60,6 +62,7 @@ impl Pending {
         objc2::rc::autoreleasepool(|_| {
             self.effect_submissions
                 .iter()
+                .chain(self.presentation.as_deref())
                 .try_fold(true, |ready, submission| {
                     submission.completed().map(|complete| ready && complete)
                 })
@@ -126,6 +129,13 @@ pub(super) struct Presented {
     pub loading: bool,
 }
 
+struct StillPresentation {
+    buffer: shrimply_render_metal::Buffer,
+    size: (u32, u32),
+    texture: PreviewTexture,
+    submission: Rc<shrimply_render_metal::Submission>,
+}
+
 #[derive(Default)]
 pub(super) struct Compositor {
     pub(super) scene: Scene,
@@ -133,6 +143,7 @@ pub(super) struct Compositor {
     compute: Option<shrimply_render_metal::Renderer>,
     ebi_gpu: Option<shrimply_visual_core::ebi::gpu::MetalOutput>,
     pending: Option<Pending>,
+    still_presentation: Option<StillPresentation>,
     queued: Option<(u64, FramePlan)>,
     presented: Option<Presented>,
     revision: u64,
@@ -286,6 +297,7 @@ impl Compositor {
         self.revision += 1;
         self.queued = None;
         self.presented = None;
+        self.still_presentation = None;
         self.raster_morphs.clear();
         self.layered_sources.clear();
         self.used_layered_sources.clear();
@@ -447,24 +459,40 @@ impl Compositor {
         self.retain_used_sources(&used_manim);
         let compute = self.compute.as_mut().expect("initialized Metal compositor");
         let background = u32::from(self.background_alpha) << 24;
-        let buffer = if shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
-            && (display || matches!(plan.layers[0].source, Source::Image(_)))
-        {
+        let size = (plan.width, plan.height);
+        let direct = shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
+        let still = direct && matches!(plan.layers[0].source, Source::Image(_));
+        let buffer = if direct && (display || still) {
             layers.swap_remove(0).1
         } else {
             let (buffer, submission) = compute
-                .composite_buffers(&layers, plan.width, plan.height, background)?
+                .composite_buffers(&layers, size.0, size.1, background)?
                 .into_parts();
             effect_submissions.push(submission);
             buffer
         };
-        let texture = if display {
-            let (texture, presentation) =
-                compute.presentation_texture(&buffer, (plan.width, plan.height), true)?;
-            effect_submissions.push(presentation);
-            Some(texture)
+        let (texture, presentation) = if display {
+            if let Some(cached) = self.still_presentation.as_ref().filter(|cached| {
+                still && cached.size == size && cached.buffer.address() == buffer.address()
+            }) && cached.submission.completed().is_ok()
+            {
+                (
+                    Some(cached.texture.clone()),
+                    Some(cached.submission.clone()),
+                )
+            } else {
+                let (texture, submission) = compute.presentation_texture(&buffer, size, true)?;
+                let submission = Rc::new(submission);
+                self.still_presentation = still.then(|| StillPresentation {
+                    buffer: buffer.clone(),
+                    size,
+                    texture: texture.clone(),
+                    submission: submission.clone(),
+                });
+                (Some(texture), Some(submission))
+            }
         } else {
-            None
+            (None, None)
         };
         let scope = if let Some((parameters, source)) = scope
             && let Some(target) = self.scene.scope_target.clone()
@@ -497,6 +525,7 @@ impl Compositor {
             height: plan.height,
             revision: self.revision,
             effect_submissions,
+            presentation,
         }))
     }
 
