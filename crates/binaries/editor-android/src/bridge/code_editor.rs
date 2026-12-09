@@ -28,16 +28,9 @@ struct CodeSurface {
 }
 
 #[derive(Default)]
-enum SurfaceUpdate {
-    #[default]
-    Idle,
-    Hidden,
-    Frame(Canvas),
-}
-
-#[derive(Default)]
 struct SurfaceState {
-    update: SurfaceUpdate,
+    canvas: Option<Canvas>,
+    visible: bool,
     pending: bool,
     error: Option<String>,
 }
@@ -71,18 +64,20 @@ impl CodeSurface {
                         {
                             break;
                         }
-                        match std::mem::take(&mut shared.lock().expect("expression canvas").update)
                         {
-                            SurfaceUpdate::Idle => (),
-                            SurfaceUpdate::Hidden => pending = None,
-                            SurfaceUpdate::Frame(canvas) => pending = Some(canvas),
+                            let mut state = shared.lock().expect("expression canvas");
+                            if !state.visible {
+                                pending = None;
+                            } else if let Some(canvas) = state.canvas.take() {
+                                pending = Some(canvas);
+                            }
                         }
                         if let Some(canvas) = pending.as_ref()
                             && presenter.present(&mut gpu, canvas, Color::TRANSPARENT)?
                         {
                             pending = None;
                             let mut state = shared.lock().expect("expression canvas");
-                            if matches!(state.update, SurfaceUpdate::Idle) {
+                            if state.canvas.is_none() {
                                 state.pending = false;
                             }
                         }
@@ -101,11 +96,12 @@ impl CodeSurface {
         }
     }
 
-    fn submit(&self, update: SurfaceUpdate) -> Result<(), String> {
+    fn submit(&self, canvas: Option<Canvas>) -> Result<(), String> {
         {
             let mut state = self.state.lock().expect("expression canvas");
-            state.pending = matches!(update, SurfaceUpdate::Frame(_));
-            state.update = update;
+            state.visible = canvas.is_some();
+            state.pending = state.visible;
+            state.canvas = canvas;
         }
         let (wake, _) = self.worker.as_ref().expect("expression surface worker");
         // The canvas slot always holds the latest recording. An existing wake
@@ -120,7 +116,7 @@ impl CodeSurface {
 
     fn stop(&mut self) -> Option<JoinHandle<()>> {
         let (wake, worker) = self.worker.take()?;
-        self.state.lock().expect("expression canvas").update = SurfaceUpdate::Hidden;
+        *self.state.lock().expect("expression canvas") = SurfaceState::default();
         drop(wake);
         Some(worker)
     }
@@ -235,7 +231,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_hideSurface(
 ) {
     EDITORS.with_borrow(|(_, editors)| {
         if let Some(surface) = editors.get(&id).and_then(|editor| editor.surface.as_ref()) {
-            let _ = surface.submit(SurfaceUpdate::Hidden);
+            let _ = surface.submit(None);
         }
     });
 }
@@ -295,7 +291,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw(
         editor.set_scroll_animations(animate);
         let canvas = editor.prepare_canvas([width as u32, height as u32], scale, dark);
         editor.draw(&canvas)?;
-        surface.submit(SurfaceUpdate::Frame(canvas))?;
+        surface.submit(Some(canvas))?;
         Ok(true)
     });
     match result {
