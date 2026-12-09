@@ -6,11 +6,13 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.widget.ImageView
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -47,7 +50,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.CancellationException
@@ -77,6 +80,8 @@ private val PaneHandleTargetSize = 48.dp
 private val TimelineMinimumHeight = 120.dp
 private val OverlayInspectorMinimumWidth = 384.dp
 private const val MaximumTimelineFraction = 0.75f
+private const val BackFadeThroughThreshold = 0.35f
+private val BackEasing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
 
 /** Layout and actions follow launcher-gtk and preview-gtk, using Android native controls. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -141,11 +146,15 @@ internal fun ProjectApp(
     var versionOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var loadingName by remember { mutableStateOf<String?>(null) }
     var confirmClose by rememberSaveable(projectPath) { mutableStateOf(false) }
+    var closingEditor by remember { mutableStateOf(false) }
     val workspaceVisible = project != null || loadingName != null || versionOpen != null
     val editorReveal = remember { Animatable(if (workspaceVisible) 1f else 0f) }
-    val screenMotion = remember { tween<Float>() }
+    val backPreview = remember { Animatable(0f) }
+    var backFromRight by remember { mutableStateOf(false) }
+    val enterMotion = remember { tween<Float>() }
+    val backMotion = remember { tween<Float>(easing = BackEasing) }
     LaunchedEffect(workspaceVisible) {
-        editorReveal.animateTo(if (workspaceVisible) 1f else 0f, screenMotion)
+        editorReveal.animateTo(if (workspaceVisible) 1f else 0f, enterMotion)
     }
     var versionMessage by rememberSaveable { mutableStateOf("") }
     var versionMaintenance by rememberSaveable { mutableStateOf<String?>(null) }
@@ -202,22 +211,31 @@ internal fun ProjectApp(
     suspend fun closeProject(animate: Boolean = false) {
         val active = activeProject() ?: return
         val path = active.getString("path")
-        timeline.request("save", "project_path" to path)
-        if (!active.optBoolean("remote")) files.flush(path)
-        if (animate) coroutineScope { launch { editorReveal.animateTo(0f, screenMotion) }.join() }
         try {
+            timeline.request("save", "project_path" to path)
+            if (!active.optBoolean("remote")) files.flush(path)
+            if (animate) {
+                closingEditor = true
+                coroutineScope { launch { editorReveal.animateTo(0f, backMotion) } }
+            }
             timeline.request("close", "project_path" to path)
             snapshotFlow { activeProject() }.first { it == null }
         } catch (failure: Exception) {
             if (animate && failure !is CancellationException && activeProject() != null) {
-                scope.launch { editorReveal.animateTo(1f, screenMotion) }
+                scope.launch { editorReveal.animateTo(1f, enterMotion) }
             }
             throw failure
+        } finally {
+            if (animate) {
+                closingEditor = false
+                backPreview.snapTo(0f)
+            }
         }
     }
     suspend fun loadProject(title: String, buildRequest: suspend () -> JSONObject) {
         loadingName = title
         try {
+            withFrameNanos {}
             closeProject()
             val request = buildRequest()
             if (request.optString("op") == "open_remote") projectServerAccess()
@@ -228,7 +246,10 @@ internal fun ProjectApp(
                 versionOpen = request.put("force_version", mismatch.getJSONObject("identity")).toString()
                 versionMaintenance = mismatch.optJSONObject("maintenance")?.toString()
             }
-            if (versionOpen == null) snapshotFlow { activeProject() }.first { it != null }
+            if (versionOpen == null) {
+                snapshotFlow { activeProject() }.first { it != null }
+                snapshotFlow { editorReveal.value }.first { it == 1f }
+            }
         } catch (failure: Exception) {
             files.cancelOpen()
             throw failure
@@ -413,11 +434,14 @@ internal fun ProjectApp(
         val canClose = project != null && !busy && !confirmClose
         try {
             events.collect { back ->
-                if (canClose) editorReveal.snapTo(1f - 0.3f * back.progress)
+                if (canClose) {
+                    backFromRight = back.swipeEdge == BackEventCompat.EDGE_RIGHT
+                    backPreview.snapTo(BackEasing.transform(back.progress))
+                }
             }
             if (canClose && !busy) confirmClose = true
         } finally {
-            if (canClose && editorReveal.value < 1f) scope.launch { editorReveal.animateTo(1f, screenMotion) }
+            if (canClose && !confirmClose) scope.launch { backPreview.animateTo(0f, backMotion) }
         }
     }
 
@@ -431,7 +455,7 @@ internal fun ProjectApp(
         }
     }
     // Keep the target screen composed for the portion of the transition that reveals it.
-    val revealLauncher by remember { derivedStateOf { editorReveal.value < 1f } }
+    val revealLauncher by remember { derivedStateOf { editorReveal.value < 1f || backPreview.value > 0f } }
     val revealEditor by remember { derivedStateOf { editorReveal.value > 0f } }
     Box(Modifier.fillMaxSize()) {
         if (!workspaceVisible || revealLauncher) workspaceState.SaveableStateProvider("launcher") {
@@ -439,7 +463,15 @@ internal fun ProjectApp(
             val launcherInsets = ComposeInsets.safeDrawing.union(
                 ComposeInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Top),
             )
-            Box(Modifier.fillMaxSize().windowInsetsPadding(launcherInsets)
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                if (closingEditor) {
+                    val exit = 1f - editorReveal.value
+                    val fadeIn = ((exit - BackFadeThroughThreshold) / (1f - BackFadeThroughThreshold)).coerceIn(0f, 1f)
+                    alpha = maxOf(fadeIn, backPreview.value * (1f - exit))
+                    scaleX = 1.1f - 0.1f * fadeIn
+                    scaleY = scaleX
+                }
+            }.windowInsetsPadding(launcherInsets)
                 .semantics { if (workspaceVisible) hideFromAccessibility() }) {
                 Launcher(projects, projectFilters, version, !workspaceVisible && !busy && schema.has("defaults"),
                     refreshingProjects, { if (!workspaceVisible && !busy && !refreshingProjects) catalogRevision++ },
@@ -449,16 +481,19 @@ internal fun ProjectApp(
                         timeline.request("delete_project", "project" to entry)
                         catalogRevision++
                     } },
-                    { entry -> action {
-                        if (activeProject() != null || versionOpen != null) return@action
-                        if (!entry.isNull("path")) {
-                            requestOpen(entry.getString("path"))
-                        } else {
-                            loadProject(entry.getString("name")) {
-                                JSONObject().put("op", "open_remote").put("project", entry)
+                    { entry ->
+                        focusManager.clearFocus()
+                        action {
+                            if (activeProject() != null || versionOpen != null) return@action
+                            if (!entry.isNull("path")) {
+                                requestOpen(entry.getString("path"))
+                            } else {
+                                loadProject(entry.getString("name")) {
+                                    JSONObject().put("op", "open_remote").put("project", entry)
+                                }
                             }
                         }
-                    } })
+                    })
                 if (busy && !workspaceVisible) {
                     Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 4.dp) {
                         Column(Modifier.padding(16.dp)) {
@@ -470,12 +505,23 @@ internal fun ProjectApp(
             }
         }
         if (workspaceVisible || revealEditor) Surface(Modifier.fillMaxSize().graphicsLayer {
-            val reveal = editorReveal.value.coerceIn(0f, 1f)
-            alpha = reveal
-            scaleX = 0.9f + 0.1f * reveal
+            val reveal = editorReveal.value
+            val exit = 1f - reveal
+            val shrink = maxOf(backPreview.value, if (closingEditor) exit else 0f)
+            alpha = if (closingEditor) (1f - exit / BackFadeThroughThreshold).coerceIn(0f, 1f) else reveal
+            scaleX = 1f - 0.1f * shrink
             scaleY = scaleX
+            if (shrink > 0f) {
+                val shift = (size.width * 0.05f - 8.dp.toPx()).coerceAtLeast(0f)
+                translationX = shift * shrink * if (backFromRight) -1f else 1f
+                shape = RoundedCornerShape(24.dp * shrink)
+                clip = true
+            } else {
+                val direction = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+                translationX = 48.dp.toPx() * exit * direction
+            }
         }) {
-            if (project == null) {
+            if (project == null || loadingName != null) {
                 ProjectLoadingScreen(loadingName)
             } else workspaceState.SaveableStateProvider(project.getString("path")) {
                 var shortcutsOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
@@ -521,16 +567,22 @@ internal fun ProjectApp(
             }
         }
     }
-    if (project != null && confirmClose) AlertDialog(
-        onDismissRequest = { confirmClose = false },
-        title = { Text(tr("Close project?")) },
-        dismissButton = { TextButton(onClick = { confirmClose = false }) { Text(tr("Cancel")) } },
-        confirmButton = { TextButton(enabled = !busy, onClick = {
-            focusManager.clearFocus()
+    if (project != null && confirmClose) {
+        val dismiss: () -> Unit = {
             confirmClose = false
-            action { closeProject(animate = true) }
-        }) { Text(tr("Close")) } },
-    )
+            scope.launch { backPreview.animateTo(0f, backMotion) }
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(tr("Close project?")) },
+            dismissButton = { TextButton(onClick = dismiss) { Text(tr("Cancel")) } },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                focusManager.clearFocus()
+                confirmClose = false
+                action { closeProject(animate = true) }
+            }) { Text(tr("Close")) } },
+        )
+    }
     versionOpen?.let { request ->
         val dismiss = { versionOpen = null; loadingName = null; files.cancelOpen() }
         val maintenance = versionMaintenance?.let(::JSONObject)
@@ -706,6 +758,7 @@ private fun ProjectLoadingScreen(projectName: String?) {
                 Text(projectName, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
+            LinearProgressIndicator(Modifier.width(144.dp))
         }
     }
 }
@@ -740,9 +793,7 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
         Text(tr("Projects"), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val searchLabel = tr("Search Projects")
-            OutlinedTextField(search, { search = it }, placeholder = { Text(searchLabel) },
-                singleLine = true, modifier = Modifier.weight(1f).semantics { contentDescription = searchLabel })
+            SearchInput(search, { search = it }, enabled, tr("Search Projects"), Modifier.weight(1f))
             ActionIcon("list-add-symbolic", "Create Project", enabled, action = create)
             ActionIcon("document-open-symbolic", "Open Project", enabled, action = open)
         }
@@ -812,7 +863,7 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
             Column(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = projectsPane)
         } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { appIdentity() }
                 settingsButton()
