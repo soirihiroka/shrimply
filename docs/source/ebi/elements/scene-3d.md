@@ -45,3 +45,21 @@ Solids and indexed meshes are shaded by default. Use `smooth=true` on `Sphere`, 
 `ThreeDAxes.frame()`, `ax.plot_surface(f)`, and `ax.plot_parametric_curve(f)` produce objects for the same `Scene3D`. Use `ax.c2p([x, y, z])` to place solids at data coordinates. See [3D plots](charts/3d-plots.md) for camera transitions, surfaces, streamlines, and vector fields.
 
 To make an upright label follow a point in the scene, use `project3d(point, camera, depth=depth)` for its 2D position. Place a label directly in the canvas to keep its position independent of the camera.
+
+## Programmable meshes
+
+Attach `VertexShader(shader=...)` or `FragmentShader(shader=...)` to an indexed
+`Mesh3D` using `vertex_shader` and `fragment_shader`. A vertex function takes
+`VertexContext` and returns `List<Length, 3>` in object space. Ebi applies
+`Transform3D` and the scene's camera after the function moves the vertex.
+A fragment function takes `FragmentContext` and returns a `Color`. The GPU
+interpolates the displaced position and the mesh normals across the triangle.
+`ctx.front_facing` reports which side of the triangle is visible. Supply vertex
+normals for smooth lighting or omit them for face normals.
+
+Bind additional arguments by name before passing a function to a shader
+constructor. A bound `sig` supplies live parameters. Shader inputs support
+numeric units, `Color`, `Bool`, records, lists, arrays, options, and strings.
+Use string equality or inequality and `len` in GPU functions. Use
+`values[index].unwrap(default)` to read an array or variable-length list with a
+fallback. Shader arithmetic uses 32-bit floating-point precision.

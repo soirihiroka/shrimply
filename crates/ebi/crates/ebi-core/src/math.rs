@@ -21,6 +21,7 @@ pub mod slice;
 pub mod spatial;
 pub mod string;
 pub mod temporal;
+pub mod mesh_shader;
 pub mod texture;
 pub mod transform;
 

@@ -167,7 +167,7 @@ impl Recording {
                     draw::Command::Replay(recording) if recording.has_video => {
                         visit(&recording.commands, frames)
                     }
-                    draw::Command::Replay(_) | draw::Command::Canvas { .. } => {}
+                    draw::Command::Replay(_) | draw::Command::Canvas { .. } | draw::Command::Mesh(..) => {}
                 }
             }
         }

@@ -884,7 +884,7 @@ impl<'a> FlatFrame<'a> {
                     composite.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     composite.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
-                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } => {
+                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
                     unreachable!("only backdrop readers split the render pass")
                 }
             }
@@ -913,6 +913,7 @@ impl<'a> FlatFrame<'a> {
                         &self.renderer.pipeline,
                         seed.take().into_iter().chain(&draws[start..index]),
                         None,
+                        false,
                     );
                 }
                 self.draw_material(pass, draw, material, None, None);
@@ -925,6 +926,7 @@ impl<'a> FlatFrame<'a> {
                 &self.renderer.pipeline,
                 seed.into_iter().chain(&draws[start..]),
                 None,
+                false,
             );
         }
     }

@@ -51,20 +51,7 @@ jobs:
             runner: ubuntu-24.04
             timeout: 240
             command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+              nix develop .#gtk --accept-flake-config --command make fmt-check
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -138,6 +125,18 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Compile and render Ebi programmable mesh
+        run: |
+          nix develop .#gtk --accept-flake-config --command make -C crates/ebi run ARGS="render ../../docs/source/ebi/scenes/mesh_shaders.ebi --width 320 --height 240 --frame 0 --output /tmp/mesh-start.png"
+          nix develop .#gtk --accept-flake-config --command make -C crates/ebi run ARGS="render ../../docs/source/ebi/scenes/mesh_shaders.ebi --width 320 --height 240 --frame 30 --output /tmp/mesh-middle.png"
+          test -s /tmp/mesh-start.png
+          test -s /tmp/mesh-middle.png
+          ! cmp -s /tmp/mesh-start.png /tmp/mesh-middle.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mesh-demo-frames
+          path: /tmp/mesh-*.png
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7

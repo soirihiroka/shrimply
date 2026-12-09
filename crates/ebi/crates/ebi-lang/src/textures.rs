@@ -7,6 +7,7 @@ use ebi_core::{
     BindingKind, FnCapabilities, FnCapability, FunctionParameter, ListLength, Signature, Type,
     Unit, code::values::Native, math::texture::Op,
 };
+use ebi_core::math::mesh_shader::{Input, Stage};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,13 +15,14 @@ pub(crate) enum ShaderTarget {
     Source,
     Texture,
     Material,
+    Mesh(Stage),
 }
 
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(configuration_builtin(Native::Texture(Op::Texture)));
     let number = Type::Numeric(Unit::Number);
     let (material, material_documentation) = ebi_core::material::Op::Shader.declaration();
-    for (name, documentation, result, target) in [
+    let targets = [
         (
             Op::Shader.name(),
             Op::Shader.documentation(),
@@ -39,7 +41,11 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
             ebi_core::Material::ty(),
             ShaderTarget::Material,
         ),
-    ] {
+    ];
+    for (name, documentation, result, target) in targets.into_iter().chain(Stage::ALL.map(|stage| {
+        let (name, documentation) = stage.declaration();
+        (name, documentation, stage.ty(), ShaderTarget::Mesh(stage))
+    })) {
         let mut parameters = vec![];
         if target == ShaderTarget::Texture {
             parameters.push(parameter(
@@ -57,10 +63,10 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
                 default_count: 0,
                 parameters: vec![FunctionParameter {
                     name: "ctx".into(),
-                    ty: context_type(),
+                    ty: target.context(),
                     kind: BindingKind::Let,
                 }],
-                result: Box::new(Type::Color),
+                result: Box::new(target.result()),
             }),
             true,
         ));
@@ -124,12 +130,59 @@ fn shader_capabilities() -> FnCapabilities {
     allowed
 }
 
-pub(crate) fn pixel_shader(signature: &Signature) -> bool {
-    shader_function(signature)
-        && signature.default_count == 0
-        && matches!(signature.parameters.as_slice(), [parameter]
-            if parameter.kind == BindingKind::Let && shader_type(&parameter.ty) == Some(ShaderType::Context))
-        && *signature.result == Type::Color
+impl ShaderTarget {
+    pub(crate) fn context(self) -> Type {
+        match self {
+            Self::Mesh(stage) => mesh_context(stage),
+            _ => context_type(),
+        }
+    }
+
+    pub(crate) fn result(self) -> Type {
+        match self {
+            Self::Mesh(Stage::Vertex) => ebi_core::math::projection::vector_type(Type::Numeric(Unit::Length), 3),
+            _ => Type::Color,
+        }
+    }
+
+    pub(crate) fn accepts(self, signature: &Signature) -> bool {
+        shader_function(signature)
+            && signature.default_count == 0
+            && matches!(signature.parameters.as_slice(), [parameter]
+                if parameter.kind == BindingKind::Let && parameter.ty == self.context())
+            && *signature.result == self.result()
+    }
+}
+
+pub(crate) fn mesh_context(stage: Stage) -> Type {
+    let point = |unit| ebi_core::math::projection::vector_type(Type::Numeric(unit), 3);
+    let mut fields = std::collections::BTreeMap::from([
+        ("position".into(), point(Unit::Length)),
+        ("normal".into(), point(Unit::Number)),
+    ]);
+    if stage == Stage::Fragment {
+        fields.insert("front_facing".into(), Type::Bool);
+    }
+    Type::Record(fields)
+}
+
+pub(crate) fn input_layout(ty: &Type) -> Option<Input> {
+    Some(match ty {
+        Type::Bool => Input::Bool,
+        Type::Color => Input::Color,
+        Type::String | Type::StringLiteral(_) => Input::String,
+        Type::Record(fields) => Input::Record(fields.iter().map(|(name, ty)| {
+            Some((name.clone(), input_layout(ty)?))
+        }).collect::<Option<_>>()?),
+        Type::List(inner, ListLength::Exact(count)) if *count != 0 => {
+            Input::List(Box::new(input_layout(inner)?), *count)
+        }
+        Type::List(inner, ListLength::Unknown) => Input::DynamicList(Box::new(input_layout(inner)?)),
+        Type::Array(inner) => Input::Array(Box::new(input_layout(inner)?)),
+        Type::Option(inner) => Input::Optional(Box::new(input_layout(inner)?)),
+        Type::Fraction => Input::Scalar(Unit::Number),
+        _ => Input::Scalar(ebi_core::math::operations::scalar_unit(ty)?),
+    })
 }
 
 pub(crate) fn shader_function(signature: &Signature) -> bool {
@@ -143,30 +196,42 @@ pub(crate) fn shader_function(signature: &Signature) -> bool {
         && shader_type(&signature.result).is_some()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShaderType {
     Number,
     Bool,
     Color,
     List(usize),
     Context,
+    Record(Vec<(String, ShaderType)>),
+    Sequence(Box<ShaderType>, usize),
+    String,
+    Array(Box<Input>),
+    Optional(Box<ShaderType>),
 }
 
 pub(crate) fn shader_type(ty: &Type) -> Option<ShaderType> {
-    match ty {
-        Type::Bool => Some(ShaderType::Bool),
-        Type::Color => Some(ShaderType::Color),
-        Type::Record(_) if ty == &context_type() => Some(ShaderType::Context),
-        Type::List(inner, ListLength::Exact(count))
-            if (1..=ebi_core::math::texture::shader::MAX_INPUT_COMPONENTS).contains(count)
-                && ebi_core::math::operations::scalar_unit(inner) == Some(Unit::Number) =>
-        {
-            Some(ShaderType::List(*count))
+    Some(match ty {
+        Type::Record(_) if ty == &context_type() => ShaderType::Context,
+        _ => input_layout(ty)?.into(),
+    })
+}
+
+impl From<Input> for ShaderType {
+    fn from(input: Input) -> Self {
+        match input {
+            Input::Scalar(_) => Self::Number,
+            Input::Bool => Self::Bool,
+            Input::Color => Self::Color,
+            Input::String => Self::String,
+            Input::Array(item) | Input::DynamicList(item) => Self::Array(item),
+            Input::Optional(item) => Self::Optional(Box::new((*item).into())),
+            Input::Record(fields) => Self::Record(fields.into_iter().map(|(name, field)| (name, field.into())).collect()),
+            Input::List(item, count) => match *item {
+                Input::Scalar(_) => Self::List(count),
+                item => Self::Sequence(Box::new(item.into()), count),
+            },
         }
-        _ if ebi_core::math::operations::scalar_unit(ty) == Some(Unit::Number) => {
-            Some(ShaderType::Number)
-        }
-        _ => None,
     }
 }
 

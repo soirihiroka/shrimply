@@ -1,0 +1,62 @@
+type Finish = { name: String, color: Color, bands: Array<Number> }
+
+fn<sig> breathe(ctx: VertexContext, sig phase: Number): List<Length, 3> {
+    let x = ctx.position[0]
+    let y = ctx.position[1]
+    let z = ctx.position[2]
+    let pulse = 2pt * (0.5 + 0.5 * sin(phase + y / 20pt))
+    return [
+        x + ctx.normal[0] * pulse,
+        y + ctx.normal[1] * pulse,
+        z + ctx.normal[2] * pulse,
+    ]
+}
+
+fn glaze(color: Color, light: Number, rim: Number): Color {
+    return Rgb(
+        color.to_rgb().red * light + rim,
+        color.to_rgb().green * light + rim,
+        color.to_rgb().blue * light + rim,
+    )
+}
+
+fn clay(ctx: FragmentContext, finish: Finish): Color {
+    let normal = ctx.normal
+    let diffuse = max(0, normal[0] * -0.35 + normal[1] * 0.45 + normal[2] * 0.82)
+    let shine = (finish.bands[0]).unwrap(0.2)
+    let rim = (1 - abs(normal[2])) * 0.18
+    if finish.name == "terracotta" {
+        let light = 0.27 + 0.63 * diffuse + shine * diffuse * diffuse
+        return glaze(finish.color, light, rim)
+    }
+    return glaze(finish.color, diffuse, 0)
+}
+
+let finish: Finish = {
+    name = "terracotta",
+    color = Color("#e38e65"),
+    bands = decode<Array<Number>>(Data([0.2, 0.4])),
+}
+let clay_shader = FragmentShader(shader=clay(finish=finish))
+let ball = Sphere(radius=60pt, samples=24, v_samples=16, smooth=true)
+mut turn = 0
+sig phase = 2 * TAU * turn
+sig vertex = VertexShader(shader=breathe(phase=phase))
+sig head = Mesh3D(ball.points, ball.triangles, normals=ball.normals,
+    vertex_shader=vertex, fragment_shader=clay_shader)
+let detail = Mesh3D(ball.points, ball.triangles, normals=ball.normals, fragment_shader=clay_shader)
+let eyes = Sphere(radius=10pt, samples=12, v_samples=8, smooth=true, fill="#513129")
+
+<Box w-full h-full bg-dark5>
+    <Scene3D w-full h-full camera={Camera3D(azimuth=20deg + 14deg * turn,
+        elevation=14deg, perspective=true)}>
+        {head}
+        {Transform3D(detail, translation=[-61pt, 1pt, 0pt], scale=0.45)}
+        {Transform3D(detail, translation=[61pt, 1pt, 0pt], scale=0.45)}
+        {Transform3D(detail, translation=[0pt, -27pt, 45pt], scale=0.48)}
+        {Transform3D(eyes, translation=[-22pt, 12pt, 55pt])}
+        {Transform3D(eyes, translation=[22pt, 12pt, 55pt])}
+    </Scene3D>
+</Box>
+
+animate(turn, to=1, duration=3s, ease="smoothstep")

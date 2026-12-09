@@ -1,9 +1,9 @@
 //! Lower the checked, pure Ebi functions reachable from a texture entry point.
 use super::*;
 use crate::textures::{
-    CONTEXT_FIELDS, ShaderTarget, ShaderType, pixel_shader, shader_function, shader_type,
+    CONTEXT_FIELDS, ShaderTarget, ShaderType, input_layout, mesh_context, shader_function, shader_type,
 };
-use ebi_core::math::texture::shader;
+use ebi_core::math::{mesh_shader::{Input, Stage}, texture::shader};
 use std::fmt::Write as _;
 
 type Locals = BTreeMap<String, (ShaderType, String)>;
@@ -12,6 +12,7 @@ struct Scope<'a> {
     module: &'a str,
     captures: Env,
     work: u64,
+    text_ops: u64,
 }
 impl Scope<'_> {
     fn error(&self, message: impl Into<String>, span: Span) -> Diagnostic {
@@ -23,6 +24,7 @@ struct FunctionCode {
     name: String,
     result: ShaderType,
     work: u64,
+    text_ops: u64,
 }
 
 struct Compiler<'a, 'b, 'c> {
@@ -31,11 +33,15 @@ struct Compiler<'a, 'b, 'c> {
     functions: BTreeMap<String, Option<FunctionCode>>,
     next_local: usize,
     uses_power: bool,
+    mesh: bool,
+    structs: BTreeMap<String, String>,
+    strings: Vec<u8>,
+    helpers: BTreeMap<String, String>,
 }
 
 pub(super) struct ShaderProgram {
     pub source: Value,
-    pub settings: [(&'static str, Value); 2],
+    pub settings: Vec<(&'static str, Value)>,
     pub bound: Values,
 }
 
@@ -54,13 +60,13 @@ impl Runtime<'_, '_> {
             .filter(|group| group.clauses.len() == 1)
             .filter(|group| {
                 self.callable_signature(group)
-                    .is_some_and(|signature| pixel_shader(&signature))
+                    .is_some_and(|signature| target.accepts(&signature))
             })
             .cloned()
             .ok_or_else(|| {
                 self.error(
                     "S170",
-                    "expected a checked shader from ShaderContext to Color",
+                    format!("expected a checked shader from {} to {}", target.context(), target.result()),
                     span,
                 )
             })?;
@@ -80,10 +86,14 @@ impl Runtime<'_, '_> {
             functions: BTreeMap::new(),
             next_local: 0,
             uses_power: false,
+            mesh: matches!(target, ShaderTarget::Mesh(_)),
+            structs: BTreeMap::new(),
+            strings: Vec::new(),
+            helpers: BTreeMap::new(),
         };
         let module = compiler.runtime.module.clone();
         let entry = compiler.function(key, &module, span)?;
-        let (entry_name, entry_work) = (entry.name.clone(), entry.work);
+        let (entry_name, entry_work, text_ops) = (entry.name.clone(), entry.work, entry.text_ops);
         let mut arguments = signature
             .parameters
             .iter()
@@ -102,6 +112,52 @@ impl Runtime<'_, '_> {
             .filter(|(_, parameter)| group.bound.contains_key(&parameter.name))
             .map(|(position, parameter)| (parameter.name.as_str(), (position, &parameter.ty)))
             .collect::<BTreeMap<_, _>>();
+        if let ShaderTarget::Mesh(stage) = target {
+            let mut offset = 0;
+            let mut layout = Vec::new();
+            for (name, (position, ty)) in inputs {
+                let input = input_layout(ty).ok_or_else(|| {
+                    compiler.runtime.error("S170", format!("{ty} has no shader input layout"), span)
+                })?;
+                let width = input.width().map_err(|message| compiler.runtime.error("S170", message, span))?;
+                arguments[position] = load_input(&input, &format!("{offset}u"));
+                offset += width;
+                if offset > ebi_core::math::mesh_shader::MAX_WORDS {
+                    return Err(compiler.runtime.error("S170", "mesh shader arguments exceed the buffer limit", span));
+                }
+                layout.push((name, input));
+            }
+            let binding = match stage { Stage::Vertex => 0, Stage::Fragment => 1 };
+            let mut source = format!("@group(1) @binding({binding}) var<storage, read> ebi_inputs: array<u32>;\n");
+            compiler.write_mesh_helpers(&mut source);
+            let call = format!("{entry_name}({})", arguments.join(", "));
+            let context = shader_type(&mesh_context(stage)).expect("mesh context").wgsl();
+            match stage {
+                Stage::Vertex => writeln!(source, "fn ika_mesh_vertex(position: vec3f, normal: vec3f) -> vec3f {{
+    let ctx = {context}(array<f32, 3>(normal.x, normal.y, normal.z), array<f32, 3>(position.x, position.y, position.z));
+    let p = {call};
+    return vec3f(p[0], p[1], p[2]);
+}}").unwrap(),
+                Stage::Fragment => writeln!(source, "fn ika_mesh_fragment(position: vec3f, normal: vec3f, front: bool, base: vec4f) -> vec4f {{
+    let ctx = {context}(front, array<f32, 3>(normal.x, normal.y, normal.z), array<f32, 3>(position.x, position.y, position.z));
+    return {call};
+}}").unwrap(),
+            }
+            return Ok(ShaderProgram {
+                source: Value::String(source
+                    .replace("ebi_", &format!("ebi{binding}_"))
+                    .replace("Ebi", &format!("Ebi{binding}_"))
+                    .replace("EBI_", &format!("EBI{binding}_"))
+                    .into()),
+                settings: vec![
+                    ("layout", Value::String(serde_json::to_string(&layout).expect("shader layout serializes").into())),
+                    ("work", work_value(entry_work.max(1))),
+                    ("text_ops", work_value(text_ops)),
+                    ("text_bytes", work_value(compiler.strings.len() as u64)),
+                ],
+                bound: group.bound.clone(),
+            });
+        }
         let mut offset = 1;
         let mut loads = String::new();
         let material = target == ShaderTarget::Material;
@@ -124,7 +180,7 @@ impl Runtime<'_, '_> {
                 ShaderType::Number | ShaderType::Bool => 1,
                 ShaderType::Color => 4,
                 ShaderType::List(count) => count,
-                ShaderType::Context => {
+                _ => {
                     return Err(compiler.runtime.error(
                         "S170",
                         "only the GPU supplies ShaderContext",
@@ -150,7 +206,7 @@ impl Runtime<'_, '_> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                ShaderType::Context => unreachable!("checked shader input"),
+                _ => unreachable!("checked shader input"),
             };
             writeln!(loads, "    // {name}: {components} f32 component(s) at offset {offset}\n    let input_{offset} = {expression};").unwrap();
             arguments[position] = format!("input_{offset}");
@@ -176,18 +232,7 @@ impl Runtime<'_, '_> {
 ",
         );
         if compiler.uses_power {
-            source.push_str(
-                "fn ebi_pow(base: f32, exponent: f32) -> f32 {
-    if (exponent == 0.0f) { return 1.0f; }
-    if (base < 0.0f && exponent == trunc(exponent)) {
-        let magnitude = pow(-base, exponent);
-        return select(-magnitude, magnitude, exponent % 2.0f == 0.0f);
-    }
-    return pow(base, exponent);
-}
-
-",
-            );
+            source.push_str(POWER);
         }
         source.push_str(&compiler.source);
         if material {
@@ -232,7 +277,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
         let work = entry_work.saturating_add(offset as u64);
         Ok(ShaderProgram {
             source: Value::String(source.into()),
-            settings: [
+            settings: vec![
                 (
                     "work",
                     Value::Number(Number {
@@ -248,13 +293,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
 }
 
 impl ShaderType {
-    fn wgsl(self) -> String {
+    fn wgsl(&self) -> String {
         match self {
             Self::Number => "f32".into(),
             Self::Bool => "bool".into(),
             Self::Color => "vec4f".into(),
             Self::List(count) => format!("array<f32, {count}>"),
             Self::Context => "EbiShaderContext".into(),
+            Self::Record(fields) => {
+                let signature = format!("{fields:?}");
+                format!("EbiRecord_{}", ebi_core::digest(signature.as_bytes()))
+            }
+            Self::Sequence(item, count) => format!("array<{}, {count}>", item.wgsl()),
+            Self::String => "vec3u".into(),
+            Self::Optional(item) => Self::Record(option_fields(item)).wgsl(),
+            Self::Array(_) => "vec4u".into(),
         }
     }
 }
@@ -291,10 +344,12 @@ impl Compiler<'_, '_, '_> {
                 .filter(shader_function)
                 .ok_or_else(|| error("shader functions require concrete GPU-compatible types and at most the sig capability"))?;
             let result = shader_type(&signature.result).expect("checked shader result");
+            self.declare(&result, source, span)?;
             let mut locals = Locals::new();
             let mut parameters = Vec::new();
             for (index, parameter) in signature.parameters.iter().enumerate() {
                 let ty = shader_type(&parameter.ty).expect("checked shader parameter");
+                self.declare(&ty, source, span)?;
                 let local = format!("arg_{index}");
                 parameters.push(format!("{local}: {}", ty.wgsl()));
                 locals.insert(parameter.name.clone(), (ty, local));
@@ -311,6 +366,7 @@ impl Compiler<'_, '_, '_> {
                     .or_else(|| self.runtime.globals.get(&function.module).cloned())
                     .unwrap_or_default(),
                 work: 0,
+                text_ops: 0,
             };
             let mut body = String::new();
             self.block(&function.body, &mut scope, locals, &mut body, 1)?;
@@ -327,6 +383,7 @@ impl Compiler<'_, '_, '_> {
                     name,
                     result,
                     work: scope.work,
+                    text_ops: scope.text_ops,
                 }),
             );
         }
@@ -434,8 +491,26 @@ impl Compiler<'_, '_, '_> {
         use ShaderType::*;
         match &expr.kind {
             ExprKind::Number(raw) => ebi_core::Number::parse(raw)
-                .and_then(|number| literal(&Value::Number(number)))
+                .and_then(|number| self.literal(&Value::Number(number)))
                 .map_err(|message| scope.error(message, expr.span)),
+            ExprKind::String(value) if self.mesh => self.literal(&Value::String(value.as_str().into()))
+                .map_err(|message| scope.error(message, expr.span)),
+            ExprKind::List(items) if self.mesh => {
+                let mut values = Vec::new();
+                for item in items { values.push(self.expression(item, scope, locals)?); }
+                let Some((ty, _)) = values.first() else { return Err(error("empty shader list needs a fixed representation")); };
+                let ty = if *ty == Number { List(values.len()) } else { Sequence(Box::new(ty.clone()), values.len()) };
+                Ok((ty.clone(), format!("{}({})", ty.wgsl(), arguments(values))))
+            }
+            ExprKind::Record(fields) if self.mesh => {
+                let mut ordered = BTreeMap::new();
+                for (key, value) in fields {
+                    ordered.insert(key.clone(), self.expression(value, scope, locals)?);
+                }
+                let ty = Record(ordered.iter().map(|(name, (ty, _))| (name.clone(), ty.clone())).collect());
+                self.declare(&ty, scope.module, expr.span)?;
+                Ok((ty.clone(), format!("{}({})", ty.wgsl(), arguments(ordered.into_values().collect()))))
+            }
             ExprKind::Bool(value) => Ok((Bool, value.to_string())),
             ExprKind::Name(name) if locals.contains_key(name) => Ok(locals[name].clone()),
             ExprKind::Name(_) | ExprKind::Member(_, _) => {
@@ -464,8 +539,21 @@ impl Compiler<'_, '_, '_> {
                     let (_, value) = self.expression(color, scope, locals)?;
                     return Ok((Number, format!("({value}).{channel}")));
                 }
+                if self.mesh
+                    && let ExprKind::Member(base, field) = &expr.kind
+                {
+                    let (ty, value) = self.expression(base, scope, locals)?;
+                    let fields = match ty {
+                        Record(fields) => fields,
+                        _ => return Err(error("shader member access requires a record")),
+                    };
+                    let (index, (_, field_type)) = fields.into_iter().enumerate()
+                        .find(|(_, (name, _))| name == field)
+                        .ok_or_else(|| scope.error(format!("shader record has no field {field}"), expr.span))?;
+                    return Ok((field_type, format!("({value}).f{index}")));
+                }
                 let value = self.capture(expr, scope)?;
-                literal(&value).map_err(|message| scope.error(message, expr.span))
+                self.literal(&value).map_err(|message| scope.error(message, expr.span))
             }
             ExprKind::Unary(op, value) => {
                 let (ty, value) = self.expression(value, scope, locals)?;
@@ -496,6 +584,11 @@ impl Compiler<'_, '_, '_> {
                             if op == "==" { "all" } else { "any" }
                         ),
                     )),
+                    ("==" | "!=", String, String) if self.mesh => {
+                        scope.text_ops = scope.text_ops.saturating_add(1);
+                        let negate = if op == "!=" { "!" } else { "" };
+                        Ok((Bool, format!("{negate}ebi_string_equal({lhs}, {rhs})")))
+                    }
                     ("and", Bool, Bool) => Ok((Bool, format!("({lhs} && {rhs})"))),
                     ("or", Bool, Bool) => Ok((Bool, format!("({lhs} || {rhs})"))),
                     _ => Err(error("unsupported binary shader operator")),
@@ -503,17 +596,34 @@ impl Compiler<'_, '_, '_> {
             }
             ExprKind::Index(value, index) => {
                 let (ty, value) = self.expression(value, scope, locals)?;
-                if let List(count) = ty
-                    && let Some(index) = crate::list_functions::constant_count(Some(index), None)
-                    && index < count
-                {
-                    Ok((Number, format!("({value})[{index}u]")))
-                } else {
-                    Err(error("shader list indices must be constant and in bounds"))
+                match ty {
+                    Array(item) if self.mesh => self.array_index(&item, &value, index, scope, locals),
+                    List(count) => {
+                        if let Some(index) = crate::list_functions::constant_count(Some(index), None)
+                            && index < count
+                        {
+                            Ok((Number, format!("({value})[{index}u]")))
+                        } else {
+                            Err(error("shader list indices must be constant and in bounds"))
+                        }
+                    }
+                    Sequence(item, count) if self.mesh => {
+                        let index = crate::list_functions::constant_count(Some(index), None)
+                            .filter(|index| *index < count).ok_or_else(|| error("shader list index is out of bounds"))?;
+                        Ok((*item, format!("({value})[{index}u]")))
+                    }
+                    _ => Err(error("shader indexing requires a fixed-size list")),
                 }
             }
             ExprKind::Call { callee, args, .. } => {
                 let args = self.runtime.call_arguments(scope.module, expr, args);
+                if self.mesh
+                    && let ExprKind::Member(option, method) = &callee.kind
+                    && method == "unwrap"
+                    && let [(_, default)] = args
+                {
+                    return self.unwrap(option, default, scope, locals, expr.span);
+                }
                 self.call(callee, args, scope, locals, expr.span)
             }
             _ => Err(error("this expression cannot be lowered to WGSL")),
@@ -545,7 +655,7 @@ impl Compiler<'_, '_, '_> {
             let mut values = Vec::with_capacity(group.clauses[0].parameters.len());
             for parameter in &group.clauses[0].parameters {
                 let value = if let Some(value) = group.bound.get(&parameter.name) {
-                    literal(value).map_err(|message| scope.error(message, span))?
+                    self.literal(value).map_err(|message| scope.error(message, span))?
                 } else {
                     let argument = crate::timing::argument(args, index, &parameter.name)
                         .ok_or_else(|| {
@@ -558,8 +668,9 @@ impl Compiler<'_, '_, '_> {
             }
             let function = self.function(&key, scope.module, span)?;
             scope.work = scope.work.saturating_add(function.work);
+            scope.text_ops = scope.text_ops.saturating_add(function.text_ops);
             return Ok((
-                function.result,
+                function.result.clone(),
                 format!("{}({})", function.name, arguments(values)),
             ));
         };
@@ -580,14 +691,32 @@ impl Compiler<'_, '_, '_> {
                 _ => return Err(error("shader Color requires a literal color string")),
             };
             return ebi_core::Color::parse(text)
-                .and_then(|color| literal(&Value::Color(color)))
+                .and_then(|color| legacy_literal(&Value::Color(color)))
                 .map_err(|message| scope.error(message, span));
         }
         let mut values = Vec::new();
         for argument in ordered.into_iter().flatten() {
-            values.push(self.expression(argument, scope, locals)?);
+            let (ty, mut value) = self.expression(argument, scope, locals)?;
+            if self.mesh && values.is_empty() && matches!(builtin.name, "sin" | "cos" | "tan")
+                && self.runtime.loaded.iter().find(|module| module.id == scope.module)
+                    .and_then(|module| module.checked.result_types.get(&(argument.span.start, argument.span.end)))
+                    .and_then(ebi_core::math::operations::scalar_unit) == Some(Unit::Angle)
+            {
+                value = format!("radians({value})");
+            }
+            values.push((ty, value));
         }
         use ShaderType::*;
+        if self.mesh && builtin.name == "len"
+            && let [(ty, value)] = values.as_slice()
+        {
+            return match ty {
+                String => Ok((Number, format!("f32(({value}).z)"))),
+                Array(_) => Ok((Number, format!("f32(({value}).y)"))),
+                List(count) | Sequence(_, count) => Ok((Number, format!("{count}.0f"))),
+                _ => Err(error("len requires a shader String, Array, or List")),
+            };
+        }
         if !values.iter().all(|(ty, _)| *ty == Number) {
             return Err(error(
                 "this shader builtin requires unitless Number arguments",
@@ -622,6 +751,186 @@ impl Compiler<'_, '_, '_> {
     }
 }
 
+const POWER: &str = "fn ebi_pow(base: f32, exponent: f32) -> f32 {
+    if (exponent == 0.0f) { return 1.0f; }
+    if (base < 0.0f && exponent == trunc(exponent)) {
+        let magnitude = pow(-base, exponent);
+        return select(-magnitude, magnitude, exponent % 2.0f == 0.0f);
+    }
+    return pow(base, exponent);
+}
+
+";
+
+fn work_value(work: u64) -> Value {
+    Value::Number(Number { value: Fraction::from(work), unit: Unit::Number })
+}
+
+fn option_fields(item: &ShaderType) -> Vec<(String, ShaderType)> {
+    vec![("some".into(), ShaderType::Bool), ("value".into(), item.clone())]
+}
+
+impl Compiler<'_, '_, '_> {
+    fn declare(&mut self, ty: &ShaderType, source: &str, span: Span) -> Result<(), Diagnostic> {
+        use ShaderType::*;
+        let fields = match ty {
+            Optional(item) if self.mesh => option_fields(item),
+            Record(fields) if self.mesh && !fields.is_empty() => fields.clone(),
+            Sequence(item, _) if self.mesh => return self.declare(item, source, span),
+            List(_) | Number | Bool | Color => return Ok(()),
+            Context if !self.mesh => return Ok(()),
+            String | Array(_) if self.mesh => return Ok(()),
+            _ => return Err(Diagnostic::new("S170", "type is unsupported in this shader target", source, span)),
+        };
+        for (_, field) in &fields {
+            self.declare(field, source, span)?;
+        }
+        let name = ty.wgsl();
+        self.structs.entry(name.clone()).or_insert_with(|| {
+            let mut code = format!("struct {name} {{\n");
+            for (index, (_, field)) in fields.iter().enumerate() {
+                writeln!(code, "    f{index}: {},", field.wgsl()).unwrap();
+            }
+            code.push_str("}\n");
+            code
+        });
+        Ok(())
+    }
+
+    fn array_index(
+        &mut self, item: &Input, array: &str, index: &Expr, scope: &mut Scope<'_>, locals: &Locals,
+    ) -> Result<(ShaderType, String), Diagnostic> {
+        let span = index.span;
+        let (_, index) = self.expression(index, scope, locals)?;
+        let item_type = ShaderType::from(item.clone());
+        let optional = ShaderType::Optional(Box::new(item_type.clone()));
+        self.declare(&optional, scope.module, span)?;
+        let ty = optional.wgsl();
+        let hash = ebi_core::digest(format!("{item:?}").as_bytes());
+        let name = format!("ebi_index_{hash}");
+        let stride = item.width().map_err(|error| scope.error(error, span))?;
+        self.helpers.entry(name.clone()).or_insert_with(|| {
+            let item = load_input(item, &format!("buffer_value.x + u32(index) * {stride}u"));
+            format!("fn {name}(buffer_value: vec4u, index: f32) -> {ty} {{
+    if (index >= 0.0f && index < f32(buffer_value.y) && index == floor(index)) {{
+        return {ty}(true, {item});
+    }}
+    var missing: {ty};
+    return missing;
+}}\n")
+        });
+        Ok((optional, format!("{name}({array}, {index})")))
+    }
+
+    fn unwrap(
+        &mut self, option: &Expr, default: &Expr, scope: &mut Scope<'_>, locals: &Locals, span: Span,
+    ) -> Result<(ShaderType, String), Diagnostic> {
+        let (ty, option) = self.expression(option, scope, locals)?;
+        let ShaderType::Optional(item) = &ty else {
+            return Err(scope.error("shader unwrap requires an Option", span));
+        };
+        let (_, default) = self.expression(default, scope, locals)?;
+        let result = item.wgsl();
+        let ty = ty.wgsl();
+        let name = format!("ebi_unwrap_{ty}");
+        self.helpers.entry(name.clone()).or_insert_with(|| format!("fn {name}(option: {ty}, fallback: {result}) -> {result} {{
+    if (option.f0) {{ return option.f1; }}
+    return fallback;
+}}\n"));
+        Ok(((**item).clone(), format!("{name}({option}, {default})")))
+    }
+
+    fn literal(&mut self, value: &Value) -> Result<(ShaderType, String), String> {
+        if self.mesh {
+            match value {
+                Value::Number(number) => {
+                    let value = ebi_core::math::to_f64(number.value)? as f32;
+                    if !value.is_finite() {
+                        return Err("shader literal exceeds f32 range".into());
+                    }
+                    return Ok((ShaderType::Number, format!("{value:?}f")));
+                }
+                Value::String(value) => {
+                    let offset = self.strings.len();
+                    if offset.saturating_add(value.len()) > ebi_core::math::mesh_shader::MAX_WORDS {
+                        return Err("shader string constants exceed the buffer limit".into());
+                    }
+                    self.strings.extend_from_slice(value.as_bytes());
+                    return Ok((ShaderType::String, format!("vec3u({}u, {}u, {}u)", 0x8000_0000usize + offset, value.len(), value.chars().count())));
+                }
+                _ => {}
+            }
+        }
+        legacy_literal(value)
+    }
+
+    fn write_mesh_helpers(&self, source: &mut String) {
+        for declaration in self.structs.values() {
+            source.push_str(declaration);
+        }
+        let bytes = self.strings.iter().map(|byte| format!("{byte}u")).collect::<Vec<_>>();
+        let size = bytes.len().max(1);
+        let bytes = if bytes.is_empty() { "0u".into() } else { bytes.join(", ") };
+        writeln!(source, "const EBI_TEXT = array<u32, {size}>({bytes});").unwrap();
+        source.push_str(
+            "fn ebi_byte(index: u32) -> u32 {
+    if (index >= 0x80000000u) { return EBI_TEXT[index - 0x80000000u]; }
+    return ebi_inputs[index];
+}
+fn ebi_string_equal(a: vec3u, b: vec3u) -> bool {
+    if (a.y != b.y) { return false; }
+    for (var i = 0u; i < a.y; i++) {
+        if (ebi_byte(a.x + i) != ebi_byte(b.x + i)) { return false; }
+    }
+    return true;
+}
+
+",
+        );
+        if self.uses_power {
+            source.push_str(POWER);
+        }
+        for helper in self.helpers.values() {
+            source.push_str(helper);
+        }
+        source.push_str(&self.source);
+    }
+}
+
+fn load_input( input: &Input, offset: &str) -> String {
+    let read = |index| format!("ebi_inputs[({offset}) + {index}u]");
+    match input {
+        Input::Scalar(_) => format!("bitcast<f32>({})", read(0)),
+        Input::Bool => format!("({} != 0u)", read(0)),
+        Input::String => format!("vec3u({}, {}, {})", read(0), read(1), read(2)),
+        Input::Color | Input::Array(_) | Input::DynamicList(_) => {
+            let values = (0..4).map(read).collect::<Vec<_>>().join(", ");
+            let vector = format!("vec4u({values})");
+            if *input == Input::Color { format!("bitcast<vec4f>({vector})") } else { vector }
+        }
+        Input::Optional(item) => {
+            let ty = ShaderType::from(input.clone()).wgsl();
+            let data = load_input(item, &format!("({offset}) + 1u"));
+            format!("{ty}({} != 0u, {data})", read(0))
+        }
+        Input::Record(fields) => {
+            let mut field_offset = 0;
+            let values = fields.iter().map(|(_, field)| {
+                let value = load_input(field, &format!("({offset}) + {field_offset}u"));
+                field_offset += field.width().expect("checked shader layout");
+                value
+            }).collect::<Vec<_>>().join(", ");
+            format!("{}({values})", ShaderType::from(input.clone()).wgsl())
+        }
+        Input::List(item, count) => {
+            let stride = item.width().expect("checked shader layout");
+            let values = (0..*count).map(|index| load_input(item, &format!("({offset}) + {}u", index * stride)))
+                .collect::<Vec<_>>().join(", ");
+            format!("{}({values})", ShaderType::from(input.clone()).wgsl())
+        }
+    }
+}
+
 fn arguments(values: Vec<(ShaderType, String)>) -> String {
     values
         .into_iter()
@@ -630,7 +939,7 @@ fn arguments(values: Vec<(ShaderType, String)>) -> String {
         .join(", ")
 }
 
-fn literal(value: &Value) -> Result<(ShaderType, String), String> {
+fn legacy_literal(value: &Value) -> Result<(ShaderType, String), String> {
     use ShaderType::*;
     match value {
         Value::Bool(value) => Ok((Bool, value.to_string())),

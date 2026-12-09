@@ -198,6 +198,8 @@ impl Op {
                 ("points", points_type(3, Unit::Length), true),
                 ("triangles", list_type(vector_type(NUM, 3)), true),
                 ("normals", points_type(3, Unit::Number), false),
+                ("vertex_shader", super::mesh_shader::Stage::Vertex.ty(), false),
+                ("fragment_shader", super::mesh_shader::Stage::Fragment.ty(), false),
             ],
             Self::Transform => vec![
                 ("object", Series::input_type(), true),
@@ -304,6 +306,15 @@ impl Op {
             let [x, y, z] = vector("rotation", Unit::Angle)?.map(f64::to_radians);
             let rotation = DQuat::from_euler(EulerRot::XYZ, x, y, z);
             let scale = positive(args, "scale", 1.)?;
+            if ["vertex_shader", "fragment_shader"].iter().any(|key| matches!(fields.get(*key), Some(Value::Some(_)))) {
+                let mut model = super::mesh_shader::model(fields.get("model"))?.map(DVec3::from_array);
+                for axis in &mut model {
+                    *axis = rotation * (*axis * scale);
+                }
+                model[3] += translation;
+                fields.insert("model".into(), vector_list(&model.map(|axis| axis.to_array()), Unit::Number)?);
+                return Ok(Value::Record(fields));
+            }
             if let Some(normals) = fields.get("normals")
                 && !normals.list()?.is_empty()
             {

@@ -402,6 +402,9 @@ pub fn series_value(
         }
     };
     Ok(Value::Record(OrdMap::from_iter([
+        ("vertex_shader".to_owned(), args.get("vertex_shader").cloned().map_or(Value::None, |value| Value::Some(Arc::new(value)))),
+        ("fragment_shader".to_owned(), args.get("fragment_shader").cloned().map_or(Value::None, |value| Value::Some(Arc::new(value)))),
+        ("model".to_owned(), super::vector_list(&crate::math::mesh_shader::IDENTITY, Unit::Number)?),
         ("kind".to_owned(), Value::String(kind.into())),
         ("points".to_owned(), points),
         (
