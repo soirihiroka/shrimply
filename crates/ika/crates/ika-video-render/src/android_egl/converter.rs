@@ -1,13 +1,10 @@
 //! Convert a decoder surface that Vulkan cannot sample without moving its pixels to the CPU.
 use super::{Context, EGL_NONE, ExternalVideo, Handle, Image, TEXTURE_EXTERNAL, check};
 use glow::HasContext;
-use ndk::{
-    hardware_buffer::{HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage},
-    hardware_buffer_format::HardwareBufferFormat,
-};
+use ndk::hardware_buffer::{HardwareBuffer, HardwareBufferRef};
 use std::{
     ffi::c_void,
-    os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+    os::fd::{FromRawFd, IntoRawFd, OwnedFd},
     ptr::null,
 };
 
@@ -99,16 +96,7 @@ impl Converter {
             .as_ref()
             .is_none_or(|target| target.size != size)
         {
-            let buffer = HardwareBuffer::allocate(HardwareBufferDesc {
-                width: size.0,
-                height: size.1,
-                layers: 1,
-                format: HardwareBufferFormat::R8G8B8A8_UNORM,
-                usage: HardwareBufferUsage::GPU_COLOR_OUTPUT
-                    | HardwareBufferUsage::GPU_SAMPLED_IMAGE,
-                stride: 0,
-            })
-            .map_err(|error| format!("Allocate EGL conversion output: {error}"))?;
+            let buffer = shrimply_gpu_vulkan::allocate_rgba_hardware_buffer([size.0, size.1])?;
             let image = self.egl.image(&buffer)?;
             self.targets[slot] = Some(Target {
                 size,
@@ -192,7 +180,6 @@ impl Converter {
             let fence =
                 (self.create_fence)(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes.as_ptr());
             check(!fence.is_null(), "Import video acquire fence into EGL")?;
-            let _ = ready.into_raw_fd();
             let waiting = (self.wait_fence)(display, fence, 0) != 0;
             (self.destroy_fence)(display, fence);
             check(waiting, "Queue the video acquire fence on EGL")
