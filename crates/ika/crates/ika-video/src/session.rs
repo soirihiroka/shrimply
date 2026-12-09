@@ -948,7 +948,7 @@ impl FfmpegSession {
                 true
             } else if mode == DecodeMode::Continuous
                 && self.indexed_catch_up
-                && self.has_later_keyframe(position)
+                && let Some(restart) = self.catch_up_restart_timestamp(position)
             {
                 match self.seek(position) {
                     Ok(()) => {
@@ -956,9 +956,14 @@ impl FfmpegSession {
                         true
                     }
                     Err(error) => {
-                        tracing::debug!(%error, "Continue decoding after a failed catch-up seek");
+                        tracing::debug!(%error, "Restore decoder after a failed catch-up seek");
                         self.indexed_catch_up = false;
-                        false
+                        if let Err(error) = self.seek_timestamp(position, restart, false) {
+                            self.decoder.flush();
+                            self.reset_stream_state();
+                            return Err(error);
+                        }
+                        true
                     }
                 }
             } else {
@@ -1002,15 +1007,13 @@ impl FfmpegSession {
         }
     }
 
-    fn has_later_keyframe(&self, position: Time) -> bool {
-        let Some(last) = self.last_decoded_position else {
-            return false;
-        };
+    fn catch_up_restart_timestamp(&self, position: Time) -> Option<i64> {
+        let last = self.last_decoded_position?;
         // Pay for restarting the decoder only when it avoids a meaningful
         // stretch of work. An index entry in the same GOP cannot help.
         let earliest = last.saturating_add(Time::from_fraction(1, 4));
         if position < earliest {
-            return false;
+            return None;
         }
         let timestamp = |time| {
             source_time_to_stream_timestamp(time, self.stream_time_base, self.stream_start_time)
@@ -1020,6 +1023,7 @@ impl FfmpegSession {
             .stream(self.stream_index)
             .expect("active video stream");
         indexed_keyframe_in_range(&stream, timestamp(earliest), timestamp(position))
+            .then(|| timestamp(last))
     }
 
     pub fn seek(&mut self, position: Time) -> Result<(), String> {

@@ -207,7 +207,9 @@ pub fn run<F: Send + 'static>(
                         {
                             submitted = Some(rendered);
                         }
-                        Event::Render(VideoEvent::Error(error)) => return Err(error),
+                        Event::Render(
+                            VideoEvent::Error(error) | VideoEvent::RenderError { error, .. },
+                        ) => return Err(error),
                         Event::Render(VideoEvent::Frame {
                             position: rendered,
                             frame,
@@ -287,7 +289,11 @@ pub fn run<F: Send + 'static>(
             .checked_duration_since(Instant::now())
             .ok_or("GPU worker shutdown timed out")?;
         match events.recv_timeout(timeout) {
-            Ok(Event::Render(VideoEvent::Error(error))) if result.is_ok() => result = Err(error),
+            Ok(Event::Render(VideoEvent::Error(error) | VideoEvent::RenderError { error, .. }))
+                if result.is_ok() =>
+            {
+                result = Err(error)
+            }
             Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(error) => return Err(format!("GPU worker shutdown: {error}")),

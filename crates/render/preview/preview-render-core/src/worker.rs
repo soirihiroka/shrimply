@@ -296,6 +296,10 @@ pub enum VideoEvent<F> {
         render_generation: u64,
     },
     Manim(shrimply_manim_state::Update),
+    RenderError {
+        error: String,
+        render_generation: u64,
+    },
     Error(String),
 }
 
@@ -588,7 +592,10 @@ pub fn run_gpu_worker<C, F>(
                 match frame.completed() {
                     Ok(false) => break,
                     Err(error) => {
-                        let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                        let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                            error,
+                            render_generation: submission.request.generation,
+                        });
                         pending.pop_front();
                         continue;
                     }
@@ -683,7 +690,10 @@ pub fn run_gpu_worker<C, F>(
         }
         let rendered = compositor.render(&project, current.position, current.accuracy);
         for error in compositor.scene().take_ebi_errors() {
-            let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+            let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                error,
+                render_generation: current.generation,
+            });
         }
         for update in compositor.take_manim_updates() {
             if channels.event_tx.send(VideoEvent::Manim(update)).is_err() {
@@ -724,7 +734,10 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
             Err(error) => {
-                let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                    error,
+                    render_generation: current.generation,
+                });
                 request = None;
             }
         }
@@ -803,6 +816,9 @@ mod cancellation_tests {
             _: CompositeAccuracy,
         ) -> Result<Option<PreviewSubmission<Self::Pending>>, String> {
             let source = self.source.load(Ordering::Acquire);
+            if source == usize::MAX {
+                return Err("fixture source failed".into());
+            }
             let key = (position, source);
             Ok((self.last_attempt.replace(key) != Some(key))
                 .then_some(PreviewSubmission::Frame(TestFrame(position, source))))
@@ -874,6 +890,24 @@ mod cancellation_tests {
         source.store(3, Ordering::Release);
         render(cut, playback);
         assert_eq!(next_frame(), (cut, 3));
+
+        source.store(usize::MAX, Ordering::Release);
+        render(Time::from_seconds(2), playback);
+        let VideoEvent::RenderError {
+            render_generation, ..
+        } = events.recv_timeout(timeout).expect("failed render event")
+        else {
+            panic!("expected render failure from the missing source");
+        };
+        assert!(commands.render_generation_is_current(render_generation));
+
+        source.store(0, Ordering::Release);
+        render(previous, CompositeAccuracy::TIME_ACCURATE);
+        assert!(!commands.render_generation_is_current(render_generation));
+        assert_eq!(next_frame(), (previous, 0));
+        source.store(1, Ordering::Release);
+        source_wake();
+        assert_eq!(next_frame(), (previous, 1));
 
         commands.send(VideoCommand::Stop).expect("worker stop");
         worker.join().expect("worker shutdown");

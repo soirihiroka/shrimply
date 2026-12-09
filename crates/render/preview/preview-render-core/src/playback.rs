@@ -471,7 +471,13 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     &self.inner.player_state,
                     update,
                 ),
-                VideoEvent::Error(error) => {
+                VideoEvent::RenderError {
+                    render_generation, ..
+                } if !self
+                    .inner
+                    .video_tx
+                    .render_generation_is_current(render_generation) => {}
+                VideoEvent::RenderError { error, .. } | VideoEvent::Error(error) => {
                     tracing::error!(%error, "video compositor error");
                     render_loading = Some(false);
                     render_error = true;

@@ -1042,6 +1042,9 @@ fn load(
     // A stable bad source must report its error, not reopen FFmpeg on every
     // paint. A new request or asset snapshot can retry; cancellation is not cached.
     if decode.is_current(shared) {
+        if result.is_err() {
+            entry.decoder = None;
+        }
         entry.frame = Some((request.time, request.accuracy, result.clone()));
     }
     result
