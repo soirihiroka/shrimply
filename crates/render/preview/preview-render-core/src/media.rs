@@ -204,6 +204,7 @@ pub struct Media {
     worker: Option<JoinHandle<()>>,
     frames: HashMap<Key, (Request, Frame)>,
     requested: Vec<Request>,
+    playback_time: Option<Time>,
     revision: u64,
     error: Option<String>,
     decoder_limit: Option<usize>,
@@ -223,6 +224,7 @@ impl Default for Media {
             worker: Some(worker),
             frames: HashMap::new(),
             requested: Vec::new(),
+            playback_time: None,
             revision: 0,
             error: None,
             decoder_limit: None,
@@ -270,6 +272,7 @@ impl Media {
         self.shared.epoch.fetch_add(1, Ordering::Relaxed);
         self.frames.clear();
         self.requested.clear();
+        self.playback_time = None;
         self.error = None;
         self.revision += 1;
         let mut slots = self
@@ -282,9 +285,27 @@ impl Media {
         self.shared.wake.notify_one();
     }
 
-    pub fn request(&mut self, requests: Vec<Request>) -> Result<bool, String> {
+    pub fn request(
+        &mut self,
+        requests: Vec<Request>,
+        playback_time: Option<Time>,
+    ) -> Result<bool, String> {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err("Preview media worker stopped unexpectedly".into());
+        }
+        let rewound = self
+            .playback_time
+            .zip(playback_time)
+            .is_some_and(|(previous, next)| next < previous);
+        self.playback_time = playback_time;
+        if rewound {
+            // Timeline reversals are discontinuities. Source timestamps alone
+            // can go backwards during normal playback of a reversed clip.
+            self.shared.generation.fetch_add(1, Ordering::Relaxed);
+            self.frames.clear();
+            self.requested.clear();
+            self.error = None;
+            self.revision += 1;
         }
         let epoch = self.shared.epoch.load(Ordering::Relaxed);
         let generation = self.shared.generation.load(Ordering::Relaxed);
@@ -293,6 +314,9 @@ impl Media {
             .slots
             .lock()
             .expect("preview media slots poisoned");
+        if rewound {
+            slots.pending = None;
+        }
         // Accept the last completed target before advancing to the latest mouse
         // position. A new seek must not discard a frame that finished between paints.
         if let Some(completed) = slots
@@ -409,10 +433,8 @@ impl Drop for Media {
 mod playback_tests {
     use super::*;
 
-    #[test]
-    fn playback_reports_decode_failure_and_clears_it_at_a_clip_cut() {
-        let shared = Arc::new(Shared::default());
-        let request = Request {
+    fn request() -> Request {
+        Request {
             id: Key {
                 address: ItemAddress::Video {
                     sequence_path: Vec::new(),
@@ -433,18 +455,65 @@ mod playback_tests {
             },
             time: Time::ZERO,
             accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
-        };
-        let mut media = Media {
+        }
+    }
+
+    fn media_without_worker(shared: Arc<Shared>) -> Media {
+        Media {
             reduced_raw: false,
-            shared: shared.clone(),
+            shared,
             worker: None,
             frames: HashMap::new(),
             requested: Vec::new(),
+            playback_time: None,
             revision: 0,
             error: None,
             decoder_limit: None,
-        };
-        assert!(!media.request(vec![request.clone()]).unwrap());
+        }
+    }
+
+    #[test]
+    fn playback_discards_media_completed_before_a_timeline_rewind() {
+        let shared = Arc::new(Shared::default());
+        let mut media = media_without_worker(shared.clone());
+        let mut request = request();
+        let later = Time::from_fraction(30, 60);
+        request.time = later;
+        assert!(!media.request(vec![request.clone()], Some(later)).unwrap());
+        let old_generation = shared.generation.load(Ordering::Relaxed);
+        let frame = Frame::Image(ImageFrame {
+            image: decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4]).unwrap()),
+            presentation_time: Some(later),
+            display_scale: panko::Vec2::ONE,
+        });
+        shared.slots.lock().unwrap().completed = Some(Completed {
+            epoch: 0,
+            generation: old_generation,
+            frames: Ok(HashMap::from([(
+                request.id.clone(),
+                (request.clone(), frame),
+            )])),
+        });
+        request.time = Time::ZERO;
+        assert!(
+            !media
+                .request(vec![request.clone()], Some(Time::ZERO))
+                .unwrap()
+        );
+        assert!(media.frame(&request.id.address, request.id.plane).is_none());
+        assert_ne!(shared.generation.load(Ordering::Relaxed), old_generation);
+    }
+
+    #[test]
+    fn playback_reports_decode_failure_and_clears_it_at_a_clip_cut() {
+        let shared = Arc::new(Shared::default());
+        let request = request();
+        let mut media = media_without_worker(shared.clone());
+        assert!(
+            !media
+                .request(vec![request.clone()], Some(Time::ZERO))
+                .unwrap()
+        );
         shared.slots.lock().unwrap().completed = Some(Completed {
             epoch: 0,
             generation: shared.generation.load(Ordering::Relaxed),
@@ -454,7 +523,7 @@ mod playback_tests {
         let mut next = request;
         next.time = Time::from_fraction(1, 60);
         assert_eq!(
-            media.request(vec![next.clone()]),
+            media.request(vec![next.clone()], Some(next.time)),
             Err("decoder failed".into())
         );
 
@@ -464,7 +533,11 @@ mod playback_tests {
         *item_id = uuid::Uuid::from_u128(2);
         next.source.file = Asset::new("second.mp4");
         next.time = Time::ZERO;
-        assert!(!media.request(vec![next.clone()]).unwrap());
+        assert!(
+            !media
+                .request(vec![next.clone()], Some(Time::from_fraction(2, 60)))
+                .unwrap()
+        );
         let slots = shared.slots.lock().unwrap();
         assert!(
             slots

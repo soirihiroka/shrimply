@@ -549,7 +549,10 @@ impl Scene {
             )?;
         }
         let dependency_records = traversal.records;
-        if !self.media.request(requests)? {
+        if !self
+            .media
+            .request(requests, accuracy.continuous_playback().then_some(time))?
+        {
             return Ok(None);
         }
         self.live_recording_generation = live_generation;
