@@ -9,6 +9,7 @@ service ProjectSignIn {
 
 service ProjectService {
   rpc Catalog(Empty) returns (CatalogReply);
+  rpc StorageInfo(Empty) returns (StorageInfoReply);
   rpc Create(CreateRequest) returns (Document);
   rpc Get(ProjectId) returns (Document);
   rpc Delete(ProjectId) returns (Empty);
@@ -40,6 +41,13 @@ service ProjectService {
   rpc ListHttpAssets(ProjectId) returns (HttpAssets);
   rpc GetWaveform(WaveformKey) returns (shrimply.waveform.Peaks);
   rpc PutWaveform(WaveformUpload) returns (Empty);
+}
+
+message StorageInfoReply {
+  uint64 database_bytes = 1;
+  uint64 blob_bytes = 2;
+  uint64 disk_available_bytes = 3;
+  uint64 disk_total_bytes = 4;
 }
 
 message WaveformKey {

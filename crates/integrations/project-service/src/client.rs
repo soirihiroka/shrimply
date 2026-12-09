@@ -377,6 +377,14 @@ impl ProjectClient {
             .map_err(RequestError::Transport)
     }
 
+    pub fn storage_info(&self) -> Result<Option<rpc::StorageInfoReply>, RequestError> {
+        let result = call(self.rpc(false).storage_info(self.request(rpc::Empty {})?));
+        match result {
+            Err(RequestError::Rpc(status)) if status.code() == Code::Unimplemented => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
     pub fn maintenance_plan(&self) -> Result<maintenance::Plan, RequestError> {
         let mut rpc =
             maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(

@@ -9593,6 +9593,7 @@ dependencies = [
  "http",
  "http-body-util",
  "mdns-sd",
+ "nix",
  "ring",
  "rmp-serde",
  "rusqlite",
@@ -9611,6 +9612,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

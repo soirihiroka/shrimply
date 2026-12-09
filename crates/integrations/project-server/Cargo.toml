@@ -28,3 +28,9 @@ tonic.workspace = true
 tower.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

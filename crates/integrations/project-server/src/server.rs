@@ -440,6 +440,12 @@ impl rpc::project_sign_in_server::ProjectSignIn for ProjectRpc {
 
 #[tonic::async_trait]
 impl rpc::project_service_server::ProjectService for ProjectRpc {
+    async fn storage_info(&self, _request: Request<rpc::Empty>) -> Reply<rpc::StorageInfoReply> {
+        let authority = self.0.clone();
+        let info = blocking(move || authority.blobs.storage_info(&authority.database)).await?;
+        Ok(Response::new(info))
+    }
+
     async fn catalog(&self, _request: Request<rpc::Empty>) -> Reply<rpc::CatalogReply> {
         let projects = self
             .store(|store| store.list())

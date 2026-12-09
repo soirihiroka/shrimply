@@ -101,6 +101,23 @@ private func settingsHost(_ host: UnsafeRawPointer) -> NSHostingView<SettingsFor
 }
 
 @MainActor
+@_cdecl("shrimply_settings_server_config")
+public func updateServerConfig(
+    _ host: UnsafeRawPointer, _ owner: UnsafeRawPointer, _ title: UnsafeRawPointer?,
+    _ sections: UnsafeRawPointer, _ closeLabel: UnsafeRawPointer
+) {
+    let editor = settingsHost(host).rootView.editor
+    editor.owner = Unmanaged<NSObject>.fromOpaque(owner).takeUnretainedValue()
+    editor.serverConfig = title.map {
+        SettingsEditor.ServerConfig(
+            title: Unmanaged<NSString>.fromOpaque($0).takeUnretainedValue() as String,
+            sections: Unmanaged<NSArray>.fromOpaque(sections).takeUnretainedValue() as? [[Any]] ?? [],
+            closeLabel: Unmanaged<NSString>.fromOpaque(closeLabel).takeUnretainedValue() as String
+        )
+    }
+}
+
+@MainActor
 @_cdecl("shrimply_settings_editor_show")
 public func showSettingsEditor(_ host: UnsafeRawPointer, _ owner: UnsafeRawPointer, _ document: UnsafeRawPointer) {
     let editor = settingsHost(host).rootView.editor
@@ -177,6 +194,16 @@ private struct SettingsForm: View {
     }
 
     var body: some View {
+        editor.presentEditor(on: content, inServerConfig: false)
+            .sheet(isPresented: Binding(
+                get: { editor.serverConfig != nil },
+                set: { if !$0 { editor.dismissServerConfig() } }
+            )) {
+                SettingsServerConfigSheet(editor: editor)
+            }
+    }
+
+    var content: some View {
         ScrollViewReader { scroll in
             Group {
                 if hasLists {
@@ -198,11 +225,6 @@ private struct SettingsForm: View {
             }
         }
         .id(page)
-        .sheet(item: $editor.form, onDismiss: {
-            _ = editor.owner?.perform(NSSelectorFromString("dismissSettingsEditor"))
-        }) { form in
-            SettingsEditorSheet(form: form, editor: editor)
-        }
     }
 
     private var groups: some View {
@@ -350,6 +372,12 @@ private struct SettingsListRows: View {
 
 @MainActor
 private final class SettingsEditor: ObservableObject {
+    struct ServerConfig {
+        let title: String
+        let sections: [[Any]]
+        let closeLabel: String
+    }
+
     struct Discovery: Decodable, Equatable {
         struct Server: Decodable, Equatable {
             let label: String
@@ -381,10 +409,49 @@ private final class SettingsEditor: ObservableObject {
     }
 
     @Published var form: Form?
+    @Published var serverConfig: ServerConfig?
     @Published var pending = false
     @Published var message: String?
     @Published var discovery: Discovery?
     weak var owner: NSObject?
+
+    func dismissServerConfig() {
+        _ = owner?.perform(NSSelectorFromString("dismissServerConfig"))
+    }
+
+    func presentEditor<Content: View>(on content: Content, inServerConfig: Bool) -> some View {
+        content.sheet(item: Binding(
+            get: { (self.serverConfig != nil) == inServerConfig ? self.form : nil },
+            set: { self.form = $0 }
+        ), onDismiss: {
+            _ = self.owner?.perform(NSSelectorFromString("dismissSettingsEditor"))
+        }) { form in
+            SettingsEditorSheet(form: form, editor: self)
+        }
+    }
+}
+
+@MainActor
+private struct SettingsServerConfigSheet: View {
+    @ObservedObject var editor: SettingsEditor
+
+    var body: some View {
+        if let config = editor.serverConfig {
+            editor.presentEditor(on: VStack(spacing: 0) {
+                Text(config.title)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20)
+                SettingsForm(sections: config.sections, editor: editor).content
+                Divider()
+                Button(config.closeLabel, action: editor.dismissServerConfig)
+                    .keyboardShortcut(.defaultAction)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(20)
+            }, inServerConfig: true)
+            .frame(width: 500, height: 430)
+        }
+    }
 }
 
 @MainActor

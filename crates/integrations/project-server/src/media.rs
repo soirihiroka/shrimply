@@ -8,6 +8,7 @@ use std::{
 use shrimply_project_document::project::Asset;
 use shrimply_project_protocol::{UPLOAD_CHUNK_BYTES, UploadReceipt, valid_digest};
 use shrimply_resource_pipeline::fingerprint::Writer;
+use shrimply_rpc::project::StorageInfoReply;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use uuid::Uuid;
 
@@ -31,6 +32,37 @@ impl BlobStore {
     pub(super) fn blob(&self, digest: &str) -> Result<PathBuf, Failure> {
         validate_digest(digest)?;
         Ok(self.directory.join(digest))
+    }
+
+    pub(super) fn storage_info(&self, database: &Path) -> Result<StorageInfoReply, Failure> {
+        let mut wal = database.as_os_str().to_os_string();
+        wal.push("-wal");
+        let database_bytes = fs::metadata(database).map_err(storage)?.len()
+            + file_length(Path::new(&wal))?.unwrap_or(0);
+        let mut blob_bytes = 0;
+        let volume = match fs::read_dir(&self.directory) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(storage)?;
+                    if entry.file_name().to_str().is_some_and(valid_digest) {
+                        blob_bytes += file_length(&entry.path())?.unwrap_or(0);
+                    }
+                }
+                self.directory.as_path()
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => database
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(".")),
+            Err(error) => return Err(storage(error)),
+        };
+        let (disk_available_bytes, disk_total_bytes) = disk_space(volume).map_err(storage)?;
+        Ok(StorageInfoReply {
+            database_bytes,
+            blob_bytes,
+            disk_available_bytes,
+            disk_total_bytes,
+        })
     }
 
     fn partial(&self, project: Uuid, digest: &str) -> Result<PathBuf, Failure> {
@@ -251,6 +283,42 @@ fn file_length(path: &Path) -> Result<Option<u64>, Failure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(storage(error)),
     }
+}
+
+#[cfg(unix)]
+fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    let stats = nix::sys::statvfs::statvfs(path)
+        .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+    let bytes = |blocks: u128| {
+        u64::try_from(blocks * u128::from(stats.fragment_size())).unwrap_or(u64::MAX)
+    };
+    Ok((
+        bytes(stats.blocks_available().into()),
+        bytes(stats.blocks().into()),
+    ))
+}
+
+#[cfg(windows)]
+fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path = path.canonicalize()?;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut available, mut total) = (0, 0);
+    // The path is NUL-terminated and both output pointers remain valid for the call.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((available, total))
 }
 
 fn storage(error: io::Error) -> Failure {
