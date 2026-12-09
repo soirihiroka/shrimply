@@ -1,217 +1,49 @@
-name: macOS Dev build
+name: Compare macOS video playback
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/macos.yml"
-      - ".github/workflows/publish-zip.yml"
-      - ".github/actions/cache-cargo/**"
-      - ".github/actions/release-cache/**"
-      - ".github/actions/setup-macos/**"
-      - ".github/scripts/**"
-      - "packaging/macos/**"
-      - "packaging/macos-ffmpeg.py"
-      - "packaging/native_sources.py"
-      - ".cargo/**"
-      - ".gitmodules"
-      - "assets/**"
-      - "crates/**"
-      - "external/**"
-      - "vendor/**"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "Makefile"
-      - "rust-toolchain.toml"
-      - "!crates/ebi/crates/ebi-presenter/**"
-      - "!crates/ika/crates/ika-video/src/browser.rs"
-      - "!crates/ebi/crates/ebi-web/**"
-      - "!crates/ebi/editors/**"
-      - "!crates/ebi/web/**"
-      - "!crates/ika/crates/ika-video/web/**"
-      - "!crates/ika/crates/ika-video/Makefile"
-      - "!crates/integrations/project-server/**"
-      - "!vendor/libcodec/shrimply-prores/**"
-      - "!vendor/libcodec/shrimply-video-codec/src/web.c"
-      - "!**/*.md"
-      - "!**/*.rst"
-      - "!**/docs/**"
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline macOS release build run
+        required: true
+        type: string
+      candidate:
+        description: Candidate macOS release build run
+        required: true
+        type: string
 
 permissions:
   contents: read
-
-env:
-  TZ: UTC
-  MACOS_APP: dist/Shrimply.app
-  MACOS_ARCHIVE: dist/shrimply-macos-arm64.zip
+  actions: read
 
 jobs:
-  build:
-    concurrency:
-      group: macos-build-${{ github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'push' }}
+  compare:
     runs-on: macos-26
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          submodules: recursive
-
-      - uses: ./.github/actions/setup-macos
-        with:
-          profile: release
-
-      - name: Build AppKit release
+      - name: Download application packages
         env:
-          SHRIMPLY_DEV_BUILD: "1"
-        run: make appkit-release
-
-      - name: Assemble application bundle
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
-          contents="${MACOS_APP}/Contents"
-          mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
-          install -m 755 target/release/shrimply "${contents}/MacOS/shrimply"
-          install -m 755 target/nonfree-codec/shrimply-red-worker "${contents}/MacOS/shrimply-red-worker"
-          install -m 755 target/nonfree-codec/shrimply-braw-worker "${contents}/MacOS/shrimply-braw-worker"
-          install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
-          uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
-            "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
-          install -m 644 vendor/pocketsphinx/LICENSE "${contents}/Resources/licenses/PocketSphinx-code.txt"
-          install -m 644 vendor/pocketsphinx/MODEL-LICENSE "${contents}/Resources/licenses/PocketSphinx-model.txt"
-          install -m 644 vendor/rhubarb-lip-sync/LICENSE "${contents}/Resources/licenses/Rhubarb-Lip-Sync.txt"
-          install -m 644 vendor/vision/LICENSE "${contents}/Resources/licenses/OpenCV-Vision.txt"
-          install -m 644 vendor/rubberband/COPYING "${contents}/Resources/licenses/Rubber-Band.txt"
-          install -m 644 vendor/libvpx/LICENSE "${contents}/Resources/licenses/libvpx.txt"
-          install -m 644 vendor/libvpx/PATENTS "${contents}/Resources/licenses/libvpx-PATENTS.txt"
-          install -m 644 vendor/nonfree-codec/LICENSE "${contents}/Resources/licenses/Nonfree-Codec-Worker.txt"
-          install -m 644 crates/panko/src/css/LICENSE "${contents}/Resources/licenses/GTK-Pango-Color.txt"
-          install -m 644 crates/panko/src/css/NOTICE "${contents}/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
-          install -m 644 crates/panko/crates/panko-media/LICENSE-FunDSP "${contents}/Resources/licenses/FunDSP.txt"
-          install -m 644 crates/ika/crates/ika-icons/catalogs/*-LICENSE "${contents}/Resources/licenses/"
-          install -m 755 "$(command -v uv)" "${contents}/MacOS/uv"
-          python_project="crates/media/visual/manim/manim-bridge/python"
-          bundled_project="${contents}/Resources/manim-worker"
-          mkdir -p "${bundled_project}"
-          rsync -a --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='uv.lock' \
-            "${python_project}/" "${bundled_project}/"
-          manim_revision="$(git -C external/manim rev-parse HEAD)"
-          sed "s|^manimgl = .*|manimgl = { url = \"https://github.com/3b1b/manim/archive/${manim_revision}.tar.gz\" }|" \
-            "${python_project}/pyproject.toml" > "${bundled_project}/pyproject.toml"
-          uv lock --python 3.14 --project "${bundled_project}"
-
-          cp target/macos-icon/Assets.car target/macos-icon/Shrimply.icns "${contents}/Resources/"
-
-          bundle_log="${RUNNER_TEMP}/dylibbundler.log"
-          if ! dylibbundler \
-            --bundle-deps \
-            --overwrite-dir \
-            --fix-file "${contents}/MacOS/shrimply" \
-            --fix-file "${contents}/MacOS/shrimply-ffmpeg" \
-            --fix-file "${contents}/MacOS/uv" \
-            --dest-dir "${contents}/Frameworks" \
-            --install-path '@executable_path/../Frameworks/' \
-            > "${bundle_log}" 2>&1; then
-            tail -n 200 "${bundle_log}"
-            exit 1
-          fi
-
-          find "${contents}/MacOS" "${contents}/Frameworks" -type f -print0 \
-            | while IFS= read -r -d '' binary; do
-                otool -l "${binary}" \
-                  | awk '/cmd LC_RPATH/ { getline; getline; sub(/^[[:space:]]*path /, ""); sub(/ \(offset.*$/, ""); count[$0]++ } END { for (path in count) for (i = 1; i < count[path]; i++) print path }' \
-                  | while IFS= read -r duplicate; do
-                      install_name_tool -delete_rpath "${duplicate}" "${binary}" 2>> "${bundle_log}"
-                    done
-              done
-          xattr -cr "${MACOS_APP}"
-          codesign --force --deep --sign - "${MACOS_APP}"
-
-      - name: Verify application bundle
-        shell: bash
+          for variant in baseline candidate; do
+            if [[ "$variant" == baseline ]]; then run="$BASELINE"; else run="$CANDIDATE"; fi
+            directory="$RUNNER_TEMP/$variant"
+            gh run download "$run" -n shrimply-macos-arm64 -D "$directory"
+            ditto -x -k "$directory/shrimply-macos-arm64.zip" "$directory"
+          done
+      - name: Compare dual 1080p60 playback
         run: |
-          contents="${MACOS_APP}/Contents"
-          plutil -lint "${contents}/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "${contents}/Info.plist")" = "Shrimply"
-          test -s "${contents}/Resources/Assets.car"
-          test -s "${contents}/Resources/Shrimply.icns"
-          cmp vendor/pocketsphinx/LICENSE "${contents}/Resources/licenses/PocketSphinx-code.txt"
-          cmp vendor/pocketsphinx/MODEL-LICENSE "${contents}/Resources/licenses/PocketSphinx-model.txt"
-          cmp vendor/rhubarb-lip-sync/LICENSE "${contents}/Resources/licenses/Rhubarb-Lip-Sync.txt"
-          cmp vendor/vision/LICENSE "${contents}/Resources/licenses/OpenCV-Vision.txt"
-          cmp vendor/rubberband/COPYING "${contents}/Resources/licenses/Rubber-Band.txt"
-          cmp crates/panko/src/css/LICENSE "${contents}/Resources/licenses/GTK-Pango-Color.txt"
-          cmp crates/panko/src/css/NOTICE "${contents}/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
-          cmp crates/panko/crates/panko-media/LICENSE-FunDSP "${contents}/Resources/licenses/FunDSP.txt"
-          codesign --verify --deep --strict "${MACOS_APP}"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${contents}/Info.plist")" = "shrimply"
-          test "$(lipo -archs "${contents}/MacOS/shrimply")" = "arm64"
-          test "$(lipo -archs "${contents}/MacOS/shrimply-red-worker")" = "arm64"
-          test "$(lipo -archs "${contents}/MacOS/shrimply-braw-worker")" = "arm64"
-          status=0
-          message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || status=$?
-          test "$status" = 1
-          printf '%s\n' "$message" | grep -F 'This worker cannot decode the requested codec'
-          env PATH=/usr/bin:/bin "${contents}/MacOS/shrimply" --version |
-            grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
-          env PATH=/usr/bin:/bin "${contents}/MacOS/uv" --version
-          ffmpeg_version="$(env PATH=/usr/bin:/bin "${contents}/MacOS/shrimply-ffmpeg" -version)"
-          test "$(awk 'NR == 1 {print $3}' <<< "${ffmpeg_version}")" = "$(cat external/ffmpeg/RELEASE)"
-          test -s "${contents}/Resources/manim-worker/pyproject.toml"
-          test -s "${contents}/Resources/manim-worker/uv.lock"
-          test ! -d "${contents}/Resources/manim-worker/.venv"
-
-          dependencies="${RUNNER_TEMP}/macos-dependencies.txt"
-          find "${contents}/MacOS" "${contents}/Frameworks" -type f -print0 \
-            | xargs -0 otool -L > "${dependencies}"
-          external_dependencies="$(awk '$1 ~ /^\// && $1 !~ /^\/System\/Library\// && $1 !~ /^\/usr\/lib\// { print $1 }' "${dependencies}")"
-          if [[ -n "${external_dependencies}" ]]; then
-            echo "Application bundle retains external dependencies:" >&2
-            echo "${external_dependencies}" >&2
-            exit 1
-          fi
-
-          if "${contents}/MacOS/shrimply" "${RUNNER_TEMP}/missing.shrimp"; then
-            echo "Launcher unexpectedly accepted a missing project" >&2
-            exit 1
-          fi
-          if "${contents}/MacOS/shrimply" first.shrimp second.shrimp; then
-            echo "Editor unexpectedly accepted multiple projects" >&2
-            exit 1
-          fi
-
-      - name: Create and verify archive
-        run: |
-          archive_name="$(basename "${MACOS_ARCHIVE}")"
-          ditto -c -k --sequesterRsrc --keepParent "${MACOS_APP}" "${MACOS_ARCHIVE}"
-          (
-            cd "$(dirname "${MACOS_ARCHIVE}")"
-            shasum -a 256 "${archive_name}" > "${archive_name}.sha256"
-            shasum -a 256 --check "${archive_name}.sha256"
-          )
-
-          unpacked="${RUNNER_TEMP}/shrimply-macos-verify"
-          mkdir -p "${unpacked}"
-          ditto -x -k "${MACOS_ARCHIVE}" "${unpacked}"
-          codesign --verify --deep --strict --verbose=2 "${unpacked}/Shrimply.app"
-          test -s "${MACOS_ARCHIVE}.sha256"
-
-      - name: Upload signed application ZIP
-        uses: actions/upload-artifact@v7
+          system_profiler SPDisplaysDataType
+          bash .github/scripts/playback-benchmark.sh \
+            "$RUNNER_TEMP/baseline/Shrimply.app/Contents/MacOS/shrimply" \
+            "$RUNNER_TEMP/candidate/Shrimply.app/Contents/MacOS/shrimply" \
+            "$RUNNER_TEMP/playback"
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: shrimply-macos-arm64
-          path: ${{ env.MACOS_ARCHIVE }}
-          compression-level: 0
-          if-no-files-found: error
-
-  publish:
-    needs: build
-    uses: ./.github/workflows/publish-zip.yml
-    permissions:
-      contents: write
-    with:
-      artifact: shrimply-macos-arm64
+          name: dual-1080p60-macos
+          path: ${{ runner.temp }}/playback/*.json
