@@ -143,7 +143,7 @@ impl Region {
 
 #[cfg(all(test, feature = "native"))]
 #[test]
-fn affine_region_contains_gpu_samples_under_a_near_singular_transform() {
+fn playback_affine_region_contains_gpu_samples_under_a_near_singular_transform() {
     let inverse = panko::Mat3::from_cols_array(&[
         8_201_577.,
         -7_590_801.,
