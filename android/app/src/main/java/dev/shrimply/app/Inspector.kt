@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CornerSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -29,7 +27,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -40,7 +37,6 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
@@ -52,7 +48,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
@@ -60,7 +55,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineStart
@@ -140,28 +134,20 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
             }
         }
         if (categories.size > 1) {
-            val shape = RoundedCornerShape(6.dp)
-            val highlight = LocalContentColor.current.copy(alpha = 0.10f)
-            val labelStyle = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.Bold, letterSpacing = 0.sp,
-            )
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
-                    .horizontalScroll(rememberScrollState()).selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+            SingleChoiceSegmentedButtonRow(
+                Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 12.dp, vertical = 6.dp)
+                    .horizontalScroll(rememberScrollState()).height(36.dp),
             ) {
-                for (candidate in categories) {
-                    val selected = candidate == category
-                    Row(
-                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 28.dp).clip(shape)
-                            .background(if (selected) highlight else Color.Transparent)
-                            .selectable(selected = selected, role = Role.Tab) { send(candidate.getJSONObject("command")) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
+                categories.forEachIndexed { index, candidate ->
+                    SegmentedButton(
+                        selected = candidate == category,
+                        onClick = { send(candidate.getJSONObject("command")) },
+                        shape = SegmentedButtonDefaults.itemShape(index, categories.size),
+                        enabled = enabled,
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        icon = { Icon(iconVector(candidate.getString("icon")), null, Modifier.size(16.dp)) },
                     ) {
-                        Icon(iconVector(candidate.getString("icon")), null, Modifier.size(16.dp))
-                        Text(candidate.getString("label"), style = labelStyle, maxLines = 1)
+                        Text(candidate.getString("label"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

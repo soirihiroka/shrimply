@@ -988,7 +988,9 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     onFullscreenChanged: (Boolean) -> Unit = {}) {
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     val context = LocalContext.current
-    val serial = timeline.snapshot.value.optJSONObject("preview_controls")?.optLong("clipboard_serial") ?: 0L
+    val previewControls = timeline.snapshot.value.getJSONObject("preview_controls")
+    val toolRail = remember(timeline) { EditorToolRail(previewControls.getJSONObject("rail")) }
+    val serial = previewControls.optLong("clipboard_serial")
     LaunchedEffect(serial) {
         if (serial != 0L) {
             try {
@@ -1090,27 +1092,27 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         val expandedMinimum = if (sideBySide) minInspectorWidth else maxOf(minInspectorWidth, OverlayInspectorMinimumWidth.value)
         val expandedInspectorWidth = inspectorWidth.coerceIn(expandedMinimum.coerceAtMost(maxInspectorWidth), maxInspectorWidth).dp
         val compact = NativeLayout.compactControls(maxWidth.value, maxHeight.value)
-        val toolSize = if (compact) 40.dp else 48.dp
-        val toolIconSize = if (compact) 14.dp else 16.dp
+        val toolSize = toolRail.slotSize(compact)
         Column(Modifier.fillMaxSize()) {
             if (!fullscreen) WindowCaptionHeader(caption,
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(toolSize), contentAlignment = Alignment.Center) {
+                title = { modifier, targetSize ->
+                    val titleActionSize = minOf(targetSize, toolSize)
+                    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(titleActionSize), contentAlignment = Alignment.Center) {
                             val saveError = syncError.orEmpty().ifEmpty {
                                 if (status.isNull("save_error")) "" else status.optString("save_error")
                             }
                             when {
                                 saveError.isNotEmpty() -> ActionIcon("dialog-error-symbolic", "Save Failed",
-                                    targetSize = toolSize) { onError(saveError) }
+                                    targetSize = titleActionSize) { onError(saveError) }
                                 status.optString("save_state") in listOf("pending", "saving") ->
                                     ActivityIndicator("document-save-symbolic", tr("Saving"), busy = true)
                             }
                         }
-                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f)) { name ->
+                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f, fill = false)) { name ->
                             command("rename_project", arrayOf("name" to name, "project_path" to project.getString("path")))
                         }
-                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = toolSize) {
+                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = titleActionSize) {
                             settingsOpen = true
                             settingsRequest()
                         }
@@ -1154,7 +1156,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                                 val previewCompact = NativeLayout.compactControls(maxWidth.value, maxHeight.value)
                                 Column(Modifier.fillMaxSize()) {
                                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                                        if (!fullscreen) PreviewControls(timeline, compact = previewCompact, pendingOperation = pendingOperation)
+                                        if (!fullscreen) PreviewControls(timeline, previewControls, toolRail, previewCompact, pendingOperation)
                                         Box(Modifier.weight(1f).fillMaxHeight()) {
                                             NativePreview(timeline, Modifier.fillMaxSize())
                                             PreviewContextMenu(timeline)
@@ -1189,15 +1191,15 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                                 Row(Modifier.weight(1f).fillMaxWidth()) {
                                     val toolsProgress = timeline.snapshot.value.optJSONObject("timeline")?.getDouble("tools_progress")?.toFloat() ?: 0f
                                     Box(Modifier.width(toolSize * toolsProgress).fillMaxHeight().clipToBounds()) {
-                                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides toolSize) {
-                                            Column(Modifier.requiredWidth(toolSize).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                                                val tools = timeline.snapshot.value.optJSONObject("timeline")?.optJSONArray("tools")
-                                                for (index in 0 until (tools?.length() ?: 0)) {
-                                                    val tool = checkNotNull(tools).getJSONObject(index)
-                                                    if (index > 0 && tool.getInt("section") != tools.getJSONObject(index - 1).getInt("section")) HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                                                    IconToggleButton(checked = tool.getBoolean("active"), onCheckedChange = { command("timeline_tool", arrayOf("id" to tool.getString("id"))) }, enabled = enabled, modifier = Modifier.size(toolSize)) {
-                                                        Icon(iconVector(tool.getString("icon")), tr(tool.getString("label")), Modifier.size(toolIconSize))
-                                                    }
+                                        Column(Modifier.requiredWidth(toolSize).fillMaxHeight().verticalScroll(rememberScrollState()),
+                                            horizontalAlignment = Alignment.CenterHorizontally) {
+                                            val tools = timeline.snapshot.value.optJSONObject("timeline")?.optJSONArray("tools")
+                                            for (index in 0 until (tools?.length() ?: 0)) {
+                                                val tool = checkNotNull(tools).getJSONObject(index)
+                                                if (index > 0 && tool.getInt("section") != tools.getJSONObject(index - 1).getInt("section")) EditorToolDivider(toolRail)
+                                                EditorToolButton(toolRail, toolSize, checked = tool.getBoolean("active"), enabled = enabled,
+                                                    onCheckedChange = { command("timeline_tool", arrayOf("id" to tool.getString("id"))) }) {
+                                                    Icon(iconVector(tool.getString("icon")), tr(tool.getString("label")), Modifier.size(toolRail.iconSize))
                                                 }
                                             }
                                         }

@@ -73,9 +73,8 @@ impl SideRail {
         width: 48,
         slot_size: 48,
         compact_slot_size: 40,
-        padding: 4,
+        padding: 0,
         spacing: 0,
-        content_padding: 0,
         ..Self::GTK
     };
 
