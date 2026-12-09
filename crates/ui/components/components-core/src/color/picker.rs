@@ -64,6 +64,15 @@ fn argb(color: Color<u8>) -> u32 {
     u32::from_be_bytes([color.a, color.r, color.g, color.b])
 }
 
+pub fn describe_control(control: &mut Value, color: Color<u8>, with_alpha: bool, title: &str) {
+    control["display"] = json!(color_hex(color, with_alpha));
+    control["argb"] = json!(argb(color));
+    control["checker"] = json!(CHECKER_SIZE);
+    control["checker_dark"] = json!(CHECKER_DARK);
+    control["checker_light"] = json!(CHECKER_LIGHT);
+    control["picker"] = json!({"color":color,"with_alpha":with_alpha,"title":title});
+}
+
 pub fn request(request: &Value) -> Result<Value, String> {
     if request["action"] == "sample" {
         let dimension = |key| {

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/shrimply">
+        <file alias="loading-shrimp.gif">../../../assets/loading-shrimp.gif</file>
+    </qresource>
+</RCC>

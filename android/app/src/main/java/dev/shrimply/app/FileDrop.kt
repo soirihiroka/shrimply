@@ -2,8 +2,10 @@ package dev.shrimply.app
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import android.view.DragEvent
 import androidx.compose.ui.Modifier
@@ -15,7 +17,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -175,18 +176,11 @@ internal fun Modifier.fileDropTarget(
         }, target = target)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemuxConfirmation(prompt: JSONObject, finish: (Boolean) -> Unit) {
-    ModalBottomSheet(onDismissRequest = { finish(false) }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(prompt.getString("title"), style = MaterialTheme.typography.headlineSmall)
-            Text(prompt.getString("body"))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { finish(false) }) { Text(prompt.getString("cancel_label")) }
-                Button(onClick = { finish(true) }) { Text(prompt.getString("confirm_label")) }
-            }
-        }
-    }
+    AlertDialog(onDismissRequest = { finish(false) },
+        title = { Text(prompt.getString("title")) },
+        text = { Text(prompt.getString("body")) },
+        dismissButton = { TextButton(onClick = { finish(false) }) { Text(prompt.getString("cancel_label")) } },
+        confirmButton = { Button(onClick = { finish(true) }) { Text(prompt.getString("confirm_label")) } })
 }

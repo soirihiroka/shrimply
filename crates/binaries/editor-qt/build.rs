@@ -7,6 +7,7 @@ fn main() {
                 .qml_file("qml/Main.qml")
                 .qml_file("qml/AboutWindow.qml"),
         )
+        .qrc("loading.qrc")
         .files(["src/backend.rs"])
         .cpp_files([
             "../../ui/preview/preview-qt/include/gpu_surface.h",

@@ -59,7 +59,7 @@ foreach ($qmlDir in @(
     "crates/ui/preferences/preferences-qt/qml"
 )) {
     $qmlPath = Join-Path $root $qmlDir
-    & windeployqt.exe --release --qmldir $qmlPath (Join-Path $stage "shrimply.exe")
+    & windeployqt.exe --release --include-plugins qgif --qmldir $qmlPath (Join-Path $stage "shrimply.exe")
     if ($LASTEXITCODE -ne 0) { throw "windeployqt failed while scanning $qmlPath" }
 }
 

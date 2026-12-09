@@ -490,6 +490,7 @@ DesktopWindow {
     }
 
     Pane {
+        id: projectLoading
         anchors.fill: parent
         visible: !backend.ready
 
@@ -497,9 +498,13 @@ DesktopWindow {
             anchors.centerIn: parent
             spacing: 14
 
-            BusyIndicator {
+            AnimatedImage {
                 Layout.alignment: Qt.AlignHCenter
-                running: true
+                Layout.preferredWidth: 160
+                Layout.preferredHeight: 180
+                source: "qrc:/shrimply/loading-shrimp.gif"
+                playing: projectLoading.visible
+                smooth: false
             }
             Label {
                 Layout.alignment: Qt.AlignHCenter

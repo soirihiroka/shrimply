@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBezelStyle,
     NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSFont,
-    NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
     NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel,
     NSScrollView, NSScrollerStyle, NSSearchField, NSSplitViewController, NSSplitViewItem,
     NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource,
@@ -16,8 +16,8 @@ use objc2_app_kit::{
     NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSProcessInfo, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSURL, ns_string,
+    MainThreadMarker, NSArray, NSData, NSIndexSet, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSProcessInfo, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSURL, ns_string,
 };
 use shrimply_components_appkit::{bundled_symbol, column_stack, row_stack, table_cell};
 use shrimply_cross_ui_core::editor::project_menu::Action;
@@ -98,8 +98,11 @@ define_class!(
             );
 
             let identity = row_stack(8.0, mtm);
-            let icon = NSImageView::new(mtm);
-            icon.setImage(app.applicationIconImage().as_deref());
+            let icon_image = NSImage::initWithData(
+                NSImage::alloc(),
+                &NSData::with_bytes(include_bytes!("../../../../assets/icons/dev.shrimply.Shrimply-macos.svg")),
+            ).expect("bundled launcher SVG must decode");
+            let icon = NSImageView::imageViewWithImage(&icon_image, mtm);
             identity.addArrangedSubview(&icon);
             icon.widthAnchor().constraintEqualToConstant(SIDEBAR_ICON_SIZE).setActive(true);
             icon.heightAnchor().constraintEqualToConstant(SIDEBAR_ICON_SIZE).setActive(true);

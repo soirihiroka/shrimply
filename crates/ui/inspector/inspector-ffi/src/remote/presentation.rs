@@ -1,6 +1,7 @@
 //! Localized native-widget descriptions. Toolkit bridges do not classify inspector controls.
 use crate::control::{self as shared, TimelineToggle};
 use serde_json::{Value, json};
+use shrimply_components_core::color::picker;
 use shrimply_i18n::text;
 use shrimply_inspector_core::{ControlKind, InspectorControl};
 
@@ -96,18 +97,14 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             } else {
                 json!(control.components)
             };
-            let color =
-                shrimply_components_core::color::picker::parse_color(&source, control.with_alpha)
-                    .expect("color inspector requires valid RGBA components");
-            result["display"] = json!(shrimply_components_core::color::color_hex(
-                color,
-                control.with_alpha
-            ));
-            result["argb"] = json!(u32::from_be_bytes([color.a, color.r, color.g, color.b]));
-            result["checker"] = json!(shrimply_components_core::color::picker::CHECKER_SIZE);
-            result["checker_dark"] = json!(shrimply_components_core::color::picker::CHECKER_DARK);
-            result["checker_light"] = json!(shrimply_components_core::color::picker::CHECKER_LIGHT);
-            result["picker"] = json!({"color":source,"with_alpha":control.with_alpha,"title":text(if control.tooltip.is_empty() { &control.label } else { &control.tooltip })});
+            let color = picker::parse_color(&source, control.with_alpha)
+                .expect("color inspector requires valid RGBA components");
+            let title = text(if control.tooltip.is_empty() {
+                &control.label
+            } else {
+                &control.tooltip
+            });
+            picker::describe_control(&mut result, color, control.with_alpha, &title);
             result["command"] = command("components");
         }
 

@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::mpsc};
 
 use panko_core::{Fraction, fraction_is_finite, fraction_new, fraction_scaled_integer};
 use serde_json::{Value, json};
+use shrimply_components_core::color::picker;
 use shrimply_components_core::presentation::normalize_control;
 use shrimply_i18n::text;
 
@@ -232,10 +233,7 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
         StoredValue::Color(color) => {
             let fields = [("R",color.r),("G",color.g),("B",color.b),("A",color.a)].into_iter().map(|(label,value)|json!({"label":label,"value":value.to_string(),"minimum":"0","maximum":u8::MAX.to_string(),"step":"1","keyboard":"decimal","multiline":false})).collect();
             let mut widget = editor(presentation.label, fields, command);
-            widget["display"] = json!(format!(
-                "#{:02X}{:02X}{:02X}{:02X}",
-                color.r, color.g, color.b, color.a
-            ));
+            picker::describe_control(&mut widget, color, true, &text(presentation.label));
             widget["color"] = json!(color);
             widget
         }

@@ -137,7 +137,9 @@ fn build_ui(app: &adw::Application) {
         .has_frame(false)
         .build();
     let icon = gtk::Image::builder()
-        .icon_name("dev.shrimply.Shrimply")
+        .gicon(&gio::FileIcon::new(&gio::File::for_uri(
+            "resource:///dev/shrimply/icons/dev.shrimply.Shrimply.svg",
+        )))
         .pixel_size(56)
         .build();
     let heading = gtk::Label::builder()

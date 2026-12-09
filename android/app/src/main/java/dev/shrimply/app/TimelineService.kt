@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Render Rust's service document using the inspector's existing native controls. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TimelineService(timeline: TimelineSession, files: ProjectFiles) {
     val event by timeline.snapshot
@@ -56,31 +55,37 @@ internal fun TimelineService(timeline: TimelineSession, files: ProjectFiles) {
     }
     val close = service.getJSONObject("close")
     if (!service.getBoolean("visible")) return
-    ModalBottomSheet(onDismissRequest = { send(service.getJSONObject("dismiss_command")) }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(service.getString("title"), style = MaterialTheme.typography.headlineSmall)
-            service.getJSONArray("controls").objects().forEach { control -> key(control.getString("id")) {
-                InspectorControl(timeline, control, !busy, ::send, { file ->
-                    pendingFile = JSONObject().put("project_path", project.getString("path")).put("command", file.getJSONObject("command")).toString()
-                    chooseFile.launch(arrayOf(file.getString("mime")))
-                }, settings = true)
-            } }
-            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(enabled = !busy && close.getBoolean("enabled"), onClick = { send(close.getJSONObject("command")) }) { Text(close.getString("label")) }
-                service.optJSONObject("submit")?.let { submit ->
-                    Button(enabled = !busy && pendingOutput == null && submit.getBoolean("enabled"), onClick = {
-                        val command = submit.getJSONObject("command")
-                        val destination = submit.optJSONObject("destination")
-                        if (destination == null) send(command) else {
-                            pendingOutput = JSONObject(command.toString()).put("project_path", project.getString("path")).toString()
-                            try { save(destination) }
-                            catch (error: Exception) { pendingOutput = null; failure = error.message }
-                        }
-                    }) { Text(submit.getString("label")) }
-                }
+    AlertDialog(
+        onDismissRequest = { if (!busy) send(service.getJSONObject("dismiss_command")) },
+        title = { Text(service.getString("title")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                service.getJSONArray("controls").objects().forEach { control -> key(control.getString("id")) {
+                    InspectorControl(timeline, control, !busy, ::send, { file ->
+                        pendingFile = JSONObject().put("project_path", project.getString("path")).put("command", file.getJSONObject("command")).toString()
+                        chooseFile.launch(arrayOf(file.getString("mime")))
+                    }, settings = true)
+                } }
+                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy && close.getBoolean("enabled"), onClick = { send(close.getJSONObject("command")) }) {
+                Text(close.getString("label"))
+            }
+        },
+        confirmButton = {
+            service.optJSONObject("submit")?.let { submit ->
+                Button(enabled = !busy && pendingOutput == null && submit.getBoolean("enabled"), onClick = {
+                    val command = submit.getJSONObject("command")
+                    val destination = submit.optJSONObject("destination")
+                    if (destination == null) send(command) else {
+                        pendingOutput = JSONObject(command.toString()).put("project_path", project.getString("path")).toString()
+                        try { save(destination) }
+                        catch (error: Exception) { pendingOutput = null; failure = error.message }
+                    }
+                }) { Text(submit.getString("label")) }
+            }
+        },
+    )
 }

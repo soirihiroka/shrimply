@@ -1,10 +1,16 @@
 package dev.shrimply.app
 
 import android.content.Intent
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.AnimatedImageDrawable
-import android.widget.ImageView
+import android.graphics.drawable.Drawable
+import android.view.View
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
@@ -742,18 +748,8 @@ private fun ProjectLoadingScreen(projectName: String?) {
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             AndroidView(
-                modifier = Modifier.width(160.dp),
-                factory = { context ->
-                    ImageView(context).apply {
-                        adjustViewBounds = true
-                        val animation = ImageDecoder.decodeDrawable(
-                            ImageDecoder.createSource(context.assets, "loading-shrimp.gif"),
-                        ) as AnimatedImageDrawable
-                        setImageDrawable(animation)
-                        animation.start()
-                    }
-                },
-                onRelease = { (it.drawable as AnimatedImageDrawable).stop() },
+                modifier = Modifier.size(160.dp, 180.dp),
+                factory = ::LoadingShrimpView,
             )
             Text(tr("Loading project…"), style = MaterialTheme.typography.titleLarge)
             if (!projectName.isNullOrEmpty()) {
@@ -762,6 +758,45 @@ private fun ProjectLoadingScreen(projectName: String?) {
             }
             LinearProgressIndicator(Modifier.width(144.dp))
         }
+    }
+}
+
+private class LoadingShrimpView(context: Context) : View(context) {
+    private val animation = ImageDecoder.decodeDrawable(
+        ImageDecoder.createSource(context.assets, "loading-shrimp.gif"),
+    ) as AnimatedImageDrawable
+    private val frame = Bitmap.createBitmap(animation.intrinsicWidth, animation.intrinsicHeight, Bitmap.Config.ARGB_8888)
+    private val frameCanvas = Canvas(frame)
+    private val destination = Rect()
+    private val paint = Paint().apply { isFilterBitmap = false }
+
+    init {
+        animation.setBounds(0, 0, frame.width, frame.height)
+        animation.callback = this
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        animation.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        animation.stop()
+        super.onDetachedFromWindow()
+    }
+
+    override fun verifyDrawable(who: Drawable) = who === animation || super.verifyDrawable(who)
+
+    override fun invalidateDrawable(drawable: Drawable) {
+        if (drawable === animation) invalidate() else super.invalidateDrawable(drawable)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        // Android versions without GIF sampling control draw into the same native-size frame.
+        frame.eraseColor(android.graphics.Color.TRANSPARENT)
+        animation.draw(frameCanvas)
+        destination.set(0, 0, width, height)
+        canvas.drawBitmap(frame, null, destination, paint)
     }
 }
 
