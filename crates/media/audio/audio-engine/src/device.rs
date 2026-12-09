@@ -203,6 +203,9 @@ impl AudioPlayer {
 
     pub fn set_playback_speed(&self, playback_speed: Fraction) {
         let mut state = self.state.borrow_mut();
+        if state.playback_speed == playback_speed {
+            return;
+        }
         state.playback_speed = playback_speed;
         if let Some(runtime) = &state.runtime {
             runtime.send(AudioCommand::SetPlaybackSpeed(playback_speed));

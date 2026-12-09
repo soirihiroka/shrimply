@@ -151,7 +151,7 @@ pub(super) fn build_stream(
         cpal::SampleFormat::F32 => device
             .build_output_stream(
                 *config,
-                move |data: &mut [f32], _| write_f32(data, &output_state),
+                move |data: &mut [f32], _| write_output(data, &output_state, |sample| sample),
                 move |error| handle_output_error(error, &error_state),
                 Some(STREAM_INIT_TIMEOUT),
             )
@@ -159,7 +159,11 @@ pub(super) fn build_stream(
         cpal::SampleFormat::I16 => device
             .build_output_stream(
                 *config,
-                move |data: &mut [i16], _| write_i16(data, &output_state),
+                move |data: &mut [i16], _| {
+                    write_output(data, &output_state, |sample| {
+                        (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+                    });
+                },
                 move |error| handle_output_error(error, &error_state),
                 Some(STREAM_INIT_TIMEOUT),
             )
@@ -167,7 +171,11 @@ pub(super) fn build_stream(
         cpal::SampleFormat::U16 => device
             .build_output_stream(
                 *config,
-                move |data: &mut [u16], _| write_u16(data, &output_state),
+                move |data: &mut [u16], _| {
+                    write_output(data, &output_state, |sample| {
+                        ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
+                    });
+                },
                 move |error| handle_output_error(error, &error_state),
                 Some(STREAM_INIT_TIMEOUT),
             )
@@ -176,32 +184,20 @@ pub(super) fn build_stream(
     }
 }
 
-fn write_f32(output: &mut [f32], output_state: &OutputState) {
+fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: impl Fn(f32) -> T) {
     let window = playback_window(output_state);
+    let mut peaks = [0.; CHANNELS];
     for frame in output.chunks_mut(output_state.output_channels) {
         let (left, right) = next_frame(output_state, &window);
-        write_frame(frame, left, right, |sample| sample);
+        write_frame(frame, left, right, &convert);
+        for (peak, sample) in peaks.iter_mut().zip([left, right]) {
+            let sample = sample.abs();
+            if sample.is_finite() && sample > *peak {
+                *peak = sample;
+            }
+        }
     }
-}
-
-fn write_i16(output: &mut [i16], output_state: &OutputState) {
-    let window = playback_window(output_state);
-    for frame in output.chunks_mut(output_state.output_channels) {
-        let (left, right) = next_frame(output_state, &window);
-        write_frame(frame, left, right, |sample| {
-            (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-        });
-    }
-}
-
-fn write_u16(output: &mut [u16], output_state: &OutputState) {
-    let window = playback_window(output_state);
-    for frame in output.chunks_mut(output_state.output_channels) {
-        let (left, right) = next_frame(output_state, &window);
-        write_frame(frame, left, right, |sample| {
-            ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
-        });
-    }
+    output_state.levels.record(peaks[0], peaks[1]);
 }
 
 fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
@@ -239,7 +235,6 @@ fn next_frame(output_state: &OutputState, window: &PlaybackWindow) -> (f32, f32)
         return (0.0, 0.0);
     };
     output_state.cursor_frame.fetch_add(1, Ordering::SeqCst);
-    output_state.levels.record(samples.0, samples.1);
     samples
 }
 
