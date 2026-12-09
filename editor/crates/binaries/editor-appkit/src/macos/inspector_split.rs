@@ -1,14 +1,14 @@
 use super::{
     Editor, layout,
-    layout_split::{Dimension, LayoutSplit, animate_panel},
+    layout_split::{Dimension, LayoutSplit, PANEL_ANIMATION_SECONDS},
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSColor, NSShadow, NSSplitView, NSSplitViewDelegate,
-    NSSplitViewDividerStyle, NSView,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSShadow, NSSplitView,
+    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use shrimply_editor_state::preferences::{self, SharedPreferences};
@@ -173,7 +173,7 @@ impl InspectorSplit {
         let delegate: Retained<DividerDelegate> =
             unsafe { msg_send![DividerDelegate::alloc(mtm), init] };
         split.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        let inspector_content = pane(inspector, mtm);
+        let inspector_content = layout::pane(inspector, mtm);
         inspector_content.setClipsToBounds(true);
         let surface = layout::filled_pane(
             &inspector_content,
@@ -186,7 +186,7 @@ impl InspectorSplit {
         let shadow = NSShadow::new();
         shadow.setShadowBlurRadius(OVERLAY_SHADOW_BLUR_RADIUS);
         shadow.setShadowOffset(NSSize::ZERO);
-        let preview = pane(preview, mtm);
+        let preview = layout::pane(preview, mtm);
         inspector.setFrame(NSRect::new(
             NSPoint::ZERO,
             NSSize::new(width.min(size.width), size.height),
@@ -294,12 +294,14 @@ impl InspectorSplit {
 
         let anim_inspector = self.inspector.clone();
         let anim_preview = state.preview.clone();
-        let changes = move || {
+        let changes = RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
+            unsafe { context.as_ref() }.setDuration(PANEL_ANIMATION_SECONDS);
+            unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
             anim_inspector.animator().setFrame(target_inspector);
             if !overlay {
                 anim_preview.animator().setFrame(target_preview);
             }
-        };
+        });
         let done_host = self.host.clone();
         let done_inspector = self.inspector.clone();
         let completion = RcBlock::new(move || {
@@ -311,29 +313,6 @@ impl InspectorSplit {
             }
             done_host.update();
         });
-        animate_panel(changes, Some(&completion));
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion));
     }
-}
-
-pub(super) fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
-    let pane = NSView::new(mtm);
-    content.setTranslatesAutoresizingMaskIntoConstraints(false);
-    pane.addSubview(content);
-    for constraint in [
-        content
-            .leadingAnchor()
-            .constraintEqualToAnchor(&pane.leadingAnchor()),
-        content
-            .trailingAnchor()
-            .constraintEqualToAnchor(&pane.trailingAnchor()),
-        content
-            .topAnchor()
-            .constraintEqualToAnchor(&pane.topAnchor()),
-        content
-            .bottomAnchor()
-            .constraintEqualToAnchor(&pane.bottomAnchor()),
-    ] {
-        constraint.setActive(true);
-    }
-    pane
 }

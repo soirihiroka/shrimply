@@ -192,6 +192,29 @@ fn circular_glass_button(button: &NSButton, mtm: MainThreadMarker) -> Retained<N
     glass.into()
 }
 
+pub(super) fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
+    let pane = NSView::new(mtm);
+    content.setTranslatesAutoresizingMaskIntoConstraints(false);
+    pane.addSubview(content);
+    for constraint in [
+        content
+            .leadingAnchor()
+            .constraintEqualToAnchor(&pane.leadingAnchor()),
+        content
+            .trailingAnchor()
+            .constraintEqualToAnchor(&pane.trailingAnchor()),
+        content
+            .topAnchor()
+            .constraintEqualToAnchor(&pane.topAnchor()),
+        content
+            .bottomAnchor()
+            .constraintEqualToAnchor(&pane.bottomAnchor()),
+    ] {
+        constraint.setActive(true);
+    }
+    pane
+}
+
 pub(super) fn filled_pane(
     content: &NSView,
     color: &NSColor,

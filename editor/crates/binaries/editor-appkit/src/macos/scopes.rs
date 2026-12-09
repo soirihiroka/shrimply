@@ -1,15 +1,15 @@
-use super::{Editor, canvas, inspector_split, layout, layout_split::animate_panel};
+use super::{Editor, canvas, layout};
 use ika::gpu::{
     canvas::Canvas,
     waveform::{Mode, Options, Waveform},
     wgpu::TextureView,
 };
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSGestureRecognizerState, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
-    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
+    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState, NSMenu,
+    NSMenuItem, NSPressGestureRecognizer, NSSplitView, NSSplitViewDelegate,
+    NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{
     NSInsetRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -21,16 +21,9 @@ use std::cell::{Cell, RefCell};
 
 const DIVIDER_GRAB_MARGIN: f64 = 5.0;
 
-#[derive(Default)]
-struct DividerState {
-    animating: Cell<bool>,
-    generation: Cell<u64>,
-}
-
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = DividerState]
     struct ScopesDivider;
 
     unsafe impl NSObjectProtocol for ScopesDivider {}
@@ -44,9 +37,6 @@ define_class!(
             _drawn: NSRect,
             _index: isize,
         ) -> NSRect {
-            if self.ivars().animating.get() {
-                return NSRect::ZERO;
-            }
             if rect.is_empty() {
                 return rect;
             }
@@ -90,7 +80,7 @@ fn scope_extent(split: &NSSplitView, preferred: f64) -> f64 {
 
 pub(super) struct Scopes {
     pub split: Retained<NSSplitView>,
-    divider: Retained<ScopesDivider>,
+    _divider: Retained<ScopesDivider>,
     viewer: Retained<NSView>,
     pane: Retained<NSView>,
     view: Retained<NSView>,
@@ -145,21 +135,22 @@ impl Scopes {
         };
         view.addGestureRecognizer(&press);
 
+        // Let AppKit track the divider directly so the pane follows pointer drags.
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), NSRect::ZERO);
         split.setVertical(true);
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
-        let viewer = inspector_split::pane(viewer, mtm);
+        let viewer = layout::pane(viewer, mtm);
         let pane = layout::filled_pane(&view, &NSColor::blackColor(), mtm).into_super();
         split.addArrangedSubview(&viewer);
         split.addArrangedSubview(&pane);
         pane.setHidden(true);
-        let divider = ScopesDivider::alloc(mtm).set_ivars(DividerState::default());
-        let divider: Retained<ScopesDivider> = unsafe { msg_send![super(divider), init] };
+        let divider: Retained<ScopesDivider> =
+            unsafe { msg_send![ScopesDivider::alloc(mtm), init] };
         split.setDelegate(Some(ProtocolObject::from_ref(&*divider)));
 
         Self {
             split,
-            divider,
+            _divider: divider,
             viewer,
             pane,
             view,
@@ -177,7 +168,7 @@ impl Scopes {
         self.update_orientation();
         self.remember_extent();
         self.shown.set(!self.shown.get());
-        self.apply_visibility(true);
+        self.apply_visibility();
     }
 
     pub(super) fn set_fullscreen(&self, fullscreen: bool) {
@@ -185,11 +176,11 @@ impl Scopes {
             if fullscreen {
                 self.remember_extent();
             }
-            self.apply_visibility(false);
+            self.apply_visibility();
         }
     }
 
-    fn apply_visibility(&self, animate: bool) {
+    fn apply_visibility(&self) {
         let shown = self.shown.get() && !self.fullscreen.get();
         let stacked = !self.split.isVertical();
         let size = self.split.bounds().size;
@@ -219,43 +210,16 @@ impl Scopes {
                 NSRect::new(NSPoint::new(position, 0.0), NSSize::new(scope, size.height)),
             )
         };
-        let state = self.divider.ivars();
-        let generation = state.generation.get().wrapping_add(1);
-        state.generation.set(generation);
-        state.animating.set(animate);
-        if animate {
-            if shown {
-                self.pane.setHidden(false);
-            }
-            let viewer_view = self.viewer.clone();
-            let scope_view = self.pane.clone();
-            let divider = self.divider.clone();
-            let scope_to_hide = self.pane.clone();
-            let completion = block2::RcBlock::new(move || {
-                if divider.ivars().generation.get() == generation {
-                    scope_to_hide.setHidden(!shown);
-                    divider.ivars().animating.set(false);
-                }
-            });
-            animate_panel(
-                move || {
-                    viewer_view.animator().setFrame(viewer);
-                    scope_view.animator().setFrame(pane);
-                },
-                Some(&completion),
-            );
-        } else {
-            self.pane.setHidden(!shown);
-            self.viewer.setFrame(viewer);
-            self.pane.setFrame(pane);
-        }
+        self.pane.setHidden(!shown);
+        self.viewer.setFrame(viewer);
+        self.pane.setFrame(pane);
         if shown && let Some(drawing) = self.drawing.borrow_mut().as_mut() {
             drawing.presented = None;
         }
     }
 
     fn remember_extent(&self) {
-        if self.shown.get() && !self.pane.isHidden() && !self.divider.ivars().animating.get() {
+        if !self.pane.isHidden() {
             let stacked = !self.split.isVertical();
             let mut saved = self.saved_extent.get();
             saved[usize::from(stacked)] = extent_of(self.pane.frame().size, stacked) as f32;
@@ -275,8 +239,8 @@ impl Scopes {
             self.remember_extent();
             split.setVertical(!stacked);
         }
-        if changed || self.pane.isHidden() || self.divider.ivars().animating.get() {
-            self.apply_visibility(false);
+        if changed || self.pane.isHidden() {
+            self.apply_visibility();
         } else {
             let extent = extent_of(self.pane.frame().size, stacked);
             let clamped = scope_extent(split, extent);
