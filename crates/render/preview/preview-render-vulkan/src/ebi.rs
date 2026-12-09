@@ -12,7 +12,7 @@ pub(super) fn scene() -> Scene {
     #[cfg(any(target_os = "linux", windows))]
     {
         let mut scene = Scene::default();
-        if let Ok(backend) = super::gpu::decoder_backend() {
+        if let Ok(backend) = super::gpu::decoder_backend(None) {
             scene.set_ebi_video_backend(backend);
         }
         scene
