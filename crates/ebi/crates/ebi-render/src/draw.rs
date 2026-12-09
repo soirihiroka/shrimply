@@ -1140,14 +1140,7 @@ impl Drawing<'_> {
             ] {
                 self.path(
                     context,
-                    Shape {
-                        path: &path,
-                        bounds,
-                        paint: &Color::parse(color)?.into(),
-                        stroke,
-                        opacity,
-                        marker_radius: None,
-                    },
+                    Shape::new(bounds, &path, &Color::parse(color)?.into(), stroke, opacity),
                     Some(hit.clone()),
                 )?;
             }
