@@ -702,7 +702,10 @@ pub fn run_gpu_worker<C, F>(
             continue;
         }
         let render_started = Instant::now();
-        let rendered = compositor.render(&project, current.position, current.accuracy);
+        let position = compositor
+            .scene()
+            .inspection_position(&project, current.position);
+        let rendered = compositor.render(&project, position, current.accuracy);
         for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,

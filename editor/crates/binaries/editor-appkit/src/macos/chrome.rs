@@ -1,5 +1,5 @@
 use objc2::{rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSButton, NSView, NSWindow};
+use objc2_app_kit::{NSButton, NSScrollView, NSSearchField, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSArray, NSLocale, NSSize, NSString};
 use std::ffi::c_void;
 
@@ -29,6 +29,17 @@ unsafe extern "C" {
         sources: *const NSView,
         settings: *const NSView,
     );
+    fn shrimply_launcher_project_scroll(
+        owner: *const AnyObject,
+        width: f64,
+        height: f64,
+    ) -> *mut NSScrollView;
+    fn shrimply_launcher_main_menu(owner: *const AnyObject);
+    fn shrimply_search_pane(
+        scroll: *const NSScrollView,
+        search: *const NSSearchField,
+        add: *const NSButton,
+    ) -> *mut NSView;
     fn shrimply_settings_list_controls(
         owner: *const AnyObject,
         descriptions: *const NSArray<NSString>,
@@ -79,6 +90,26 @@ pub fn layout_launcher_sidebar(
     settings: &NSView,
 ) {
     unsafe { shrimply_launcher_sidebar_layout(window, sidebar, identity, sources, settings) };
+}
+
+pub fn launcher_project_scroll(owner: &AnyObject, size: NSSize) -> Retained<NSScrollView> {
+    unsafe {
+        Retained::from_raw(shrimply_launcher_project_scroll(
+            owner,
+            size.width,
+            size.height,
+        ))
+    }
+    .expect("create native launcher project scroller")
+}
+
+pub fn install_launcher_main_menu(owner: &AnyObject) {
+    unsafe { shrimply_launcher_main_menu(owner) };
+}
+
+pub fn launcher_search_pane(scroll: &NSScrollView, search: &NSSearchField) -> Retained<NSView> {
+    unsafe { Retained::from_raw(shrimply_search_pane(scroll, search, std::ptr::null())) }
+        .expect("create native launcher Search pane")
 }
 
 pub(super) fn settings_list_controls(

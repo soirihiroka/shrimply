@@ -78,6 +78,7 @@ extern "C" bool shrimply_qt_render_preview(std::uint32_t width, std::uint32_t he
 extern "C" bool shrimply_qt_render_scope(std::uint32_t width, std::uint32_t height,
                                          float scale, bool dark);
 extern "C" void shrimply_qt_select_scope(std::int32_t tag);
+extern "C" bool shrimply_qt_scope_hover(float offset, float height, bool inside);
 extern "C" bool shrimply_qt_scope_input(float offset, float height, bool click, bool lines);
 extern "C" bool shrimply_qt_scope_needs_render();
 extern "C" bool shrimply_qt_render_audio_meter(std::uint32_t width, std::uint32_t height,
@@ -1357,6 +1358,7 @@ void PreviewSurface::mouseUngrabEvent() {
 
 ScopeSurface::ScopeSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     setMirrorVertically(true);
+    setAcceptHoverEvents(true);
 }
 
 QQuickFramebufferObject::Renderer *ScopeSurface::createRenderer() const {
@@ -1382,6 +1384,16 @@ void ScopeSurface::selectMode(int tag) {
 
 void ScopeSurface::toggleElement(float y) {
     if (shrimply_qt_scope_input(y, height(), true, false)) update();
+}
+
+void ScopeSurface::hoverMoveEvent(QHoverEvent *event) {
+    if (shrimply_qt_scope_hover(event->position().y(), height(), true)) update();
+    QQuickFramebufferObject::hoverMoveEvent(event);
+}
+
+void ScopeSurface::hoverLeaveEvent(QHoverEvent *event) {
+    if (shrimply_qt_scope_hover(0, height(), false)) update();
+    QQuickFramebufferObject::hoverLeaveEvent(event);
 }
 
 void ScopeSurface::wheelEvent(QWheelEvent *event) {

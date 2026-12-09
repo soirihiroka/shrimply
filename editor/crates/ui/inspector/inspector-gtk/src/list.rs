@@ -4,7 +4,6 @@ use adw::prelude::*;
 use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::{InspectorCard, KeyedBox};
 use shrimply_inspector_core::{
-    ControlKind,
     preview::Preview,
     video::ebi_inspection::{Inspection, Source},
 };
@@ -72,17 +71,12 @@ impl CategoryModel {
                     items.push((ItemKey::Inspect, ItemModel::Inspect(inspection.clone())));
                 }
                 let mut flat = 0;
-                for mut item in category.items {
-                    let key = match &mut item {
+                for item in category.items {
+                    let key = match &item {
                         InspectorListItem::Item(item) => {
                             ItemKey::Card(item.presentation.key.clone())
                         }
-                        InspectorListItem::Flat(section) => {
-                            if inspection.is_some() {
-                                section
-                                    .controls
-                                    .retain(|control| control.kind != ControlKind::FileLocation);
-                            }
+                        InspectorListItem::Flat(_) => {
                             let key = ItemKey::Flat(flat);
                             flat += 1;
                             key
@@ -190,7 +184,7 @@ impl DocumentView {
                 } else {
                     let items = KeyedBox::new(gtk::Orientation::Vertical, 8);
                     let list = items.widget();
-                    if tab.key != "code" {
+                    if tab.key != "code" && preview.is_none() {
                         list.set_margin_top(4);
                         list.set_margin_bottom(16);
                         list.set_margin_start(16);
@@ -210,7 +204,7 @@ impl DocumentView {
                     }
                 };
             if let (Some(page), Some(model)) = (&mut page.preview, preview) {
-                page.update(model);
+                page.update(model, context);
             }
             page.items.reconcile(
                 items,

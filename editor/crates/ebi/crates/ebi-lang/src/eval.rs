@@ -1581,7 +1581,12 @@ impl<'a, 's> Runtime<'a, 's> {
                         .unwrap_or(Value::None))
                 }
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                markup,
+                ..
+            } => {
                 let args = self.call_arguments(&self.module, expr, args);
                 if let Some(value) = self.measure_animation_call(callee, args, env, expr.span)? {
                     return Ok(value);
@@ -1659,6 +1664,9 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                     self.infer_constructor_id(&name, args, &mut evaluated, expr.span);
                     let value = self.native(&name, evaluated, expr.span)?;
+                    if let Some(attributes) = markup {
+                        self.record_element_utilities(&value, attributes, expr.span)?;
+                    }
                     if background {
                         self.retain_background_signal(&args[0].1, &observed[0], env)?;
                     } else if retaining {

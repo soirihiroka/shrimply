@@ -7,6 +7,8 @@ use shrimply_components_gtk::ui::I18nWidgetExt;
 use std::cell::{Cell, RefCell};
 
 mod fullscreen;
+mod inspect;
+pub use inspect::{ClipTransport, inspect_video};
 mod paint_toolbar;
 mod preview_surface;
 mod rail;
@@ -56,7 +58,6 @@ use gtk::{gdk, gio, glib};
 use shrimply_components_gtk::ui::ActivityIndicator;
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
-use shrimply_preview_runtime::VideoEvent;
 
 use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 
@@ -132,7 +133,7 @@ fn player(
     let media = PreviewMedia::new(
         project.clone(),
         player_state.clone(),
-        playback_performance.clone(),
+        Some(playback_performance.clone()),
         preferences.clone(),
         read_only,
         if read_only {
@@ -148,23 +149,19 @@ fn player(
         preview_focus,
         preferences.clone(),
         media.clone(),
-        read_only,
+        if read_only {
+            preview_surface::Mode::Snapshot
+        } else {
+            preview_surface::Mode::Edit
+        },
     );
 
     let duration = project.borrow().duration();
-    let progress_scale = gtk::Scale::with_range(
-        gtk::Orientation::Horizontal,
-        0.0,
-        duration.as_secs_f64().max(0.01),
-        0.01,
-    );
-    progress_scale.set_draw_value(false);
-    progress_scale.set_hexpand(true);
+    let progress_scale = transport::seek_scale();
 
     let step_back_button = gtk::Button::from_icon_name(preview_toolbar::STEP_BACK_ICON);
     step_back_button.set_tooltip_i18n("Step back one frame");
-    let play_button = gtk::Button::from_icon_name(preview_toolbar::PLAY_ICON);
-    play_button.set_tooltip_i18n("Play");
+    let play_button = transport::play_button(&player_state, None);
     let step_forward_button = gtk::Button::from_icon_name(preview_toolbar::STEP_FORWARD_ICON);
     step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(preview_toolbar::FULLSCREEN_ICON);
@@ -187,7 +184,6 @@ fn player(
         }
     });
     step_back_button.add_css_class("flat");
-    play_button.add_css_class("flat");
     step_forward_button.add_css_class("flat");
     fullscreen_button.add_css_class("flat");
     let time_label = gtk::Label::builder()
@@ -318,9 +314,8 @@ fn player(
 
     player_state::set_duration(&player_state, duration);
 
-    let playbar_seek = transport::PlaybarSeek::attach(&progress_scale, &player_state);
+    let playbar_seek = transport::PlaybarSeek::attach(&progress_scale, &player_state, None);
     update_controls(
-        &play_button,
         &time_label,
         &playback_speed_label,
         &progress_scale,
@@ -352,34 +347,19 @@ fn player(
     });
 
     let controls_state = Rc::downgrade(&player_state);
-    let controls_play_button = play_button.downgrade();
     let controls_time_label = time_label.downgrade();
     let controls_playback_speed_label = playback_speed_label.downgrade();
     let controls_progress_scale = progress_scale.downgrade();
     player_state::connect_named(&player_state, "video player controls update", move |_| {
-        let (Some(player), Some(play), Some(time), Some(speed), Some(scale)) = (
+        let (Some(player), Some(time), Some(speed), Some(scale)) = (
             controls_state.upgrade(),
-            controls_play_button.upgrade(),
             controls_time_label.upgrade(),
             controls_playback_speed_label.upgrade(),
             controls_progress_scale.upgrade(),
         ) else {
             return;
         };
-        update_controls(&play, &time, &speed, &scale, &playbar_seek, &player);
-    });
-
-    let play_state = player_state.clone();
-    play_button.connect_clicked(move |_| {
-        let snapshot = player_state::snapshot(&play_state);
-        tracing::info!(
-            "Play button clicked: playing {} -> {}, position {} / {}",
-            snapshot.playing,
-            !snapshot.playing,
-            snapshot.position.as_label(),
-            snapshot.duration.as_label()
-        );
-        player_state::toggle_playing(&play_state);
+        update_controls(&time, &speed, &scale, &playbar_seek, &player);
     });
 
     attach_step_button(&step_back_button, player_state.clone(), -1);
@@ -467,25 +447,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
             }
         }
 
-        if let Some(event) = update.visual {
-            match event {
-                VideoEvent::Frame {
-                    frame,
-                    position,
-                    revision,
-                    settled,
-                    ..
-                } => {
-                    video_surface.set_frame(frame, position, revision, settled);
-                }
-                VideoEvent::Clear { size, .. } => {
-                    video_surface.clear_frame(size);
-                }
-                VideoEvent::Manim(_) | VideoEvent::RenderError { .. } | VideoEvent::Error(_) => {
-                    unreachable!()
-                }
-            }
-        }
+        video_surface.present(update.visual);
 
         video_surface.update_text_button(&ocr_button, &ocr_indicator);
         glib::ControlFlow::Continue
@@ -749,7 +711,6 @@ fn show_preview_error(area: &gtk::GLArea, heading: &str, body: &str) {
 }
 
 fn update_controls(
-    play_button: &gtk::Button,
     time_label: &gtk::Label,
     playback_speed_label: &gtk::Label,
     progress_scale: &gtk::Scale,
@@ -757,14 +718,6 @@ fn update_controls(
     player_state: &SharedPlayerState,
 ) {
     let snapshot = player_state::snapshot(player_state);
-    if snapshot.playing {
-        play_button.set_icon_name(preview_toolbar::PAUSE_ICON);
-        play_button.set_tooltip_i18n("Pause");
-    } else {
-        play_button.set_icon_name(preview_toolbar::PLAY_ICON);
-        play_button.set_tooltip_i18n("Play");
-    }
-
     time_label.set_label(&playback_time_label(snapshot.position, snapshot.duration));
     let playback_speed_text = crate::playback_speed_label(snapshot.playback_speed);
     playback_speed_label.set_label(&playback_speed_text);

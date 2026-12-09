@@ -23,11 +23,12 @@ impl Hit {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct RenderedElement {
     pub id: String,
     pub kind: Option<&'static str>,
     pub depth: usize,
+    pub quad: [[f32; 2]; 4],
 }
 
 impl Recording {
@@ -40,6 +41,8 @@ impl Recording {
                     id: &'a str,
                     kind: Option<&'static str>,
                     children: Vec<usize>,
+                    bounds: Option<[Vec2; 2]>,
+                    quad: Option<[[f32; 2]; 4]>,
                 }
 
                 fn visit<'a>(commands: &'a [Command], emit: &mut impl FnMut(&'a Hit)) {
@@ -57,13 +60,27 @@ impl Recording {
                     }
                 }
 
-                fn flatten(nodes: &[Node<'_>], parent: usize, depth: usize, out: &mut Vec<RenderedElement>) {
+                fn flatten(
+                    nodes: &[Node<'_>],
+                    parent: usize,
+                    depth: usize,
+                    out: &mut Vec<RenderedElement>,
+                ) {
                     for &index in &nodes[parent].children {
                         let node = &nodes[index];
                         out.push(RenderedElement {
                             id: node.id.to_owned(),
                             kind: node.kind,
                             depth,
+                            quad: node.quad.unwrap_or_else(|| {
+                                let [min, max] = node.bounds.expect("rendered element bounds");
+                                [
+                                    min.to_array(),
+                                    [max.x, min.y],
+                                    max.to_array(),
+                                    [min.x, max.y],
+                                ]
+                            }),
                         });
                         flatten(nodes, index, depth + 1, out);
                     }
@@ -73,15 +90,27 @@ impl Recording {
                 let mut indices = HashMap::new();
                 visit(&self.commands, &mut |hit| {
                     let mut parent = 0;
+                    let points = hit.quad.map(Vec2::from_array);
+                    let [min, max] = points
+                        .into_iter()
+                        .fold([points[0]; 2], |[min, max], point| {
+                            [min.min(point), max.max(point)]
+                        });
                     for id in hit.ancestors.iter().chain(std::iter::once(&hit.id)) {
                         parent = *indices.entry((parent, id.as_str())).or_insert_with(|| {
                             let index = nodes.len();
                             nodes[parent].children.push(index);
-                            nodes.push(Node { id, ..Default::default() });
+                            nodes.push(Node {
+                                id,
+                                ..Default::default()
+                            });
                             index
                         });
+                        let bounds = nodes[parent].bounds.get_or_insert([min, max]);
+                        *bounds = [bounds[0].min(min), bounds[1].max(max)];
                     }
                     nodes[parent].kind = Some(hit.kind);
+                    nodes[parent].quad.get_or_insert(hit.quad);
                 });
                 let mut elements = Vec::with_capacity(nodes.len() - 1);
                 flatten(&nodes, 0, 0, &mut elements);

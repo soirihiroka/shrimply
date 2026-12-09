@@ -28,19 +28,24 @@ pub struct FrameSource {
 pub struct FrameSources {
     sources: std::collections::HashMap<ItemAddress, Arc<FrameSource>>,
     ambiguous: std::collections::HashSet<ItemAddress>,
-    element_tree: Option<(ItemAddress, Arc<[RenderedElement]>)>,
+    element_tree: Option<(ItemAddress, ElementTree)>,
 }
+pub struct ElementTree {
+    pub elements: Arc<[RenderedElement]>,
+    pub transform: panko::Mat3,
+}
+
 impl FrameSources {
     pub fn get(&self, address: &ItemAddress) -> Option<&Arc<FrameSource>> {
         self.sources.get(address)
     }
 
-    pub fn element_tree(&self, address: &ItemAddress) -> Option<&Arc<[RenderedElement]>> {
+    pub fn element_tree(&self, address: &ItemAddress) -> Option<&ElementTree> {
         let (target, tree) = self.element_tree.as_ref()?;
         (target == address && self.sources.contains_key(address)).then_some(tree)
     }
 
-    pub fn set_element_tree(&mut self, address: ItemAddress, tree: Arc<[RenderedElement]>) {
+    pub fn set_element_tree(&mut self, address: ItemAddress, tree: ElementTree) {
         self.element_tree = Some((address, tree));
     }
 
@@ -62,6 +67,14 @@ impl FrameSources {
     }
 }
 impl FrameSource {
+    pub fn same_description(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.prepared, &other.prepared)
+    }
+
+    pub fn element_utilities(&self, id: &str) -> Option<&str> {
+        self.prepared.element_sources.get(id)?.utilities.as_deref()
+    }
+
     pub(super) fn new(
         item: &VideoItem,
         prepared: Arc<Prepared>,

@@ -13,10 +13,11 @@ use ika::gpu::{
     waveform::Mode as RgbMode,
     wgpu::{Device, Queue, TextureView},
 };
-use panko::{Affine2, Color, Vec2};
+use panko::{Affine2, Color, Mat3, Vec2};
+use panko_core::{Time, time_from_frame, time_ratio_f64};
 use shrimply_audio_engine::spectrogram::{self, Window};
 use shrimply_components_nori::{
-    canvas::{FontId, Rect, TimelinePainter, ika_rect, vec2},
+    canvas::{FontId, Rect, Stroke, TimelinePainter, ika_rect, vec2},
     tree::{ROW_HEIGHT, Row},
 };
 use shrimply_editor_state::player_state::Snapshot;
@@ -26,7 +27,7 @@ use shrimply_project_document::{
     time_format::playback_time,
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
-use shrimply_visual_core::ebi::inspection::{FrameSources, RenderedElement};
+use shrimply_visual_core::ebi::inspection::{FrameSource, FrameSources, RenderedElement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
@@ -153,6 +154,7 @@ impl Pane {
         self.mode = mode;
         if mode.rgb().is_some() {
             self.rgb = mode;
+            self.tree.hover = None;
         }
     }
 
@@ -189,21 +191,48 @@ impl Pane {
         let mut changed = selection_changed;
         if let Some(item) = audio.filter(|_| contextual) {
             let address = self.focus.as_ref().expect("focused audio clip");
+            let track = address.track();
+            let frame = player.position.as_frame(player.frame_rate);
             let position = project
-                .timeline_time_to_sequence(&address.track(), player.position)
+                .timeline_time_to_sequence(&track, player.position)
                 .unwrap_or(item.start);
-            changed |= self
-                .audio
-                .update(item, Window::near(item, position), player.revision);
+            let interval = [frame.saturating_sub(1), frame.saturating_add(2)].map(|frame| {
+                time_from_frame(frame, player.frame_rate)
+                    .and_then(|time| project.timeline_time_to_sequence(&track, time))
+                    .unwrap_or(position)
+            });
+            changed |= self.audio.update(
+                item,
+                Window::in_clip(item, interval),
+                position.saturating_sub(item.start),
+                player.revision,
+            );
         } else {
             self.audio.clear();
         }
         if contextual && context == Some(Context::Ebi) {
-            let elements = sources
-                .and_then(|sources| sources.element_tree(self.focus.as_ref()?))
-                .cloned();
-            if self.tree.elements != elements {
-                self.tree.elements = elements;
+            let source = self.focus.as_ref().and_then(|address| {
+                let sources = sources?;
+                Some((
+                    sources.get(address)?.clone(),
+                    sources.element_tree(address)?.elements.clone(),
+                ))
+            });
+            let (source, elements) = source.unzip();
+            changed |= match (&self.tree.source, &source) {
+                (Some(previous), Some(next)) => !previous.same_description(next),
+                (None, None) => false,
+                _ => true,
+            };
+            self.tree.source = source;
+            let previous = self.tree.elements.as_deref().unwrap_or_default();
+            let next = elements.as_deref().unwrap_or_default();
+            let rebuild = previous.len() != next.len()
+                || previous.iter().zip(next).any(|(old, new)| {
+                    old.id != new.id || old.depth != new.depth || old.kind != new.kind
+                });
+            self.tree.elements = elements;
+            if rebuild {
                 self.tree.rebuild();
                 changed = true;
             }
@@ -213,10 +242,37 @@ impl Pane {
 
     pub fn suspend(&mut self) {
         self.audio.clear();
+        self.tree.hover = None;
+    }
+
+    pub fn hover(&mut self, y: Option<f32>, height: f32) -> bool {
+        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+            return false;
+        }
+        let before = self.tree.hovered_row(height);
+        self.tree.hover = y;
+        before != self.tree.hovered_row(height)
+    }
+
+    pub fn highlight(&self, sources: Option<&FrameSources>, height: f32) -> Option<[[f32; 2]; 4]> {
+        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+            return None;
+        }
+        let frame = sources?.element_tree(self.focus.as_ref()?)?;
+        if !Arc::ptr_eq(&frame.elements, self.tree.elements.as_ref()?) {
+            return None;
+        }
+        let (element, _) = self.tree.row(self.tree.hovered_row(height)?)?;
+        Some(element.quad.map(|point| {
+            frame
+                .transform
+                .transform_point2(Vec2::from_array(point))
+                .to_array()
+        }))
     }
 
     pub fn pending(&self) -> bool {
-        self.audio.running.is_some()
+        self.audio.pending()
             && self.context == Some(Context::Audio)
             && self.menu().1.rgb().is_none()
     }
@@ -232,9 +288,11 @@ impl Pane {
         if self.menu() != (Some(Context::Ebi), Mode::Selection) {
             return false;
         }
-        let offset = self.tree.offset.min(self.tree.limit(height));
-        let index = ((y + offset) / ROW_HEIGHT) as usize;
-        let Some((element, true)) = self.tree.row(index) else {
+        let Some((element, true)) = self
+            .tree
+            .row_at(y, height)
+            .and_then(|row| self.tree.row(row))
+        else {
             return false;
         };
         let id = element.id.clone();
@@ -272,7 +330,7 @@ impl Pane {
                     .audio
                     .plot
                     .as_ref()
-                    .and_then(|result| result.as_ref().ok()?.as_ref())
+                    .and_then(|(_, result)| result.as_ref().ok()?.as_ref())
                     .zip(mode.audio())
                     .map(|(input, plot)| {
                         gpu_audio
@@ -296,9 +354,32 @@ impl Pane {
     }
 }
 
+pub fn draw_highlight(
+    canvas: &Canvas,
+    quad: Option<[[f32; 2]; 4]>,
+    canvas_to_screen: Mat3,
+    clip: Rect,
+) {
+    let Some(quad) = quad else { return };
+    let points = quad.map(|point| canvas_to_screen.transform_point2(Vec2::from_array(point)));
+    if points.iter().any(|point| !point.is_finite()) {
+        return;
+    }
+    let accent = shrimply_preview_provider_nori::selection_color();
+    canvas.save();
+    canvas.clip_rect(ika_rect(clip), ika::draw::Corners::Round(0.0));
+    let painter = TimelinePainter::new(canvas);
+    let [r, g, b, _] = accent.to_array();
+    painter.convex_polygon(&points, Color::new(r, g, b, 0.22), Stroke::none());
+    shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
+    canvas.restore();
+}
+
 #[derive(Default)]
 struct Tree {
     elements: Option<Arc<[RenderedElement]>>,
+    source: Option<Arc<FrameSource>>,
+    hover: Option<f32>,
     visible: Vec<usize>,
     collapsed: HashSet<String>,
     offset: f32,
@@ -338,6 +419,18 @@ impl Tree {
         ))
     }
 
+    fn row_at(&self, y: f32, height: f32) -> Option<usize> {
+        if !(0.0..height).contains(&y) {
+            return None;
+        }
+        let index = ((y + self.offset.min(self.limit(height))) / ROW_HEIGHT) as usize;
+        (index < self.visible.len()).then_some(index)
+    }
+
+    fn hovered_row(&self, height: f32) -> Option<usize> {
+        self.row_at(self.hover?, height)
+    }
+
     fn limit(&self, height: f32) -> f32 {
         (self.visible.len() as f32 * ROW_HEIGHT - height).max(0.0)
     }
@@ -367,9 +460,18 @@ impl Tree {
         let stop = (first + (bounds.height() / ROW_HEIGHT) as usize + 2).min(self.visible.len());
         for index in first..stop {
             let (element, expandable) = self.row(index).expect("visible tree row");
-            let label = element.kind.map(|kind| format!("<{kind}>  {}", element.id));
+            let kind = element.kind.unwrap_or("Group");
+            let utilities = self
+                .source
+                .as_ref()
+                .and_then(|source| source.element_utilities(&element.id));
+            let label = if let Some(utilities) = utilities {
+                format!("<{kind} class=\"{utilities}\">")
+            } else {
+                format!("<{kind}>")
+            };
             Row {
-                label: label.as_deref().unwrap_or(&element.id),
+                label: &label,
                 depth: element.depth,
                 expanded: expandable.then(|| !self.collapsed.contains(&element.id)),
             }
@@ -382,13 +484,11 @@ impl Tree {
                     ROW_HEIGHT,
                 ),
                 color,
-                false,
+                self.hovered_row(bounds.height()) == Some(index),
             );
         }
     }
 }
-
-type AudioResult = Result<Option<Vec<[f32; 2]>>, String>;
 
 struct AudioInput {
     id: u64,
@@ -397,84 +497,84 @@ struct AudioInput {
 
 struct AudioWork {
     cancel: Arc<AtomicBool>,
-    result: mpsc::Receiver<AudioResult>,
+    request: mpsc::SyncSender<Window>,
+    result: mpsc::Receiver<(Window, spectrogram::Samples)>,
+}
+
+impl Drop for AudioWork {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
 struct Audio {
-    key: Option<(uuid::Uuid, u64, Window)>,
+    key: Option<(uuid::Uuid, u64)>,
     running: Option<AudioWork>,
-    plot: Option<Result<Option<AudioInput>, String>>,
-}
-
-impl Drop for Audio {
-    fn drop(&mut self) {
-        self.clear();
-    }
+    requested: Option<Window>,
+    plot: Option<(Window, Result<Option<AudioInput>, String>)>,
+    position: Time,
 }
 
 impl Audio {
     fn clear(&mut self) {
-        if let Some(work) = self.running.as_ref() {
-            work.cancel.store(true, Ordering::Relaxed);
-        }
-        self.key = None;
-        self.plot = None;
+        *self = Self::default();
     }
 
-    fn update(&mut self, item: &AudioItem, window: Window, revision: u64) -> bool {
-        let key = (item.id, revision, window);
+    fn pending(&self) -> bool {
+        self.running.is_some() && self.requested != self.plot.as_ref().map(|(window, _)| *window)
+    }
+
+    fn update(&mut self, item: &AudioItem, window: Window, position: Time, revision: u64) -> bool {
+        let key = (item.id, revision);
         let mut changed = false;
-        if let Some(work) = self.running.as_ref() {
-            match work.result.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => {
-                    if self.key != Some(key) && self.key.is_some() {
-                        self.clear();
-                        changed = true;
-                    }
-                    return changed;
+        if self.key != Some(key) {
+            self.clear();
+            self.key = Some(key);
+            changed = true;
+            let (request, windows) = mpsc::sync_channel(1);
+            let (send, result) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = cancel.clone();
+            let item = item.clone();
+            match std::thread::Builder::new()
+                .name("clip-spectrogram".into())
+                .spawn(move || {
+                    spectrogram::render_windows(&item, windows, send, move || {
+                        stop.load(Ordering::Relaxed)
+                    })
+                }) {
+                Ok(_) => {
+                    self.running = Some(AudioWork {
+                        cancel,
+                        request,
+                        result,
+                    })
                 }
-                completed => {
-                    if self.key == Some(key) && !work.cancel.load(Ordering::Relaxed) {
-                        self.plot = Some(
-                            completed
-                                .unwrap_or_else(|_| Err("Spectrogram worker stopped".into()))
-                                .map(|samples| {
-                                    samples.map(|samples| {
-                                        static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
-                                        AudioInput {
-                                            id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
-                                            samples,
-                                        }
-                                    })
-                                }),
-                        );
-                        changed = true;
-                    } else {
-                        self.key = None;
-                    }
-                    self.running = None;
-                }
+                Err(error) => self.plot = Some((window, Err(error.to_string()))),
             }
         }
-        if self.key == Some(key) {
-            return changed;
+        changed |= self.position != position && self.plot.is_some();
+        self.position = position;
+        if let Some(work) = &self.running {
+            if let Some((window, samples)) = work.result.try_iter().last() {
+                let samples = samples.map(|samples| {
+                    samples.map(|samples| {
+                        static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
+                        AudioInput {
+                            id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
+                            samples,
+                        }
+                    })
+                });
+                self.plot = Some((window, samples));
+                changed = true;
+            }
+            if self.requested != Some(window) && work.request.try_send(window).is_ok() {
+                self.requested = Some(window);
+            }
         }
-        self.key = Some(key);
-        self.plot = None;
-        let (send, result) = mpsc::sync_channel(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
-        let item = item.clone();
-        match std::thread::Builder::new()
-            .name("clip-spectrogram".into())
-            .spawn(move || {
-                let _ = send.send(window.render(&item, move || stop.load(Ordering::Relaxed)));
-            }) {
-            Ok(_) => self.running = Some(AudioWork { cancel, result }),
-            Err(error) => self.plot = Some(Err(error.to_string())),
-        }
-        true
+        changed
     }
 
     fn draw(
@@ -486,10 +586,10 @@ impl Audio {
         image: Option<&TextureView>,
     ) {
         let font = FontId::proportional(12.0);
-        let (Some((_, _, window)), Some(image)) = (self.key, image) else {
+        let (Some((window, _)), Some(image)) = (&self.plot, image) else {
             let message = match self.plot.as_ref() {
-                Some(Ok(None)) => text("No preview available"),
-                Some(Err(error)) => std::borrow::Cow::Borrowed(error.as_str()),
+                Some((_, Ok(None))) => text("No preview available"),
+                Some((_, Err(error))) => std::borrow::Cow::Borrowed(error.as_str()),
                 _ => text("Preparing audio…"),
             };
             painter.system_text_ellipsized(bounds, message, font, color);
@@ -528,6 +628,19 @@ impl Audio {
             1.0,
             ImageSampling::Linear,
         );
+        if mode != Mode::Spectrum && (window.start..=window.end).contains(&self.position) {
+            let fraction = time_ratio_f64(
+                self.position.saturating_sub(window.start),
+                window.end.saturating_sub(window.start),
+            );
+            let x = 8.0 + width * fraction as f32;
+            shrimply_preview_provider_nori::draw_control_line(
+                painter.canvas(),
+                vec2(x, 8.0),
+                vec2(x, height + 8.0),
+                shrimply_preview_provider_nori::selection_color(),
+            );
+        }
         let y = if mode == Mode::StereoWaveform {
             [height * 0.25, height * 0.75]
         } else {

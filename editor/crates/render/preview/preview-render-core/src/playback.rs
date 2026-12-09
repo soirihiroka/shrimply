@@ -61,6 +61,17 @@ pub fn apply_interaction_edit(
     committed
 }
 
+pub fn toggle_in_range(player: &SharedPlayerState, range: Option<[Time; 2]>) {
+    let snapshot = player_state::snapshot(player);
+    if !snapshot.playing
+        && let Some([start, end]) = range
+        && (snapshot.position < start || snapshot.position >= end)
+    {
+        player_state::seek_time(player, start);
+    }
+    player_state::toggle_playing(player);
+}
+
 pub struct PreviewMediaUpdate<F> {
     pub visual: Option<VideoEvent<F>>,
     pub toolbar_changed: bool,
@@ -83,6 +94,7 @@ struct State<F> {
     latest_revision: Rc<Cell<u64>>,
     pipeline: RefCell<pipeline::Pipeline>,
     stopped: Cell<bool>,
+    record_performance: bool,
     visible: Cell<bool>,
     scope_target: RefCell<Option<Arc<ItemAddress>>>,
     preview_extent: Cell<Option<[u32; 2]>>,
@@ -165,7 +177,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
     pub fn new(
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
-        playback_performance: playback_performance::SharedCollector,
+        playback_performance: Option<playback_performance::SharedCollector>,
         preferences: preferences_store::SharedPreferences,
         read_only: bool,
         spawn: impl FnOnce(
@@ -180,11 +192,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
             gpu_host_memory_gib: preference.gpu_host_memory_gib,
         };
-        let performance_observer = playback_performance.clone();
-        let observer = Arc::new(move |event| {
-            playback_performance::record_render_event(&performance_observer, event);
+        let record_performance = playback_performance.is_some();
+        let observer = playback_performance.map(|performance| -> PlaybackRenderObserver {
+            Arc::new(move |event| playback_performance::record_render_event(&performance, event))
         });
-        let (video_tx, video_rx) = spawn(initial_project, resource_config, Some(observer));
+        let (video_tx, video_rx) = spawn(initial_project, resource_config, observer);
         let snapshot = player_state::snapshot(&player_state);
         let media = Self {
             inner: Rc::new(State {
@@ -198,6 +210,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 latest_revision: Rc::new(Cell::new(snapshot.revision)),
                 pipeline: RefCell::new(pipeline::Pipeline::default()),
                 stopped: Cell::new(false),
+                record_performance,
                 visible: Cell::new(true),
                 scope_target: RefCell::default(),
                 preview_extent: Cell::default(),
@@ -785,7 +798,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                         || project_change.is_some_and(|change| change.video || change.audio))
                 {
                     let previous_position = last_position.get();
-                    if snapshot.playing && natural_playback && position_changed {
+                    if media.inner.record_performance
+                        && snapshot.playing
+                        && natural_playback
+                        && position_changed
+                    {
                         shrimply_profiling::increment("Preview requests / Playback clock steps");
                         if snapshot.playback_speed
                             == shrimply_project_document::project::default_playback_speed()

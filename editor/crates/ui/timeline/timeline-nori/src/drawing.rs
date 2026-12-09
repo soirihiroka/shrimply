@@ -290,7 +290,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
 
     if blur_ruler {
         const BLUR_SIGMA: f32 = 9.0;
-        const TINT_ALPHA: f32 = 0.65;
+        const TINT_ALPHA: f32 = 0.82;
         let scrolled = (view.scroll_y / f64::from(BLUR_SIGMA)).min(1.0) as f32;
         Background::Gaussian {
             tint: theme

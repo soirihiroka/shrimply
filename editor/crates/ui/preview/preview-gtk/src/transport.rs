@@ -2,10 +2,60 @@ use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_components_gtk::layout::TRANSPORT_ROW_MIN_WIDTH;
+use shrimply_components_gtk::{layout::TRANSPORT_ROW_MIN_WIDTH, ui::I18nWidgetExt};
+
+use crate::preview_toolbar;
 
 use crate::{player_state, project::Time};
 use player_state::{SharedPlayerState, Snapshot};
+
+pub(crate) fn play_button(
+    player: &SharedPlayerState,
+    range: Option<Rc<Cell<Option<[Time; 2]>>>>,
+) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(preview_toolbar::PLAY_ICON);
+    button.add_css_class("flat");
+    let update = |button: &gtk::Button, playing| {
+        let (icon, label) = if playing {
+            (preview_toolbar::PAUSE_ICON, "Pause")
+        } else {
+            (preview_toolbar::PLAY_ICON, "Play")
+        };
+        button.set_icon_name(icon);
+        button.set_tooltip_i18n(label);
+    };
+    update(&button, player_state::snapshot(player).playing);
+    let weak = button.downgrade();
+    let alive = weak.clone();
+    let state = Rc::downgrade(player);
+    player_state::connect_while_alive_named(
+        player,
+        "playback button",
+        move || alive.upgrade().is_some(),
+        move |event| {
+            if matches!(event, player_state::PlayerEvent::State(_))
+                && let (Some(button), Some(state)) = (weak.upgrade(), state.upgrade())
+            {
+                update(&button, player_state::snapshot(&state).playing);
+            }
+        },
+    );
+    let player = player.clone();
+    button.connect_clicked(move |_| {
+        shrimply_preview_render_core::playback::toggle_in_range(
+            &player,
+            range.as_ref().and_then(|range| range.get()),
+        );
+    });
+    button
+}
+
+pub(crate) fn seek_scale() -> gtk::Scale {
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+    scale.set_draw_value(false);
+    scale.set_hexpand(true);
+    scale
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeekInput {
@@ -18,11 +68,19 @@ pub(super) struct PlaybarSeek {
     input: Cell<Option<SeekInput>>,
     pending: Cell<Option<Time>>,
     syncing: Cell<bool>,
+    range: Option<Rc<Cell<Option<[Time; 2]>>>>,
 }
 
 impl PlaybarSeek {
-    pub(super) fn attach(scale: &gtk::Scale, player: &SharedPlayerState) -> Rc<Self> {
-        let seek = Rc::new(Self::default());
+    pub(super) fn attach(
+        scale: &gtk::Scale,
+        player: &SharedPlayerState,
+        range: Option<Rc<Cell<Option<[Time; 2]>>>>,
+    ) -> Rc<Self> {
+        let seek = Rc::new(Self {
+            range,
+            ..Self::default()
+        });
         let events = gtk::EventControllerLegacy::new();
         events.set_propagation_phase(gtk::PropagationPhase::Capture);
         events.connect_event({
@@ -92,10 +150,16 @@ impl PlaybarSeek {
         if self.input.get().is_some() {
             return;
         }
-        let position = snapshot.position.as_secs_f64();
+        let [start, end] = self
+            .range
+            .as_ref()
+            .and_then(|range| range.get())
+            .unwrap_or([Time::ZERO, snapshot.duration.max(snapshot.position)]);
+        let start = start.as_secs_f64();
+        let end = end.as_secs_f64().max(start + 0.01);
         self.syncing.set(true);
-        scale.set_range(0.0, snapshot.duration.as_secs_f64().max(position).max(0.01));
-        scale.set_value(position);
+        scale.set_range(start, end);
+        scale.set_value(snapshot.position.as_secs_f64());
         self.syncing.set(false);
     }
 

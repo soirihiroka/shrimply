@@ -1,7 +1,7 @@
 use super::{Compositor, PreviewFrame};
 use ika_video_render::Buffer;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
 use shrimply_project_document::project::{ItemAddress, Project, Time};
 use std::sync::Arc;
@@ -154,7 +154,7 @@ pub fn spawn_worker(
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
-    spawn(project, config, observer, wake, true)
+    spawn(project, config, observer, wake, true, None)
 }
 
 pub fn spawn_snapshot_worker(
@@ -162,7 +162,15 @@ pub fn spawn_snapshot_worker(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
-    spawn(project, config, observer, None, false)
+    spawn(project, config, observer, None, false, None)
+}
+
+pub fn spawn_inspection_worker(
+    project: Project,
+    config: RenderResourceConfig,
+    target: CaptureTarget,
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
+    spawn(project, config, None, None, false, Some(target))
 }
 
 fn spawn(
@@ -171,10 +179,11 @@ fn spawn(
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
     live_inputs: bool,
+    target: Option<CaptureTarget>,
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     let (sender, events, mut channels) = channels(observer, wake);
     channels.live_inputs = live_inputs;
-    std::thread::spawn(move || worker::<Frame>(project, config, channels));
+    std::thread::spawn(move || run(project, config, channels, target));
     (sender, events)
 }
 
@@ -183,6 +192,15 @@ pub fn worker<F: From<Frame> + Send + 'static>(
     config: RenderResourceConfig,
     channels: VideoWorkerChannels<F>,
 ) {
+    run(project, config, channels, None);
+}
+
+fn run<F: From<Frame> + Send + 'static>(
+    project: Project,
+    config: RenderResourceConfig,
+    channels: VideoWorkerChannels<F>,
+    target: Option<CaptureTarget>,
+) {
     let mut compositor = match Compositor::new() {
         Ok(compositor) => compositor,
         Err(error) => {
@@ -190,6 +208,7 @@ pub fn worker<F: From<Frame> + Send + 'static>(
             return;
         }
     };
+    compositor.set_capture_target(target);
     let _ = compositor.renderer.warmup();
     run_gpu_worker(compositor, project, config, channels);
 }

@@ -86,6 +86,17 @@ impl Scene {
         Some(TimelineContextTarget::Gap)
     }
 
+    pub fn context_item(&self) -> Option<&ItemAddress> {
+        self.context.item.as_ref()
+    }
+
+    pub fn context_track(&self) -> Option<&TrackAddress> {
+        self.context
+            .track
+            .as_ref()
+            .or(self.context.folded_track.as_ref())
+    }
+
     pub fn context_menu_checked(&self, action: ContextMenuAction) -> Option<bool> {
         match action {
             ContextMenuAction::ShowTools => Some(self.show_tools),

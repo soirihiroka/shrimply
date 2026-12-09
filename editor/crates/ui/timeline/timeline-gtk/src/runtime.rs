@@ -7,6 +7,7 @@ pub(super) struct TimelineRuntime {
     pub(super) renderer: TimelineRenderer,
     pub(super) animation_tick_active: bool,
     pub(super) video_recording: Option<video_recording::VideoRecording>,
+    pub(super) show_properties: Box<ShowProperties>,
     pub(super) active_context_menu: Option<crate::context_menu::PresentedMenu>,
 }
 impl TimelineRuntime {
@@ -17,6 +18,7 @@ impl TimelineRuntime {
         preferences: preferences_store::SharedPreferences,
         property_clipboard: shrimply_property_transfer::SharedClipboard,
         playback_performance: playback_performance::SharedCollector,
+        show_properties: Box<ShowProperties>,
     ) -> Self {
         use shrimply_timeline_nori::scene::{Options, RulerBackdrop, Scene};
 
@@ -37,6 +39,7 @@ impl TimelineRuntime {
             renderer: TimelineRenderer::new(),
             animation_tick_active: false,
             video_recording: None,
+            show_properties,
             active_context_menu: None,
         }
     }

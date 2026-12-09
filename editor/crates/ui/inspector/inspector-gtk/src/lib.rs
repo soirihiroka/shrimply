@@ -14,10 +14,11 @@ mod list;
 mod preview;
 mod progress;
 mod project;
+mod properties;
 mod section;
 
-pub use shrimply_inspector_core::INSPECTOR_MIN_WIDTH;
 pub use shrimply_inspector_core::project::{INFO_PAGE, SETTINGS_PAGE};
+pub use shrimply_inspector_core::{INSPECTOR_MIN_WIDTH, InspectorTarget};
 
 pub const CLIP_GAIN_EDITOR_CLASS: &str = "clip-gain-editor";
 
@@ -52,7 +53,7 @@ use crate::selection_state::SharedSelectionState;
 use gtk::glib;
 use gtk::prelude::*;
 use shrimply_editor_state::preferences::SharedPreferences;
-use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController, InspectorTarget};
+use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController};
 use shrimply_inspector_ffi::InspectorHost;
 use shrimply_project_document::project::{ItemAddress, Project};
 
@@ -82,6 +83,8 @@ struct InspectorState {
 }
 
 impl InspectorHost for InspectorState {
+    const INLINE_PROPERTIES: bool = false;
+
     fn format_date(seconds: i64) -> Option<String> {
         info::format_date(seconds)
     }
@@ -149,6 +152,21 @@ impl InspectorContext {
     }
 }
 
+pub struct Inspector {
+    pub widget: gtk::Widget,
+    state: Rc<InspectorState>,
+}
+
+impl Inspector {
+    pub fn show_properties(&self, anchor: &gtk::Widget, target: InspectorTarget) {
+        let Some(category_bar) = self.state.category_bar.upgrade() else {
+            return;
+        };
+        let context = self.state.context(target, None, category_bar);
+        properties::show(anchor, &context);
+    }
+}
+
 pub fn new(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
@@ -157,7 +175,7 @@ pub fn new(
     preferences: SharedPreferences,
     fallback_focus: gtk::Widget,
     property_clipboard: shrimply_property_transfer::SharedClipboard,
-) -> gtk::Widget {
+) -> Inspector {
     let project_dialog = preview_focus.is_none();
     let preview_focus = preview_focus.unwrap_or_else(preview_focus::new);
     let core = InspectorState::configure_inspector(
@@ -257,7 +275,42 @@ pub fn new(
 
     reconcile(&content, &category_bar, &scrolled, &state);
 
-    layout.upcast()
+    Inspector {
+        widget: layout.upcast(),
+        state,
+    }
+}
+
+impl InspectorState {
+    fn context(
+        &self,
+        target: InspectorTarget,
+        preview_item: Option<ItemAddress>,
+        category_bar: gtk::Box,
+    ) -> InspectorContext {
+        InspectorContext {
+            inspector_core: self.core.clone(),
+            project: self.project.clone(),
+            player_state: self.player_state.clone(),
+            selected_item: match &target {
+                InspectorTarget::Item(item) | InspectorTarget::Transition { item, .. } => {
+                    Some(item.clone())
+                }
+                _ => None,
+            },
+            preferences: self.preferences.clone(),
+            preview_focus: self.preview_focus.clone(),
+            preview_item,
+            keyframe_graph_views: self.keyframe_graph_views.clone(),
+            listener_scope: Rc::new(()),
+            refresh: self.refresh.clone(),
+            list_target: target,
+            list_state: self.list_state.clone(),
+            media_properties: self.media_properties.clone(),
+            category_bar,
+            ebi_drafts: self.ebi_drafts.clone(),
+        }
+    }
 }
 
 fn queue_refresh(state: &Rc<InspectorState>) {
@@ -332,12 +385,6 @@ fn reconcile(
         state.mounted.borrow_mut().take();
         *state.active_inspector.borrow_mut() = Some(target.clone());
     }
-    let selected_item = match &target {
-        InspectorTarget::Item(item) | InspectorTarget::Transition { item, .. } => {
-            Some(item.clone())
-        }
-        _ => None,
-    };
     let focused_preview = preview_focus::snapshot(&state.preview_focus);
     let (preview_item, keep_focus) = if let InspectorTarget::Item(item) = &target {
         let project = state.project.borrow();
@@ -363,23 +410,7 @@ fn reconcile(
         preview_focus::clear(&state.preview_focus);
     }
 
-    let context = InspectorContext {
-        inspector_core: state.core.clone(),
-        project: state.project.clone(),
-        player_state: state.player_state.clone(),
-        selected_item,
-        preferences: state.preferences.clone(),
-        preview_focus: state.preview_focus.clone(),
-        preview_item,
-        keyframe_graph_views: state.keyframe_graph_views.clone(),
-        listener_scope: Rc::new(()),
-        refresh: state.refresh.clone(),
-        list_target: target,
-        list_state: state.list_state.clone(),
-        media_properties: state.media_properties.clone(),
-        category_bar: category_bar.clone(),
-        ebi_drafts: state.ebi_drafts.clone(),
-    };
+    let context = state.context(target, preview_item, category_bar.clone());
     let mut document = InspectorState::inspector_document(&state.core);
     if state.project_settings_only {
         document
