@@ -21,6 +21,7 @@ pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
             crate::Source::Video(video) => {
                 (video.native().width(), video.native().height()) == size
             }
+            crate::Source::Image(image) => image.size() == [size.0, size.1] && image.is_opaque(),
             // Ika's straight-alpha output already clears RGB in transparent pixels.
             crate::Source::Generated(frame) => {
                 background == 0
