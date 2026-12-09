@@ -397,7 +397,10 @@ impl Renderer {
         } else {
             vk::AccessFlags2::TRANSFER_READ
         };
-        let native = unsafe { &mut *(*mapped.frame.as_mut_ptr()).data[0].cast::<sys::AVVkFrame>() };
+        let native = unsafe { (*mapped.frame.as_mut_ptr()).data[0].cast::<sys::AVVkFrame>() };
+        if native.is_null() {
+            return Err("Missing native Vulkan Video frame".into());
+        }
         let frames = unsafe { (*mapped.frame.as_ptr()).hw_frames_ctx };
         let frames = unsafe { (*frames).data.cast::<sys::AVHWFramesContext>() };
         let vulkan_frames = unsafe { &*(*frames).hwctx.cast::<sys::AVVulkanFramesContext>() };
@@ -411,6 +414,7 @@ impl Renderer {
             frame: native,
             unlock: vulkan_frames.unlock_frame,
         };
+        let native = unsafe { &mut *native };
         let mut waits = Vec::new();
         let mut signals = Vec::new();
         let image_count = native.img.iter().take_while(|image| **image != 0).count();
@@ -422,17 +426,29 @@ impl Renderer {
         let mut barriers = Vec::new();
         let native_decode = mapped.context.is_none();
         for index in 0..image_count {
-            if native_decode
-                && ![vk::QUEUE_FAMILY_IGNORED, self.device.family]
+            let (producer_stage, producer_access) = if native_decode {
+                if ![vk::QUEUE_FAMILY_IGNORED, self.device.family]
                     .contains(&native.queue_family[index])
-            {
-                return Err("Vulkan Video frame is owned by a different queue family".into());
-            }
+                {
+                    return Err("Vulkan Video frame is owned by a different queue family".into());
+                }
+                if native.sem[index] == 0 {
+                    return Err("Vulkan Video frame has no producer semaphore".into());
+                }
+                // The timeline wait makes decoder writes visible to this queue.
+                // Video-decode access masks are not valid on every compositor queue.
+                (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE)
+            } else {
+                (
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    vk::AccessFlags2::from_raw(native.access[index] as _),
+                )
+            };
             barriers.push(
                 vk::ImageMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_stage_mask(producer_stage)
                     .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                    .src_access_mask(vk::AccessFlags2::from_raw(native.access[index] as _))
+                    .src_access_mask(producer_access)
                     .dst_access_mask(access)
                     .old_layout(vk::ImageLayout::from_raw(native.layout[index]))
                     .new_layout(image_layout)
