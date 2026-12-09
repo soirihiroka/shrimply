@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shrimply-preview-qt/src/timeline_bridge.cxx.h"
+
 #include <QQuickFramebufferObject>
 #include <QPoint>
 #include <QPointF>
@@ -10,20 +12,6 @@
 #include <QVariantList>
 
 namespace shrimply {
-
-// Matches TimelineActionResult in the Rust Qt adapter.
-enum class TimelineActionResult : std::uint8_t {
-    Completed,
-    CopyFrame,
-    SaveFrame,
-    Error,
-    ShowInFolder,
-    ConfirmDeleteTrack,
-    SetClipboardMarker,
-    PasteClipboard,
-    AdjustClipSpeed,
-    Unhandled,
-};
 
 void force_opengl();
 QString fixed_font_family();
@@ -92,7 +80,7 @@ protected:
 private:
     void previewDrop(QDropEvent *event, bool entering);
     bool handleFileImportResult(std::uint8_t result);
-    void handleActionResult(TimelineActionResult result, const QString &menuLabel = {});
+    void handleActionResult(TimelineActionResult result);
     qreal tools_progress_ = 1.0;
     qreal audio_monitor_progress_ = 1.0;
     bool middle_mouse_grabbed_ = false;

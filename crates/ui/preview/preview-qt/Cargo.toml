@@ -2,8 +2,10 @@
 name = "shrimply-preview-qt"
 version = "0.1.0"
 edition = "2024"
+links = "shrimply-preview-qt"
 
 [dependencies]
+cxx.workspace = true
 shrimply-preview-runtime.workspace = true
 shrimply-components-core.workspace = true
 shrimply-surface-gl = { workspace = true }
@@ -25,3 +27,6 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+cxx-qt-build.workspace = true

@@ -119,12 +119,6 @@ extern "C" std::size_t shrimply_qt_timeline_source_deletion_path(std::uint8_t *o
                                                                 std::size_t capacity);
 extern "C" bool shrimply_qt_timeline_confirm_source_deletion(bool remove);
 extern "C" std::size_t shrimply_qt_timeline_prepare_context_menu(float x, float y);
-extern "C" std::size_t shrimply_qt_timeline_context_menu_label(std::size_t index,
-                                                                 std::uint8_t *output,
-                                                                 std::size_t capacity);
-extern "C" std::size_t shrimply_qt_timeline_context_menu_icon(std::size_t index,
-                                                            std::uint8_t *output,
-                                                            std::size_t capacity);
 extern "C" std::size_t shrimply_qt_timeline_context_menu_count();
 extern "C" std::uint8_t shrimply_qt_timeline_context_menu_kind(std::size_t index);
 extern "C" bool shrimply_qt_timeline_context_menu_enabled(std::size_t index);
@@ -136,19 +130,7 @@ extern "C" double shrimply_qt_timeline_context_menu_minimum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_maximum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_step(std::size_t index);
 extern "C" void shrimply_qt_timeline_set_context_menu_control(std::size_t index, double value);
-struct ClipSpeedDialogValues {
-    double percentage;
-    double minimum;
-    double maximum;
-    double step;
-};
-extern "C" ClipSpeedDialogValues shrimply_qt_clip_speed_dialog_values();
-extern "C" void shrimply_qt_finish_clip_speed_dialog(bool apply, double percentage);
-extern "C" shrimply::TimelineActionResult shrimply_qt_timeline_key(
-    std::uint32_t key, std::uint32_t modifiers, bool cancel);
 extern "C" bool shrimply_qt_preview_copy_shortcut(std::uint32_t key, std::uint32_t modifiers);
-extern "C" shrimply::TimelineActionResult shrimply_qt_timeline_activate_context_menu_item(
-    std::size_t index);
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_width();
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_height();
 extern "C" std::size_t shrimply_qt_timeline_copy_context_frame(std::uint8_t *output,
@@ -637,16 +619,14 @@ QVariantList TimelineSurface::contextMenuItems() const {
     QVariantList items;
     const std::size_t count = shrimply_qt_timeline_context_menu_count();
     for (std::size_t index = 0; index < count; ++index) {
-        std::uint8_t buffer[256];
-        shrimply_qt_timeline_context_menu_label(index, buffer, sizeof(buffer));
+        const auto text = timeline_context_menu_text(index);
         QVariantMap item;
         item.insert(QStringLiteral("index"), static_cast<qulonglong>(index));
         item.insert(QStringLiteral("kind"), shrimply_qt_timeline_context_menu_kind(index));
         item.insert(QStringLiteral("label"),
-                    QString::fromUtf8(reinterpret_cast<const char *>(buffer)));
-        shrimply_qt_timeline_context_menu_icon(index, buffer, sizeof(buffer));
+                    QString::fromUtf8(text.label.data(), text.label.size()));
         item.insert(QStringLiteral("icon"),
-                    QString::fromUtf8(reinterpret_cast<const char *>(buffer)));
+                    QString::fromUtf8(text.icon.data(), text.icon.size()));
         item.insert(QStringLiteral("enabled"),
                     shrimply_qt_timeline_context_menu_enabled(index));
         const std::int8_t checked = shrimply_qt_timeline_context_menu_checked(index);
@@ -790,22 +770,19 @@ void TimelineSurface::setContextMenuControl(int index, qreal value) {
 }
 
 void TimelineSurface::activateContextMenuItem(int index) {
-    const auto items = contextMenuItems();
-    if (index < 0 || index >= items.size()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= shrimply_qt_timeline_context_menu_count()) {
         return;
     }
-    const auto result =
-        shrimply_qt_timeline_activate_context_menu_item(static_cast<std::size_t>(index));
-    handleActionResult(result, items.at(index).toMap().value(QStringLiteral("label")).toString());
+    handleActionResult(activate_timeline_context_menu_item(static_cast<std::size_t>(index)));
 }
 
 void TimelineSurface::finishClipSpeedDialog(bool apply, qreal percentage) {
-    shrimply_qt_finish_clip_speed_dialog(apply, percentage);
+    finish_clip_speed_dialog(apply, percentage);
     update();
 }
 
 void TimelineSurface::keyPressEvent(QKeyEvent *event) {
-    const auto result = shrimply_qt_timeline_key(
+    const auto result = timeline_key(
         event->key(), event->modifiers().toInt(), event->key() == Qt::Key_Escape);
     if (result == TimelineActionResult::Unhandled) {
         event->ignore();
@@ -815,7 +792,7 @@ void TimelineSurface::keyPressEvent(QKeyEvent *event) {
     event->accept();
 }
 
-void TimelineSurface::handleActionResult(TimelineActionResult result, const QString &menuLabel) {
+void TimelineSurface::handleActionResult(TimelineActionResult result) {
     switch (result) {
     case TimelineActionResult::Completed:
     case TimelineActionResult::Unhandled:
@@ -857,9 +834,9 @@ void TimelineSurface::handleActionResult(TimelineActionResult result, const QStr
         break;
     }
     case TimelineActionResult::AdjustClipSpeed: {
-        const auto values = shrimply_qt_clip_speed_dialog_values();
-        emit clipSpeedDialogRequested(menuLabel, values.percentage, values.minimum, values.maximum,
-                                      values.step);
+        const auto values = clip_speed_dialog_values();
+        emit clipSpeedDialogRequested(QString::fromUtf8(values.title.data(), values.title.size()),
+                                      values.percentage, values.minimum, values.maximum, values.step);
         break;
     }
     }

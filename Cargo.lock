@@ -9354,6 +9354,8 @@ dependencies = [
 name = "shrimply-preview-qt"
 version = "0.1.0"
 dependencies = [
+ "cxx",
+ "cxx-qt-build",
  "panko",
  "shrimply-audio-engine",
  "shrimply-components-core",

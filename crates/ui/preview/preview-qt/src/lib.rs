@@ -2,6 +2,7 @@ mod preview;
 mod renderer;
 pub mod shortcuts;
 mod system_cursor;
+mod timeline_bridge;
 
 pub use preview::ToolkitPreview;
 
@@ -30,6 +31,7 @@ use shrimply_timeline_qt::{
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::path::PathBuf;
+use timeline_bridge::ffi::{ClipSpeedDialogValues, TimelineActionResult, TimelineMenuText};
 
 struct Surfaces {
     preferences: preferences_store::SharedPreferences,
@@ -819,62 +821,24 @@ pub extern "C" fn shrimply_qt_timeline_prepare_context_menu(x: f32, y: f32) -> u
     entries.len()
 }
 
-#[unsafe(no_mangle)]
-/// # Safety
-///
-/// When `capacity` is nonzero, `output` must point to `capacity` writable bytes.
-pub unsafe extern "C" fn shrimply_qt_timeline_context_menu_label(
-    index: usize,
-    output: *mut u8,
-    capacity: usize,
-) -> usize {
-    let label = SURFACES.with_borrow(|surfaces| {
-        surfaces.as_ref().map_or_else(String::new, |surfaces| {
-            match surfaces.timeline_menu.entries().get(index) {
-                Some(shrimply_timeline_qt::MenuEntry::Action(item)) => {
-                    surfaces.timeline.context_menu().label(*item)
-                }
-                Some(shrimply_timeline_qt::MenuEntry::Control(control)) => control.label(),
-                Some(shrimply_timeline_qt::MenuEntry::Separator) | None => "".into(),
-            }
-            .into_owned()
-        })
-    });
-    unsafe { write_menu_text(&label, output, capacity) }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-///
-/// When `capacity` is nonzero, `output` must point to `capacity` writable bytes.
-pub unsafe extern "C" fn shrimply_qt_timeline_context_menu_icon(
-    index: usize,
-    output: *mut u8,
-    capacity: usize,
-) -> usize {
-    let icon = SURFACES.with_borrow(|surfaces| {
-        surfaces
-            .as_ref()
-            .and_then(|surfaces| surfaces.timeline_menu.entries().get(index))
-            .and_then(|entry| match entry {
-                shrimply_timeline_qt::MenuEntry::Action(item) => item.action.icon(),
-                _ => None,
-            })
-            .unwrap_or_default()
-    });
-    unsafe { write_menu_text(icon, output, capacity) }
-}
-
-unsafe fn write_menu_text(label: &str, output: *mut u8, capacity: usize) -> usize {
-    let bytes = label.as_bytes();
-    if capacity > 0 {
-        let length = bytes.len().min(capacity - 1);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, length);
-            output.add(length).write(0);
+fn timeline_context_menu_text(index: usize) -> TimelineMenuText {
+    use shrimply_timeline_qt::MenuEntry;
+    SURFACES.with_borrow(|surfaces| {
+        let Some(surfaces) = surfaces.as_ref() else {
+            return TimelineMenuText::default();
+        };
+        match surfaces.timeline_menu.entries().get(index) {
+            Some(MenuEntry::Action(item)) => TimelineMenuText {
+                label: surfaces.timeline.context_menu().label(*item).into_owned(),
+                icon: item.action.icon().unwrap_or_default().into(),
+            },
+            Some(MenuEntry::Control(control)) => TimelineMenuText {
+                label: control.label().into_owned(),
+                icon: String::new(),
+            },
+            Some(MenuEntry::Separator) | None => TimelineMenuText::default(),
         }
-    }
-    bytes.len()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1000,25 +964,7 @@ pub extern "C" fn shrimply_qt_timeline_set_context_menu_control(index: usize, va
     });
 }
 
-// Matches TimelineActionResult in gpu_surface.h.
-#[repr(u8)]
-pub enum TimelineActionResult {
-    Completed,
-    CopyFrame,
-    SaveFrame,
-    Error,
-    ShowInFolder,
-    ConfirmDeleteTrack,
-    SetClipboardMarker,
-    PasteClipboard,
-    AdjustClipSpeed,
-    Unhandled,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(
-    index: usize,
-) -> TimelineActionResult {
+fn activate_timeline_context_menu_item(index: usize) -> TimelineActionResult {
     tracing::debug!(index, "activating Qt timeline context menu item");
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
@@ -1043,12 +989,7 @@ pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_key(
-    key: u32,
-    flags: u32,
-    cancel: bool,
-) -> TimelineActionResult {
+fn timeline_key(key: u32, flags: u32, cancel: bool) -> TimelineActionResult {
     use preferences_store::shortcuts::{self as bindings, Platform, Scope};
     use shrimply_timeline_qt::KeyAction;
     SURFACES.with_borrow_mut(|surfaces| {
@@ -1154,34 +1095,25 @@ fn timeline_action_result(
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub struct ClipSpeedDialogValues {
-    percentage: f64,
-    minimum: f64,
-    maximum: f64,
-    step: f64,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_clip_speed_dialog_values() -> ClipSpeedDialogValues {
+fn clip_speed_dialog_values() -> ClipSpeedDialogValues {
     SURFACES.with_borrow(|surfaces| {
-        surfaces
+        let adjustment = surfaces
             .as_ref()
             .and_then(|surfaces| surfaces.clip_speed_adjustment.as_ref())
-            .map_or_else(ClipSpeedDialogValues::default, |adjustment| {
-                ClipSpeedDialogValues {
-                    percentage: adjustment.percentage,
-                    minimum: ClipSpeedAdjustment::MINIMUM,
-                    maximum: ClipSpeedAdjustment::MAXIMUM,
-                    step: ClipSpeedAdjustment::STEP,
-                }
-            })
+            .expect("Speed dialog requires an adjustment");
+        ClipSpeedDialogValues {
+            title: shrimply_timeline_qt::ContextMenuAction::AdjustClipSpeed
+                .text()
+                .into_owned(),
+            percentage: adjustment.percentage,
+            minimum: ClipSpeedAdjustment::MINIMUM,
+            maximum: ClipSpeedAdjustment::MAXIMUM,
+            step: ClipSpeedAdjustment::STEP,
+        }
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_finish_clip_speed_dialog(apply: bool, percentage: f64) {
+fn finish_clip_speed_dialog(apply: bool, percentage: f64) {
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
             return;
