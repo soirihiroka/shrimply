@@ -3809,6 +3809,7 @@ dependencies = [
  "ika-compositing",
  "naga",
  "panko",
+ "panko-interpolation",
  "pollster",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
