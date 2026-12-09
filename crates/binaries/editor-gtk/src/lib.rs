@@ -174,7 +174,7 @@ fn build_ui(
     let audio_levels = session.audio_levels.clone();
     let audio_player = session.audio_player.clone();
 
-    let timeline = timeline::new(
+    let (timeline, timeline_area) = timeline::new(
         project.clone(),
         player_state.clone(),
         playback_performance.clone(),
@@ -431,7 +431,7 @@ fn build_ui(
             let _ = preview.activate_action("viewer.fullscreen", None);
         }
     });
-    header_menu::add(&header_bar, window, &toasts, session);
+    header_menu::add(&header_bar, window, &toasts, &timeline_area, session);
     window.present();
     video_player.grab_focus();
 }

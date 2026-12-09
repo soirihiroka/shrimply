@@ -80,7 +80,7 @@ pub fn new(
     preferences: preferences_store::SharedPreferences,
     audio_levels: SharedAudioLevels,
     property_clipboard: shrimply_property_transfer::SharedClipboard,
-) -> gtk::Widget {
+) -> (gtk::Widget, gtk::GLArea) {
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .has_depth_buffer(false)
@@ -301,5 +301,5 @@ pub fn new(
     split.set_resize_end_child(false);
     split.set_shrink_start_child(false);
     split.set_shrink_end_child(true);
-    split.upcast()
+    (split.upcast(), area)
 }

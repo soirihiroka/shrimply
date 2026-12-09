@@ -122,6 +122,9 @@ pub(super) fn number(
         })
         .build_with_handle();
 
+    if control.path == "/gain/decibels" {
+        picker.widget.add_css_class(crate::CLIP_GAIN_EDITOR_CLASS);
+    }
     picker.widget.set_sensitive(control.value_editable());
     if let Some(tooltip) = shared::tooltip(&control) {
         picker.widget.set_tooltip_text(Some(tr!(tooltip).as_ref()));
