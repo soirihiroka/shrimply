@@ -21,7 +21,7 @@ pub use find::{FindAction, FindControl, FindFocus, FindOption, FindState};
 mod pointer;
 #[cfg(feature = "surface")]
 pub mod surface;
-pub use context::{CaretHighlights, ScopeGuide};
+pub use context::{CaretHighlights, GutterLine, ScopeGuide};
 pub use pointer::{Modifiers, Pointer, PointerMove};
 
 #[derive(serde::Deserialize)]

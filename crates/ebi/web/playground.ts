@@ -355,7 +355,7 @@ async function standalonePlayer(root: HTMLElement, base: URL) {
     const example = await fetch("./hello.ebi");
     if (!example.ok) throw new Error("Could not load the Ebi example");
     const source = await example.text();
-    root.innerHTML = playgroundMarkup(source, "animation");
+    root.innerHTML = playgroundMarkup(source, "animation", { lineNumbers: true, foldControls: true });
     await mountAll([{ root, source }], base, new AbortController().signal);
   } catch (error) {
     root.textContent = describe(error);

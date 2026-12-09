@@ -23,6 +23,7 @@ use shrimply_cross_ui_theme::{DARK, LIGHT, Theme};
 use std::{cell::RefCell, ops::Range, sync::OnceLock};
 
 const INSET: f32 = 8.0;
+const FOLD_WIDTH: f32 = 16.0;
 const FONT_SIZE: f32 = 13.0;
 const CARET_WIDTH: f32 = 1.25;
 const SUGGESTION_HEIGHT: f32 = 23.0;
@@ -259,7 +260,8 @@ impl Editor {
     }
 
     fn code_origin(&self) -> Vec2 {
-        Vec2::splat(self.code_inset()) - Vec2::from_array(self.scroll)
+        Vec2::new(self.gutter_width + self.code_inset(), self.code_inset())
+            - Vec2::from_array(self.scroll)
     }
 
     pub fn viewport(&mut self, width: f32, height: f32, dark: bool) {
@@ -383,8 +385,8 @@ impl Editor {
         }
         let selection = self.buffer.selection_utf16();
         let composition = self.buffer.composition_utf16();
-        let origin = self.code_origin();
         let (viewport, _) = self.scroll_extents();
+        let origin = self.code_origin();
         let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
         let definition = self
             .hover_pointer
@@ -403,6 +405,16 @@ impl Editor {
                 theme.view_fg.alpha_multiply(0.045),
             );
         }
+        canvas.save();
+        canvas.clip_rect(
+            draw::rect([
+                self.gutter_width.min(viewport[0]),
+                0.,
+                viewport[0],
+                viewport[1],
+            ]),
+            Corners::Round(0.),
+        );
         canvas.save();
         canvas.translate(origin);
         let marks = self
@@ -512,10 +524,25 @@ impl Editor {
             fill(canvas, caret, theme.view_fg);
         }
         canvas.restore();
+        let gutter_drawn = self.draw_gutter(
+            canvas,
+            origin.y,
+            viewport[1],
+            theme,
+            caret.map(|rect| rect.center().y),
+        );
+        canvas.restore();
         drawn?;
         inline_drawn?;
-        for scrollbar in self.scrollbars().into_iter().flatten() {
-            nori::scrollbar::draw(scrollbar, |shape| canvas.rounded_rect(shape));
+        gutter_drawn?;
+        for (bar, indicator) in self.scrollbars().into_iter().zip(&self.indicators) {
+            if let Some(mut bar) = bar
+                && indicator.opacity() > 0.
+            {
+                bar.color = bar.color.alpha_multiply(indicator.opacity());
+                bar.outline_color = bar.outline_color.alpha_multiply(indicator.opacity());
+                nori::scrollbar::draw(bar, |shape| canvas.rounded_rect(shape));
+            }
         }
         if self.focused()
             && let Some((popup, first, count)) = self.completion_layout()
@@ -564,6 +591,124 @@ impl Editor {
             canvas.restore();
         }
         Ok(())
+    }
+
+    fn draw_gutter(
+        &mut self,
+        canvas: &Canvas,
+        origin_y: f32,
+        height: f32,
+        theme: Theme,
+        caret_y: Option<f32>,
+    ) -> Result<(), String> {
+        if self.gutter_width == 0. {
+            return Ok(());
+        }
+        let fold_width = if self.gutter.fold_controls {
+            FOLD_WIDTH
+        } else {
+            0.
+        };
+        let label_right = self.gutter_width - fold_width - INSET;
+        let layout = self.layout.as_ref().expect("editor layout");
+        let rows = self.buffer.gutter_lines();
+        for line in layout.lines() {
+            let metrics = line.metrics();
+            let top = metrics.block_min_coord + origin_y;
+            let bottom = metrics.block_max_coord + origin_y;
+            if bottom <= 0. {
+                continue;
+            }
+            if top >= height {
+                break;
+            }
+            let Ok(index) =
+                rows.binary_search_by_key(&line.text_range().start, |row| row.display_byte)
+            else {
+                continue;
+            };
+            let row = rows[index];
+            if self.gutter.line_numbers {
+                let label = code_layout(
+                    &row.number.to_string(),
+                    &[],
+                    None,
+                    Theme {
+                        view_fg: theme.view_fg.alpha_multiply(
+                            if caret_y.is_some_and(|y| (top..bottom).contains(&y)) {
+                                0.8
+                            } else {
+                                0.48
+                            },
+                        ),
+                        ..theme
+                    },
+                    self.dark,
+                );
+                canvas.save();
+                canvas.translate(Vec2::new(
+                    label_right - label.full_width(),
+                    metrics.baseline + origin_y
+                        - label
+                            .lines()
+                            .next()
+                            .expect("line number layout")
+                            .metrics()
+                            .baseline,
+                ));
+                let result = draw_layout(canvas, &label, None, &mut self.glyphs);
+                canvas.restore();
+                result?;
+            }
+            if self.gutter.fold_controls
+                && let Some(folded) = row.folded
+            {
+                let center = Vec2::new(self.gutter_width - fold_width / 2., (top + bottom) / 2.);
+                let offsets = if folded {
+                    [[-2., -3.], [1., 0.], [-2., 3.]]
+                } else {
+                    [[-3., -1.5], [0., 1.5], [3., -1.5]]
+                };
+                let [first, middle, last] =
+                    offsets.map(|offset| (center + Vec2::from_array(offset)).to_array().into());
+                let mut path = draw::Path::builder();
+                path.begin(first);
+                path.line_to(middle);
+                path.line_to(last);
+                path.end(false);
+                canvas.stroke(
+                    &path.build(),
+                    theme.view_fg.alpha_multiply(0.6),
+                    StrokeOptions::default().with_line_width(1.25),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn gutter_fold_at(&mut self, x: f32, y: f32) -> Option<(usize, bool)> {
+        self.layout();
+        if !self.gutter.fold_controls
+            || !(self.gutter_width - FOLD_WIDTH..self.gutter_width).contains(&x)
+            || !(0.0..self.height).contains(&y)
+        {
+            return None;
+        }
+        let y = y - self.code_origin().y;
+        let layout = self.layout.as_ref().expect("editor layout");
+        let start = layout
+            .lines()
+            .find(|line| {
+                let metrics = line.metrics();
+                (metrics.block_min_coord..metrics.block_max_coord).contains(&y)
+            })?
+            .text_range()
+            .start;
+        let rows = self.buffer.gutter_lines();
+        let row = rows[rows
+            .binary_search_by_key(&start, |row| row.display_byte)
+            .ok()?];
+        Some((row.number, row.folded?))
     }
 
     fn find_query_bounds(&self) -> Rect {
@@ -754,7 +899,8 @@ impl Editor {
     }
 
     pub(super) fn code_offset_at_utf16(&mut self, x: f32, y: f32) -> usize {
-        let point = Vec2::new(x, y) - self.code_origin();
+        self.layout();
+        let point = Vec2::new(x.max(self.gutter_width), y) - self.code_origin();
         let byte = Cursor::from_point(self.layout(), point.x.max(0.), point.y.max(0.)).index();
         let display = self.buffer.display();
         let offset = display.source_offset(utf16_at_byte(&display.text, byte));
@@ -763,7 +909,10 @@ impl Editor {
 
     pub(super) fn display_glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
         let (viewport, _) = self.scroll_extents();
-        if !Rect::from_min_size(Vec2::ZERO, Vec2::from_array(viewport)).contains(Vec2::new(x, y)) {
+        if x < self.gutter_width
+            || !Rect::from_min_size(Vec2::ZERO, Vec2::from_array(viewport))
+                .contains(Vec2::new(x, y))
+        {
             return None;
         }
         let point = Vec2::new(x, y) - self.code_origin();
@@ -782,6 +931,9 @@ impl Editor {
                 })
                 .filter(|text| !text.is_empty());
         }
+        if let Some((_, folded)) = self.gutter_fold_at(x, y - self.find_panel_height()) {
+            return Some(if folded { "Unfold" } else { "Fold" }.into());
+        }
         let offset = self.display_glyph_offset_at_utf16(x, y - self.find_panel_height())?;
         self.buffer
             .hover_display_utf16(offset)
@@ -795,7 +947,24 @@ impl Editor {
             let inset = (2.0 * self.code_inset()).max(CARET_WIDTH);
             let script = self.is_script();
             let wrap = self.word_wrap();
-            let width = self.width;
+            let fold_width = if self.gutter.fold_controls {
+                FOLD_WIDTH
+            } else {
+                0.
+            };
+            self.gutter_width = fold_width;
+            if self.gutter.line_numbers {
+                let last = self
+                    .buffer
+                    .gutter_lines()
+                    .last()
+                    .expect("source line")
+                    .number;
+                let digits = "0".repeat(last.ilog10() as usize + 1);
+                self.gutter_width +=
+                    code_layout(&digits, &[], None, palette, self.dark).full_width() + INSET * 2.;
+            }
+            let width = self.width - self.gutter_width;
             let display = self.buffer.display();
             let layout = |gutter: f32| {
                 let width = wrap.then(|| (width - gutter - inset).max(1.0));
@@ -834,7 +1003,7 @@ impl Editor {
         } else {
             paragraph.height() + inset
         };
-        let content_width = paragraph.full_width() + inset.max(CARET_WIDTH);
+        let content_width = paragraph.full_width() + inset.max(CARET_WIDTH) + self.gutter_width;
         let height_with_horizontal_bar = (height - HOVER_HIT_SIZE).max(0.0);
         let height_without_vertical_bar = if !wrap && content_width > width {
             height_with_horizontal_bar
@@ -867,7 +1036,7 @@ impl Editor {
                 Axis::Horizontal => (0, viewport[0], self.height),
                 Axis::Vertical => (1, self.width, viewport[1]),
             };
-            let mut bar = Scrollbar {
+            let bar = Scrollbar {
                 axis,
                 bounds: Rect::from_xywh(0.0, 0.0, width, height),
                 content_length: f64::from(content[index]),
@@ -876,21 +1045,12 @@ impl Editor {
                 color: palette.view_fg,
                 outline_color: palette.scrollbar_outline,
                 state: ScrollbarState {
-                    expansion: 1.0,
-                    active: false,
+                    expansion: self.indicators[index].expansion(),
+                    active: self
+                        .scroll_press
+                        .is_some_and(|(owner, _, _)| owner == index),
                 },
             };
-            if self.is_script() {
-                let active = self.scroll_press.is_some_and(|(axis, _, _)| axis == index);
-                let hovered = self.hover_pointer.is_some_and(|pointer| {
-                    nori::slider::hit_test(bar, Vec2::new(pointer.x, pointer.y))
-                });
-                if active || hovered {
-                    bar.state.active = active;
-                } else {
-                    bar.state = nori::slider::idle_state();
-                }
-            }
             (content[index] > viewport[index]).then_some(bar)
         })
     }
@@ -903,7 +1063,8 @@ impl Editor {
         let (viewport, _) = self.scroll_extents();
         let inset = self.code_inset();
         self.scroll(
-            (caret.right() - viewport[0] + inset).max(0.0) + (caret.left() - inset).min(0.0),
+            (caret.right() - viewport[0] + inset).max(0.0)
+                + (caret.left() - self.gutter_width - inset).min(0.0),
             (caret.bottom() - viewport[1] + inset).max(0.0) + (caret.top() - inset).min(0.0),
         );
     }

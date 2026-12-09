@@ -96,6 +96,7 @@ pub fn code_editor_surface(
         let model = model.clone();
         let renderer = renderer.clone();
         let inline = inline.clone();
+        let ticking = Rc::new(Cell::new(false));
         move |area, _| {
             let scale = area.scale_factor().max(1) as f32;
             let width = area.width().max(1) as f32;
@@ -103,11 +104,29 @@ pub fn code_editor_surface(
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
             let canvas = Canvas::new([(width * scale) as u32, (height * scale) as u32]);
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-            let mut model = model.borrow_mut();
-            model.viewport(width, height, dark);
+            let mut editor = model.borrow_mut();
+            editor.viewport(width, height, dark);
+            editor.set_scroll_animations(area.settings().is_gtk_enable_animations());
+            if !ticking.get() && editor.tick().1 {
+                ticking.set(true);
+                let model = model.clone();
+                let ticking = ticking.clone();
+                area.add_tick_callback(move |area, _| {
+                    let (redraw, pending) = model.borrow_mut().tick();
+                    if redraw {
+                        area.queue_render();
+                    }
+                    if pending {
+                        glib::ControlFlow::Continue
+                    } else {
+                        ticking.set(false);
+                        glib::ControlFlow::Break
+                    }
+                });
+            }
             let mut inline = inline.as_ref().map(|inline| inline.borrow_mut());
-            let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut model));
-            let result = model.draw_with_inline(&canvas, ghost).and_then(|()| {
+            let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut editor));
+            let result = editor.draw_with_inline(&canvas, ghost).and_then(|()| {
                 renderer
                     .borrow_mut()
                     .present(canvas.size(), &canvas.read_rgba(Color::TRANSPARENT)?)
@@ -506,6 +525,22 @@ pub fn code_editor_surface(
                 update(&area, &mut |editor| {
                     editor.pointer_move(pointer(gesture, x + dx, y + dy));
                 });
+            }
+        }
+    ));
+    drag.connect_drag_end(glib::clone!(
+        #[weak]
+        area,
+        #[strong]
+        update,
+        move |gesture, dx, dy| {
+            if let Some((x, y)) = gesture.start_point() {
+                let pointer = pointer(gesture, x + dx, y + dy);
+                if !pointer.touch {
+                    update(&area, &mut |editor| {
+                        editor.pointer_up(pointer);
+                    });
+                }
             }
         }
     ));

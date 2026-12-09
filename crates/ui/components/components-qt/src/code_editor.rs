@@ -9,6 +9,11 @@ mod ffi {
         caret: usize,
     }
 
+    struct EditorFrame {
+        redraw: bool,
+        pending: bool,
+    }
+
     unsafe extern "C++" {
         include!("code_editor.h");
         fn write_editor_clipboard(text: &str);
@@ -22,6 +27,7 @@ mod ffi {
         fn set_names(self: &mut QtCodeEditor, names: &str);
         fn set_copilot_kind(self: &mut QtCodeEditor, kind: &str);
         fn tick_copilot(self: &mut QtCodeEditor) -> bool;
+        fn tick(self: &mut QtCodeEditor) -> EditorFrame;
         fn source(self: &QtCodeEditor) -> &str;
         fn input_text(self: &QtCodeEditor) -> &str;
         fn selected_text(self: &QtCodeEditor) -> &str;
@@ -118,6 +124,10 @@ impl QtCodeEditor {
     }
     fn tick_copilot(&mut self) -> bool {
         self.1.as_mut().is_some_and(|inline| inline.tick(&self.0))
+    }
+    fn tick(&mut self) -> ffi::EditorFrame {
+        let (redraw, pending) = self.0.tick();
+        ffi::EditorFrame { redraw, pending }
     }
     fn source(&self) -> &str {
         self.0.source()
