@@ -157,7 +157,7 @@ pub(super) struct Compositor {
     revision: u64,
     sources: super::sources::Sources,
     layered_sources: crate::layered_image::SourceCache,
-    used_layered_sources: HashSet<(String, usize)>,
+    used_layered_sources: HashSet<String>,
     manim: Option<shrimply_manim_metal::Renderer>,
     gaussian: Option<shrimply_3dgs_metal::Renderer>,
     obj: Option<shrimply_render_3d_metal::Renderer>,
@@ -456,7 +456,7 @@ impl Compositor {
             display.then_some(&mut scope),
         )?;
         self.layered_sources
-            .retain(|key, _| self.used_layered_sources.contains(key));
+            .retain(|(source, _), _| self.used_layered_sources.contains(source));
         let Some(mut layers) = rendered else {
             self.deferred_submissions.append(&mut effect_submissions);
             self.queued = Some((request_id, plan));
