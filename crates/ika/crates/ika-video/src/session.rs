@@ -1,7 +1,7 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::backend::DecoderBackend;
 use crate::math::{frame_time, source_time_to_stream_timestamp};
@@ -12,6 +12,9 @@ use shrimply_asset::AssetSnapshot;
 use shrimply_visual_frame::VideoFrame;
 
 use crate::{LOCAL_FORWARD_DECODE_SECONDS, MAX_NONADVANCING_FRAMES};
+
+const PLAYBACK_DECODE_BUDGET: Duration = Duration::from_millis(8);
+const PLAYBACK_RESTART_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct DecodeControl {
@@ -376,6 +379,7 @@ struct FfmpegSession {
     seek_target: Option<Time>,
     seek_first_frame_received: bool,
     indexed_catch_up: bool,
+    last_catch_up: Option<Instant>,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
 }
@@ -584,6 +588,7 @@ impl FfmpegSession {
             seek_target: None,
             seek_first_frame_received: false,
             indexed_catch_up,
+            last_catch_up: None,
             active_request: None,
             nonadvancing_frames: 0,
         })
@@ -883,6 +888,7 @@ impl FfmpegSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Exact total");
+        let playback_started = (mode == DecodeMode::Continuous).then(Instant::now);
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -952,6 +958,7 @@ impl FfmpegSession {
             {
                 match self.seek(position) {
                     Ok(()) => {
+                        self.last_catch_up = Some(Instant::now());
                         shrimply_profiling::increment("Video decode / Playback catch-up seeks");
                         true
                     }
@@ -991,6 +998,20 @@ impl FfmpegSession {
                 NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(candidate)),
             };
             if frame.0 <= position {
+                if playback_started
+                    .is_some_and(|started| started.elapsed() >= PLAYBACK_DECODE_BUDGET)
+                    && frame.0.saturating_add(Time::from_fraction(1, 10)) < position
+                {
+                    // Show decoder progress even when the playhead is advancing
+                    // faster than this decoder can reach the requested sample.
+                    self.active_request = None;
+                    self.seek_target = None;
+                    self.seek_started_at = None;
+                    shrimply_profiling::increment(
+                        "Video decode / Playback partial fills published",
+                    );
+                    return Ok(DecodeOutcome::Frame(Some(frame)));
+                }
                 candidate = Some(frame.clone());
                 if let Some(request) = self.active_request.as_mut() {
                     request.best_before = Some(frame);
@@ -1008,6 +1029,12 @@ impl FfmpegSession {
     }
 
     fn catch_up_restart_timestamp(&self, position: Time) -> Option<i64> {
+        if self
+            .last_catch_up
+            .is_some_and(|restart| restart.elapsed() < PLAYBACK_RESTART_INTERVAL)
+        {
+            return None;
+        }
         let last = self.last_decoded_position?;
         // Pay for restarting the decoder only when it avoids a meaningful
         // stretch of work. An index entry in the same GOP cannot help.
