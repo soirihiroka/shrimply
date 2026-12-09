@@ -251,21 +251,13 @@ struct ServerConfig {
 
 impl ServerConfig {
     fn new(model: &Value, bridge: &Rc<Bridge>) -> Self {
-        let dialog = adw::Dialog::builder()
-            .title(text(&model["title"]))
-            .content_width(540)
-            .content_height(550)
-            .build();
-        let header = adw::HeaderBar::new();
+        let page = adw::PreferencesPage::new();
+        let (dialog, header) =
+            shrimply_components_gtk::ui::settings_dialog(text(&model["title"]), (540, 550), &page);
         let done = gtk::Button::with_label(text(&model["close_label"]));
         done.add_css_class("suggested-action");
         header.set_show_end_title_buttons(false);
         header.pack_end(&done);
-        let page = adw::PreferencesPage::new();
-        let content = adw::ToolbarView::new();
-        content.add_top_bar(&header);
-        content.set_content(Some(&page));
-        dialog.set_child(Some(&content));
         done.connect_clicked({
             let dialog = dialog.downgrade();
             move |_| {

@@ -213,6 +213,18 @@ pub(crate) mod qobject {
         fn activate_category(self: Pin<&mut InspectorBackend>, category: i32);
 
         #[qinvokable]
+        #[cxx_name = "previewIdentity"]
+        fn preview_identity(self: &InspectorBackend) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "previewImage"]
+        fn preview_image(self: &InspectorBackend) -> QUrl;
+
+        #[qinvokable]
+        #[cxx_name = "previewText"]
+        fn preview_text(self: &InspectorBackend) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "itemKeys"]
         fn item_keys(self: &InspectorBackend, category: i32) -> QStringList;
         #[qinvokable]

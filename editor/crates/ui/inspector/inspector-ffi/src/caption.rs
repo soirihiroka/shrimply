@@ -24,12 +24,7 @@ pub(super) fn categories(value: &Value, details: &[InspectorDetail]) -> Vec<Insp
                 appearance_item(&caption).boxed(),
             ],
         ),
-        InspectorCategory {
-            key: "info",
-            label: "Info",
-            icon: CategoryIcon::Info,
-            items: vec![detail_item(details)],
-        },
+        InspectorCategory::preview(vec![detail_item(details)]),
     ]
 }
 

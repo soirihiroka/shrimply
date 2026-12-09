@@ -26,6 +26,7 @@ shrimply-i18n = { workspace = true }
 shrimply-keyframe-graph-nori = { workspace = true }
 shrimply-manim-bridge = { workspace = true }
 panko-core = { workspace = true }
+panko-geometry.workspace = true
 shrimply-media-info = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
@@ -33,6 +34,7 @@ shrimply-pdf = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
+shrimply-preview-render-core.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-project-service.workspace = true
 shrimply-project-types.workspace = true
@@ -51,3 +53,9 @@ strum.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+shrimply-preview-render-metal.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+shrimply-preview-render-vulkan.workspace = true

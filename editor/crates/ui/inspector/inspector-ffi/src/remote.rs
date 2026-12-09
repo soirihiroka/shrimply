@@ -5,7 +5,7 @@ use crate::{InspectorDocument, InspectorItem, InspectorListItem};
 use serde_json::{Value, json};
 use shrimply_i18n::text;
 use shrimply_inspector_core::{
-    BasicInspectorAction, ControlKind, InspectorControl, InspectorController,
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorController, preview::Preview,
     video::VideoCardAction,
 };
 
@@ -62,6 +62,15 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
     }).collect();
     let mut snapshot =
         json!({"target":format!("{:?}",document.target),"title":text(&document.title)});
+    if let Some(preview) = &document.preview {
+        snapshot["preview"] = match preview {
+            Preview::Loading => json!({"loading":true}),
+            Preview::Image(image) => json!({"image":image.path()}),
+            Preview::Text(value) => json!({"text":value}),
+            Preview::Empty => json!({"text":text("No preview available")}),
+            Preview::Failed(error) => json!({"text":error}),
+        };
+    }
     if let Some((actions, files)) = document.media_bin()
         && let Some(controls) = categories
             .first_mut()

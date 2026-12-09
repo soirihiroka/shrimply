@@ -12,6 +12,7 @@ mod layered;
 #[cfg(debug_assertions)]
 mod layout_debug;
 mod media_drop;
+mod preview;
 mod tag_rows;
 mod tts;
 
@@ -43,7 +44,10 @@ pub struct Inspector {
 }
 
 pub enum InspectorScope {
-    Editor(shrimply_editor_state::preview_focus::SharedPreviewFocus),
+    Editor {
+        preview_focus: shrimply_editor_state::preview_focus::SharedPreviewFocus,
+        settings_window: preview::SettingsWindow,
+    },
     Project,
 }
 
@@ -56,6 +60,8 @@ struct State {
     player: player_state::SharedPlayerState,
     host: ViewHost,
     project_dialog: bool,
+    settings_window: Option<preview::SettingsWindow>,
+    info_sheet: RefCell<Option<preview::InfoSheet>>,
     dirty: Rc<Cell<bool>>,
     force_rebuild: Rc<Cell<bool>>,
     polls: control::Polls,
@@ -143,12 +149,19 @@ impl Inspector {
                 .with_property_clipboard(clipboard),
             preferences.clone(),
         );
-        let (controller, preview_focus, project_dialog) = match scope {
-            InspectorScope::Editor(focus) => (controller.with_project_fonts(), focus, false),
+        let (controller, preview_focus, settings_window) = match scope {
+            InspectorScope::Editor {
+                preview_focus,
+                settings_window,
+            } => (
+                controller.with_project_fonts(),
+                preview_focus,
+                Some(settings_window),
+            ),
             InspectorScope::Project => (
                 controller.for_project_dialog(),
                 shrimply_editor_state::preview_focus::new(),
-                true,
+                None,
             ),
         };
         let state = Rc::new(State {
@@ -162,7 +175,9 @@ impl Inspector {
             player,
             focus: focus::FocusMap::new(controller, preview_focus),
             host: ViewHost::new(mtm),
-            project_dialog,
+            project_dialog: settings_window.is_none(),
+            settings_window,
+            info_sheet: RefCell::new(None),
             dirty,
             force_rebuild: Rc::new(Cell::new(false)),
             polls: Rc::new(RefCell::new(Vec::new())),
@@ -277,11 +292,24 @@ impl Inspector {
 impl Drop for Inspector {
     fn drop(&mut self) {
         editing::cancel_color_pickers(self.view());
+        if let Some(sheet) = self.state.info_sheet.take() {
+            sheet.close();
+        }
     }
 }
 
 impl State {
     fn rebuild(self: &Rc<Self>, mtm: MainThreadMarker) {
+        let target = self.controller.target();
+        if self
+            .info_sheet
+            .borrow()
+            .as_ref()
+            .is_some_and(|sheet| sheet.target != target)
+            && let Some(sheet) = self.info_sheet.take()
+        {
+            sheet.close();
+        }
         // Live edits can change values, titles, and even reflected controls.
         // Preserve marked text and the color draft until editing finishes.
         // A new inspector selection still replaces the editor.
@@ -290,8 +318,13 @@ impl State {
                 .visible_document
                 .borrow()
                 .as_ref()
-                .is_some_and(|previous| previous.target == self.controller.target())
+                .is_some_and(|previous| previous.target == target)
             && (editing::active(self.host.view())
+                || self
+                    .info_sheet
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|sheet| editing::active(sheet.content.view()))
                 || self
                     .media_drop
                     .borrow()
@@ -300,6 +333,11 @@ impl State {
         {
             self.dirty.set(true);
             return;
+        }
+        if !self.project_dialog {
+            let selected = self.list.borrow().active_category(&target)
+                == Some(shrimply_inspector_core::preview::CATEGORY);
+            self.controller.set_preview_visible(&target, selected);
         }
         let document = Self::inspector_document(&self.controller);
         if !self.force_rebuild.replace(false) {
@@ -656,8 +694,9 @@ impl State {
                 objc2_app_kit::NSLayoutPriorityRequired,
                 objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
             );
+            let is_preview = category.key == shrimply_inspector_core::preview::CATEGORY;
             let info_label_width =
-                (category.key == "info").then(|| info::label_width(category, mtm));
+                (is_preview || category.key == "info").then(|| info::label_width(category, mtm));
             for item in &category.items {
                 match item {
                     InspectorListItem::Item(item) => column_append_intrinsic(
@@ -679,7 +718,24 @@ impl State {
                 },
                 mtm,
             );
-            let scroll = ScrollingColumn::new(&padded, mtm);
+            let mut scroll = ScrollingColumn::new(&padded, mtm);
+            if is_preview {
+                if let Some(sheet) = self.info_sheet.borrow().as_ref() {
+                    sheet.set_content(&scroll);
+                }
+                let state = Rc::downgrade(self);
+                let details = scroll;
+                let page = preview::view(
+                    document.preview.as_ref().expect("preview category model"),
+                    move || {
+                        if let Some(state) = state.upgrade() {
+                            preview::present(&state, &details, mtm);
+                        }
+                    },
+                    mtm,
+                );
+                scroll = ScrollingColumn::new(&page, mtm);
+            }
             if self.project_dialog {
                 let view = scroll.view().as_super().into();
                 self.visible_scroll.replace(Some(scroll));
@@ -698,6 +754,7 @@ impl State {
         let target = document.target.clone();
         let list = self.list.clone();
         let visible_scroll = self.visible_scroll.clone();
+        let dirty = self.dirty.clone();
         let category_keys = document
             .categories
             .iter()
@@ -715,6 +772,7 @@ impl State {
                 list.borrow_mut()
                     .set_active_category(&target, category_keys[index]);
                 visible_scroll.replace(Some(scrolls[index].clone()));
+                dirty.set(true);
             },
             mtm,
         );
@@ -844,6 +902,7 @@ impl State {
 fn same_card_structure(previous: &InspectorDocument, current: &InspectorDocument) -> bool {
     previous.target == current.target
         && previous.title == current.title
+        && previous.preview == current.preview
         && previous.categories.len() == current.categories.len()
         && previous
             .categories

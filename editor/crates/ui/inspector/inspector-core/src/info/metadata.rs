@@ -7,18 +7,17 @@ use std::{
 
 use super::{InspectorMedia, MediaInfoPresentation};
 
-/// A bounded PNG produced by the shared still-image decoder on the metadata worker.
-/// Its file lives as long as the metadata or a native inspector holds the thumbnail.
+/// A bounded PNG retained by inspector models while native views use it.
 #[derive(Debug)]
-pub struct Artwork(tempfile::TempPath);
+pub struct Thumbnail(tempfile::TempPath);
 
-impl PartialEq for Artwork {
+impl PartialEq for Thumbnail {
     fn eq(&self, other: &Self) -> bool {
         self.path() == other.path()
     }
 }
 
-impl Artwork {
+impl Thumbnail {
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -27,11 +26,15 @@ impl Artwork {
         let source = ika::media::prepare(&bytes)?;
         let thumbnail = source.thumbnail(super::ARTWORK_PREVIEW_HEIGHT)?;
         let [width, height] = thumbnail.size();
-        let encoded = ika::image::encode_png(width, height, &thumbnail.rgba8()?)?;
+        Self::new(width, height, &thumbnail.rgba8()?)
+    }
+
+    pub(crate) fn new(width: u32, height: u32, pixels: &[u8]) -> Result<Arc<Self>, String> {
+        let encoded = ika::image::encode_png(width, height, pixels)?;
         let directory = shrimply_path_core::cache_directory()?;
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let mut file = tempfile::Builder::new()
-            .prefix("artwork-")
+            .prefix("inspector-")
             .suffix(".png")
             .tempfile_in(directory)
             .map_err(|error| error.to_string())?;
@@ -44,7 +47,7 @@ impl Artwork {
 #[derive(Debug)]
 pub struct CachedMetadata {
     pub presentation: MediaInfoPresentation,
-    pub artwork: Option<Result<Arc<Artwork>, String>>,
+    pub artwork: Option<Result<Arc<Thumbnail>, String>>,
     pub audio_stream_count: u32,
     pub video_stream_count: u32,
 }
@@ -140,7 +143,7 @@ impl Metadata {
                     let artwork = presentation
                         .artwork
                         .take()
-                        .map(|artwork| Artwork::prepare(artwork.data));
+                        .map(|artwork| Thumbnail::prepare(artwork.data));
                     let stream_count = |kind| {
                         u32::try_from(
                             info.streams

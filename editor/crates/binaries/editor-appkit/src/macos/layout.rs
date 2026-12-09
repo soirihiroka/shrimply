@@ -221,7 +221,18 @@ pub fn build(editor: &Editor) -> Layout {
         session.player_state.clone(),
         session.selection_state.clone(),
         session.property_clipboard.clone(),
-        shrimply_inspector_appkit::InspectorScope::Editor(session.preview_focus.clone()),
+        shrimply_inspector_appkit::InspectorScope::Editor {
+            preview_focus: session.preview_focus.clone(),
+            settings_window: |title, size, minimum, mtm| {
+                super::chrome::window(
+                    super::chrome::WindowRole::Settings,
+                    title,
+                    size,
+                    minimum,
+                    mtm,
+                )
+            },
+        },
         session.preferences.clone(),
         mtm,
     );

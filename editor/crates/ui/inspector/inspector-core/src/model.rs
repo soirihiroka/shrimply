@@ -253,6 +253,7 @@ pub struct InspectorController {
     pub(crate) tts_runtime: Rc<RefCell<crate::tts::editor::Runtime>>,
     pub(crate) video_generation_runtime: Rc<RefCell<crate::video_generation::Runtime>>,
     pub(crate) media_metadata: Rc<RefCell<crate::info::metadata::Metadata>>,
+    pub(crate) preview: Rc<RefCell<crate::preview::State>>,
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
     pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
     pub(crate) project_settings:
@@ -320,6 +321,7 @@ impl InspectorController {
             tts_runtime: Rc::new(RefCell::new(Default::default())),
             video_generation_runtime: Rc::new(RefCell::new(Default::default())),
             media_metadata,
+            preview: Rc::default(),
             visual_sources: Rc::new(RefCell::new(Default::default())),
             bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),

@@ -14,7 +14,7 @@ mod video;
 use serde_json::Value;
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorController, InspectorDetail, InspectorSection,
-    InspectorSnapshot, InspectorTarget,
+    InspectorSnapshot, InspectorTarget, preview::Preview,
 };
 use shrimply_project_document::project::ItemAddress;
 
@@ -55,6 +55,7 @@ pub struct InspectorDocument {
     pub title: String,
     pub categories: Vec<InspectorCategory>,
     pub ebi: Option<shrimply_inspector_core::video::ebi_inspection::Inspection>,
+    pub preview: Option<Preview>,
     server_url: String,
 }
 
@@ -273,6 +274,15 @@ impl InspectorCategory {
             items,
         }
     }
+
+    fn preview(items: Vec<InspectorListItem>) -> Self {
+        Self {
+            key: shrimply_inspector_core::preview::CATEGORY,
+            label: "Preview",
+            icon: CategoryIcon::Preview,
+            items,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -283,6 +293,7 @@ pub enum CategoryIcon {
     Text,
     Effect,
     Info,
+    Preview,
     Performance,
     Transition,
 }
@@ -295,6 +306,7 @@ impl CategoryIcon {
             Self::Text => "rich-text-symbolic",
             Self::Effect => "layers-and-objects-symbolic",
             Self::Info => "info-outline-symbolic",
+            Self::Preview => "image-x-generic-symbolic",
             Self::Performance => "speedometer-symbolic",
             Self::Transition => "edit-select-symbolic",
         }
@@ -464,6 +476,7 @@ fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
         title: snapshot.title,
         categories,
         ebi: snapshot.video.and_then(|video| video.ebi),
+        preview: None,
         server_url: String::new(),
     }
 }
@@ -495,13 +508,20 @@ fn document(
         && let Some(category) = document
             .categories
             .iter_mut()
-            .find(|category| category.key == "info")
+            .find(|category| category.icon == CategoryIcon::Preview)
     {
         category
             .items
             .push(InspectorListItem::Flat(metadata::section(
                 &media, source, alpha_mask,
             )));
+    }
+    if document
+        .categories
+        .iter()
+        .any(|category| category.icon == CategoryIcon::Preview)
+    {
+        document.preview = Some(controller.inspector_preview(&document.target));
     }
     for category in &mut document.categories {
         for item in &mut category.items {

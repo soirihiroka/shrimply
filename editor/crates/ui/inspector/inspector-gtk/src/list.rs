@@ -5,6 +5,7 @@ use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::{InspectorCard, KeyedBox};
 use shrimply_inspector_core::{
     ControlKind,
+    preview::Preview,
     video::ebi_inspection::{Inspection, Source},
 };
 use shrimply_inspector_ffi::{CategoryIcon, InspectorDocument, InspectorItem, InspectorListItem};
@@ -42,11 +43,13 @@ enum ItemKey {
 struct CategoryView {
     tab: CategoryTab,
     items: KeyedBox<ItemKey, ItemView>,
+    preview: Option<super::preview::Page>,
 }
 
 struct CategoryModel {
     tab: CategoryTab,
     items: Vec<(ItemKey, ItemModel)>,
+    preview: Option<Preview>,
 }
 
 impl CategoryModel {
@@ -58,14 +61,10 @@ impl CategoryModel {
                 let inspection = document
                     .ebi
                     .as_ref()
-                    .filter(|_| category.icon == CategoryIcon::Info);
+                    .filter(|_| category.icon == CategoryIcon::Preview);
                 let tab = CategoryTab {
                     key: category.key,
-                    label: if inspection.is_some() {
-                        "Inspect"
-                    } else {
-                        category.label
-                    },
+                    label: category.label,
                     icon: category.icon.symbolic_name(),
                 };
                 let mut items = Vec::with_capacity(category.items.len());
@@ -91,7 +90,13 @@ impl CategoryModel {
                     };
                     items.push((key, ItemModel::Item(item)));
                 }
-                CategoryModel { tab, items }
+                let preview = (category.icon == CategoryIcon::Preview)
+                    .then(|| document.preview.clone().expect("preview category model"));
+                CategoryModel {
+                    tab,
+                    items,
+                    preview,
+                }
             })
             .collect::<Vec<_>>();
         if let Some(inspection) = document.ebi {
@@ -118,6 +123,7 @@ impl From<Source> for CategoryModel {
                 icon: "code-symbolic",
             },
             items: vec![(ItemKey::Code, ItemModel::Code(source, revision))],
+            preview: None,
         }
     }
 }
@@ -170,7 +176,12 @@ impl DocumentView {
             }
         }
         let mut previous = std::mem::take(&mut self.categories);
-        for CategoryModel { tab, items } in categories {
+        for CategoryModel {
+            tab,
+            items,
+            preview,
+        } in categories
+        {
             let mut page =
                 if let Some(index) = previous.iter().position(|page| page.tab.key == tab.key) {
                     let mut page = previous.remove(index);
@@ -185,9 +196,22 @@ impl DocumentView {
                         list.set_margin_start(16);
                         list.set_margin_end(16);
                     }
-                    self.stack.add_named(list, Some(tab.key));
-                    CategoryView { tab, items }
+                    let preview = preview
+                        .as_ref()
+                        .map(|_| super::preview::Page::new(list, context));
+                    let widget = preview
+                        .as_ref()
+                        .map_or_else(|| list.upcast_ref(), |page| page.root.upcast_ref());
+                    self.stack.add_named(widget, Some(tab.key));
+                    CategoryView {
+                        tab,
+                        items,
+                        preview,
+                    }
                 };
+            if let (Some(page), Some(model)) = (&mut page.preview, preview) {
+                page.update(model);
+            }
             page.items.reconcile(
                 items,
                 |view, model| view.update(model, context),
@@ -196,7 +220,11 @@ impl DocumentView {
             self.categories.push(page);
         }
         for removed in previous {
-            self.stack.remove(removed.items.widget());
+            if let Some(preview) = removed.preview {
+                self.stack.remove(&preview.root);
+            } else {
+                self.stack.remove(removed.items.widget());
+            }
         }
         if pages_changed {
             if let Some(page) = self

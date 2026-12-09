@@ -14,7 +14,7 @@ pub mod modifier_cache;
 #[path = "../../preview-render-core/src/gpu_sources.rs"]
 mod sources;
 pub mod transparent_fill_analysis;
-pub use compositor::render_png_cancelable;
+pub use compositor::{render_png_cancelable, render_target_rgba};
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;

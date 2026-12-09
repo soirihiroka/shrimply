@@ -175,6 +175,16 @@ impl qobject::InspectorBackend {
             .iter()
             .position(|category| remembered == Some(category.key))
             .unwrap_or_default();
+        let preview = document
+            .categories
+            .get(active)
+            .is_some_and(|category| category.key == shrimply_inspector_core::preview::CATEGORY);
+        if !*self.project_dialog() {
+            let _ = crate::with_controller(|controller| {
+                controller.set_preview_visible(&document.target, preview);
+                Ok(())
+            });
+        }
         let scroll_position = self.rust().list_state.scroll_position(&document.target);
         let active = i32::try_from(active).expect("inspector category index exceeds Qt limits");
         let title = QString::from(document.title.as_str());
@@ -425,8 +435,55 @@ impl qobject::InspectorBackend {
             .list_state
             .set_active_category(&target, &key);
         self.as_mut().set_active_category(category);
+        if !*self.project_dialog() {
+            let _ = crate::with_controller(|controller| {
+                controller.set_preview_visible(
+                    &target,
+                    key == shrimply_inspector_core::preview::CATEGORY,
+                );
+                Ok(())
+            });
+            crate::mark_dirty();
+        }
         if key == "visual" {
             crate::mark_transform_dirty();
+        }
+    }
+
+    pub fn preview_identity(&self) -> QString {
+        if self
+            .category(*self.active_category())
+            .is_some_and(|category| category.key == shrimply_inspector_core::preview::CATEGORY)
+            && let Some(document) = self.document()
+        {
+            QString::from(format!("{:?}", document.target).as_str())
+        } else {
+            QString::default()
+        }
+    }
+
+    pub fn preview_image(&self) -> QUrl {
+        use shrimply_inspector_core::preview::Preview;
+        match self
+            .document()
+            .and_then(|document| document.preview.as_ref())
+        {
+            Some(Preview::Image(image)) => {
+                QUrl::from_local_file(&QString::from(image.path().to_string_lossy().as_ref()))
+            }
+            _ => QUrl::default(),
+        }
+    }
+
+    pub fn preview_text(&self) -> QString {
+        use shrimply_inspector_core::preview::Preview;
+        match self
+            .document()
+            .and_then(|document| document.preview.as_ref())
+        {
+            Some(Preview::Text(text) | Preview::Failed(text)) => QString::from(text.as_str()),
+            Some(Preview::Empty) => shrimply_i18n_qt::text("No preview available"),
+            _ => QString::default(),
         }
     }
 

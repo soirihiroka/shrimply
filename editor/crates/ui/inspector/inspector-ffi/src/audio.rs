@@ -11,8 +11,7 @@ use shrimply_inspector_core::{
 };
 
 use super::{
-    BasicInspectorAction, CategoryIcon, InspectorCategory, InspectorItem, InspectorListItem,
-    detail_item, text,
+    BasicInspectorAction, InspectorCategory, InspectorItem, InspectorListItem, detail_item, text,
 };
 
 pub(super) fn categories(
@@ -93,12 +92,7 @@ pub(super) fn categories(
     info.push(detail_item(details));
     vec![
         InspectorCategory::effect("audio", items),
-        InspectorCategory {
-            key: "info",
-            label: "Info",
-            icon: CategoryIcon::Info,
-            items: info,
-        },
+        InspectorCategory::preview(info),
     ]
 }
 

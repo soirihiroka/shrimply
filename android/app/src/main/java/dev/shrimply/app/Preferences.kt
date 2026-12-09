@@ -752,21 +752,14 @@ internal fun CategorySettingsDialog(
     }
     val current = pages.firstOrNull { it.optString("id") == selected } ?: pages.firstOrNull()
     val close = { if (query != null) query = null else dismiss() }
-    androidx.compose.ui.window.Dialog(close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.94f).widthIn(max = 900.dp).heightIn(max = 680.dp),
-            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        CategorySearchHeader(document?.optString("title") ?: title, searchModel, query, { query = it })
-                    }
-                    document?.optJSONObject("header_action")?.takeIf { query == null }?.let {
-                        TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) }
-                    }
-                    IconButton(dismiss) {
-                        Icon(iconVector("window-close-symbolic"), document?.optString("close_label") ?: tr("Close"))
-                    }
-                }
+    SettingsDialog(close, dismiss, closeLabel = document?.optString("close_label") ?: tr("Close"), heading = {
+        Box(Modifier.weight(1f)) {
+            CategorySearchHeader(document?.optString("title") ?: title, searchModel, query, { query = it })
+        }
+        document?.optJSONObject("header_action")?.takeIf { query == null }?.let {
+            TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) }
+        }
+    }) {
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     val wide = maxWidth >= 520.dp
@@ -819,6 +812,27 @@ internal fun CategorySettingsDialog(
                         details(Modifier.fillMaxWidth().weight(1f, fill = false))
                     }
                 }
+    }
+}
+
+@Composable
+internal fun SettingsDialog(
+    dismiss: () -> Unit,
+    close: () -> Unit = dismiss,
+    closeLabel: String = tr("Close"),
+    maxWidth: androidx.compose.ui.unit.Dp = 900.dp,
+    heading: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    androidx.compose.ui.window.Dialog(dismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.widthIn(max = maxWidth).fillMaxWidth(.94f).heightIn(max = 680.dp),
+            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    heading()
+                    IconButton(close) { Icon(iconVector("window-close-symbolic"), closeLabel) }
+                }
+                content()
             }
         }
     }

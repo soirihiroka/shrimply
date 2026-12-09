@@ -230,6 +230,8 @@ impl Runtime {
         if self.inspector_stamp.as_ref() == Some(&stamp) {
             return;
         }
+        self.inspector_interaction
+            .prepare_preview(controller, &stamp.2);
         let next = Self::inspector_document(controller);
         if let Some((_, files)) = next.media_bin() {
             self.media_bin_selection

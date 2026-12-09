@@ -29,6 +29,7 @@ pub mod manim_parameters;
 mod model;
 pub mod model_catalog;
 pub mod paint;
+pub mod preview;
 pub mod project;
 mod refresh;
 pub mod scene_3d;

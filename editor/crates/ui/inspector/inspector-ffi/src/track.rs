@@ -27,11 +27,6 @@ pub(super) fn categories(track: &TrackPresentation) -> Vec<InspectorCategory> {
             icon: CategoryIcon::Track,
             items: vec![InspectorListItem::Flat(InspectorSection { controls })],
         },
-        InspectorCategory {
-            key: "info",
-            label: "Info",
-            icon: CategoryIcon::Info,
-            items: vec![detail_item(&track.details())],
-        },
+        InspectorCategory::preview(vec![detail_item(&track.details())]),
     ]
 }

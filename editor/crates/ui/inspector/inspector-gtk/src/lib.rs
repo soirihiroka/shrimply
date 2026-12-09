@@ -11,6 +11,7 @@ mod item;
 mod keyframe_graph;
 pub(crate) use shrimply_inspector_core::keyframe_model;
 mod list;
+mod preview;
 mod progress;
 mod project;
 mod section;

@@ -65,3 +65,23 @@ pub use switch_row::switch_row;
 pub use tabs::{bind_stack_tabs, stack_tabs, tabs};
 pub use tag_editor::tag_editor;
 pub use tag_pill::tag_pill;
+
+pub fn settings_dialog(
+    title: &str,
+    size: (i32, i32),
+    page: &impl gtk::prelude::IsA<gtk::Widget>,
+) -> (adw::Dialog, adw::HeaderBar) {
+    use adw::prelude::*;
+
+    let header = adw::HeaderBar::new();
+    let content = adw::ToolbarView::new();
+    content.add_top_bar(&header);
+    content.set_content(Some(page));
+    let dialog = adw::Dialog::builder()
+        .title(title)
+        .content_width(size.0)
+        .content_height(size.1)
+        .child(&content)
+        .build();
+    (dialog, header)
+}

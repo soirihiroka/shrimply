@@ -356,7 +356,7 @@ pub struct InspectorControl {
     /// Scalar numeric values are in display units, like NumberSpec and scalar_graph.
     /// Convert user edits back to storage with store_number.
     pub value: String,
-    pub artwork: Option<std::sync::Arc<crate::info::metadata::Artwork>>,
+    pub artwork: Option<std::sync::Arc<crate::info::metadata::Thumbnail>>,
     pub components: Vec<String>,
     pub kind: ControlKind,
     pub editable: bool,

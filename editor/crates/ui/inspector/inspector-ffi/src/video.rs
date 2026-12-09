@@ -1,8 +1,7 @@
 use shrimply_inspector_core::{InspectorDetail, VideoPresentation};
 
 use super::{
-    BasicInspectorAction, CategoryIcon, InspectorCategory, InspectorItem, InspectorListItem,
-    detail_item,
+    BasicInspectorAction, InspectorCategory, InspectorItem, InspectorListItem, detail_item,
 };
 
 pub(super) fn categories(
@@ -25,12 +24,7 @@ pub(super) fn categories(
                 )))
                 .collect(),
         ),
-        InspectorCategory {
-            key: "info",
-            label: "Info",
-            icon: CategoryIcon::Info,
-            items: vec![detail_item(details)],
-        },
+        InspectorCategory::preview(vec![detail_item(details)]),
     ]
 }
 

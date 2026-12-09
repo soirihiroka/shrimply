@@ -121,6 +121,7 @@ impl crate::InspectorController {
         changed |= crate::video::blender::poll_metadata();
         changed |= crate::manim_parameters::poll_scenes();
         changed |= self.media_metadata.borrow_mut().poll();
+        changed |= self.preview.borrow_mut().poll(&self.target());
         changed |= self.visual_sources.borrow_mut().poll();
         changed |= self.voice_models.borrow_mut().poll();
         changed |= self.camera_models.borrow_mut().poll();

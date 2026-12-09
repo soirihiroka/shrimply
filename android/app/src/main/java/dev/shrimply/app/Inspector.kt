@@ -75,6 +75,8 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val category = categories.firstOrNull {
         if (externalCategory == null) it.getBoolean("selected") else it.getString("key") == externalCategory
     }
+    val preview = document?.optJSONObject("preview")?.takeIf { category?.optString("key") == "preview" }
+    var showInfo by remember(timeline.identity, document?.optString("target"), preview != null) { mutableStateOf(false) }
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     val bin = document?.optJSONObject("media_bin")
     val fileActions = bin?.getJSONArray("file_actions")
@@ -151,8 +153,8 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 }
             }
         }
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize().clipToBounds().then(contextMenu), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+        val rows: @Composable (Modifier) -> Unit = { modifier ->
+            LazyColumn(modifier.clipToBounds().then(contextMenu), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                 category?.getJSONArray("items")?.objects()?.forEachIndexed { index, section ->
                     val id = section.getString("id")
                     val card = section.getBoolean("card")
@@ -186,9 +188,32 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                                 MediaFileRow(timeline, control, fileActions, projectPath, path, selected, payload, enabled, selectFile) {
                                     scope.launch { refreshMediaBin("media_bin_select", "path" to path) }
                                 }
-                            } else InspectorControl(timeline, control, enabled, send, selectFile, numericRequest = numericRequest)
+                            } else InspectorControl(timeline, control, enabled, send, selectFile,
+                                settings = preview != null, numericRequest = numericRequest)
                         }
                     }
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            if (preview == null) rows(Modifier.fillMaxSize())
+            else {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center) {
+                    when {
+                        preview.optBoolean("loading") -> CircularProgressIndicator(Modifier.size(24.dp))
+                        preview.has("image") -> InspectorThumbnail(preview.getString("image"), tr("Preview"),
+                            tr("No preview available"), Modifier.fillMaxWidth().height(180.dp))
+                        else -> Text(preview.optString("text"), Modifier.padding(horizontal = 40.dp, vertical = 12.dp))
+                    }
+                    IconButton(onClick = { showInfo = true }, modifier = Modifier.align(Alignment.TopEnd).size(36.dp)) {
+                        Icon(iconVector("info-outline-symbolic"), tr("Info"), Modifier.size(16.dp))
+                    }
+                }
+                if (showInfo) SettingsDialog({ showInfo = false }, maxWidth = 540.dp, heading = {
+                    Text(tr("Info"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }) {
+                    rows(Modifier.fillMaxWidth().weight(1f, fill = false))
                 }
             }
             if (bin != null) mediaActionPoint?.let { point ->
@@ -821,19 +846,25 @@ private fun InspectorExpression(timeline: TimelineSession, editor: JSONObject, e
 /** Display the bounded thumbnail prepared by the shared Rust metadata worker. */
 @Composable
 private fun InspectorImage(control: JSONObject) {
-    val key = control.getString("thumbnail")
+    val label = control.getString("label")
+    Text(label, style = MaterialTheme.typography.labelMedium)
+    InspectorThumbnail(control.getString("thumbnail"), label, control.getString("error"),
+        Modifier.fillMaxWidth().height(control.getInt("height").dp))
+}
+
+@Composable
+private fun InspectorThumbnail(key: String, label: String, errorLabel: String, modifier: Modifier) {
     var image by remember(key) { mutableStateOf<ImageBitmap?>(null) }
     var failure by remember(key) { mutableStateOf<String?>(null) }
     LaunchedEffect(key) {
         try {
             image = withContext(Dispatchers.IO) {
-                checkNotNull(android.graphics.BitmapFactory.decodeFile(key)) { control.getString("error") }.asImageBitmap()
+                checkNotNull(android.graphics.BitmapFactory.decodeFile(key)) { errorLabel }.asImageBitmap()
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (error: Exception) { failure = error.message ?: control.getString("error") }
+        catch (error: Exception) { failure = error.message ?: errorLabel }
     }
-    Text(control.getString("label"), style = MaterialTheme.typography.labelMedium)
-    image?.let { Image(it, contentDescription = control.getString("label"), modifier = Modifier.fillMaxWidth().height(control.getInt("height").dp)) }
+    image?.let { Image(it, contentDescription = label, modifier = modifier) }
     if (image == null && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }

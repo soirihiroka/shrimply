@@ -22,6 +22,10 @@ Item {
     onExternalCategoryChanged: syncCategory()
     readonly property var mediaBinActions: root.refreshed(backend.mediaBinActions())
     readonly property bool mediaBin: mediaBinActions.length > 0
+    readonly property string previewIdentity: {
+        const active = backend.activeCategory
+        return active >= 0 ? root.refreshed(backend.previewIdentity()) : ""
+    }
     readonly property int expressionDiagnosticDebounce:
         backend.expressionDiagnosticDebounce()
     signal error(string body)
@@ -34,8 +38,12 @@ Item {
         fileDetails?.close()
     }
 
-    onVisibleChanged: if (!visible) closeFileMenus()
+    onVisibleChanged: if (!visible) {
+        closeFileMenus()
+        infoWindow.close()
+    }
     onMediaBinChanged: if (!mediaBin) closeFileMenus()
+    onPreviewIdentityChanged: if (infoWindow.visible) infoWindow.close()
 
     function refreshed(value) {
         const revision = backend.revision
@@ -59,6 +67,25 @@ Item {
         onShowError: function(body) { root.error(body) }
         onShowConfirmation: function(body) { root.confirmation(body) }
         onOpenPath: function(url) { Qt.openUrlExternally(url) }
+    }
+
+    DesktopWindow {
+        id: infoWindow
+        title: ComponentTranslations.text("Info")
+        transientParent: root.Window.window
+        modality: Qt.WindowModal
+        dialogWindow: true
+        showHeader: true
+        width: 540
+        height: 550
+        minimumWidth: 320
+        minimumHeight: 240
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: infoWindow.visible
+            onActivated: infoWindow.close()
+        }
     }
 
     Menu {
@@ -343,10 +370,65 @@ Item {
             }
         }
 
-        ScrollView {
-            id: inspectorScroll
+        Item {
+            id: inspectorBody
             Layout.fillWidth: true
             Layout.fillHeight: true
+
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 12
+                height: Math.min(width * 9 / 16, inspectorBody.height)
+                visible: root.previewIdentity.length > 0
+
+                Image {
+                    id: previewImage
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    source: root.previewIdentity.length ? root.refreshed(backend.previewImage()) : ""
+                }
+                Label {
+                    id: previewText
+                    anchors.fill: parent
+                    anchors.margins: 32
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: previewImage.status === Image.Error
+                        ? ComponentTranslations.text("No preview available")
+                        : root.refreshed(backend.previewText())
+                }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: parent.visible && previewImage.status !== Image.Ready && previewText.text.length === 0
+                    visible: running
+                }
+                ToolButton {
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    text: infoWindow.title
+                    icon.source: root.iconUrl("info-outline-symbolic")
+                    icon.width: 16
+                    icon.height: 16
+                    display: AbstractButton.IconOnly
+                    ToolTip.visible: hovered
+                    ToolTip.text: text
+                    onClicked: {
+                        infoWindow.show()
+                        infoWindow.raise()
+                        infoWindow.requestActivate()
+                    }
+                }
+            }
+        }
+
+        ScrollView {
+            id: inspectorScroll
+            parent: root.previewIdentity.length ? infoWindow.contentItem : inspectorBody
+            anchors.fill: parent
             leftPadding: root.mediaBin ? 0 : 16
             rightPadding: leftPadding
             topPadding: 4

@@ -51,11 +51,22 @@ pub fn render_png_cancelable(
     maximum_decoders: usize,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
+    render_target_rgba(project, time, None, maximum_decoders, cancelled)?.png()
+}
+
+pub fn render_target_rgba(
+    project: &Project,
+    time: Time,
+    target: Option<shrimply_preview_render_core::CaptureTarget>,
+    maximum_decoders: usize,
+    cancelled: &AtomicBool,
+) -> Result<RgbaFrame, String> {
     let mut renderer = Compositor::default();
     renderer.set_decoder_limit(maximum_decoders);
-    renderer
-        .render_accurate_rgba(project, time, cancelled, "Frame capture cancelled")?
-        .png()
+    if let Some(target) = target {
+        renderer.set_capture_target(target);
+    }
+    renderer.render_accurate_rgba(project, time, cancelled, "Frame capture cancelled")
 }
 
 pub(super) struct Pending {

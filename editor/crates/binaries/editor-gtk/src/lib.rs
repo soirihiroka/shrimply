@@ -354,6 +354,11 @@ fn build_ui(
             if let Some(app) = window.application() {
                 app.withdraw_notification(&notification_id);
             }
+            // Drop the last scene's textures before GTK unrealizes the GL areas.
+            // Reading them back during GL area teardown can crash NVIDIA's driver.
+            if let Some(renderer) = window.renderer() {
+                renderer.unrealize();
+            }
             glib::Propagation::Proceed
         }
     });

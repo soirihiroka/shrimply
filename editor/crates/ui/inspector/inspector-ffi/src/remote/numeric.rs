@@ -309,6 +309,17 @@ impl Interaction {
         self.expression = None;
     }
 
+    pub fn prepare_preview(
+        &self,
+        controller: &InspectorController,
+        target: &shrimply_inspector_core::InspectorTarget,
+    ) {
+        controller.set_preview_visible(
+            target,
+            self.list.active_category(target) == Some(shrimply_inspector_core::preview::CATEGORY),
+        );
+    }
+
     pub fn cancel(&mut self, controller: &InspectorController) -> Result<(), String> {
         if let Some(edit) = self.active.take() {
             if let Some(transaction) = edit.transaction {
