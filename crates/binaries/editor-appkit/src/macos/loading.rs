@@ -5,6 +5,7 @@ use objc2_app_kit::{
     NSLayoutConstraint, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSData, NSSize};
+use objc2_quartz_core::kCAFilterNearest;
 use shrimply_cross_ui_core::editor::{LoadEvent, VersionChoice};
 use shrimply_project_document::project::{
     CanvasSize, DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, MAX_CANVAS_DIMENSION,
@@ -27,8 +28,10 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, rect: NSRect) {
             let context = NSGraphicsContext::currentContext().expect("loading drawing context");
+            context.saveGraphicsState();
             context.setImageInterpolation(NSImageInterpolation::None);
             unsafe { let _: () = msg_send![super(self), drawRect: rect]; }
+            context.restoreGraphicsState();
         }
 
     }
@@ -57,6 +60,12 @@ impl View {
         let image: Retained<LoadingImage> = unsafe {
             msg_send![LoadingImage::alloc(mtm), initWithFrame: NSRect::new(NSPoint::ZERO, SHRIMP_SIZE)]
         };
+        image.setWantsLayer(true);
+        let layer = image.layer().expect("loading image layer");
+        unsafe {
+            layer.setMinificationFilter(kCAFilterNearest);
+            layer.setMagnificationFilter(kCAFilterNearest);
+        }
         let gif = NSImage::initWithData(
             NSImage::alloc(),
             &NSData::with_bytes(include_bytes!("../../../../../assets/loading-shrimp.gif")),

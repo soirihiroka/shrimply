@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -57,39 +59,51 @@ private val ColorBarWidth = 40.dp
 /** The native view renders the same Rust picker state used by GTK. */
 @Composable
 internal fun ColorInput(control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit,
-    trailing: (@Composable () -> Unit)? = null) {
+    trailing: (@Composable () -> Unit)? = null, settings: Boolean = false) {
     val context = LocalContext.current
     val storage = remember(context) { context.getSharedPreferences("color-picker", Context.MODE_PRIVATE) }
     var picker by remember { mutableStateOf<JSONObject?>(null) }
-    val input = LocalMenuInputSource.current
-    var bottomSheet by remember { mutableStateOf(false) }
-    InspectorField(control.getString("label"), trailing = trailing) { modifier ->
-        InspectorInput(modifier, enabled, onClick = {
-            bottomSheet = NativeLayout.menuUsesBottomSheet(input.value)
-            val request = JSONObject(control.getJSONObject("picker").toString())
-                .put("recent", JSONArray(storage.getString("recent", "[]")))
-            picker = JSONObject(NativeColor.request(request.toString()))
-        }) {
-            Canvas(Modifier.size(22.dp).clip(RoundedCornerShape(4.dp))) {
-                checkerboard(control)
-                drawRect(Color(control.getLong("argb").toInt()))
+    val label = control.getString("label")
+    val display = control.getString("display")
+    val open = {
+        val request = JSONObject(control.getJSONObject("picker").toString())
+            .put("recent", JSONArray(storage.getString("recent", "[]")))
+        picker = JSONObject(NativeColor.request(request.toString()))
+    }
+    val swatch: @Composable (Modifier) -> Unit = { modifier ->
+        Canvas(modifier.size(22.dp).clip(RoundedCornerShape(4.dp))) {
+            checkerboard(control)
+            drawRect(Color(control.getLong("argb").toInt()))
+        }
+    }
+    if (settings) {
+        val summary = listOf(display, control.getString("subtitle")).filter { it.isNotEmpty() }.joinToString("\n")
+        SettingsRow(label, summary, enabled,
+            modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = open),
+            trailing = { swatch(Modifier.alpha(if (enabled) 1f else 0.38f)) })
+    } else {
+        InspectorField(label, trailing = trailing) { modifier ->
+            InspectorInput(modifier, enabled, onClick = open) {
+                swatch(Modifier)
+                Text(display, Modifier.weight(1f), fontFamily = FontFamily.Monospace, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             }
-            Text(control.getString("display"), Modifier.weight(1f), fontFamily = FontFamily.Monospace, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
     }
     picker?.let { initial ->
-        ColorPicker(initial, bottomSheet, dismiss = { picker = null }) { result ->
+        ColorPicker(initial, dismiss = { picker = null }) { result ->
             storage.edit().putString("recent", result.getJSONObject("state").getJSONArray("recent").toString()).apply()
-            send(JSONObject(control.getJSONObject("command").toString()).put("components", result.getJSONArray("values")))
+            val command = if (settings) control.getJSONObject("editor").getJSONObject("command")
+                else control.getJSONObject("command")
+            val field = if (settings) "values" else "components"
+            send(JSONObject(command.toString()).put(field, result.getJSONArray("values")))
             picker = null
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ColorPicker(initial: JSONObject, bottomSheet: Boolean, dismiss: () -> Unit, confirm: (JSONObject) -> Unit) {
+private fun ColorPicker(initial: JSONObject, dismiss: () -> Unit, confirm: (JSONObject) -> Unit) {
     var model by remember(initial) { mutableStateOf(initial) }
     var hex by remember(initial) { mutableStateOf(initial.getString("hex")) }
     var screenError by remember { mutableStateOf<String?>(null) }
@@ -98,55 +112,47 @@ private fun ColorPicker(initial: JSONObject, bottomSheet: Boolean, dismiss: () -
         if (event.getString("action") != "hex") hex = model.getString("hex")
     }
     val labels = model.getJSONObject("labels")
-    val content: @Composable () -> Unit = {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val pickScreen = rememberScreenColorPicker(labels, { color ->
             screenError = null
             update(JSONObject().put("action", "argb").put("value", color.toUInt().toLong()))
         }, { screenError = it })
-        Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = pickScreen) {
-                    Icon(iconVector("color-select-symbolic"), labels.getString("pick"), Modifier.size(20.dp))
-                }
-                Text(labels.getString("title"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = dismiss) {
-                    Icon(iconVector("window-close-symbolic"), labels.getString("cancel"), Modifier.size(20.dp))
-                }
-            }
-            screenError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-            BoxWithConstraints(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                val selection: @Composable () -> Unit = {
-                    ColorSelection(model, hex, { hex = it; update(JSONObject().put("action", "hex").put("text", it)) }, update)
-                }
-                val palette: @Composable () -> Unit = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ColorPalette(model, update)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            FilledIconButton(onClick = {
-                                val result = JSONObject(NativeColor.request(JSONObject().put("state", model.getJSONObject("state")).put("action", "confirm").toString()))
-                                check(result.getBoolean("confirmed"))
-                                confirm(result)
-                            }) { Icon(iconVector("check-plain-symbolic"), labels.getString("confirm"), Modifier.size(20.dp)) }
-                        }
+        Surface(Modifier.padding(16.dp).widthIn(max = ColorDialogWidth).fillMaxWidth().heightIn(max = 640.dp),
+            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(labels.getString("title"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = pickScreen) {
+                        Icon(iconVector("color-select-symbolic"), labels.getString("pick"), Modifier.size(20.dp))
                     }
                 }
-                if (maxWidth >= ColorWideWidth) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Box(Modifier.width(ColorSelectionWidth)) { selection() }
-                    VerticalDivider(Modifier.height(model.getJSONObject("metrics").getDouble("plane").dp + 96.dp))
-                    Box(Modifier.weight(1f)) { palette() }
-                } else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) { selection() }
-                    HorizontalDivider()
-                    palette()
+                screenError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    val selection: @Composable () -> Unit = {
+                        ColorSelection(model, hex, { hex = it; update(JSONObject().put("action", "hex").put("text", it)) }, update)
+                    }
+                    if (maxWidth >= ColorWideWidth) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        Box(Modifier.width(ColorSelectionWidth)) { selection() }
+                        VerticalDivider(Modifier.height(model.getJSONObject("metrics").getDouble("plane").dp + 96.dp))
+                        Box(Modifier.weight(1f)) { ColorPalette(model, update) }
+                    } else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) { selection() }
+                        HorizontalDivider()
+                        ColorPalette(model, update)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = dismiss) { Text(labels.getString("cancel")) }
+                    Button(enabled = !model.has("error"), onClick = {
+                        val event = JSONObject().put("state", model.getJSONObject("state")).put("action", "confirm")
+                        val result = JSONObject(NativeColor.request(event.toString()))
+                        check(result.getBoolean("confirmed"))
+                        confirm(result)
+                    }) { Text(labels.getString("confirm")) }
                 }
             }
         }
-    }
-    if (bottomSheet) ModalBottomSheet(onDismissRequest = dismiss, sheetMaxWidth = ColorDialogWidth, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Box(Modifier.navigationBarsPadding()) { content() }
-    } else Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(16.dp).widthIn(max = ColorDialogWidth).fillMaxWidth().heightIn(max = 640.dp),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) { content() }
     }
 }
 

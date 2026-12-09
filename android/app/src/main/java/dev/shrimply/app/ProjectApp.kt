@@ -1,10 +1,16 @@
 package dev.shrimply.app
 
 import android.content.Intent
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.AnimatedImageDrawable
-import android.widget.ImageView
+import android.graphics.drawable.Drawable
+import android.view.View
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
@@ -75,6 +81,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.roundToInt
 
 private val ExpandedWidth = 840.dp
 private val PaneHandleTargetSize = 48.dp
@@ -144,7 +151,6 @@ internal fun ProjectApp(
         tags = settings.optJSONArray("tags")?.let { values -> (0 until values.length()).joinToString(", ") { values.getString(it) } } ?: ""
     }
     var choices by remember { mutableStateOf<List<File>>(emptyList()) }
-    var choicesBottomSheet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var versionOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var loadingName by remember { mutableStateOf<String?>(null) }
     var confirmClose by rememberSaveable(projectPath) { mutableStateOf(false) }
@@ -277,10 +283,7 @@ internal fun ProjectApp(
         projectServer = ""
         create = true
     }
-    fun showOpenProject() {
-        choicesBottomSheet = NativeLayout.menuUsesBottomSheet(menuInputSource.value)
-        openFolder.launch(null)
-    }
+    val showOpenProject = { openFolder.launch(null) }
     val exportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null && projectPath != null) action {
             if (localProjectPath != null) {
@@ -460,6 +463,7 @@ internal fun ProjectApp(
     // Keep the target screen composed for the portion of the transition that reveals it.
     val revealLauncher by remember { derivedStateOf { editorReveal.value < 1f || backPreview.value > 0f } }
     val revealEditor by remember { derivedStateOf { editorReveal.value > 0f } }
+    val loadedProject = project?.takeIf { loadingName == null }
     Box(Modifier.fillMaxSize()) {
         if (!workspaceVisible || revealLauncher) workspaceState.SaveableStateProvider("launcher") {
             // Reserve the top edge even while the bars return from fullscreen preview.
@@ -478,7 +482,7 @@ internal fun ProjectApp(
                 .semantics { if (workspaceVisible) hideFromAccessibility() }) {
                 Launcher(projects, projectFilters, version, !workspaceVisible && !busy && schema.has("defaults"),
                     refreshingProjects, { if (!workspaceVisible && !busy && !refreshingProjects) catalogRevision++ },
-                    ::showCreateProject, ::showOpenProject, openSettings,
+                    ::showCreateProject, showOpenProject, openSettings,
                     { entry -> action {
                         if (!entry.isNull("remote")) projectServerAccess()
                         timeline.request("delete_project", "project" to entry)
@@ -510,7 +514,7 @@ internal fun ProjectApp(
         if (workspaceVisible || revealEditor) Surface(Modifier.fillMaxSize().graphicsLayer {
             val reveal = editorReveal.value
             val exit = 1f - reveal
-            val shrink = maxOf(backPreview.value, if (closingEditor) exit else 0f)
+            val shrink = if (loadedProject == null) 0f else maxOf(backPreview.value, if (closingEditor) exit else 0f)
             alpha = if (closingEditor) (1f - exit / BackFadeThroughThreshold).coerceIn(0f, 1f) else reveal
             scaleX = 1f - 0.1f * shrink
             scaleY = scaleX
@@ -520,12 +524,14 @@ internal fun ProjectApp(
                 shape = RoundedCornerShape(24.dp * shrink)
                 clip = true
             } else {
-                translationX = 48.dp.toPx() * exit * enterDirection
+                val offset = 48.dp.toPx() * exit * enterDirection
+                translationX = if (loadedProject == null) offset.roundToInt().toFloat() else offset
             }
         }) {
-            if (project == null || loadingName != null) {
+            if (loadedProject == null) {
                 ProjectLoadingScreen(loadingName)
-            } else workspaceState.SaveableStateProvider(project.getString("path")) {
+            } else workspaceState.SaveableStateProvider(loadedProject.getString("path")) {
+                val project = loadedProject
                 var shortcutsOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
                 if (shortcutsOpen) KeyboardShortcutsDialog(timeline) { shortcutsOpen = false }
                 Editor(timeline, files, project, playback, status, !busy,
@@ -663,8 +669,23 @@ internal fun ProjectApp(
             }
         }) { Text(tr("Create")) } },
         dismissButton = { TextButton(onClick = { create = false }) { Text(tr("Cancel")) } })
-    if (choices.isNotEmpty()) AdaptiveMenu(expanded = true, bottomSheet = checkNotNull(choicesBottomSheet), dismiss = { choices = emptyList(); files.cancelOpen() }) {
-        ChoiceMenuItems(choices.map { it.nameWithoutExtension }) { index -> val file = choices[index]; choices = emptyList(); open(file.absolutePath) }
+    if (choices.isNotEmpty()) {
+        val dismiss = {
+            choices = emptyList()
+            files.cancelOpen()
+        }
+        AlertDialog(onDismissRequest = dismiss,
+            title = { Text(tr("Open Project")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ChoiceMenuItems(choices.map { it.nameWithoutExtension }) { index ->
+                        val file = choices[index]
+                        choices = emptyList()
+                        open(file.absolutePath)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(tr("Cancel")) } })
     }
     if (comment) AlertDialog(
         modifier = Modifier.imePadding(),
@@ -742,18 +763,8 @@ private fun ProjectLoadingScreen(projectName: String?) {
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             AndroidView(
-                modifier = Modifier.width(160.dp),
-                factory = { context ->
-                    ImageView(context).apply {
-                        adjustViewBounds = true
-                        val animation = ImageDecoder.decodeDrawable(
-                            ImageDecoder.createSource(context.assets, "loading-shrimp.gif"),
-                        ) as AnimatedImageDrawable
-                        setImageDrawable(animation)
-                        animation.start()
-                    }
-                },
-                onRelease = { (it.drawable as AnimatedImageDrawable).stop() },
+                modifier = Modifier.size(160.dp, 180.dp),
+                factory = ::LoadingShrimpView,
             )
             Text(tr("Loading project…"), style = MaterialTheme.typography.titleLarge)
             if (!projectName.isNullOrEmpty()) {
@@ -762,6 +773,45 @@ private fun ProjectLoadingScreen(projectName: String?) {
             }
             LinearProgressIndicator(Modifier.width(144.dp))
         }
+    }
+}
+
+private class LoadingShrimpView(context: Context) : View(context) {
+    private val gif = ImageDecoder.decodeDrawable(
+        ImageDecoder.createSource(context.assets, "loading-shrimp.gif"),
+    ) as AnimatedImageDrawable
+    private val frame = Bitmap.createBitmap(gif.intrinsicWidth, gif.intrinsicHeight, Bitmap.Config.ARGB_8888)
+    private val frameCanvas = Canvas(frame)
+    private val destination = Rect()
+    private val paint = Paint().apply { isFilterBitmap = false }
+
+    init {
+        gif.setBounds(0, 0, frame.width, frame.height)
+        gif.callback = this
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        gif.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        gif.stop()
+        super.onDetachedFromWindow()
+    }
+
+    override fun verifyDrawable(who: Drawable) = who === gif || super.verifyDrawable(who)
+
+    override fun invalidateDrawable(drawable: Drawable) {
+        if (drawable === gif) invalidate() else super.invalidateDrawable(drawable)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        // Android versions without GIF sampling control draw into the same native-size frame.
+        frame.eraseColor(android.graphics.Color.TRANSPARENT)
+        gif.draw(frameCanvas)
+        destination.set(0, 0, width, height)
+        canvas.drawBitmap(frame, null, destination, paint)
     }
 }
 

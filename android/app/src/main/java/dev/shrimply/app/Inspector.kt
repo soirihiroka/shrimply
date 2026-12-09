@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -216,13 +217,16 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     }
     document?.optJSONObject("font_picker")?.let { picker ->
         val close = { send(picker.getJSONObject("close")) }
-        ModalBottomSheet(onDismissRequest = close, modifier = Modifier.imePadding()) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(picker.getString("title"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = close) { Text(picker.getString("close_label")) }
+        Dialog(onDismissRequest = close) {
+            Surface(Modifier.fillMaxWidth().heightIn(max = 640.dp).fillMaxHeight(0.85f),
+                shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(picker.getString("title"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = close) { Text(picker.getString("close_label")) }
+                    }
+                    FontPreferences(picker, enabled && !picker.getBoolean("busy"), send)
                 }
-                FontPreferences(picker, enabled && !picker.getBoolean("busy"), send)
             }
         }
     }
@@ -471,7 +475,8 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     val summary = control.getString("subtitle")
     val active = enabled && control.getBoolean("enabled")
     val editable = active && control.getBoolean("editable")
-    val widget = control.getString("widget")
+    val settingsColor = settings && control.has("picker") && control.has("editor")
+    val widget = if (settingsColor) "color" else control.getString("widget")
     var editor by remember { mutableStateOf<JSONObject?>(null) }
     var confirmation by remember { mutableStateOf<JSONObject?>(null) }
     val activateAction: (JSONObject) -> Unit = { action ->
@@ -652,7 +657,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                 }
                 if (widget == "loading") LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            "color" -> ColorInput(control, editable, send, trailing)
+            "color" -> ColorInput(control, editable, send, trailing, settings = settingsColor)
             "number" -> NumberInput(timeline, control, active, trailing, send, numericRequest)
             "font" -> {
                 val open = { send(control.getJSONObject("command")) }
