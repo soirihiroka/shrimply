@@ -357,14 +357,54 @@ impl Renderer {
             let description = buffer.describe();
             [0, 0, description.width as i32, description.height as i32]
         });
-        self.import_hardware_image(
+        let imported = self.import_hardware_image(
             buffer,
             size,
             crop,
             native.ready_fence()?,
             Some(native.clone()),
             None,
-        )
+        );
+        if imported.is_ok()
+            || !self
+                .device
+                .hardware_buffer_properties(buffer)
+                .is_ok_and(|property| {
+                    !property
+                        .format
+                        .format_features
+                        .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+                })
+        {
+            return imported;
+        }
+
+        if self.android_egl.is_none() {
+            let description = buffer.describe();
+            tracing::info!(format = ?description.format, "Use EGL to sample a MediaCodec hardware format not supported by Vulkan");
+            self.android_egl = Some(super::android_egl::Converter::new()?);
+        }
+        let (rgba, ready) = self.android_egl.as_mut().expect("EGL converter").convert(
+            buffer,
+            size,
+            crop,
+            native.ready_fence()?,
+        )?;
+        let converted = self.import_hardware_image(
+            &rgba,
+            size,
+            [0, 0, size.0 as i32, size.1 as i32],
+            Some(ready),
+            Some(native.clone()),
+            None,
+        );
+        if converted.is_err() {
+            // An unsuccessful Vulkan handoff did not retain the decoder image.
+            self.android_egl.as_ref().expect("EGL converter").finish();
+        } else {
+            shrimply_profiling::increment("Video decode / EGL GPU format conversions");
+        }
+        converted
     }
 
     fn import_hardware_image(
