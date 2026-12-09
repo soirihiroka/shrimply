@@ -2,6 +2,8 @@
 
 The GTK, Windows Qt, and macOS AppKit editors can show GitHub Copilot inline
 suggestions when editing [property expressions](../../ebi/expressions.md).
+In GTK, you can also get suggestions for a standalone `.ebi` file in the
+clip inspector's **Code** tab.
 
 ## Setup
 
@@ -17,7 +19,8 @@ Shrimply restores a saved login automatically on later launches.
 
 Use the **Inline Suggestions** toggle under **GitHub Copilot** to turn
 suggestions on or off while staying signed in. When enabled, Shrimply shares
-the active expression and relevant Ebi reference text with GitHub Copilot.
+the active expression and relevant Ebi reference text, or the active
+standalone Ebi file's source, with GitHub Copilot.
 
 Suggestions appear at the end of a line:
 

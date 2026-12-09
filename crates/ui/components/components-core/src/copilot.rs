@@ -1,4 +1,4 @@
-//! Copilot's stdio transport and the synthetic expression it edits.
+//! Copilot's stdio transport and Ebi completion documents.
 pub mod client;
 use ebi_lsp::{TextDocument, file_uri, transport};
 use serde_json::{Value, json};
@@ -127,7 +127,7 @@ impl Process {
         let workspace = file_uri(self.workspace.path())?;
         Ok(json!({
             "processId": std::process::id(),
-            "workspaceFolders": [{"uri": workspace, "name": "Shrimply Expressions"}],
+            "workspaceFolders": [{"uri": workspace, "name": "Shrimply Ebi"}],
             "capabilities": {
                 "workspace": {"workspaceFolders": true, "configuration": true},
                 "window": {"showDocument": {"support": true}},
@@ -141,8 +141,8 @@ impl Process {
         }))
     }
 
-    pub fn expression_uri(&self, view: u64) -> Result<String, String> {
-        file_uri(&self.workspace.path().join(format!("expression-{view}.ebi")))
+    pub fn document_uri(&self, view: u64) -> Result<String, String> {
+        file_uri(&self.workspace.path().join(format!("document-{view}.ebi")))
     }
 
     pub fn send(&self, message: Value) -> Result<(), String> {
@@ -184,13 +184,13 @@ impl Drop for Process {
     }
 }
 
-pub struct Expression {
+pub struct CompletionDocument {
     document: TextDocument,
     prefix_bytes: usize,
     caret: usize,
 }
 
-impl Expression {
+impl CompletionDocument {
     pub fn new(prefix: String, source: &str, caret: usize, version: i64) -> Option<Self> {
         let prefix_bytes = prefix.len();
         if !source.is_char_boundary(caret) {
@@ -211,8 +211,10 @@ impl Expression {
         self.document.version
     }
 
-    pub fn source(&self) -> &str {
-        &self.document.text[self.prefix_bytes..]
+    pub fn source_with(&self, insertion: &str) -> String {
+        let mut source = String::from(&self.document.text[self.prefix_bytes..]);
+        source.insert_str(self.caret - self.prefix_bytes, insertion);
+        source
     }
 
     pub fn position(&self) -> Value {
@@ -225,7 +227,7 @@ impl Expression {
 
     /// Preview only insertions. A replacement may repeat existing text on either
     /// side of the caret, but it must preserve all of that text.
-    pub fn insertion(&self, item: &Value) -> Option<Insertion> {
+    pub fn insertion(&self, item: &Value) -> Option<String> {
         let range = &item["range"];
         let (start, end) = if range.is_null() {
             (self.caret, self.caret)
@@ -248,16 +250,6 @@ impl Expression {
         if text.trim().is_empty() || text.contains('\0') || text.len() > 4096 {
             return None;
         }
-        let mut source = String::from(self.source());
-        source.insert_str(self.caret - self.prefix_bytes, text);
-        Some(Insertion {
-            text: text.to_owned(),
-            source,
-        })
+        Some(text.to_owned())
     }
-}
-
-pub struct Insertion {
-    pub text: String,
-    pub source: String,
 }

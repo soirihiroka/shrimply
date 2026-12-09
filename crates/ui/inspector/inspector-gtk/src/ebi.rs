@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
-use shrimply_code_editor_ffi::Editor;
+use shrimply_code_editor_ffi::{Editor, copilot::Inline};
 use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
 use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
 use shrimply_inspector_core::{
@@ -127,7 +127,9 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
                 pending.set(Some((timer, text)));
             }
         });
-        let surface = code_editor_surface(draft.editor.clone(), changed, flush.clone(), -1, None);
+        let copilot = matches!(&source, Source::External(_)).then(Inline::script);
+        let surface =
+            code_editor_surface(draft.editor.clone(), changed, flush.clone(), -1, copilot);
         let actions = gio::SimpleActionGroup::new();
         let action = gio::SimpleAction::new("save", None);
         action.connect_activate({

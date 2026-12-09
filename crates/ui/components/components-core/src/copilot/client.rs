@@ -1,6 +1,7 @@
 //! The native Copilot session. Hosts poll it on their UI thread and perform browser launch.
 use super::{
-    Expression, Process, complete_login, device_login, saved_login, saved_login_request, settings,
+    CompletionDocument, Process, complete_login, device_login, saved_login, saved_login_request,
+    settings,
 };
 use async_channel::TryRecvError;
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ enum Reply {
     Login,
     Authorize,
     Logout,
-    Completion(u64, Expression),
+    Completion(u64, CompletionDocument),
     Ignore,
 }
 
@@ -129,7 +130,7 @@ pub struct Client {
     prompt: Option<DeviceCode>,
     message: Option<(Value, Value)>,
     error: Option<String>,
-    completion: Option<(u64, Expression, Value)>,
+    completion: Option<(u64, CompletionDocument, Value)>,
     generation: u64,
     restore_attempted: bool,
 }
@@ -457,11 +458,11 @@ impl Client {
                     self.error = Some(error);
                 }
             },
-            Reply::Completion(view, expression) => {
+            Reply::Completion(view, document) => {
                 if let Ok(result) = result
                     && self.enabled()
                 {
-                    self.completion = Some((view, expression, result));
+                    self.completion = Some((view, document, result));
                 }
             }
             Reply::Ignore => {}
@@ -483,9 +484,9 @@ impl Client {
         Ok(())
     }
 
-    pub fn suggest(&mut self, view: u64, expression: Expression, manual: bool) {
+    pub fn suggest(&mut self, view: u64, document: CompletionDocument, manual: bool) {
         if self.enabled()
-            && let Err(error) = self.request_suggestion(view, expression, manual)
+            && let Err(error) = self.request_suggestion(view, document, manual)
         {
             self.failed(error);
         }
@@ -494,7 +495,7 @@ impl Client {
     fn request_suggestion(
         &mut self,
         view: u64,
-        expression: Expression,
+        document: CompletionDocument,
         manual: bool,
     ) -> Result<(), String> {
         self.cancel_suggestion(None);
@@ -506,42 +507,45 @@ impl Client {
         {
             connection.close_document()?;
         }
-        let uri = connection.process.expression_uri(view)?;
-        let identifier = json!({"uri":uri,"version":expression.version()});
+        let uri = connection.process.document_uri(view)?;
+        let identifier = json!({"uri":uri,"version":document.version()});
         if let Some(doc) = &connection.document {
             connection.notify("textDocument/didChange", json!({
                 "textDocument":identifier,
-                "contentChanges":[{"range":{"start":{"line":0,"character":0},"end":doc.end},"text":expression.text()}]
+                "contentChanges":[{"range":{"start":{"line":0,"character":0},"end":doc.end},"text":document.text()}]
             }))?;
         } else {
-            connection.notify("textDocument/didOpen", json!({"textDocument":{
-                "uri":uri,"version":expression.version(),"languageId":"ebi","text":expression.text()
-            }}))?;
+            connection.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{
+                    "uri":uri,"version":document.version(),"languageId":"ebi","text":document.text()
+                }}),
+            )?;
             connection.notify("textDocument/didFocus", json!({"textDocument":{"uri":uri}}))?;
         }
         connection.document = Some(Document {
             view,
             uri,
-            end: expression.end(),
+            end: document.end(),
         });
         connection.request(
             "textDocument/inlineCompletion",
             json!({
-                "textDocument":identifier, "position":expression.position(),
+                "textDocument":identifier, "position":document.position(),
                 "context":{"triggerKind":if manual { 1 } else { 2 }},
                 "formattingOptions":{"tabSize":4,"insertSpaces":true}
             }),
-            Reply::Completion(view, expression),
+            Reply::Completion(view, document),
         )
     }
 
-    pub fn take_completion(&mut self, view: u64) -> Option<(Expression, Value)> {
+    pub fn take_completion(&mut self, view: u64) -> Option<(CompletionDocument, Value)> {
         if self.completion.as_ref()?.0 != view {
             return None;
         }
         self.completion
             .take()
-            .map(|(_, expression, result)| (expression, result))
+            .map(|(_, document, result)| (document, result))
     }
 
     pub fn cancel_suggestion(&mut self, view: Option<u64>) {
