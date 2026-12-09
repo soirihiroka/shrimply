@@ -241,8 +241,10 @@ impl Decoder {
             source.native().format(),
             Pixel::CUDA | Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
         ) {
+            shrimply_profiling::increment("Video decode / Hardware frames for preview");
             return Ok(DecodedImage::Video(source.clone()));
         }
+        shrimply_profiling::increment("Video decode / Software frames for preview");
         let frame = source.native();
         let scaler = match &mut self.scaler {
             Some(scaler) => scaler,
@@ -256,17 +258,7 @@ impl Decoder {
 fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> {
     #[cfg(target_os = "android")]
     {
-        // The native image pool must fit retained scrub frames and the session's
-        // current/lookahead/decode frames. All seek and cache policy stays here.
-        const DECODER_WORKING_FRAMES: usize = 4;
-        let native = unsafe { &*_parameters.as_ptr() };
-        let width = u32::try_from(native.width).map_err(|_| "Invalid decoder width")?;
-        let height = u32::try_from(native.height).map_err(|_| "Invalid decoder height")?;
-        ika_video_render::decoder_backend(
-            width,
-            height,
-            (SCRUB_CACHE_FRAME_LIMIT + DECODER_WORKING_FRAMES) as u32,
-        )
+        android_decoder_backend()
     }
     #[cfg(any(target_os = "linux", windows))]
     {
@@ -276,4 +268,11 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
     {
         DecoderBackend::videotoolbox()
     }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_decoder_backend() -> Result<DecoderBackend, String> {
+    // Keep space for the session's current, lookahead and in-flight frames.
+    const DECODER_WORKING_FRAMES: usize = 4;
+    ika_video_render::decoder_backend((SCRUB_CACHE_FRAME_LIMIT + DECODER_WORKING_FRAMES) as u32)
 }

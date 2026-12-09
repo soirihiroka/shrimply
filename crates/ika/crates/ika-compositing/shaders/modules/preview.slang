@@ -71,6 +71,9 @@ float load_chroma(Nv12LayerParams p, int x, int y, uint component) {
                                        BufferIndex(sx) * 2u + component)) /
          255.0f;
 }
+Color load_rgba_texel(uint *rgba, BufferIndex pitch, uint2 position) {
+  return color_premultiply(color_from_rgba(rgba[BufferIndex(position.y) * pitch + position.x]));
+}
 Color load_rgba(Nv12LayerParams p, int x, int y) {
   uint sx, sy;
   if (!address_index(x, p.source_width, p.crop[3], p.crop[1], layer_address_mode(p),
@@ -78,8 +81,7 @@ Color load_rgba(Nv12LayerParams p, int x, int y) {
       !address_index(y, p.source_height, p.crop[0], p.crop[2], layer_address_mode(p),
                      sy))
     return color(0.0f, 0.0f, 0.0f, 0.0f);
-  return color_premultiply(color_from_rgba(
-      ((uint *)p.rgba)[BufferIndex(sy) * (buffer_pitch(p.rgba_pitch) / 4u) + sx]));
+  return load_rgba_texel((uint *)p.rgba, buffer_pitch(p.rgba_pitch) / 4u, uint2(sx, sy));
 }
 float filter_weight(float value, VideoSampleMethod method) {
   float x = abs(value);
@@ -919,6 +921,105 @@ uint composite_pixel(Nv12LayerParams *layers, BufferIndex layer_count,
   }
   return pixel;
 }
+
+// A compact path for standard source-over layers. Filtering reads packed
+// texels directly and keeps the pixel footprint local to a 2D workgroup.
+float4 normal_rgba_texel(uint *rgba, BufferIndex pitch, uint2 size, int2 texel) {
+  uint2 position = uint2(texel);
+  if (any(position >= size))
+    return float4(0.0f);
+  Color c = load_rgba_texel(rgba, pitch, position);
+  return float4(c.r, c.g, c.b, c.a);
+}
+
+float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
+  uint *rgba = (uint *)p.rgba;
+  BufferIndex pitch = buffer_pitch(p.rgba_pitch) / 4u;
+  uint2 size = uint2(p.source_width, p.source_height);
+  float2 center = position - 0.5f;
+  int2 base = int2(floor(center));
+  float2 fraction = center - float2(base);
+  VideoSampleMethod method = layer_sample_method(p);
+  if (SAMPLE_ENABLED(Nearest) && method == VideoSampleMethod::Nearest)
+    return normal_rgba_texel(rgba, pitch, size, int2(position));
+  if (all(fraction == float2(0.0f)))
+    return normal_rgba_texel(rgba, pitch, size, base);
+  if (!SAMPLE_ENABLED(Bicubic) || method == VideoSampleMethod::Bilinear) {
+    float4 a = normal_rgba_texel(rgba, pitch, size, base);
+    float4 b = normal_rgba_texel(rgba, pitch, size, base + int2(1, 0));
+    float4 c = normal_rgba_texel(rgba, pitch, size, base + int2(0, 1));
+    float4 d = normal_rgba_texel(rgba, pitch, size, base + int2(1, 1));
+    return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+  }
+  float4 wx;
+  float4 wy;
+  [unroll]
+  for (int tap = 0; tap < 4; ++tap) {
+    wx[tap] = filter_weight(fraction.x + 1.0f - float(tap), VideoSampleMethod::Bicubic);
+    wy[tap] = filter_weight(fraction.y + 1.0f - float(tap), VideoSampleMethod::Bicubic);
+  }
+  float4 value = float4(0.0f);
+  float total = 0.0f;
+  [unroll]
+  for (int row = 0; row < 4; ++row) {
+    [unroll]
+    for (int column = 0; column < 4; ++column) {
+      float weight = wx[column] * wy[row];
+      value += normal_rgba_texel(rgba, pitch, size, base + int2(column - 1, row - 1)) * weight;
+      total += weight;
+    }
+  }
+  return value / total;
+}
+
+bool normal_layer_sample(Nv12LayerParams layer, float2 point, out Color result) {
+  float2 position = transform_point2(layer.inverse, point);
+  result = color(0.0f, 0.0f, 0.0f, 0.0f);
+  if (any(position < float2(0.0f))
+      || any(position >= float2(layer.source_width, layer.source_height)))
+    return false;
+  result = finish_rgba_sample(normal_rgba_sample(layer, position));
+  result.a = clamp(result.a * layer.opacity, 0.0f, 1.0f);
+  return true;
+}
+
+uint normal_over(Color source, uint destination) {
+  if (source.a == 1.0f)
+    return color_to_rgba(source);
+  if (source.a == 0.0f)
+    return color_from_rgba(destination).a == 0.0f ? 0u : destination;
+  return color_to_rgba(blend_over(source, color_from_rgba(destination),
+                                 LayerBlendMode::Normal, source.a, true));
+}
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
+                           uniform Nv12LayerParams *layers,
+                           uniform BufferIndex layer_count,
+                           uniform uint *output, uniform uint width,
+                           uniform uint height, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  float2 point = float2(id.xy) + 0.5f;
+  uint pixel_index = id.y * width + id.x;
+  // An opaque top sample covers all layers below it. Only the edges and
+  // translucent regions need to evaluate the backdrop.
+  BufferIndex top_index = layer_count - 1u;
+  Color top;
+  bool covered = normal_layer_sample(layers[top_index], point, top);
+  if (top.a == 1.0f) {
+    output[pixel_index] = color_to_rgba(top);
+    return;
+  }
+  uint pixel = background;
+  for (BufferIndex index = 0; index < top_index; ++index) {
+    Color source;
+    if (normal_layer_sample(layers[index], point, source))
+      pixel = normal_over(source, pixel);
+  }
+  output[pixel_index] = covered ? normal_over(top, pixel) : pixel;
+}
+
 #if defined(SHRIMPLY_VULKAN)
 uint aligned_rgba(Nv12LayerParams p, uint2 pixel) {
   uint2 texel = uint2(int2(pixel) + int2(p.inverse.z_axis.xy));

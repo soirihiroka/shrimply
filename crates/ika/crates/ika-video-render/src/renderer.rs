@@ -94,6 +94,8 @@ struct DispatchBindings<'a> {
     sets: &'a [vk::DescriptorSet],
     acquire: &'a [vk::ImageMemoryBarrier<'a>],
     release: &'a [vk::ImageMemoryBarrier<'a>],
+    waits: &'a [(vk::Semaphore, u64)],
+    signals: &'a [(vk::Semaphore, u64)],
 }
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
@@ -121,6 +123,8 @@ pub struct Submission {
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     _native_images: Vec<android_image::ImportedImage>,
+    #[cfg(all(target_os = "android", feature = "android-media"))]
+    _native_semaphores: Vec<shrimply_gpu_vulkan::SyncSemaphore>,
 }
 impl Submission {
     pub fn completed(&self) -> Result<bool, String> {
@@ -168,6 +172,8 @@ pub struct Renderer {
     native_samplers: HashMap<android_image::SamplerKey, Rc<android_image::Sampler>>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     native_images: VecDeque<(u64, Rc<android_image::HardwareImage>)>,
+    #[cfg(all(target_os = "android", feature = "android-media"))]
+    native_transfers: VecDeque<Submission>,
     gaussian: Option<shrimply_3dgs_vulkan::Renderer>,
     object: Option<obj::Uploaded>,
     object_environment: Option<obj::Environment>,
@@ -224,6 +230,8 @@ impl Renderer {
             native_samplers: HashMap::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             native_images: VecDeque::new(),
+            #[cfg(all(target_os = "android", feature = "android-media"))]
+            native_transfers: VecDeque::new(),
             gaussian: None,
             object: None,
             object_environment: None,
@@ -258,9 +266,10 @@ impl Renderer {
         self.native_images.clear();
     }
     pub fn warmup(&mut self) -> Result<(), String> {
-        let mut arguments = self.arguments("composite_nv12_layers")?;
-        arguments.specialization = (1 << shrimply_render_core::VideoSampleMethod::Nearest as u32)
-            | (1 << shrimply_render_core::VideoSampleMethod::Bilinear as u32);
+        use shrimply_render_core::VideoSampleMethod;
+        let mut arguments = self.arguments("composite_normal_rgba")?;
+        arguments.specialization =
+            (1 << VideoSampleMethod::Nearest as u32) | (1 << VideoSampleMethod::Bicubic as u32);
         self.kernel(&arguments, self.pipeline_layout).map(|_| ())
     }
     fn kernel(
@@ -463,6 +472,8 @@ impl Renderer {
             _textures: Vec::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             _native_images: Vec::new(),
+            #[cfg(all(target_os = "android", feature = "android-media"))]
+            _native_semaphores: Vec::new(),
         };
         if !self.device.timeline_semaphores
             && waits.iter().chain(signals).any(|(_, value)| *value != 0)
@@ -526,6 +537,8 @@ impl Renderer {
                     sets: &[],
                     acquire: &[],
                     release: &[],
+                    waits: &[],
+                    signals: &[],
                 },
             )
         }
@@ -539,6 +552,8 @@ impl Renderer {
         bindings: DispatchBindings<'_>,
     ) -> Result<Submission, String> {
         let command = self.command()?;
+        let waits = bindings.waits;
+        let signals = bindings.signals;
         if let Err(error) =
             unsafe { self.record_dispatch(command, &arguments, &mut resources, extent, bindings) }
         {
@@ -549,7 +564,7 @@ impl Renderer {
             }
             return Err(error);
         }
-        self.submit(command, resources)
+        self.submit_with_semaphores(command, resources, waits, signals)
     }
 
     /// Record dependent compute stages once, retaining their buffers through completion.
@@ -590,6 +605,8 @@ impl Renderer {
                         sets: &[],
                         acquire: &[],
                         release: &[],
+                        waits: &[],
+                        signals: &[],
                     },
                 )
             } {
@@ -801,8 +818,14 @@ impl Renderer {
         let aligned = parameters
             .iter()
             .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
+        let normal = !aligned
+            && parameters
+                .iter()
+                .all(shrimply_render_core::normal_rgba_layer);
         if aligned {
             shrimply_profiling::increment("Vulkan rendering / Aligned RGBA compositions");
+        } else if normal {
+            shrimply_profiling::increment("Vulkan rendering / Normal RGBA compositions");
         }
         let output = self.allocate(length)?;
         resources.push(output.clone());
@@ -820,7 +843,7 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let transforms_address = if transforms.is_empty() {
+        let transforms_address = if normal || aligned || transforms.is_empty() {
             0
         } else {
             let bytes = unsafe {
@@ -834,48 +857,62 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let mut arguments = self.arguments("composite_nv12_layers")?;
-        arguments.specialization = parameters.iter().fold(0, |mask, layer| {
+        let mut arguments = self.arguments(if normal {
+            "composite_normal_rgba"
+        } else {
+            "composite_nv12_layers"
+        })?;
+        arguments
+            .set("layers", &layers_address.to_ne_bytes())?
+            .set("layer_count", &(parameters.len() as u64).to_ne_bytes())?
+            .set("output", &output.address().to_ne_bytes())?
+            .set("background", &background.to_ne_bytes())?;
+        let sampler_options = parameters
+            .iter()
+            .fold(0, |mask, layer| mask | (1 << layer.sample_method as u32));
+        if normal {
+            arguments.specialization = sampler_options;
+            arguments
+                .set("width", &width.to_ne_bytes())?
+                .set("height", &height.to_ne_bytes())?;
+            let submission = unsafe {
+                self.dispatch(arguments, resources, [width as usize, height as usize, 1])
+            }?;
+            return Ok(Frame { submission, output });
+        }
+        arguments.specialization = parameters.iter().fold(sampler_options, |mask, layer| {
             use shrimply_render_core::{LayerBlendMode, TextureAddressMode};
-            mask | (1 << layer.sample_method as u32)
-                | if layer.address_mode == TextureAddressMode::Transparent {
-                    0
-                } else {
-                    GENERAL_ADDRESS
-                }
-                | if matches!(
-                    layer.blend_mode,
-                    LayerBlendMode::Normal | LayerBlendMode::PassThrough
-                ) {
-                    0
-                } else {
-                    ADVANCED_BLEND
-                }
-                | if layer.motion_sample_count == 0 {
-                    0
-                } else {
-                    MOTION_SAMPLES
-                }
-                | if matches!(
-                    layer.address_mode,
-                    TextureAddressMode::BlurredMirror | TextureAddressMode::Stochastic
-                ) {
-                    EXTENDED_BORDER
-                } else {
-                    0
-                }
+            mask | if layer.address_mode == TextureAddressMode::Transparent {
+                0
+            } else {
+                GENERAL_ADDRESS
+            } | if matches!(
+                layer.blend_mode,
+                LayerBlendMode::Normal | LayerBlendMode::PassThrough
+            ) {
+                0
+            } else {
+                ADVANCED_BLEND
+            } | if layer.motion_sample_count == 0 {
+                0
+            } else {
+                MOTION_SAMPLES
+            } | if matches!(
+                layer.address_mode,
+                TextureAddressMode::BlurredMirror | TextureAddressMode::Stochastic
+            ) {
+                EXTENDED_BORDER
+            } else {
+                0
+            }
         });
         if aligned {
             arguments.specialization |= ALIGNED_RGBA;
         }
         arguments
-            .set("layers", &layers_address.to_ne_bytes())?
-            .set("layer_count", &(parameters.len() as u64).to_ne_bytes())?
             .set("transforms", &transforms_address.to_ne_bytes())?
             .set("transform_count", &(transforms.len() as u64).to_ne_bytes())?
-            .set("output", &output.address().to_ne_bytes())?
-            .set("output_count", &(count as u64).to_ne_bytes())?
-            .set("background", &background.to_ne_bytes())?;
+            .set("output_count", &(count as u64).to_ne_bytes())?;
         let submission = unsafe { self.dispatch(arguments, resources, [count, 1, 1]) }?;
         Ok(Frame { submission, output })
     }

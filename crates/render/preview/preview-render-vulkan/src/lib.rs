@@ -36,7 +36,6 @@ type ExternalMasks = Vec<(
 )>;
 
 pub struct Rendered {
-    pub source_frame: Option<u64>,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub buffer: Buffer,
     scope: Option<worker::ScopeFrame>,
@@ -275,9 +274,7 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
-        let source_frame =
-            shrimply_preview_render_core::math::unmodified_video(&plan).map(|video| video.id());
-        let direct_video = source_frame.is_some();
+        let direct_video = shrimply_preview_render_core::math::is_unmodified_video(&plan);
         let mut submissions = Vec::new();
         self.begin_frame();
         let mut external_masks = Vec::new();
@@ -319,7 +316,6 @@ impl Compositor {
         };
         self.retain_used_sources();
         Ok(Rendered {
-            source_frame,
             ebi_sources: plan.ebi_sources,
             buffer,
             scope: scope.map(|(buffer, size)| worker::ScopeFrame {

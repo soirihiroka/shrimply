@@ -541,12 +541,10 @@ impl FfmpegSession {
             }
             result => result?,
         };
-        let (_backend, decoder) = selected;
+        let (backend, opened) = selected;
         #[cfg(target_os = "android")]
-        let android_pool = match &_backend {
-            DecoderBackend::Android { pool, .. } => Some(pool.clone()),
-            _ => None,
-        };
+        let android_pool = opened.android_pool;
+        let decoder = opened.decoder;
         let decoder_name = decoder
             .info()
             .codec()
@@ -563,7 +561,7 @@ impl FfmpegSession {
             stream_start_time,
             frame_duration,
             decoder,
-            retry_in_software: allow_software && !matches!(_backend, DecoderBackend::Software),
+            retry_in_software: allow_software && !matches!(backend, DecoderBackend::Software),
             #[cfg(target_os = "android")]
             android_pool,
             decoder_name,

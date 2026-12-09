@@ -26,7 +26,11 @@ impl Sources {
 
     pub(super) fn retain_used(&mut self) {
         self.images.retain(|key, _| self.used_images.contains(key));
-        self.videos.retain(|key, _| self.used_videos.contains(key));
+        self.videos.retain(|key, frame| {
+            // Decoding the next frame can outrun conversion of the previous
+            // surface. Dropping an in-flight import would wait on the GPU here.
+            self.used_videos.contains(key) || !frame.completed().expect("poll imported video frame")
+        });
         self.live_rgba
             .retain(|key, _| self.used_live_rgba.contains(key));
         self.luts

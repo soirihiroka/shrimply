@@ -28,7 +28,6 @@ impl PartialEq for VideoBuffer {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Frame {
-    pub source_frame: Option<u64>,
     video: Option<VideoBuffer>,
     canvas_size: panko::UVec2,
     background: Color,
@@ -44,6 +43,10 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    pub(crate) fn video_address(&self) -> Option<u64> {
+        self.video.as_ref().map(|video| video.buffer.address())
+    }
+
     pub fn new(runtime: &Runtime) -> Self {
         let project = runtime.backend.project();
         let size = project.as_ref().map_or_else(
@@ -65,7 +68,6 @@ impl Frame {
             .as_ref()
             .and_then(PresentedFrame::image);
         Self {
-            source_frame: image.and_then(|frame| frame.source_frame),
             video: image.map(|frame| VideoBuffer {
                 buffer: frame.rendered.clone(),
                 size: [frame.width, frame.height],
@@ -218,13 +220,13 @@ impl Preview {
                 slot.as_mut().expect("allocated Android video input")
             }
         };
-        slot.release(gpu.device(), gpu.queue())?;
-        self.native
+        let ready = slot.release(gpu.device(), gpu.queue())?;
+        let ready = self
+            .native
             .as_mut()
             .expect("initialized Android Vulkan transfer")
-            .copy_buffer_to_hardware(&video.buffer, &slot.buffer)?
-            .wait()?;
-        slot.acquire(gpu.device(), gpu.queue())?;
+            .copy_buffer_to_hardware(&video.buffer, &slot.buffer, ready)?;
+        slot.acquire(gpu.device(), gpu.queue(), ready)?;
         self.active_slot = next;
         self.uploaded = Some(video.clone());
         Ok(())
