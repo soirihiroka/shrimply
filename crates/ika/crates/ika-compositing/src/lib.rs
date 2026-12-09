@@ -72,6 +72,20 @@ impl Region {
         })
     }
 
+    /// Keep a crop inside its canvas while rounding its allocation up to a tile.
+    pub fn padded_to(self, alignment: std::num::NonZeroU32, canvas: [u32; 2]) -> Self {
+        debug_assert!(self.fits(canvas));
+        let alignment = alignment.get();
+        let size = std::array::from_fn(|axis| {
+            self.size[axis]
+                .div_ceil(alignment)
+                .saturating_mul(alignment)
+                .min(canvas[axis])
+        });
+        let origin = std::array::from_fn(|axis| self.origin[axis].min(canvas[axis] - size[axis]));
+        Self { origin, size }
+    }
+
     /// The canvas pixels potentially covered by an affine texture.
     #[cfg(feature = "native")]
     pub fn from_inverse_affine(
@@ -138,6 +152,23 @@ impl Region {
             size: source,
         };
         region.fits(target).then_some(region)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn playback_crop_padding_contains_covered_pixels_at_the_canvas_edge() {
+    let crop = Region {
+        origin: [153, 87],
+        size: [12, 12],
+    };
+    let canvas = [165, 101];
+    let padded = crop.padded_to(std::num::NonZeroU32::new(32).unwrap(), canvas);
+    assert_eq!(padded.size, [32, 32]);
+    assert!(padded.fits(canvas));
+    for axis in 0..2 {
+        assert!(padded.origin[axis] <= crop.origin[axis]);
+        assert!(padded.origin[axis] + padded.size[axis] >= crop.origin[axis] + crop.size[axis]);
     }
 }
 
