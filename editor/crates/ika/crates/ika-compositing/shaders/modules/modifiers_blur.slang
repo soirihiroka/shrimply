@@ -384,7 +384,8 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
                                         uniform uint radius) {
   uint i = id.x;
   if (i < output_count)
-    output[i] = gaussian_vertical(input, i, width, height, radius);
+    output[i] = gaussian_output(
+        gaussian_vertical(input, i, width, height, radius), input[i], true, true);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void unsharp_mask(uint3 id : SV_DispatchThreadID,
                                 uniform uint *original, uniform uint *blurred,
                                 uniform uint *output,
