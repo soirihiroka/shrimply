@@ -67,11 +67,8 @@ pub fn new(
     preview_focus: SharedPreviewFocus,
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
-) -> (gtk::Widget, gtk::ToggleButton) {
-    let scopes = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-right-symbolic")
-        .tooltip_text(tr!("Toggle Scopes").as_ref())
-        .build();
+) -> (gtk::Widget, gio::SimpleAction) {
+    let scopes = gio::SimpleAction::new_stateful("scopes", None, &false.to_variant());
     let view = player(
         project,
         player_state,
@@ -119,7 +116,7 @@ fn player(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     playback_performance: playback_performance::SharedCollector,
-    editing: Option<(SharedSelectionState, SharedPreviewFocus, &gtk::ToggleButton)>,
+    editing: Option<(SharedSelectionState, SharedPreviewFocus, &gio::SimpleAction)>,
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
 ) -> gtk::Overlay {
@@ -127,9 +124,9 @@ fn player(
     if !read_only {
         fullscreen::install_css();
     }
-    let ((selection_state, preview_focus), scope_toggle) = editing.map_or_else(
+    let ((selection_state, preview_focus), scope_action) = editing.map_or_else(
         || ((selection_state::new(), preview_focus::new()), None),
-        |(selection, focus, toggle)| ((selection, focus), Some(toggle)),
+        |(selection, focus, scopes)| ((selection, focus), Some(scopes)),
     );
     let media = PreviewMedia::new(
         project.clone(),
@@ -294,7 +291,7 @@ fn player(
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
     layout.set_hexpand(true);
     layout.set_vexpand(true);
-    let scopes = scope_toggle.map(|toggle| {
+    let scopes = scope_action.map(|action| {
         let pane = preview_surface::scopes::pane(&video_surface);
         let split = gtk::Paned::new(gtk::Orientation::Horizontal);
         controls_host
@@ -307,16 +304,20 @@ fn player(
         split.set_resize_end_child(false);
         layout.append(&split);
         let weak = split.downgrade();
-        toggle.connect_toggled(move |button| {
+        action.connect_change_state(move |action, state| {
+            let Some(visible) = state.and_then(|state| state.get::<bool>()) else {
+                return;
+            };
             if let Some(split) = weak.upgrade()
                 && let Some(pane) = split.end_child()
             {
-                if button.is_active() && !split.is_position_set() {
+                if visible && !split.is_position_set() {
                     split.set_position(
                         (split.width() - preview_surface::scopes::DEFAULT_WIDTH).max(0),
                     );
                 }
-                pane.set_visible(button.is_active());
+                pane.set_visible(visible);
+                action.set_state(&visible.to_variant());
             }
         });
         pane
