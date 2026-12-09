@@ -43,6 +43,7 @@ pub struct Scene {
     suppress_double_click_selection: bool,
     started_at: Instant,
     last_frame_at: Instant,
+    playback_redraw_interval: std::time::Duration,
     pending_scrolls: Vec<TimelineScrollEvent>,
     overscroll: Option<TimelineOverscroll>,
     horizontal_scrollbar: nori::slider::Lifecycle,
@@ -147,6 +148,7 @@ pub struct Scene {
 #[derive(Default)]
 struct MediaRefresh {
     redraw: Cell<bool>,
+    playback_redraw: Cell<bool>,
     waveforms: Cell<bool>,
     beats: Cell<bool>,
 }
@@ -245,6 +247,7 @@ impl Scene {
         );
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
+            playback_redraw: Cell::new(false),
             waveforms: Cell::new(false),
             beats: Cell::new(true),
         });
@@ -258,6 +261,14 @@ impl Scene {
                 let Some(request) = refresh_request.upgrade() else {
                     return;
                 };
+                if matches!(event, player_state::PlayerEvent::State(change)
+                if change == (player_state::StateChange {
+                    position: Some(player_state::PositionChange::Playback),
+                    ..Default::default()
+                })) {
+                    request.playback_redraw.set(true);
+                    return;
+                }
                 request.redraw.set(true);
                 if let player_state::PlayerEvent::Project(change) = event {
                     if change.audio
@@ -332,6 +343,7 @@ impl Scene {
             suppress_double_click_selection: false,
             started_at: Instant::now(),
             last_frame_at: Instant::now(),
+            playback_redraw_interval: std::time::Duration::ZERO,
             pending_scrolls: Vec::new(),
             overscroll: None,
             horizontal_scrollbar: nori::slider::Lifecycle::default(),
@@ -459,7 +471,14 @@ impl Scene {
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty();
-        active.then(|| ANIMATION_FRAME_INTERVAL.saturating_sub(self.last_frame_at.elapsed()))
+        let elapsed = self.last_frame_at.elapsed();
+        if active {
+            Some(ANIMATION_FRAME_INTERVAL.saturating_sub(elapsed))
+        } else if self.media_refresh.playback_redraw.get() {
+            Some(self.playback_redraw_interval.saturating_sub(elapsed))
+        } else {
+            None
+        }
     }
 
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {

@@ -430,6 +430,7 @@ impl Scene {
     ) {
         self.last_frame_at = Instant::now();
         self.media_refresh.redraw.set(false);
+        self.media_refresh.playback_redraw.set(false);
         self.suspended = false;
         self.sync_revision();
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
@@ -506,12 +507,19 @@ impl Scene {
         changed
     }
 
+    /// Bound repaint work for a moving playhead on an independently presented timeline.
+    pub fn set_playback_redraw_interval(&mut self, interval: std::time::Duration) {
+        self.playback_redraw_interval = interval;
+    }
+
     /// Poll jobs even while idle, but retain the last surface until UI state changes.
     pub fn needs_redraw(&mut self, size: Vec2) -> bool {
         if self.update_media() {
             self.media_refresh.redraw.set(true);
         }
         self.media_refresh.redraw.get()
+            || (self.media_refresh.playback_redraw.get()
+                && self.last_frame_at.elapsed() >= self.playback_redraw_interval)
             || self.suspended
             || self.viewport.size() != size
             || self.active_audio_recording.is_some()

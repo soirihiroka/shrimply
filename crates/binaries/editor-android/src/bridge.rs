@@ -698,6 +698,7 @@ fn run_project(
         changed |= runtime.poll_preview_input();
         meter_animating = audio_meter.update(runtime.take_audio_peaks(), Instant::now());
         if let Some(scene) = runtime.timeline.as_mut() {
+            scene.set_playback_redraw_interval(Duration::from_nanos(1_000_000_000 / 30));
             if runtime.foreground {
                 changed |= scene.poll_external_content();
             }
