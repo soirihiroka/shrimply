@@ -253,17 +253,20 @@ fn linux_device() -> Result<Device, String> {
     match std::env::var("SHRIMPLY_GPU").as_deref() {
         Ok("nvdec" | "cuda") => nvdec(None),
         Ok("vulkan") => {
-            let device = match render_node.as_deref() {
-                Some(node) => adapter_vulkan_device(&adapter_for_node(node)?)?,
-                None => create_vulkan_device(None)?,
+            let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
+            let adapter = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get());
+            let (device, node) = if let Some(adapter) = adapter {
+                (adapter_vulkan_device(adapter)?, adapter.render_node.clone())
+            } else {
+                (create_vulkan_device(None)?, None)
             };
-            Device::from_ffmpeg(ptr::null_mut(), device, render_node, None)
+            Device::from_ffmpeg(ptr::null_mut(), device, node, None)
         }
         Ok("vaapi" | "intel") => match render_node.as_deref() {
             Some(node) => open_vaapi_device(&adapter_for_node(node)?),
             None => vaapi_device(),
         },
-        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
+        Ok("auto") | Err(std::env::VarError::NotPresent) => {
             let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
             if let Some(adapter) = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get()) {
                 let hardware = if adapter.vendor == adapters::NVIDIA {
@@ -272,7 +275,7 @@ fn linux_device() -> Result<Device, String> {
                     open_vaapi_device(adapter)
                 };
                 return hardware.or_else(|error| {
-                    tracing::debug!(%error, "Using software video decoding on the selected Vulkan adapter");
+                    tracing::debug!(%error, "Try Vulkan Video on the selected adapter");
                     Device::from_ffmpeg(
                         ptr::null_mut(),
                         adapter_vulkan_device(adapter)?,
