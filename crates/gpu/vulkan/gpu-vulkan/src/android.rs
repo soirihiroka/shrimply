@@ -380,12 +380,14 @@ impl HardwareInput {
     ) -> Result<wgpu::CommandBuffer, String> {
         let copied = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
         let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let sample_stages =
+            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER;
         let (old_layout, new_layout, src_stage, dst_stage, src_access, dst_access) = if acquire {
             (
                 copied,
                 sampled,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                sample_stages,
                 vk::AccessFlags::empty(),
                 vk::AccessFlags::SHADER_READ,
             )
@@ -393,7 +395,7 @@ impl HardwareInput {
             (
                 sampled,
                 copied,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                sample_stages,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::AccessFlags::SHADER_READ,
                 vk::AccessFlags::empty(),
