@@ -14,6 +14,7 @@ pub use commands::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod headless;
 pub mod materials;
+mod mesh;
 mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::{bake_shader, copy_headless_frame, set_shared_device};
@@ -103,6 +104,7 @@ enum DrawKind {
         points: u32,
     },
     Material(Box<materials::Prepared>),
+    Mesh(mesh::Prepared),
     BackdropLayer {
         pass: usize,
         seed: Range<u32>,
@@ -116,6 +118,7 @@ impl Draw {
         match &self.kind {
             DrawKind::Geometry { coverage, .. } => *coverage,
             DrawKind::Stroke { .. } => Coverage::Opaque,
+            DrawKind::Mesh(_) => Coverage::Mixed,
             DrawKind::Material(_) | DrawKind::BackdropLayer { .. } => {
                 unreachable!("materials render in flat layers")
             }
@@ -131,7 +134,7 @@ impl Draw {
 
     fn reads_backdrop(&self) -> bool {
         match &self.kind {
-            DrawKind::Geometry { .. } | DrawKind::Stroke { .. } => false,
+            DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => false,
             DrawKind::Material(material) => material.backdrop,
             DrawKind::BackdropLayer { .. } => true,
         }
@@ -309,6 +312,7 @@ pub struct GpuRenderer {
     translucent_pipeline: wgpu::RenderPipeline,
     transparency: transparency::Composite,
     materials: materials::Renderer,
+    meshes: mesh::Renderer,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
     scene_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -477,6 +481,7 @@ impl GpuRenderer {
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
             scratch: scratch::Scratch::default(),
+            meshes: mesh::Renderer::new(),
         }
     }
 
@@ -648,9 +653,9 @@ impl GpuRenderer {
         }
         if root
             .iter()
-            .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))
+            .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. } | DrawKind::Mesh(_)))
         {
-            return Err("a retained stroke requires a depth layer".into());
+            return Err("programmable meshes and retained strokes require a depth layer".into());
         }
         frame.passes.push(Pass {
             depth: None,
@@ -803,6 +808,7 @@ impl GpuRenderer {
                     self.stroke_pipeline
                         .as_ref()
                         .map(|pipeline| (pipeline, self.white.as_ref())),
+                    false,
                 );
             }
             if translucent {
@@ -830,6 +836,7 @@ impl GpuRenderer {
                             .iter()
                             .filter(|draw| draw.coverage() != Coverage::Opaque),
                         None,
+                        true,
                     );
                 }
                 self.transparency.draw(
@@ -1055,6 +1062,34 @@ impl GpuRenderer {
                     };
                     append_draw(draws, indices, image, coverage);
                 }
+                Command::Mesh { geometry, mesh } => {
+                    let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
+                    let paint = &mut frame.paints[draw as usize];
+                    [paint.radial[0], paint.radial[1], paint.depth] = mesh.camera;
+                    let vertices = mesh
+                        .projection
+                        .positions
+                        .iter()
+                        .zip(mesh.projection.normals)
+                        .map(|(&position, &normal)| Vertex {
+                            position,
+                            local: [0.; 2],
+                            uv: [0.; 2],
+                            draw,
+                            normal: pack_normal(normal),
+                        });
+                    let indices = frame.mesh(vertices, mesh.indices)?;
+                    let program = self.meshes.prepare(
+                        &self.device,
+                        &self.scene_layout,
+                        self.format,
+                        [mesh.vertex, mesh.fragment],
+                    )?;
+                    draws.push(Draw {
+                        indices,
+                        kind: DrawKind::Mesh(program),
+                    });
+                }
                 Command::Stroke { geometry, stroke } => {
                     if stroke.points.len() < 2 {
                         continue;
@@ -1237,9 +1272,9 @@ impl GpuRenderer {
         if depth.is_none()
             && draws
                 .iter()
-                .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. }))
+                .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. } | DrawKind::Mesh(_)))
         {
-            return Err("a retained stroke requires a depth layer".into());
+            return Err("programmable meshes and retained strokes require a depth layer".into());
         }
         if depth.is_some() && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
             return Err("surface materials require a 2D layer".into());
@@ -1490,15 +1525,18 @@ impl FrameBuffers<'_> {
         pipeline: &wgpu::RenderPipeline,
         draws: impl Iterator<Item = &'a Draw>,
         stroke: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+        translucent: bool,
     ) {
         self.bind(pass, pipeline);
         let mut stroke_bound = false;
+        let mut mesh_bound = false;
         for draw in draws {
             match &draw.kind {
                 DrawKind::Geometry { texture, .. } => {
-                    if stroke_bound {
+                    if stroke_bound || mesh_bound {
                         self.bind(pass, pipeline);
                         stroke_bound = false;
+                        mesh_bound = false;
                     }
                     pass.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     pass.draw_indexed(draw.indices.clone(), 0, 0..1);
@@ -1510,9 +1548,19 @@ impl FrameBuffers<'_> {
                         pass.set_pipeline(pipeline);
                         pass.set_bind_group(geometry_bindings::IMAGE_GROUP, white, &[]);
                         stroke_bound = true;
+                        mesh_bound = false;
                     }
                     pass.set_vertex_buffer(0, path.segments.slice(..));
                     pass.draw(draw.indices.clone(), 0..*points);
+                }
+                DrawKind::Mesh(mesh) => {
+                    if stroke_bound {
+                        pass.set_vertex_buffer(0, self.vertex.slice(..));
+                        stroke_bound = false;
+                    }
+                    mesh.bind(pass, translucent);
+                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+                    mesh_bound = true;
                 }
                 _ => unreachable!("material must bind its own pipeline"),
             }
@@ -1577,6 +1625,10 @@ fn geometry_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+fn pack_normal([x, y, z]: [f32; 3]) -> [i16; 4] {
+    [x, y, z, 0.].map(|n| (n * f32::from(i16::MAX)).round() as i16)
 }
 
 impl FrameData {
@@ -1651,9 +1703,7 @@ impl FrameData {
                     normal: face
                         .as_ref()
                         .and_then(|face| face.normals.get(index))
-                        .map_or([0; 4], |&[x, y, z]| {
-                            [x, y, z, 0.].map(|n| (n * f32::from(i16::MAX)).round() as i16)
-                        }),
+                        .map_or([0; 4], |&normal| pack_normal(normal)),
                 }
             });
         self.mesh(vertices, &primitive.mesh.indices)

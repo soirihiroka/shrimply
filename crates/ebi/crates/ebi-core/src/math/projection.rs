@@ -1,5 +1,6 @@
 //! Project plot primitives into the same native geometry used by other Ebi elements.
 pub mod native;
+use super::mesh_shader::{self, Model, Program, Stage};
 use super::chart::{
     coordinates::{self, Axis},
     plot::MAX_POINTS,
@@ -412,6 +413,8 @@ fn checked_projection(point: [f64; 2]) -> Result<[f64; 2], &'static str> {
     }
 }
 
+fn identity_model() -> Model { mesh_shader::IDENTITY }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     kind: String,
@@ -427,6 +430,12 @@ pub struct Series {
     radius: Fraction,
     paint: Paint,
     back: Option<Paint>,
+    #[serde(default)]
+    vertex_shader: Option<Arc<Program>>,
+    #[serde(default)]
+    fragment_shader: Option<Arc<Program>>,
+    #[serde(default = "identity_model")]
+    model: Model,
 }
 
 impl Series {
@@ -454,6 +463,9 @@ impl Series {
                 ("radius", LEN),
                 ("fill", Paint::ty()),
                 ("alternate_fill", Type::Option(Box::new(Paint::ty()))),
+                ("vertex_shader", Type::Option(Box::new(Stage::Vertex.ty()))),
+                ("fragment_shader", Type::Option(Box::new(Stage::Fragment.ty()))),
+                ("model", vector_type(vector_type(NUM, 3), 4)),
             ]
             .into_iter()
             .map(|(key, ty)| (key.to_owned(), ty))
@@ -466,8 +478,12 @@ impl Series {
         let Type::Record(mut legacy) = current.clone() else {
             unreachable!("3D series record")
         };
+        for field in ["vertex_shader", "fragment_shader", "model"] {
+            legacy.remove(field);
+        }
+        let previous = legacy.clone();
         legacy.remove("normals");
-        Type::Union(vec![current, Type::Record(legacy)])
+        Type::Union(vec![current, Type::Record(previous), Type::Record(legacy)])
     }
 
     pub fn read(value: &Value) -> Result<Self, String> {
@@ -510,6 +526,16 @@ impl Series {
         if width <= Fraction::from(0) || radius <= Fraction::from(0) {
             return Err("3D plot sizes must be positive".into());
         }
+        let read_program = |key, stage| match fields.get(key) {
+            None | Some(Value::None) => Ok(None),
+            Some(Value::Some(value)) => Program::read(stage, value).map(|program| Some(Arc::new(program))),
+            _ => Err(format!("invalid {key}")),
+        };
+        let vertex_shader = read_program("vertex_shader", Stage::Vertex)?;
+        let fragment_shader = read_program("fragment_shader", Stage::Fragment)?;
+        if kind != "mesh" && (vertex_shader.is_some() || fragment_shader.is_some()) {
+            return Err("programmable shaders require an indexed mesh".into());
+        }
         Ok(Self {
             kind: kind.to_owned(),
             points: Arc::new(points),
@@ -524,6 +550,9 @@ impl Series {
             width,
             radius,
             paint: Paint::from_value(get("fill")?)?,
+            vertex_shader,
+            fragment_shader,
+            model: mesh_shader::model(fields.get("model"))?,
             back: match get("alternate_fill")? {
                 Value::None => None,
                 Value::Some(paint) => Some(Paint::from_value(paint)?),
@@ -548,8 +577,21 @@ impl Series {
         }
         Ok(edges
             .into_iter()
-            .flat_map(|(a, b)| [self.points[a], self.points[b]])
+            .flat_map(|(a, b)| [self.points[a], self.points[b]].map(|point| mesh_shader::transform(&self.model, point).to_array()))
             .collect())
+    }
+
+    fn programmable(&self) -> bool {
+        self.vertex_shader.is_some() || self.fragment_shader.is_some()
+    }
+
+    fn view_point(&self, point: [f64; 3], view: &View, depth: f64) -> DVec3 {
+        let [x, y, z] = if self.programmable() {
+            mesh_shader::transform(&self.model, point).to_array()
+        } else {
+            point
+        };
+        view.transform([x, y, z * depth])
     }
 
     fn primitive_count(&self) -> usize {
@@ -632,56 +674,101 @@ impl Scene {
         Ok(Arc::new(series))
     }
 
-    pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
-        check_elements(
-            self.series.iter().map(Series::projected_count).sum(),
-            self.limit,
-        )?;
-        let view = self.camera.view();
-        let points: Vec<Vec<DVec3>> = self
-            .series
-            .iter()
-            .map(|series| {
-                series
-                    .points
-                    .iter()
-                    .map(|&[x, y, z]| view.transform([x, y, z * self.depth]))
-                    .collect()
-            })
-            .collect();
-        let mut distances = points.iter().flatten().map(|p| {
-            view.closeness(if self.camera.perspective {
-                p.z.min(view.near())
+    fn depth_range(&self, view: &View) -> Option<(f64, f64)> {
+        let mut distances = self.series.iter().flat_map(|series| series.points.iter().map(move |&point| {
+            let z = series.view_point(point, view, self.depth).z;
+            view.closeness(if self.camera.perspective { z.min(view.near()) } else { z })
+        }));
+        let first = distances.next()?;
+        let (mut far, mut near) = distances.fold((first, first), |(far, near), z| (far.min(z), near.max(z)));
+        if self.series.iter().any(Series::programmable) {
+            if self.camera.perspective {
+                // Keep the camera's near plane and reserve depth beyond the undeformed mesh.
+                far *= 0.5;
+                near = view.closeness(view.near());
             } else {
-                p.z
-            })
-        });
-        let Some(first) = distances.next() else {
-            return Ok(Vector::new());
-        };
-        let (far, near) =
-            distances.fold((first, first), |(far, near), z| (far.min(z), near.max(z)));
-        let weight_z = if self.camera.perspective {
-            -1. / self.camera.focal_distance
-        } else {
-            0.
-        };
-        let clip_depth = if near == far {
+                far -= self.camera.focal_distance;
+                near += self.camera.focal_distance;
+            }
+        }
+        Some((far, near))
+    }
+
+    fn clip_depth(&self, far: f64, near: f64) -> (f64, [f64; 2]) {
+        let weight_z = if self.camera.perspective { -1. / self.camera.focal_distance } else { 0. };
+        let depth = if near == far {
             [0.5 * weight_z, 0.5]
         } else if self.camera.perspective {
             [near * weight_z / (near - far), (near - 1.) / (near - far)]
         } else {
             [-1. / (near - far), near / (near - far)]
         };
-        let depth = |z| {
-            if near == far {
-                0.5
+        (weight_z, depth)
+    }
+
+    pub fn shader_meshes(&self) -> Result<Vec<mesh_shader::Mesh>, String> {
+        if !self.series.iter().any(Series::programmable) {
+            return Ok(Vec::new());
+        }
+        let view = self.camera.view();
+        let Some((far, near)) = self.depth_range(&view) else { return Ok(Vec::new()); };
+        let (weight_z, clip_depth) = self.clip_depth(far, near);
+        self.series.iter().filter(|series| series.programmable()).map(|series| {
+            let base = series.view_point([0.; 3], &view, self.depth);
+            let axes = series.model[..3].iter().map(|&[x, y, z]| {
+                view.rotate(DVec3::new(x, y, z * self.depth))
+            }).collect::<Vec<_>>();
+            let camera = std::array::from_fn(|axis| [
+                axes[0][axis] as f32, axes[1][axis] as f32, axes[2][axis] as f32, base[axis] as f32,
+            ]);
+            let (vertices, normals, indices) = if series.normals.is_empty() {
+                let mut vertices = Vec::with_capacity(series.triangles.len() * 3);
+                let mut normals = Vec::with_capacity(vertices.capacity());
+                for triangle in &series.triangles {
+                    let [a, b, c] = triangle.map(|index| DVec3::from_array(series.points[index]));
+                    vertices.extend([a, b, c].map(|point| point.as_vec3().to_array()));
+                    let normal = (b - a).cross(c - a).try_normalize().unwrap_or_default();
+                    normals.extend([normal.as_vec3().to_array(); 3]);
+                }
+                let indices = (0..vertices.len() as u32).collect();
+                (vertices, normals, indices)
             } else {
-                (near - view.closeness(z)) / (near - far)
+                (series.points.iter().map(|point| point.map(|axis| axis as f32)).collect::<Vec<_>>(),
+                 series.normals.iter().map(|normal| DVec3::from_array(*normal).try_normalize().unwrap_or_default().as_vec3().to_array()).collect(),
+                 series.triangles.iter().flatten().map(|&index| index as u32).collect())
+            };
+            let clip_depth = clip_depth.map(|value| value as f32);
+            let weight_z = weight_z as f32;
+            let zoom = self.camera.zoom as f32;
+            if vertices.iter().flatten().chain(camera.iter().flatten()).chain(&clip_depth).chain([&zoom, &weight_z]).any(|value| !value.is_finite()) {
+                return Err("shader mesh exceeds the WebGPU numeric range".into());
             }
+            Ok(mesh_shader::Mesh {
+                vertices, normals, indices, camera, zoom, weight_z, clip_depth,
+                vertex: series.vertex_shader.clone(), fragment: series.fragment_shader.clone(), fill: series.paint.clone(),
+            })
+        }).collect()
+    }
+
+    pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
+        check_elements(
+            self.series.iter().map(Series::projected_count).sum(),
+            self.limit,
+        )?;
+        let view = self.camera.view();
+        let Some((far, near)) = self.depth_range(&view) else {
+            return Ok(Vector::new());
+        };
+        let (weight_z, clip_depth) = self.clip_depth(far, near);
+        let depth = |z| {
+            if near == far { 0.5 } else { (near - view.closeness(z)) / (near - far) }
         };
         let mut children = Vector::new();
-        for (label, (series, points)) in self.series.iter().zip(points).enumerate() {
+        for (label, series) in self.series.iter().enumerate() {
+            if series.programmable() {
+                continue;
+            }
+            let points: Vec<_> = series.points.iter().map(|&point| series.view_point(point, &view, self.depth)).collect();
             let within = |vertex: DVec3| !self.camera.perspective || vertex.z <= view.near();
             let projection = |vertex: DVec3| -> Result<ProjectedPoint, &'static str> {
                 Ok(ProjectedPoint {
@@ -1149,6 +1236,9 @@ impl Series {
                 "normals".to_owned(),
                 vector_list(&self.normals, Unit::Number)?,
             ),
+            ("vertex_shader".to_owned(), Stage::Vertex.value(self.vertex_shader.as_deref())),
+            ("fragment_shader".to_owned(), Stage::Fragment.value(self.fragment_shader.as_deref())),
+            ("model".to_owned(), vector_list(&self.model, Unit::Number)?),
             ("lit".to_owned(), Value::Bool(self.lit)),
             ("width".to_owned(), number(self.width, Unit::Length)),
             ("radius".to_owned(), number(self.radius, Unit::Length)),

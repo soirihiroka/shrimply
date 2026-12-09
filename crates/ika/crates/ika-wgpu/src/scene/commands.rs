@@ -227,6 +227,19 @@ pub struct Projection<'a> {
     pub clip_depth: [f32; 2],
 }
 
+pub struct MeshShader<'a> {
+    pub source: &'a str,
+    pub words: &'a [u32],
+}
+
+pub struct ProgrammableMesh<'a> {
+    pub projection: Projection<'a>,
+    pub indices: &'a [u32],
+    pub camera: [[f32; 4]; 3],
+    pub vertex: Option<MeshShader<'a>>,
+    pub fragment: Option<MeshShader<'a>>,
+}
+
 /// A retained orthographic polyline with round joins and caps. Camera rows
 /// map positions relative to the first point to local x, y and normalized depth.
 pub struct Stroke<'a> {
@@ -486,7 +499,10 @@ pub trait DrawCommand: Sized {
             }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
             Command::Canvas(list) => list.items().iter().any(DrawCommand::reads_backdrop),
-            Command::Draw { .. } | Command::Stroke { .. } | Command::Tile { .. } => false,
+            Command::Draw { .. }
+            | Command::Mesh { .. }
+            | Command::Stroke { .. }
+            | Command::Tile { .. } => false,
         }
     }
 }
@@ -497,6 +513,10 @@ pub enum Command<'a, C> {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,
         image: Option<Image<'a>>,
+    },
+    Mesh {
+        geometry: &'a Geometry,
+        mesh: ProgrammableMesh<'a>,
     },
     /// Draw a continuous stroke with a single opaque color within a depth layer.
     Stroke {

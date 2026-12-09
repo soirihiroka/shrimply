@@ -235,6 +235,7 @@ pub(crate) enum Command {
         hit: Arc<crate::Hit>,
     },
     Draw(Box<Primitive>),
+    Mesh(Box<(render::Geometry, math::mesh_shader::Mesh)>, Rect),
     Layer {
         depth: bool,
         commands: Vec<Command>,
@@ -325,6 +326,21 @@ impl render::DrawCommand for Command {
                 region: *region,
                 effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
+            Self::Mesh(draw, _) => {
+                let (geometry, mesh) = draw.as_ref();
+                render::Command::Mesh {
+                    geometry,
+                    mesh: render::ProgrammableMesh {
+                        projection: render::Projection {
+                            positions: &mesh.vertices, normals: &mesh.normals,
+                            zoom: mesh.zoom, weight_z: mesh.weight_z, clip_depth: mesh.clip_depth,
+                        },
+                        indices: &mesh.indices, camera: mesh.camera,
+                        vertex: mesh.vertex.as_deref().map(mesh_program),
+                        fragment: mesh.fragment.as_deref().map(mesh_program),
+                    },
+                }
+            }
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
             Self::Canvas { list, .. } => render::Command::Canvas(list),
         }
@@ -338,9 +354,14 @@ impl render::DrawCommand for Command {
                 .is_some_and(|surface| surface.material().backdrop.is_some()),
             Self::Layer { backdrop, .. } => *backdrop,
             Self::Replay(recording) => recording.backdrop,
+            Self::Mesh(..) => false,
             Self::Canvas { list, .. } => list.reads_backdrop(),
         }
     }
+}
+
+fn mesh_program(program: &math::mesh_shader::Program) -> render::MeshShader<'_> {
+    render::MeshShader { source: &program.source, words: &program.words }
 }
 
 fn raster_area(bounds: Rect) -> usize {
@@ -352,6 +373,7 @@ fn raster_area(bounds: Rect) -> usize {
 impl Command {
     fn pixel_bounds(&self) -> Rect {
         let (min, max) = match self {
+            Self::Mesh(_, bounds) => return *bounds,
             Self::Draw(draw) => {
                 let bounds;
                 let vertices = if draw.stroke.is_some() {
@@ -409,6 +431,16 @@ impl Command {
                             _ => 0,
                         }
                         + draw.hit.as_ref().map_or(0, |hit| hit.bytes())
+                }
+                Self::Mesh(draw, _) => {
+                    let (geometry, mesh) = draw.as_ref();
+                    geometry.retained_bytes()
+                        + std::mem::size_of_val(mesh.vertices.as_slice())
+                        + std::mem::size_of_val(mesh.normals.as_slice())
+                        + std::mem::size_of_val(mesh.indices.as_slice())
+                        + [mesh.vertex.as_deref(), mesh.fragment.as_deref()].into_iter().flatten()
+                            .map(|stage| stage.source.len() + std::mem::size_of_val(stage.words.as_ref()))
+                            .sum::<usize>()
                 }
                 Self::Canvas { list, hit } => list.bytes() + hit.bytes(),
                 Self::Layer { commands, .. } => commands.iter().map(Self::bytes).sum(),
@@ -801,6 +833,32 @@ impl Drawing<'_> {
                 backdrop,
                 filter,
             });
+        }
+        Ok(())
+    }
+
+    fn programmable_meshes(&mut self, context: &Context, element: &Element, scene: &math::projection::Scene) -> Result<(), String> {
+        let viewport = context.viewport;
+        let viewport = context.clips.iter().fold(Some(viewport), |bounds, clip| {
+            let inverse = clip.inverse.inverse();
+            let corners = corners(clip.bounds).map(|point| inverse.transform_point2(Point::from_array(point.to_array())));
+            let min = corners.into_iter().reduce(Point::min).expect("four corners");
+            let max = corners.into_iter().reduce(Point::max).expect("four corners");
+            bounds.and_then(|bounds| bounds.intersection(&rect([min.x, min.y, max.x, max.y])))
+        });
+        let Some(viewport) = viewport else { return Ok(()); };
+        let [_, _, width, height] = ebi_core::scrolling::viewport(element)?;
+        let mut context = context.clone();
+        context.transform *= Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
+        for mesh in scene.shader_meshes()? {
+            let vertex_work = mesh.vertex.as_ref().map_or(1, |shader| shader.work);
+            let fragment_work = mesh.fragment.as_ref().map_or(1, |shader| shader.work);
+            self.charge(mesh.indices.len().saturating_mul(vertex_work)
+                .saturating_add(raster_area(viewport).saturating_mul(fragment_work)))?;
+            let bounds = rect([0., 0., 1., 1.]);
+            let brush = brush_for_paint(&mesh.fill, bounds, Affine2::IDENTITY)?;
+            let geometry = self.path_primitive(&context, bounds, brush, 1., None).geometry;
+            self.commands.push(Command::Mesh(Box::new((geometry, mesh)), viewport));
         }
         Ok(())
     }
@@ -1478,14 +1536,18 @@ impl Drawing<'_> {
                         ));
                     }
                     content.ancestors.push(element.id.clone());
-                    let spatial = matches!(
-                        element.layout.plot.as_deref(),
-                        Some(math::projection::Plot::Scene(_))
-                    );
+                    let scene = element.layout.plot.as_deref().and_then(|plot| match plot {
+                        math::projection::Plot::Scene(scene) => Some(scene),
+                        _ => None,
+                    });
+                    let spatial = scene.is_some();
                     content.in_depth_group |= spatial;
                     drawing.group(&content, 1., spatial, |drawing| {
                         for child in children {
                             drawing.element(&content, child, reveal)?;
+                        }
+                        if let Some(scene) = scene {
+                            drawing.programmable_meshes(&content, element, scene)?;
                         }
                         Ok(())
                     })?;

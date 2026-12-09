@@ -54,7 +54,8 @@ impl LoadingCircle {
         let center = point(x, y);
         let mut track = Path::builder();
         track.add_circle(center, self.path_radius, Winding::Positive);
-        let sweep = super::circular_arc(center, self.path_radius, self.start_angle, self.sweep_angle);
+        let sweep =
+            super::circular_arc(center, self.path_radius, self.start_angle, self.sweep_angle);
         [track.build(), sweep]
     }
 

@@ -49,23 +49,65 @@ pub fn write(output: &Path) {
             .unwrap_or_else(|| panic!("Slang omitted surface ABI function {name}"));
         function.name = Some(name.into());
     }
+    let source = stable_source(&module);
+    std::fs::write(
+        output.join("surface_adapter.wgsl"),
+        remove_function(&source, "material"),
+    )
+    .expect("write generated surface adapter");
+    let resources = module
+        .global_variables
+        .iter()
+        .filter(|(_, variable)| variable.binding.is_some())
+        .count();
+    std::fs::write(output.join("surface_adapter_layout.rs"), format!(
+        "const SURFACE_ADAPTER_RESOURCES: usize = {resources};\nconst SURFACE_ADAPTER_ENTRIES: usize = {};\n",
+        module.entry_points.len()
+    )).expect("write surface ABI validation counts");
+}
+
+pub fn write_mesh(output: &Path) {
+    let generated = std::fs::read_to_string(output.join("mesh_geometry.wgsl"))
+        .expect("read Slang mesh adapter");
+    let mut module = naga::front::wgsl::parse_str(generated.trim_end_matches('\0'))
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&generated)));
+    let hooks = ["ika_mesh_vertex", "ika_mesh_fragment"];
+    for name in hooks {
+        let (_, function) = module
+            .functions
+            .iter_mut()
+            .find(|(_, function)| {
+                function
+                    .name
+                    .as_deref()
+                    .is_some_and(|symbol| compiler_name(symbol, name))
+            })
+            .unwrap_or_else(|| panic!("Slang omitted mesh ABI function {name}"));
+        function.name = Some(name.into());
+    }
+    let mut source = stable_source(&module);
+    for hook in hooks {
+        source = remove_function(&source, hook);
+    }
+    std::fs::write(output.join("mesh_adapter.wgsl"), source).expect("write generated mesh adapter");
+}
+
+fn stable_source(module: &naga::Module) -> String {
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::LINEAR_INTERPOLATION,
     )
-    .validate(&module)
+    .validate(module)
     .expect("validate Slang surface ABI");
-    let source =
-        naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
-            .expect("write stable surface ABI");
+    naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
+        .expect("write stable shader ABI")
+}
 
+fn remove_function(source: &str, name: &str) -> String {
     let start = source
-        .find("fn material(")
-        .expect("emitted material ABI function");
-    let body = start
-        + source[start..]
-            .find('{')
-            .expect("material ABI function body");
+        .find(&format!("fn {name}("))
+        .expect("emitted shader ABI function");
+    let body = start + source[start..].find('{').expect("shader ABI function body");
     let mut depth = 0;
     let end = source[body..]
         .char_indices()
@@ -82,21 +124,8 @@ pub fn write(output: &Path) {
             }
             None
         })
-        .expect("balanced material ABI function");
-    std::fs::write(
-        output.join("surface_adapter.wgsl"),
-        format!("{}{}", &source[..start], &source[end..]),
-    )
-    .expect("write generated surface adapter");
-    let resources = module
-        .global_variables
-        .iter()
-        .filter(|(_, variable)| variable.binding.is_some())
-        .count();
-    std::fs::write(output.join("surface_adapter_layout.rs"), format!(
-        "const SURFACE_ADAPTER_RESOURCES: usize = {resources};\nconst SURFACE_ADAPTER_ENTRIES: usize = {};\n",
-        module.entry_points.len()
-    )).expect("write surface ABI validation counts");
+        .expect("balanced shader ABI function");
+    format!("{}{}", &source[..start], &source[end..])
 }
 
 fn compiler_name(symbol: &str, spelling: &str) -> bool {

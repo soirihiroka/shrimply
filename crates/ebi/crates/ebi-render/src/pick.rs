@@ -25,6 +25,7 @@ impl Hit {
 fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>, String> {
     for command in commands.iter().rev() {
         let candidate = match command {
+            Command::Mesh(..) => None,
             Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
             Command::Canvas { list, hit } => list.depth_at(point).map(|_| hit.as_ref()),
             Command::Layer {

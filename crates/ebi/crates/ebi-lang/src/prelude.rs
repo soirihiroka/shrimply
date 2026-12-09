@@ -984,6 +984,12 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",
         ));
+        out.insert("VertexContext", TypeDeclaration::new(
+            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Vertex)),
+            "The object-space position and normal of a mesh vertex."));
+        out.insert("FragmentContext", TypeDeclaration::new(
+            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Fragment)),
+            "The interpolated object-space position and normal of a mesh fragment."));
         out.insert("ShaderContext", TypeDeclaration::new(
             Plain(crate::textures::context_type()),
             "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI.",

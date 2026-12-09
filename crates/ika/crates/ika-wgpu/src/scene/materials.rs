@@ -913,6 +913,7 @@ impl<'a> FlatFrame<'a> {
                         &self.renderer.pipeline,
                         seed.take().into_iter().chain(&draws[start..index]),
                         None,
+                        false,
                     );
                 }
                 self.draw_material(pass, draw, material, None, None);
@@ -925,6 +926,7 @@ impl<'a> FlatFrame<'a> {
                 &self.renderer.pipeline,
                 seed.into_iter().chain(&draws[start..]),
                 None,
+                false,
             );
         }
     }

@@ -331,6 +331,7 @@ impl Runtime<'_, '_> {
                 args.extend(
                     program
                         .settings
+                        .into_iter()
                         .map(|(name, value)| (name.to_owned(), value)),
                 );
                 self.observe_bound_signals(&program.bound);

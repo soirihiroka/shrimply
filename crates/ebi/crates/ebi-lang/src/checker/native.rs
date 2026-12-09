@@ -323,21 +323,21 @@ impl Checker<'_> {
                     ("unwrap", "default", Some(Type::Option(inner))) => inner,
                     _ => &parameter.ty,
                 };
-                if matches!(builtin.execute, prelude::Execution::Shader { .. })
+                if let prelude::Execution::Shader { target } = builtin.execute
                     && parameter.name == "shader"
                 {
                     let ty = self.expression(value, env, None, variables)?;
                     let Type::Function(signature) = &ty else {
                         return Err(self.error(
                             "S106",
-                            "shader requires one declared pixel function",
+                            "shader requires a declared function",
                             value.span,
                         ));
                     };
-                    if !crate::textures::pixel_shader(signature) {
+                    if !target.accepts(signature) {
                         return Err(self.error(
                             "S106",
-                            format!("expected a shader taking one ShaderContext and returning Color, found {ty}; bind any other parameters by name before passing the function"),
+                            format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()),
                             value.span,
                         ));
                     }
