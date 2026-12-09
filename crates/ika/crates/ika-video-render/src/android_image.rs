@@ -337,32 +337,15 @@ impl Renderer {
         let native = source
             .android()
             .ok_or("Video frame is not an acquired Android hardware image")?;
-        self.import_hardware_image(
-            native.buffer(),
-            (source.native().width(), source.native().height()),
-            native.crop_rect()?,
-            native.ready_fence()?,
-            Some(source.clone()),
-            None,
-        )
-    }
-
-    pub fn import_android_image(
-        &mut self,
-        native: &Arc<shrimply_visual_frame::android::AndroidImage>,
-        size: (u32, u32),
-    ) -> Result<(Buffer, Submission), String> {
         let buffer = native.buffer();
-        let crop = native.crop_rect().unwrap_or_else(|_| {
-            let description = buffer.describe();
-            [0, 0, description.width as i32, description.height as i32]
-        });
+        let size = (source.native().width(), source.native().height());
+        let crop = native.crop_rect()?;
         let imported = self.import_hardware_image(
             buffer,
             size,
             crop,
             native.ready_fence()?,
-            Some(native.clone()),
+            Some(source.clone()),
             None,
         );
         if imported.is_ok()
@@ -390,14 +373,16 @@ impl Renderer {
             crop,
             native.ready_fence()?,
         )?;
-        let converted = self.import_hardware_image(
-            &rgba,
-            size,
-            [0, 0, size.0 as i32, size.1 as i32],
-            Some(ready),
-            Some(native.clone()),
-            None,
-        );
+        let converted = self
+            .import_hardware_image(
+                &rgba,
+                size,
+                [0, 0, size.0 as i32, size.1 as i32],
+                Some(ready),
+                Some(source.clone()),
+                None,
+            )
+            .map_err(|error| format!("Import EGL conversion output into Vulkan: {error}"));
         if converted.is_err() {
             // An unsuccessful Vulkan handoff did not retain the decoder image.
             self.android_egl.as_ref().expect("EGL converter").finish();
@@ -405,6 +390,26 @@ impl Renderer {
             shrimply_profiling::increment("Video decode / EGL GPU format conversions");
         }
         converted
+    }
+
+    pub fn import_android_image(
+        &mut self,
+        native: &Arc<shrimply_visual_frame::android::AndroidImage>,
+        size: (u32, u32),
+    ) -> Result<(Buffer, Submission), String> {
+        let buffer = native.buffer();
+        let crop = native.crop_rect().unwrap_or_else(|_| {
+            let description = buffer.describe();
+            [0, 0, description.width as i32, description.height as i32]
+        });
+        self.import_hardware_image(
+            buffer,
+            size,
+            crop,
+            native.ready_fence()?,
+            Some(native.clone()),
+            None,
+        )
     }
 
     fn import_hardware_image(
