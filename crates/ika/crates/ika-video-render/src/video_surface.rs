@@ -42,7 +42,7 @@ pub fn decoder_backend(
     if vulkan.qf[..vulkan.nb_qf as usize].iter().any(|queue| {
         queue.num > 0
             && vk::QueueFlags::from_raw(queue.flags).contains(vk::QueueFlags::VIDEO_DECODE_KHR)
-            && vk::VideoCodecOperationFlagsKHR::from_raw(queue.video_caps).contains(operation)
+            && operation.as_raw() & queue.video_caps as u32 != 0
     }) {
         let retained = unsafe { ika_video::HardwareDevice::retain(device.vulkan) }?;
         Ok(ika_video::DecoderBackend::Hardware(retained))
