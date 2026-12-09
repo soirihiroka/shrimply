@@ -1,0 +1,17 @@
+name: Verify macOS scopes divider
+on:
+  push:
+    branches: ['verify/macos-scopes-divider-*']
+permissions:
+  contents: read
+jobs:
+  divider:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          xcrun swiftc -target arm64-apple-macos15.0 .ci/scope-probe/ScopeProbe.swift -o "$RUNNER_TEMP/scope-probe"
+          "$RUNNER_TEMP/scope-probe"
