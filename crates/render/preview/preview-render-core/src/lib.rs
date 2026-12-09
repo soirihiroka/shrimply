@@ -734,3 +734,5 @@ impl Scene {
         Ok(())
     }
 }
+
+pub use shrimply_profiling::{playback_probe_p95, report_json as playback_probe_report};

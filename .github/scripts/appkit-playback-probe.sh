@@ -6,7 +6,7 @@ project="$work/Dual.shrimp"
 for name in first second; do
     filter='testsrc2=s=1920x1080:r=60'
     if [[ "$name" == second ]]; then filter+=',hflip,hue=h=90'; fi
-    "$bin/shrimply-ffmpeg" -hide_banner -loglevel error -f lavfi -i "$filter" -t 18 -c:v libx264 -preset ultrafast -g 60 -pix_fmt yuv420p "$work/$name.mp4"
+    "$bin/shrimply-ffmpeg" -hide_banner -loglevel error -f lavfi -i "$filter" -t 35 -c:v libx264 -preset ultrafast -g 60 -pix_fmt yuv420p "$work/$name.mp4"
 done
 "$bin/shrimply" project create --project "$project" --name 'Dual 1080p60' --fps '{"numerator":60,"denominator":1}' >/dev/null
 files=$(jq -nc --arg first "$work/first.mp4" --arg second "$work/second.mp4" '[{source:$first},{source:$second}]')

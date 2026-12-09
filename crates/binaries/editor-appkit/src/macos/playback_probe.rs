@@ -33,12 +33,19 @@ pub(super) fn tick(session: &EditorSession) {
             return;
         };
         if let Some(start) = probe.start {
-            if start.elapsed() >= Duration::from_secs(11) {
+            if start.elapsed() >= Duration::from_secs(22) {
                 probe.samples.sort_unstable();
                 println!(
                     "UI_PLAYBACK_PROBE samples={} p95_submission_interval_ns={}",
                     probe.samples.len(),
                     panko_core::percentile(&probe.samples, 95)
+                );
+                for (stage, p95_ns) in shrimply_preview_render_core::playback_probe_p95() {
+                    println!("UI_PLAYBACK_PROFILE_STAGE {stage} p95_ns={p95_ns}");
+                }
+                println!(
+                    "UI_PLAYBACK_PROFILE {}",
+                    shrimply_preview_render_core::playback_probe_report()
                 );
                 probe.finished = true;
             }
@@ -58,7 +65,7 @@ pub(super) fn submitted(position: Time) {
         };
         if probe
             .start
-            .is_none_or(|start| start.elapsed() < Duration::from_secs(2))
+            .is_none_or(|start| start.elapsed() < Duration::from_secs(5))
         {
             return;
         }

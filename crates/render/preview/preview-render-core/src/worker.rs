@@ -688,7 +688,9 @@ pub fn run_gpu_worker<C, F>(
             request = None;
             continue;
         }
+        let preparation = shrimply_profiling::measure("GPU compositor / prepare and submit");
         let rendered = compositor.render(&project, current.position, current.accuracy);
+        drop(preparation);
         for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,
