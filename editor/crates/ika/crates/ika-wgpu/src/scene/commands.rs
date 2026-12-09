@@ -268,6 +268,25 @@ pub enum ImageSampling {
     Bicubic,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TileSampling {
+    Repeat,
+    Resolve2x,
+    Resolve4x,
+    /// Retain the resolved texture across frames. The artwork must be immutable.
+    CachedResolve4x,
+}
+
+impl TileSampling {
+    pub const fn scale(self) -> u32 {
+        match self {
+            Self::Repeat => 1,
+            Self::Resolve2x => 2,
+            Self::Resolve4x | Self::CachedResolve4x => 4,
+        }
+    }
+}
+
 pub enum Image<'a> {
     Bitmap {
         /// Unique to these pixels and dimensions for the renderer’s lifetime.
@@ -535,8 +554,9 @@ pub enum Command<'a, C> {
         geometry: &'a Geometry,
         commands: &'a [C],
         size: [u32; 2],
-        identity: usize,
-        uv: Affine2,
+        identity: u64,
+        uv: Option<Affine2>,
+        sampling: TileSampling,
     },
     Material {
         geometry: &'a Geometry,

@@ -8,4 +8,4 @@ pub use ika_icons::{
 #[cfg(feature = "icon-draw")]
 mod vector_draw;
 #[cfg(feature = "icon-draw")]
-pub use vector_draw::{IconDraw, draw, draw_commands};
+pub use vector_draw::{IconDraw, draw, draw_commands, draw_with_stylesheet};

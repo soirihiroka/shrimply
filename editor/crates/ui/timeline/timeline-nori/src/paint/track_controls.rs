@@ -7,7 +7,7 @@ use nori::button;
 pub fn draw_track_label_pane(
     painter: &TimelinePainter,
     project: &Project,
-    rows: &[rows::TrackRow],
+    virtual_tracks: &[(TrackKind, usize)],
     selected_tracks: &[super::project::TrackAddress],
     track_control_draw: &mut TrackControlDraw<'_>,
     view: TimelineViewState,
@@ -24,7 +24,17 @@ pub fn draw_track_label_pane(
     painter.rect_filled(rect(0.0, 0.0, label_width, height), 0, theme.view_bg);
     let icon_color = theme.view_fg;
     let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
-    for (row, track_row) in rows.iter().enumerate() {
+    let mut row_offset = 0;
+    for (row, track_row) in rows::rows(project).iter().enumerate() {
+        if let Some(key) = track_row.root_key
+            && !virtual_tracks.is_empty()
+        {
+            row_offset =
+                rows::projected_row_for_track(project, key.kind, key.track_index, virtual_tracks)
+                    .expect("projected root track has a row")
+                    - row;
+        }
+        let row = row + row_offset;
         let y = row_screen_y(row, view);
         if y + TRACK_HEIGHT <= row_top || y >= height {
             continue;
@@ -41,13 +51,14 @@ pub fn draw_track_label_pane(
         };
 
         let prefix = track_index_prefix(key.kind);
+        let index = rows::projected_track_index(key, virtual_tracks);
         super::draw_track_label(
             &row_painter,
             super::TrackLabel {
                 y,
                 width: label_width,
                 index_width: view.track_index_width,
-                text: &format!("{prefix}{}", key.track_index),
+                text: &format!("{prefix}{index}"),
                 fill: rows::color(key.kind),
                 selected: selected_tracks.contains(&track_row.address),
                 theme: &theme,
@@ -58,24 +69,24 @@ pub fn draw_track_label_pane(
             let Some(bounds) = track_button_bounds(view, row, action) else {
                 continue;
             };
-            let (icon, checked) = match action {
-                TrackLabelAction::Toggle => (None, track_enabled(project, key)),
-                TrackLabelAction::Add => (Some("plus-symbolic"), false),
+            let (icon, checked, recording_style) = match action {
+                TrackLabelAction::Toggle => (None, track_enabled(project, key), None),
+                TrackLabelAction::Add => (Some("plus-symbolic"), false, None),
                 TrackLabelAction::AudioRecord => (
-                    Some("audio-input-microphone-symbolic"),
+                    Some("mic-symbolic"),
                     track_control_draw.active_audio_recording_key == Some(key),
+                    // Reveal the fill layer from the icon's alternate GPA state.
+                    Some("#outline, #bg { visibility: hidden } #fill { visibility: visible }"),
                 ),
                 TrackLabelAction::VideoRecord => (
                     Some("video-camera-symbolic"),
                     track_control_draw.active_video_recording_key == Some(key),
+                    Some("path { fill: black }"),
                 ),
                 TrackLabelAction::Select => unreachable!("selection is not a track button"),
             };
-            let color = if checked
-                && matches!(
-                    action,
-                    TrackLabelAction::AudioRecord | TrackLabelAction::VideoRecord
-                ) {
+            let stylesheet = recording_style.filter(|_| checked);
+            let color = if stylesheet.is_some() {
                 Color::RED1
             } else {
                 icon_color
@@ -89,11 +100,35 @@ pub fn draw_track_label_pane(
                 track_control_draw,
             );
             if let Some(icon) = icon {
-                draw_icon(&row_painter, icon_bounds, Icon(icon), color);
+                draw_icon_with_stylesheet(&row_painter, icon_bounds, Icon(icon), color, stylesheet);
             } else {
                 draw_track_toggle_icon(&row_painter, icon_bounds, key.kind, checked, color);
             }
         }
+    }
+    for &(kind, index) in virtual_tracks {
+        let Some(row) =
+            rows::projected_row_for_virtual_track(project, virtual_tracks, (kind, index))
+        else {
+            continue;
+        };
+        let y = row_screen_y(row, view);
+        if y + TRACK_HEIGHT <= row_top || y >= height {
+            continue;
+        }
+        let prefix = track_index_prefix(kind);
+        draw_track_label(
+            &row_painter,
+            TrackLabel {
+                y,
+                width: label_width,
+                index_width: view.track_index_width,
+                text: &format!("{prefix}{index}"),
+                fill: rows::color(kind).alpha_multiply(0.65),
+                selected: false,
+                theme: &theme,
+            },
+        );
     }
 }
 
