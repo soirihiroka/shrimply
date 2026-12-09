@@ -851,7 +851,7 @@ impl Runtime {
                     self.media = Some(shrimply_preview_render_core::playback::PreviewMedia::new(
                         project.clone(),
                         self.player.clone(),
-                        performance.clone(),
+                        Some(performance.clone()),
                         self.backend.preferences.clone(),
                         false,
                         move |project, config, observer| {

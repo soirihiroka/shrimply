@@ -69,7 +69,10 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
             vec![],
         ));
     }
-    let mut document = category_document("Project", pages);
+    category_search(category_document("Project", pages), query)
+}
+
+pub fn category_search(mut document: Value, query: &str) -> Value {
     search::register(
         &mut document,
         &query.trim().to_lowercase(),

@@ -165,7 +165,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
     pub fn new(
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
-        playback_performance: playback_performance::SharedCollector,
+        playback_performance: Option<playback_performance::SharedCollector>,
         preferences: preferences_store::SharedPreferences,
         read_only: bool,
         spawn: impl FnOnce(
@@ -180,11 +180,10 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
             gpu_host_memory_gib: preference.gpu_host_memory_gib,
         };
-        let performance_observer = playback_performance.clone();
-        let observer = Arc::new(move |event| {
-            playback_performance::record_render_event(&performance_observer, event);
+        let observer = playback_performance.map(|performance| -> PlaybackRenderObserver {
+            Arc::new(move |event| playback_performance::record_render_event(&performance, event))
         });
-        let (video_tx, video_rx) = spawn(initial_project, resource_config, Some(observer));
+        let (video_tx, video_rx) = spawn(initial_project, resource_config, observer);
         let snapshot = player_state::snapshot(&player_state);
         let media = Self {
             inner: Rc::new(State {

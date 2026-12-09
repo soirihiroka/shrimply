@@ -40,7 +40,7 @@ impl State {
         let media = PreviewMedia::new(
             session.project.clone(),
             session.player_state.clone(),
-            session.playback_performance.clone(),
+            Some(session.playback_performance.clone()),
             session.preferences.clone(),
             false,
             |project, config, observer| {

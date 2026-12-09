@@ -72,15 +72,27 @@ use items::TrackKind;
 
 pub use shrimply_timeline_nori::metrics::*;
 
+type ShowProperties = dyn Fn(&gtk::Widget, shrimply_inspector_core::InspectorTarget);
+
+pub struct TimelineServices {
+    pub audio_levels: SharedAudioLevels,
+    pub property_clipboard: shrimply_property_transfer::SharedClipboard,
+    pub show_properties: Box<ShowProperties>,
+}
+
 pub fn new(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     playback_performance: playback_performance::SharedCollector,
     selection_state: SharedSelectionState,
     preferences: preferences_store::SharedPreferences,
-    audio_levels: SharedAudioLevels,
-    property_clipboard: shrimply_property_transfer::SharedClipboard,
+    services: TimelineServices,
 ) -> (gtk::Widget, gtk::GLArea) {
+    let TimelineServices {
+        audio_levels,
+        property_clipboard,
+        show_properties,
+    } = services;
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .has_depth_buffer(false)
@@ -101,6 +113,7 @@ pub fn new(
         preferences.clone(),
         property_clipboard,
         playback_performance.clone(),
+        show_properties,
     )));
     let preference_area = area.downgrade();
     preferences_store::connect(&preferences, move |_| {

@@ -278,7 +278,7 @@ impl InspectorCategory {
     fn preview(items: Vec<InspectorListItem>) -> Self {
         Self {
             key: shrimply_inspector_core::preview::CATEGORY,
-            label: "Preview",
+            label: "Inspect",
             icon: CategoryIcon::Preview,
             items,
         }
@@ -293,6 +293,7 @@ pub enum CategoryIcon {
     Text,
     Effect,
     Info,
+    File,
     Preview,
     Performance,
     Transition,
@@ -305,8 +306,9 @@ impl CategoryIcon {
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
             Self::Effect => "layers-and-objects-symbolic",
-            Self::Info => "info-outline-symbolic",
-            Self::Preview => "image-x-generic-symbolic",
+            Self::Info => "dialog-information-symbolic",
+            Self::File => "text-x-generic-symbolic",
+            Self::Preview => "object-properties-symbolic",
             Self::Performance => "speedometer-symbolic",
             Self::Transition => "edit-select-symbolic",
         }
@@ -488,33 +490,16 @@ fn document(
     remembered_tts_model: &str,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
-    let media = if snapshot.target == InspectorTarget::Project {
-        None
-    } else {
-        controller.document_metadata(snapshot.media.as_ref(), format_date)
-    };
-    let source = snapshot.media.as_ref().map_or(
-        shrimply_inspector_core::info::SourceMetadata::None,
-        |media| media.selected,
-    );
-    let alpha_mask = snapshot
-        .value
-        .get("alpha_mask_video")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok());
+    let metadata = media_metadata(controller, &snapshot, format_date);
     let mut document = basic(snapshot);
     document.server_url = server_url.into();
-    if let Some(media) = media
+    if let Some(section) = metadata
         && let Some(category) = document
             .categories
             .iter_mut()
             .find(|category| category.icon == CategoryIcon::Preview)
     {
-        category
-            .items
-            .push(InspectorListItem::Flat(metadata::section(
-                &media, source, alpha_mask,
-            )));
+        category.items.push(InspectorListItem::Flat(section));
     }
     if document
         .categories
@@ -569,6 +554,53 @@ fn document(
         }
     }
     document
+}
+
+pub fn properties(
+    controller: &InspectorController,
+    target: InspectorTarget,
+    format_date: fn(i64) -> Option<String>,
+) -> Vec<InspectorCategory> {
+    let snapshot = controller.snapshot_for(target, None);
+    let metadata = media_metadata(controller, &snapshot, format_date);
+    let mut categories = if let Some(track) = &snapshot.track {
+        track::categories(track)
+    } else {
+        vec![InspectorCategory::preview(vec![detail_item(
+            &snapshot.details,
+        )])]
+    };
+    let info = categories.last_mut().expect("properties information page");
+    info.key = "info";
+    info.label = "Info";
+    info.icon = CategoryIcon::Info;
+    if let Some(section) = metadata {
+        categories.push(InspectorCategory {
+            key: "file",
+            label: "File",
+            icon: CategoryIcon::File,
+            items: vec![InspectorListItem::Flat(section)],
+        });
+    }
+    categories
+}
+
+fn media_metadata(
+    controller: &InspectorController,
+    snapshot: &InspectorSnapshot,
+    format_date: fn(i64) -> Option<String>,
+) -> Option<InspectorSection> {
+    if snapshot.target == InspectorTarget::Project {
+        return None;
+    }
+    let source = snapshot.media.as_ref()?;
+    let media = controller.document_metadata(Some(source), format_date)?;
+    let alpha_mask = snapshot
+        .value
+        .get("alpha_mask_video")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    Some(metadata::section(&media, source.selected, alpha_mask))
 }
 
 fn detail_item(details: &[InspectorDetail]) -> InspectorListItem {

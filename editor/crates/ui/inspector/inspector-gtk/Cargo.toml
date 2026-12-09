@@ -15,6 +15,9 @@ shrimply-components-core = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
 shrimply-inspector-core = { workspace = true, default-features = true }
 shrimply-inspector-ffi.workspace = true
+shrimply-preview-gtk.workspace = true
+shrimply-preview-render-core.workspace = true
+shrimply-settings-ffi.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-render-core = { workspace = true, features = ["shaders"] }

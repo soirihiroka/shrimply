@@ -82,6 +82,7 @@ impl ContextMenuAction {
             Self::Copy => Some("edit-copy-symbolic"),
             Self::Cut => Some("edit-cut-symbolic"),
             Self::Paste => Some("edit-paste-symbolic"),
+            Self::InspectProperties => Some("document-properties-symbolic"),
             _ => None,
         }
     }
@@ -440,6 +441,10 @@ pub fn track_context_menu(context: TrackMenuContext) -> ContextMenu {
             ]
         }
     };
+    sections.insert(
+        0,
+        actions(&[ContextMenuItem::new(ContextMenuAction::InspectProperties)]),
+    );
     sections.extend(empty_track_context_menu().sections);
     sections.push(actions(&[ContextMenuItem::new(
         ContextMenuAction::DeleteTrack,
@@ -500,9 +505,10 @@ pub fn folded_item_context_menu(context: FoldedItemMenuContext) -> ContextMenu {
 
 pub fn folded_track_context_menu() -> ContextMenu {
     ContextMenu {
-        sections: vec![actions(&[ContextMenuItem::new(
-            ContextMenuAction::DeleteFoldedTrack,
-        )])],
+        sections: vec![
+            actions(&[ContextMenuItem::new(ContextMenuAction::InspectProperties)]),
+            actions(&[ContextMenuItem::new(ContextMenuAction::DeleteFoldedTrack)]),
+        ],
         ..ContextMenu::default()
     }
 }

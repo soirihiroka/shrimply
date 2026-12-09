@@ -124,7 +124,7 @@ pub(super) fn view(
         .constraintEqualToConstant(180.0)
         .setActive(true);
     let content: Retained<NSView> = match model {
-        Preview::Image(image) => {
+        Preview::Image(image) | Preview::Waveform { image, .. } => {
             let path = NSString::from_str(&image.path().to_string_lossy());
             let picture = NSImageView::new(mtm);
             picture.setImage(NSImage::initWithContentsOfFile(NSImage::alloc(), &path).as_deref());

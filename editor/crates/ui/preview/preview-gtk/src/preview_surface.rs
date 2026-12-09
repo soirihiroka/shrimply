@@ -87,6 +87,7 @@ struct VideoSurfaceState {
     preview_upsample_method: preferences_store::PreviewUpsampleMethod,
     preview_downsample_method: preferences_store::PreviewDownsampleMethod,
     fullscreen: bool,
+    inspecting: bool,
     zoom_pan_enabled: bool,
 }
 
@@ -137,6 +138,13 @@ fn gpu_area() -> gtk::GLArea {
     area
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Edit,
+    Snapshot,
+    Inspect,
+}
+
 impl PreviewController {
     /// Widget-owned callbacks retain the shared state without retaining their widget.
     pub(crate) fn weak(&self) -> impl Fn() -> Option<Self> + 'static + use<> {
@@ -167,8 +175,10 @@ impl PreviewController {
         preview_focus: SharedPreviewFocus,
         preferences: preferences_store::SharedPreferences,
         media: PreviewMedia,
-        read_only: bool,
+        mode: Mode,
     ) -> Self {
+        let editing = mode == Mode::Edit;
+        let inspecting = mode == Mode::Inspect;
         let area = gpu_area();
         area.set_focusable(true);
         let preference = preferences_store::snapshot(&preferences);
@@ -180,19 +190,28 @@ impl PreviewController {
             scope_area: glib::WeakRef::new(),
             surface: Surface::new(&selection_state),
             media,
-            guides_visible: preference.preview_guides_visible,
+            guides_visible: !inspecting && preference.preview_guides_visible,
             snap_enabled: preference.timeline_magnet == "true",
             snap_radius_px: preference.timeline_snap_radius_px,
             caption_bottom_inset: 0.0,
             caption_font_size: preference.caption_font_size,
             caption_background_color: preference.caption_background_color,
             caption_split_hover: None,
-            preview_padding_px: preference.preview_padding_px,
-            preview_shadow_size_px: preference.preview_shadow_size_px,
+            preview_padding_px: if inspecting {
+                0
+            } else {
+                preference.preview_padding_px
+            },
+            preview_shadow_size_px: if inspecting {
+                0
+            } else {
+                preference.preview_shadow_size_px
+            },
             text_selection_color: preference.text_selection_color,
             preview_upsample_method: preference.preview_upsample_method,
             preview_downsample_method: preference.preview_downsample_method,
             fullscreen: false,
+            inspecting,
             zoom_pan_enabled: preference.preview_zoom_pan_enabled,
         }));
 
@@ -214,7 +233,7 @@ impl PreviewController {
             preview_focus.clone(),
             state.clone(),
         );
-        if !read_only {
+        if editing {
             attach_input(&preview, preferences.clone());
         }
         attach_frame_scheduler(&area, state.clone());
@@ -245,7 +264,7 @@ impl PreviewController {
             state.surface.reset_text();
             area.set_cursor_from_name(None);
         });
-        if !read_only {
+        if editing {
             let selection_area = area.clone();
             let selection_project = project.clone();
             let selection_surface = state.clone();
@@ -315,12 +334,14 @@ impl PreviewController {
             }
             state.caption_font_size = preference.caption_font_size;
             state.caption_background_color = preference.caption_background_color;
-            state.preview_padding_px = preference.preview_padding_px;
-            state.preview_shadow_size_px = preference.preview_shadow_size_px;
+            if !inspecting {
+                state.preview_padding_px = preference.preview_padding_px;
+                state.preview_shadow_size_px = preference.preview_shadow_size_px;
+                state.guides_visible = preference.preview_guides_visible;
+            }
             state.text_selection_color = preference.text_selection_color;
             state.preview_upsample_method = preference.preview_upsample_method;
             state.preview_downsample_method = preference.preview_downsample_method;
-            state.guides_visible = preference.preview_guides_visible;
             state.snap_enabled = preference.timeline_magnet == "true";
             state.snap_radius_px = preference.timeline_snap_radius_px;
             state.surface.invalidate();
@@ -403,6 +424,29 @@ impl PreviewController {
     pub fn poll_media(&self) -> shrimply_preview_runtime::PreviewMediaUpdate {
         let media = self.surface.state.borrow().media.clone();
         media.poll_with_surface(|apply| apply(&mut self.surface.state.borrow_mut().surface))
+    }
+
+    pub(crate) fn present(&self, event: Option<shrimply_preview_runtime::VideoEvent>) {
+        use shrimply_preview_runtime::VideoEvent;
+        if let Some(event) = event {
+            match event {
+                VideoEvent::Frame {
+                    frame,
+                    position,
+                    revision,
+                    settled,
+                    ..
+                } => {
+                    self.set_frame(frame, position, revision, settled);
+                }
+                VideoEvent::Clear { size, .. } => {
+                    self.clear_frame(size);
+                }
+                VideoEvent::Manim(_) | VideoEvent::RenderError { .. } | VideoEvent::Error(_) => {
+                    unreachable!()
+                }
+            }
+        }
     }
 
     pub fn toolbar(&self) -> super::preview_toolbar::Presentation {
@@ -555,6 +599,7 @@ fn attach_render(
             downsample_method: state.preview_downsample_method,
         };
         let ebi_inspector = state.ebi_inspector.clone();
+        let inspecting = state.inspecting;
         let VideoSurfaceState {
             renderer,
             frame,
@@ -567,18 +612,20 @@ fn attach_render(
             .as_mut()
             .expect("preview renderer was initialized")
             .render(surface_px, surface_scale, frame, appearance, |canvas| {
-                if let Err(error) = surface.draw_overlay(
-                    canvas,
-                    &project,
-                    focused_video.as_ref(),
-                    clock,
-                    configuration,
-                    captions,
-                    caption_split_hover,
-                    |canvas| {
-                        ebi_inspector.draw(canvas, ebi_sources.as_deref());
-                    },
-                ) {
+                if !inspecting
+                    && let Err(error) = surface.draw_overlay(
+                        canvas,
+                        &project,
+                        focused_video.as_ref(),
+                        clock,
+                        configuration,
+                        captions,
+                        caption_split_hover,
+                        |canvas| {
+                            ebi_inspector.draw(canvas, ebi_sources.as_deref());
+                        },
+                    )
+                {
                     tracing::error!(%error, "Could not draw preview overlay");
                 }
             });

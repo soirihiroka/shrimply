@@ -471,7 +471,7 @@ impl qobject::InspectorBackend {
             .document()
             .and_then(|document| document.preview.as_ref())
         {
-            Some(Preview::Image(image)) => {
+            Some(Preview::Image(image) | Preview::Waveform { image, .. }) => {
                 QUrl::from_local_file(&QString::from(image.path().to_string_lossy().as_ref()))
             }
             _ => QUrl::default(),

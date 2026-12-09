@@ -41,7 +41,7 @@ impl ToolkitPreview {
         let media = PreviewMedia::new(
             project.clone(),
             player_state.clone(),
-            playback_performance,
+            Some(playback_performance),
             preferences.clone(),
             false,
             shrimply_preview_runtime::spawn_worker,
