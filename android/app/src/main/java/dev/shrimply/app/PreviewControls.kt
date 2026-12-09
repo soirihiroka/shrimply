@@ -51,7 +51,8 @@ private class PreviewRail(model: JSONObject, compact: Boolean) {
     val size = model.getInt(if (compact) "compact_slot_size" else "slot_size").dp
     val padding = model.getInt("padding").dp
     val spacing = model.getInt("spacing").dp
-    val contentPadding = model.getInt("content_padding").dp
+    val buttonInset = model.getInt("content_padding").dp
+    val controlSize = size - buttonInset * 2
     val shape = RoundedCornerShape(model.getInt("radius").dp)
     val iconSize = model.getInt("icon_size").dp
     val spinnerSize = model.getInt("spinner_size").dp
@@ -59,15 +60,8 @@ private class PreviewRail(model: JSONObject, compact: Boolean) {
 }
 
 @Composable
-private fun PreviewRailContent(rail: PreviewRail, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().padding(rail.contentPadding), contentAlignment = Alignment.Center) { content() }
-}
-
-@Composable
 private fun PreviewRailReadout(rail: PreviewRail, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Surface(modifier.size(rail.size), shape = rail.shape, color = MaterialTheme.colorScheme.surfaceContainer) {
-        PreviewRailContent(rail, content)
-    }
+    Box(modifier.size(rail.size), contentAlignment = Alignment.Center) { content() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,12 +71,11 @@ private fun PreviewRailToggle(
     enabled: Boolean = true, content: @Composable () -> Unit,
 ) {
     IconToggleButton(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
-        modifier = modifier.size(rail.size), shape = rail.shape,
+        modifier = modifier.padding(rail.buttonInset).size(rail.controlSize), shape = rail.shape,
         colors = IconButtonDefaults.iconToggleButtonColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
             checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-        )) { PreviewRailContent(rail, content) }
+            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ), content = content)
 }
 
 /** Native widgets bind Rust's preview presentation and opaque commands. */
@@ -99,59 +92,58 @@ internal fun PreviewControls(timeline: TimelineSession, modifier: Modifier = Mod
             try { timeline.request(command) } catch (error: Exception) { failure = error.message }
         }
     }
-    Surface(modifier.width(rail.size), color = MaterialTheme.colorScheme.previewBackground) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = rail.padding),
-            verticalArrangement = Arrangement.spacedBy(rail.spacing), horizontalAlignment = Alignment.CenterHorizontally) {
-            for (index in 0 until rail.slots.length()) {
-                val slot = rail.slots.getString(index)
-                key(slot) {
-                    when (slot) {
-                        "status" -> PreviewRailReadout(rail) {
-                            val loading = controls.getBoolean("loading") || pendingOperation != null
+    Column(modifier.width(rail.size).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = rail.padding),
+        verticalArrangement = Arrangement.spacedBy(rail.spacing), horizontalAlignment = Alignment.CenterHorizontally) {
+        for (index in 0 until rail.slots.length()) {
+            val slot = rail.slots.getString(index)
+            key(slot) {
+                when (slot) {
+                    "status" -> PreviewRailReadout(rail) {
+                        val loading = controls.getBoolean("loading") || pendingOperation != null
+                        ActivityIndicator(
+                            controls.getString("status_icon"),
+                            pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status"),
+                            busy = loading, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
+                        )
+                    }
+                    "frame_rate" -> {
+                        val label = tr("Performance")
+                        PreviewRailToggle(rail, checked = controls.getBoolean("performance_active"),
+                            modifier = Modifier.semantics { contentDescription = label },
+                            onCheckedChange = { send(JSONObject().put("op", "toggle_performance_inspector")) }) {
+                            Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace,
+                                fontSize = rail.fpsFontSize, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    "speed" -> PreviewRailReadout(rail, Modifier.semantics { contentDescription = controls.getString("speed_label") }) {
+                        Text(controls.getString("speed"), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    "divider" -> HorizontalDivider(Modifier.width(rail.controlSize))
+                    "guides" -> {
+                        val guide = controls.getJSONObject("guide")
+                        PreviewRailToggle(rail, checked = guide.getBoolean("active"), enabled = guide.getBoolean("enabled"),
+                            onCheckedChange = { send(guide.getJSONObject("command")) }) {
+                            Icon(iconVector(guide.getString("icon")), guide.getString("label"), Modifier.size(rail.iconSize))
+                        }
+                    }
+                    "text_selection" -> controls.optJSONObject("text_selection")?.let { text ->
+                        PreviewRailToggle(rail, checked = text.getBoolean("active"),
+                            onCheckedChange = { send(text.getJSONObject("command")) }) {
+                            val recognizing = text.getBoolean("recognizing")
                             ActivityIndicator(
-                                controls.getString("status_icon"),
-                                pendingOperation?.ifEmpty { controls.getString("loading_status") } ?: controls.getString("status"),
-                                busy = loading, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
+                                text.getString("icon"),
+                                text.getString(if (recognizing) "recognizing_label" else "label"),
+                                busy = recognizing, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
                             )
                         }
-                        "frame_rate" -> {
-                            val label = tr("Performance")
-                            PreviewRailToggle(rail, checked = controls.getBoolean("performance_active"),
-                                modifier = Modifier.semantics { contentDescription = label },
-                                onCheckedChange = { send(JSONObject().put("op", "toggle_performance_inspector")) }) {
-                                Text(controls.getString("frame_rate"), fontFamily = FontFamily.Monospace,
-                                    fontSize = rail.fpsFontSize, maxLines = 1, softWrap = false)
-                            }
-                        }
-                        "speed" -> PreviewRailReadout(rail, Modifier.semantics { contentDescription = controls.getString("speed_label") }) {
-                            Text(controls.getString("speed"), fontSize = 11.sp)
-                        }
-                        "divider" -> HorizontalDivider()
-                        "guides" -> {
-                            val guide = controls.getJSONObject("guide")
-                            PreviewRailToggle(rail, checked = guide.getBoolean("active"), enabled = guide.getBoolean("enabled"),
-                                onCheckedChange = { send(guide.getJSONObject("command")) }) {
-                                Icon(iconVector(guide.getString("icon")), guide.getString("label"), Modifier.size(rail.iconSize))
-                            }
-                        }
-                        "text_selection" -> controls.optJSONObject("text_selection")?.let { text ->
-                            PreviewRailToggle(rail, checked = text.getBoolean("active"),
-                                onCheckedChange = { send(text.getJSONObject("command")) }) {
-                                val recognizing = text.getBoolean("recognizing")
-                                ActivityIndicator(
-                                    text.getString("icon"),
-                                    text.getString(if (recognizing) "recognizing_label" else "label"),
-                                    busy = recognizing, iconSize = rail.iconSize, spinnerSize = rail.spinnerSize,
-                                )
-                            }
-                        }
-                        else -> error("Unknown preview rail slot: $slot")
                     }
+                    else -> error("Unknown preview rail slot: $slot")
                 }
             }
-            controls.optJSONObject("paint")?.let { paint ->
-                PreviewPaintControls(paint, rail, controls.getString("close_label"), ::send)
-            }
+        }
+        controls.optJSONObject("paint")?.let { paint ->
+            PreviewPaintControls(paint, rail, controls.getString("close_label"), ::send)
         }
     }
     failure?.let { message ->
@@ -168,7 +160,7 @@ private fun PreviewPaintControls(paint: JSONObject, rail: PreviewRail, closeLabe
     val buttons = paint.getJSONArray("buttons")
     for (index in 0 until buttons.length()) {
         val control = buttons.getJSONObject(index)
-        if (control.getBoolean("separator")) HorizontalDivider()
+        if (control.getBoolean("separator")) HorizontalDivider(Modifier.width(rail.controlSize))
         val anchor: @Composable (open: () -> Unit) -> Unit = { open ->
             PreviewRailToggle(rail, checked = control.getBoolean("active"),
                 onCheckedChange = { if (control.isNull("editor")) send(control.getJSONObject("command")) else open() }) {

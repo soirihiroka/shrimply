@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -46,16 +46,17 @@ private fun captionSpan(header: Rect, controls: List<Rect>): Rect {
     return best
 }
 
-/** Only the two real action groups claim caption input. Empty space keeps native window dragging. */
+/** Only the action groups claim caption input. Empty space keeps native window dragging. */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun WindowCaptionHeader(caption: WindowCaption, title: @Composable () -> Unit,
+internal fun WindowCaptionHeader(caption: WindowCaption, title: @Composable (Modifier, Dp) -> Unit,
     left: @Composable (Modifier, Dp) -> Unit, right: @Composable (Modifier, Dp) -> Unit) {
     val view = LocalView.current
     val density = LocalDensity.current
     val integrated = caption.height > 0
     var bounds by remember { mutableStateOf(Rect()) }
     var leftBounds by remember { mutableStateOf(Rect()) }
+    var titleBounds by remember { mutableStateOf(Rect()) }
     var rightBounds by remember { mutableStateOf(Rect()) }
     val height = if (integrated) with(density) { caption.height.toDp() } else 56.dp
     val targetSize = if (integrated) minOf(height, 48.dp) else 48.dp
@@ -69,7 +70,7 @@ internal fun WindowCaptionHeader(caption: WindowCaption, title: @Composable () -
     SideEffect {
         val location = IntArray(2)
         view.getLocationInWindow(location)
-        view.systemGestureExclusionRects = if (!integrated) emptyList() else listOf(leftBounds, rightBounds)
+        view.systemGestureExclusionRects = if (!integrated) emptyList() else listOf(leftBounds, titleBounds, rightBounds)
             .mapNotNull { source -> Rect(source).takeIf { it.intersect(span) && !it.isEmpty }?.apply { offset(-location[0], -location[1]) } }
     }
     DisposableEffect(view) { onDispose { view.systemGestureExclusionRects = emptyList() } }
@@ -78,12 +79,27 @@ internal fun WindowCaptionHeader(caption: WindowCaption, title: @Composable () -
         if (!integrated || !bounds.isEmpty) CompositionLocalProvider(
             LocalMinimumInteractiveComponentSize provides if (integrated) 0.dp else LocalMinimumInteractiveComponentSize.current
         ) {
-            Row(Modifier.fillMaxSize().absolutePadding(left = startPadding, right = endPadding).clipToBounds(), verticalAlignment = Alignment.CenterVertically) {
-                left(if (integrated) capture { leftBounds = it } else Modifier, targetSize)
-                Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                    title()
+            Layout(
+                modifier = Modifier.fillMaxSize().absolutePadding(left = startPadding, right = endPadding).clipToBounds(),
+                content = {
+                    left(if (integrated) capture { leftBounds = it } else Modifier, targetSize)
+                    title(if (integrated) capture { titleBounds = it } else Modifier, targetSize)
+                    right(if (integrated) capture { rightBounds = it } else Modifier, targetSize)
+                },
+            ) { (start, center, end), constraints ->
+                val width = constraints.maxWidth
+                val height = constraints.maxHeight
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                val startGroup = start.measure(loose)
+                val endGroup = end.measure(loose.copy(maxWidth = width - startGroup.width))
+                val endStart = width - endGroup.width
+                val titleGroup = center.measure(loose.copy(maxWidth = endStart - startGroup.width))
+                val titleStart = ((width - titleGroup.width) / 2).coerceIn(startGroup.width, endStart - titleGroup.width)
+                layout(width, height) {
+                    startGroup.placeRelative(0, (height - startGroup.height) / 2)
+                    titleGroup.placeRelative(titleStart, (height - titleGroup.height) / 2)
+                    endGroup.placeRelative(endStart, (height - endGroup.height) / 2)
                 }
-                right(if (integrated) capture { rightBounds = it } else Modifier, targetSize)
             }
         }
     }

@@ -1094,23 +1094,24 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         val toolIconSize = if (compact) 14.dp else 16.dp
         Column(Modifier.fillMaxSize()) {
             if (!fullscreen) WindowCaptionHeader(caption,
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(toolSize), contentAlignment = Alignment.Center) {
+                title = { modifier, targetSize ->
+                    val titleActionSize = minOf(targetSize, toolSize)
+                    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(titleActionSize), contentAlignment = Alignment.Center) {
                             val saveError = syncError.orEmpty().ifEmpty {
                                 if (status.isNull("save_error")) "" else status.optString("save_error")
                             }
                             when {
                                 saveError.isNotEmpty() -> ActionIcon("dialog-error-symbolic", "Save Failed",
-                                    targetSize = toolSize) { onError(saveError) }
+                                    targetSize = titleActionSize) { onError(saveError) }
                                 status.optString("save_state") in listOf("pending", "saving") ->
                                     ActivityIndicator("document-save-symbolic", tr("Saving"), busy = true)
                             }
                         }
-                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f)) { name ->
+                        ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f, fill = false)) { name ->
                             command("rename_project", arrayOf("name" to name, "project_path" to project.getString("path")))
                         }
-                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = toolSize) {
+                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = titleActionSize) {
                             settingsOpen = true
                             settingsRequest()
                         }
