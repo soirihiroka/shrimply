@@ -970,6 +970,12 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   return value / total;
 }
 
+uint blend_over_opaque_rgba(Color source, Color destination, float alpha) {
+  float3 rgb = (1.0f - alpha) * float3(destination.r, destination.g, destination.b)
+      + alpha * float3(source.r, source.g, source.b);
+  return color_to_rgba(color(rgb.x, rgb.y, rgb.z, 1.0f));
+}
+
 [shader("compute")][numthreads(16, 8, 1)]
 void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
                            uniform Nv12LayerParams *layers,
@@ -998,19 +1004,20 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
       continue;
     Color source = finish_rgba_sample(normal_rgba_sample(layer, position));
     float alpha = clamp(source.a * layer.opacity, 0.0f, 1.0f);
+#if defined(SHRIMPLY_VULKAN)
+    // Keep the full-backdrop pipeline free of per-pixel opacity branches.
+    if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
+      pixel = blend_over_opaque_rgba(source, color_from_rgba(pixel), alpha);
+      continue;
+    }
+#endif
     if (alpha >= 1.0f) {
       pixel = color_to_rgba(color_with_alpha(source, 1.0f));
       continue;
     }
     Color destination = color_from_rgba(pixel);
-    bool opaque_destination = destination.a == 1.0f;
-#if defined(SHRIMPLY_VULKAN)
-    opaque_destination = opaque_destination || (COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u;
-#endif
-    if (opaque_destination) {
-      float3 rgb = (1.0f - alpha) * float3(destination.r, destination.g, destination.b)
-          + alpha * float3(source.r, source.g, source.b);
-      pixel = color_to_rgba(color(rgb.x, rgb.y, rgb.z, 1.0f));
+    if (destination.a == 1.0f) {
+      pixel = blend_over_opaque_rgba(source, destination, alpha);
     } else {
       pixel = color_to_rgba(blend_over(source, destination,
           LayerBlendMode::Normal, alpha, true));
