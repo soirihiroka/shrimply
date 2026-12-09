@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use shrimply_project_document::project::Project;
+use panko_core::{Fraction, Time, time_from_sample_frame};
+use shrimply_project_document::project::{Project, unscaled_time_delta};
 
 use super::SharedAudioLevels;
 use super::output::{self, OutputState, PlaybackWindow};
@@ -72,6 +73,8 @@ impl AudioRuntime {
             cursor_frame,
             preview_end_frame,
             duration_frames,
+            playback_end_frame: Arc::new(AtomicU64::new(0)),
+            generation: Arc::new(AtomicU64::new(0)),
             output_channels,
             levels,
             failure,
@@ -99,6 +102,27 @@ impl AudioRuntime {
         self.command_tx
             .send(command)
             .expect("streaming audio worker disconnected");
+    }
+
+    pub(super) fn play_from(&self, position: Time, speed: Fraction) {
+        let duration = self.output.duration_frames.load(Ordering::SeqCst);
+        let frame = position.as_sample_frame(self.sample_rate).min(duration);
+        let remaining = time_from_sample_frame(duration - frame, self.sample_rate);
+        let output_frames =
+            unscaled_time_delta(remaining, speed).as_frame_ceil(Fraction::from(self.sample_rate));
+        let generation = self.output.begin_transport();
+        self.output
+            .playback_end_frame
+            .store(frame.saturating_add(output_frames), Ordering::SeqCst);
+        self.output.cursor_frame.store(frame, Ordering::SeqCst);
+        self.output.previewing.store(false, Ordering::SeqCst);
+        self.output.playing.store(true, Ordering::SeqCst);
+        self.output.requested.store(true, Ordering::SeqCst);
+        self.send(AudioCommand::PlayFrom {
+            frame,
+            speed,
+            generation,
+        });
     }
 
     pub(super) fn start_output(&self) {
