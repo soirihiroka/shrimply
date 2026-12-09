@@ -405,6 +405,76 @@ impl Drop for Media {
     }
 }
 
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    #[test]
+    fn playback_reports_decode_failure_and_clears_it_at_a_clip_cut() {
+        let shared = Arc::new(Shared::default());
+        let request = Request {
+            id: Key {
+                address: ItemAddress::Video {
+                    sequence_path: Vec::new(),
+                    track_id: uuid::Uuid::nil(),
+                    item_id: uuid::Uuid::from_u128(1),
+                },
+                plane: Plane::Content,
+            },
+            source: Source {
+                file: Asset::new("first.mp4"),
+                track: 0,
+                kind: Kind::Video,
+                width: 1920,
+                height: 1080,
+                svg_color_overrides: Vec::new(),
+                vectorize: None,
+                native_pixels: false,
+            },
+            time: Time::ZERO,
+            accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+        };
+        let mut media = Media {
+            reduced_raw: false,
+            shared: shared.clone(),
+            worker: None,
+            frames: HashMap::new(),
+            requested: Vec::new(),
+            revision: 0,
+            error: None,
+            decoder_limit: None,
+        };
+        assert!(!media.request(vec![request.clone()]).unwrap());
+        shared.slots.lock().unwrap().completed = Some(Completed {
+            epoch: 0,
+            generation: shared.generation.load(Ordering::Relaxed),
+            frames: Err("decoder failed".into()),
+        });
+
+        let mut next = request;
+        next.time = Time::from_fraction(1, 60);
+        assert_eq!(
+            media.request(vec![next.clone()]),
+            Err("decoder failed".into())
+        );
+
+        let ItemAddress::Video { item_id, .. } = &mut next.id.address else {
+            unreachable!();
+        };
+        *item_id = uuid::Uuid::from_u128(2);
+        next.source.file = Asset::new("second.mp4");
+        next.time = Time::ZERO;
+        assert!(!media.request(vec![next.clone()]).unwrap());
+        let slots = shared.slots.lock().unwrap();
+        assert!(
+            slots
+                .pending
+                .as_ref()
+                .is_some_and(|batch| batch.requests == [next])
+        );
+    }
+}
+
 struct Cached {
     source: Source,
     snapshot: AssetSnapshot,
