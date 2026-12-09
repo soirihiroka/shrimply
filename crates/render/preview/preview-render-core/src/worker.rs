@@ -56,6 +56,7 @@ pub enum VideoCommand {
     },
     SetPreviewExclusion(Option<Uuid>),
     SetScopeTarget(Option<Arc<ItemAddress>>),
+    SetPreviewExtent(Option<[u32; 2]>),
     ConfigureResources(RenderResourceConfig),
     Render {
         position: Time,
@@ -186,6 +187,7 @@ impl VideoCommandSender {
                 WorkerCommand::SetPreviewExclusion(item_id)
             }
             VideoCommand::SetScopeTarget(target) => WorkerCommand::SetScopeTarget(target),
+            VideoCommand::SetPreviewExtent(extent) => WorkerCommand::SetPreviewExtent(extent),
             VideoCommand::Render { position, accuracy } => {
                 if accuracy.continuous_playback() {
                     shrimply_profiling::increment(
@@ -242,6 +244,7 @@ impl VideoCommandSender {
                     VideoCommand::SetPreviewExclusion(item_id)
                 }
                 WorkerCommand::SetScopeTarget(target) => VideoCommand::SetScopeTarget(target),
+                WorkerCommand::SetPreviewExtent(extent) => VideoCommand::SetPreviewExtent(extent),
                 WorkerCommand::Render {
                     position, accuracy, ..
                 } => VideoCommand::Render { position, accuracy },
@@ -262,6 +265,7 @@ pub enum WorkerCommand {
     SetProject,
     SetPreviewExclusion(Option<Uuid>),
     SetScopeTarget(Option<Arc<ItemAddress>>),
+    SetPreviewExtent(Option<[u32; 2]>),
     ConfigureResources(RenderResourceConfig),
     ScheduleSam2Analysis,
     Render {
@@ -554,6 +558,9 @@ pub fn run_gpu_worker<C, F>(
                     compositor.scene().set_exclusion(item);
                 }
                 WorkerCommand::SetScopeTarget(target) => compositor.scene().scope_target = target,
+                WorkerCommand::SetPreviewExtent(extent) => {
+                    compositor.scene().preview_extent = extent
+                }
                 WorkerCommand::ConfigureResources(config) => {
                     compositor.set_decoder_limit(config.maximum_temporal_decoders);
                 }

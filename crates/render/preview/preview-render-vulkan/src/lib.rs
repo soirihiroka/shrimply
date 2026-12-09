@@ -280,11 +280,14 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
-        let direct = shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
+        let size = (plan.width, plan.height);
+        let output =
+            shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent);
+        let direct = output == size
+            && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
         let mut external_masks = Vec::new();
-        let size = (plan.width, plan.height);
         for external in &plan.external_layers {
             let layers = self.layers(
                 &external.layers,
@@ -308,6 +311,16 @@ impl Compositor {
             &mut submissions,
             Some(&mut scope),
         )?;
+        if output != size {
+            shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
+            let scale = shrimply_render_core::math::Mat3::from_scale(panko::vec2(
+                size.0 as f32 / output.0 as f32,
+                size.1 as f32 / output.1 as f32,
+            ));
+            for (parameters, _) in &mut layers {
+                parameters.inverse *= scale;
+            }
+        }
         let buffer = if direct {
             shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
             layers[0].1.clone()
@@ -318,13 +331,13 @@ impl Compositor {
                     &mut self.renderer,
                     &plan.layers,
                     &mut layers,
-                    [size.0, size.1],
+                    [output.0, output.1],
                     &mut submissions,
                 )?;
             }
             let (buffer, composite) = self
                 .renderer
-                .composite_buffers(&layers, size.0, size.1, background)?
+                .composite_buffers(&layers, output.0, output.1, background)?
                 .into_parts();
             submissions.push(composite);
             buffer
@@ -346,8 +359,8 @@ impl Compositor {
                 buffer,
                 size,
             }),
-            width: size.0,
-            height: size.1,
+            width: output.0,
+            height: output.1,
             audio_analysis: plan.audio_analysis,
             loading: plan.loading,
             contains_live_input: plan.contains_live_input,
