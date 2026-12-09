@@ -68,9 +68,8 @@ impl Output {
         extent: CanvasExtent,
         submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region, Option<Mat3>), String> {
-        let key = frame.canvas_key(extent);
         #[cfg(not(target_os = "android"))]
-        let inverse = None;
+        let (key, inverse) = (frame.canvas_key(extent), None);
         #[cfg(target_os = "android")]
         let (key, recording, inverse) =
             if let Some((local_key, transform, inverse)) = local_raster(frame, extent) {
@@ -83,12 +82,14 @@ impl Output {
                 if let Some(recording) = frame.record_local_canvas(transform)? {
                     (Some(local_key), Some(recording), Some(inverse))
                 } else {
-                    (key, None, None)
+                    (frame.canvas_key(extent), None, None)
                 }
             } else {
-                (key, None, None)
+                (frame.canvas_key(extent), None, None)
             };
-        if let Some((buffer, region)) = self.canvases.get(key.as_ref()) {
+        if inverse.is_none()
+            && let Some((buffer, region)) = self.canvases.get(key.as_ref())
+        {
             shrimply_profiling::increment("Vulkan rendering / Retained Ika canvases");
             return Ok((buffer, region, inverse));
         }
@@ -119,7 +120,7 @@ fn local_raster(
         return None;
     }
     let size = |size: shrimply_project_document::project::CanvasSize| [size.width, size.height];
-    let (transform, inverse) = shrimply_preview_render_core::math::rigid_preview_sampling(
+    let (transform, inverse) = shrimply_preview_render_core::math::rotated_preview_sampling(
         frame.canvas_transform()?,
         size(frame.canvas_size),
         size(frame.render_size),
