@@ -287,16 +287,14 @@ impl Renderer {
         Ok((output, submission))
     }
 
-    /// Compile the complete built-in pipeline set on the renderer's owning worker.
+    /// Compile the common playback kernels on the renderer's owning worker.
     pub fn warmup(&mut self) -> Result<(), String> {
-        for module in MODULES {
-            if module.name == "mesh_flow" {
-                self.mesh_flow_pipeline()?;
-            } else {
-                for kernel in module.kernels {
-                    self.kernel(kernel.name)?;
-                }
-            }
+        for kernel in [
+            "video_texture_to_rgba",
+            "composite_normal_rgba",
+            "composite_nv12_layers",
+        ] {
+            self.kernel(kernel)?;
         }
         Ok(())
     }

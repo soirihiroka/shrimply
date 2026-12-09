@@ -2,7 +2,7 @@ use ffmpeg_next::{self as ffmpeg, util::format::pixel::Pixel};
 use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
-use shrimply_project_document::project::Asset;
+use shrimply_project_document::project::AssetSnapshot;
 use shrimply_video_decoder::RgbFrameConverter;
 use shrimply_video_decoder::{
     DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, VideoDecoderSession,
@@ -88,24 +88,23 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(
-        file: &Asset,
+        snapshot: &AssetSnapshot,
         track: u32,
         cancellation: Arc<AtomicU64>,
         epoch: u64,
         reduced_raw: bool,
     ) -> Result<Self, String> {
         let cancellation = DecodeControl::new(epoch, cancellation);
-        let snapshot = file.snapshot()?;
         let session = if reduced_raw {
             VideoDecoderSession::open_preview(
-                &snapshot,
+                snapshot,
                 track,
                 select_backend,
                 Some(cancellation.clone()),
             )
         } else {
             VideoDecoderSession::open_preferred(
-                &snapshot,
+                snapshot,
                 track,
                 select_backend,
                 Some(cancellation.clone()),
