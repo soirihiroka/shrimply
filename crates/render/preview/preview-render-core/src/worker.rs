@@ -840,11 +840,9 @@ mod cancellation_tests {
                 .send(VideoCommand::Render { position, accuracy })
                 .expect("render request");
         };
-        let next_frame = || loop {
-            match events.recv_timeout(timeout).expect("preview event") {
-                VideoEvent::Frame { frame, .. } => break frame,
-                _ => panic!("unexpected preview event"),
-            }
+        let next_frame = || match events.recv_timeout(timeout).expect("preview event") {
+            VideoEvent::Frame { frame, .. } => frame,
+            _ => panic!("unexpected preview event"),
         };
 
         let previous = Time::from_fraction(59, 60);
