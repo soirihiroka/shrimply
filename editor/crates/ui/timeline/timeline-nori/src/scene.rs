@@ -33,8 +33,15 @@ pub use frame::Frame;
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
-    /// Blur tracks and track controls as they scroll behind the pinned ruler.
-    pub blur_ruler_backdrop: bool,
+    pub ruler_backdrop: RulerBackdrop,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum RulerBackdrop {
+    #[default]
+    Opaque,
+    ScrollShadow,
+    GaussianBlur,
 }
 
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.

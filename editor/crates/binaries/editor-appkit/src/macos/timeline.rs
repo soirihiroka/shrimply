@@ -85,7 +85,7 @@ pub fn build(
         session.playback_performance.clone(),
     )
     .with_options(scene::Options {
-        blur_ruler_backdrop: true,
+        ruler_backdrop: scene::RulerBackdrop::GaussianBlur,
     });
     let tracks = super::canvas::new(
         super::canvas::Content::Timeline(Box::new(scene)),

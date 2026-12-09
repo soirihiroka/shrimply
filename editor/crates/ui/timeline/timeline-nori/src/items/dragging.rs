@@ -48,6 +48,7 @@ pub fn dragged_group_for_hit(
         items: group_items,
         cross_scope_preview_row: None,
         preview_range: None,
+        hover_track: None,
     })
 }
 
@@ -60,7 +61,7 @@ pub fn update_dragged_group(
     snap_repository: &SnapRepo,
 ) {
     let previous_position = drag_position(group);
-    let y = y + view.scroll_y;
+    let content_y = y + view.scroll_y;
     let pointer_seconds = x_to_time(x, view) - group.pointer_offset.as_secs_f64();
     let target = Time::from_seconds_f64(pointer_seconds);
     let target = snap_repository.snap(target).unwrap_or(target);
@@ -76,19 +77,45 @@ pub fn update_dragged_group(
     group.cross_scope_preview_row = None;
     group.preview_range = None;
 
-    let Some((target_track_index, new_track_index)) =
-        active_new_track_at_y(project, group.grabbed.kind, &group.new_tracks, y)
-            .or_else(|| target_track_at_y(project, group.grabbed.kind, y))
-    else {
+    let hover_track = (y >= RULER_HEIGHT)
+        .then(|| crate::math::track_row_at_y(content_y))
+        .flatten()
+        .and_then(|row| {
+            // An inserted row can shift the track beneath a stationary pointer.
+            let target = group
+                .hover_track
+                .filter(|(previous, _)| *previous == row)
+                .map(|(_, target)| target)
+                .or_else(|| {
+                    drag_track_at_y(project, group.grabbed.kind, &group.new_tracks, content_y)
+                })?;
+            Some((row, target))
+        });
+    group.hover_track = hover_track;
+    let Some((_, target)) = hover_track else {
         group.valid_drop = false;
         group.new_tracks.clear();
         group.preview_status = DragPreviewStatus::Blocked;
         return;
     };
-
-    let target_track_index = target_track_index as isize - isize::from(new_track_index == Some(0));
-    let offset = target_track_index - group.grabbed.track_index as isize;
-    set_track_offsets(project, group, offset);
+    match target {
+        DragTrackTarget::Base {
+            index,
+            insert_at_start,
+        } => {
+            let offset =
+                index as isize - isize::from(insert_at_start) - group.grabbed.track_index as isize;
+            set_track_offsets(project, group, offset);
+        }
+        DragTrackTarget::Provisional(index) => {
+            let delta = index as isize
+                - group.grabbed.track_index as isize
+                - track_offset(group, group.grabbed.kind);
+            for offset in &mut group.track_offsets {
+                offset.offset += delta;
+            }
+        }
+    }
 
     resolve_dragged_group(project, group, previous_position);
 }

@@ -18,14 +18,19 @@ impl TimelineRuntime {
         property_clipboard: shrimply_property_transfer::SharedClipboard,
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
-        let mut scene = shrimply_timeline_nori::scene::Scene::new(
+        use shrimply_timeline_nori::scene::{Options, RulerBackdrop, Scene};
+
+        let mut scene = Scene::new(
             project,
             player,
             selection,
             preferences,
             property_clipboard,
             playback_performance,
-        );
+        )
+        .with_options(Options {
+            ruler_backdrop: RulerBackdrop::ScrollShadow,
+        });
         scene.set_stabilization_handler(shrimply_visual_core::stabilization::request);
         Self {
             scene,

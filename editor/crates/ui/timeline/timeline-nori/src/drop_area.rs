@@ -25,17 +25,33 @@ pub fn root_item_drop(
     context: DragDropContext<'_>,
     group: &crate::items::DraggedGroup,
 ) -> Option<ItemDrop> {
-    if group.items.len() != 1 {
+    if group.items.len() != 1 || !group.new_tracks.is_empty() {
         return None;
     }
     let item = &group.items[0];
     let source = selection_state::item_address(context.project, item.key)?;
-    ItemDrop::at(
+    let drop = ItemDrop::at(
         context,
         &crate::timeline_operation::SequenceTimeline::root(),
         &source,
         crate::items::target_item_times(group, item)?,
-    )
+    )?;
+    // A normal single-item drop may use the address-based path only when it
+    // agrees with the track already chosen by the group placement resolver.
+    if !drop.is_nested() {
+        let index = crate::items::target_track_index(group, item)?;
+        let resolved = selection_state::track_address(
+            context.project,
+            shrimply_timeline_edit::TrackKey {
+                kind: item.key.kind,
+                track_index: index,
+            },
+        )?;
+        if !group.valid_drop || drop.target_track() != Some(&resolved) {
+            return None;
+        }
+    }
+    Some(drop)
 }
 
 pub fn update_root_preview(context: DragDropContext<'_>, group: &mut crate::items::DraggedGroup) {
