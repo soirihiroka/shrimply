@@ -171,9 +171,10 @@ impl Converter {
             return Ok(());
         };
         let display = self.egl.display;
+        // EGL owns the descriptor once it has been passed to eglCreateSyncKHR.
         let attributes = [
             EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
-            ready.as_raw_fd(),
+            ready.into_raw_fd(),
             EGL_NONE,
         ];
         unsafe {
