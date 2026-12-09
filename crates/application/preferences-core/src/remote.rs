@@ -81,6 +81,10 @@ pub fn server_info_row(label: &str, display: &str) -> Value {
     json!({"widget":"text","label":text(label),"display":display,"editable":false})
 }
 
+pub fn server_url_row(url: &str, action: Value) -> Value {
+    json!({"widget":"action_row","label":text("Server URL"),"subtitle":url,"actions":[action]})
+}
+
 pub fn server_connection(controls: Vec<Value>, enabled: bool, command: Value) -> Value {
     let mut connection = group("Connection", controls).1;
     connection["header_action"] = json!({"widget":"button","label":text("Check Connection"),"enabled":enabled,"command":command});
@@ -344,10 +348,10 @@ impl PreferencesUi {
     pub fn server_config(&self, url: &str) -> Vec<Value> {
         let status = self.servers.get(url);
         let checking = self.requests.contains_key(url);
-        let mut connection = vec![json!({
-            "widget":"action_row","label":text("Server URL"),"subtitle":url,
-            "actions":[compute_server_editor("Edit URL", Some(url))],
-        })];
+        let mut connection = vec![server_url_row(
+            url,
+            compute_server_editor("Edit URL", Some(url)),
+        )];
         if checking {
             connection.push(json!({"widget":"loading","label":text("Connecting…")}));
         } else if let Some(Err(error)) = status {
@@ -424,7 +428,12 @@ impl PreferencesUi {
         });
     }
 
-    pub fn apply(&mut self, store: &SharedPreferences, request: &Value) -> Result<Value, String> {
+    /// Applies a preference command and returns the new address when editing a server.
+    pub fn apply(
+        &mut self,
+        store: &SharedPreferences,
+        request: &Value,
+    ) -> Result<Option<String>, String> {
         let action = request["action"]
             .as_str()
             .ok_or("Preference action is required")?;
@@ -435,11 +444,12 @@ impl PreferencesUi {
             }
             "server_edit" => {
                 let url = request["url"].as_str().ok_or("Server URL is required")?;
-                edit_compute_server(store, url, editor_values(request, 1)?[0])
+                let updated_url = edit_compute_server(store, url, editor_values(request, 1)?[0])
                     .map_err(str::to_owned)?;
                 self.servers.remove(url);
                 self.requests.remove(url);
                 self.device_errors.remove(url);
+                return Ok(Some(updated_url));
             }
             "server_remove" | "server_select" | "server_check" | "server_device" => {
                 let url = request["url"]
@@ -493,7 +503,7 @@ impl PreferencesUi {
             }
             _ => return Err("Unknown preference action".into()),
         }
-        Ok(self.snapshot(store))
+        Ok(None)
     }
 }
 

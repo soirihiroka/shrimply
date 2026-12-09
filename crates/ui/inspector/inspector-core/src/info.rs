@@ -1,4 +1,5 @@
 use shrimply_asset::Asset;
+use shrimply_components_core::presentation::format_bytes;
 use shrimply_media_info::{ExactRatio, ExactTime, FileInfo, StreamInfo};
 use shrimply_project_document::project::{AudioSource, ItemRef, Project, VideoItemContent};
 
@@ -404,20 +405,4 @@ fn format_rate(bits_per_second: i64) -> String {
         return format!("{bits} b/s");
     };
     format!("{}.{} {unit}", bits / value, bits % value * 10 / value)
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = KIB * 1024;
-    const GIB: u64 = MIB * 1024;
-    let (value, unit) = if bytes >= GIB {
-        (GIB, "GiB")
-    } else if bytes >= MIB {
-        (MIB, "MiB")
-    } else if bytes >= KIB {
-        (KIB, "KiB")
-    } else {
-        return format!("{bytes} B");
-    };
-    format!("{}.{} {unit}", bytes / value, bytes % value * 10 / value)
 }
