@@ -138,7 +138,9 @@ jobs:
       - name: Verify environment-based CLI targets
         if: matrix.platform == 'linux'
         run: |
-          nix develop .#gtk --accept-flake-config --command make build
+          nix develop .#gtk --accept-flake-config --command bash <<'SMOKE'
+          set -euo pipefail
+          make build
           cli="$CARGO_TARGET_DIR/debug/shrimply"
           workspace=$(mktemp -d)
           export SHRIMPLY_PROJECT="$workspace/Default Project.shrimp"
@@ -165,6 +167,7 @@ jobs:
           "$cli" project close | jq -e '.success' >/dev/null
           "$cli" project close --project "$workspace/Explicit.shrimp" | jq -e '.success' >/dev/null
           echo "Project and clip defaults, explicit overrides, remote targets, and discovery verified."
+          SMOKE
 
       - name: Check
         run: ${{ matrix.command }}
