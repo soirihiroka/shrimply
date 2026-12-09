@@ -255,6 +255,8 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<Arc<crate::Material>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ripple: Option<Arc<crate::ripple::Ripple>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<Arc<Vec<ika::compositing::PixelEffect>>>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -463,6 +465,7 @@ pub enum Property {
     FontWeight,
     TextCursors,
     Material,
+    Ripple,
     CornerStyle,
     Effects,
 }
@@ -722,6 +725,11 @@ impl Element {
                 .map(crate::Material::value)
                 .transpose()?
                 .unwrap_or(Value::None),
+            Property::Ripple => self
+                .layout
+                .ripple
+                .as_ref()
+                .map_or(Value::None, |ripple| ripple.value()),
             Property::CornerStyle => Value::String(self.layout.corner_style.name().into()),
             Property::Effects => crate::effect::list_value(
                 self.layout.effects.as_deref().map_or(&[], Vec::as_slice),
@@ -890,6 +898,16 @@ impl Element {
         }
         match property {
             Property::Effects => self.layout.effects = crate::effect::list(&value)?,
+            Property::Ripple => {
+                if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
+                    return Err(format!("{} is not a Box", self.id));
+                }
+                self.layout.ripple = if value == Value::None {
+                    None
+                } else {
+                    Some(Arc::new(crate::ripple::Ripple::from_value(&value)?))
+                };
+            }
             Property::Material | Property::CornerStyle => {
                 if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
                     return Err(format!("{} is not a Box", self.id));
@@ -1363,7 +1381,7 @@ impl Animation {
             .flatten()
             .map_or_else(
                 || element.property(property),
-                |track| track.sample_visual(time),
+                |track| track.sample_visual(property, time),
             )
     }
     pub(crate) fn sample_in_place(
@@ -1454,7 +1472,7 @@ impl Animation {
         if let Some(properties) = self.tracks.get(&out.id) {
             for (property, tracks) in properties {
                 if let Some(track) = Track::at(tracks, time)? {
-                    out.set(*property, track.sample_visual(time)?)?;
+                    out.set(*property, track.sample_visual(*property, time)?)?;
                     if let Some(horizontal) = track.horizontal {
                         out.horizontal.origin = horizontal.origin;
                         out.horizontal.offset = horizontal.offset;
@@ -1854,7 +1872,7 @@ impl Animation {
             if easing == Easing::Overshoot
                 && !matches!(
                     motion.property,
-                    Property::Position | Property::Scroll | Property::Opacity
+                    Property::Position | Property::Scroll | Property::Opacity | Property::Ripple
                 )
             {
                 return Err("overshoot easing supports position and opacity motions; use smootherstep for bounded scale, reveal, rotation or color motions".into());
@@ -1886,8 +1904,8 @@ impl Animation {
                 horizontal: motion.horizontal,
             };
             if track.curve.is_some() && track.interpolation.is_some() {
-                track.from = track.sample_visual(start)?;
-                track.to = track.sample_visual(end)?;
+                track.from = track.sample_visual(motion.property, start)?;
+                track.to = track.sample_visual(motion.property, end)?;
             }
             writes.push((motion.element.id.clone(), motion.property, track));
         }
@@ -2034,7 +2052,10 @@ impl Track {
         }
     }
 
-    fn sample_visual(&self, time: Fraction) -> Result<Value, String> {
+    fn sample_visual(&self, property: Property, time: Fraction) -> Result<Value, String> {
+        if property == Property::Ripple {
+            return crate::ripple::sample(self, time);
+        }
         self.sample_with(time, math::visual_lerp)
     }
 
@@ -2063,15 +2084,15 @@ impl Track {
         } else {
             p
         };
-        let overshooting = matches!(
+        let use_visual_lerp = matches!(
             self.easing,
-            Easing::Overshoot | Easing::Spring | Easing::SpringBouncy
+            Easing::Overshoot | Easing::Spring | Easing::SpringBouncy | Easing::Interpolation(_)
         );
-        let scalar_lerp = |from, to| {
-            if matches!(self.easing, Easing::Spring | Easing::SpringBouncy) {
-                math::visual_lerp(from, to, scalar_progress)
+        let numeric_lerp = |from, to, progress| {
+            if use_visual_lerp {
+                math::visual_lerp(from, to, progress)
             } else {
-                lerp(from, to, scalar_progress)
+                lerp(from, to, progress)
             }
         };
         match (&self.from, &self.to) {
@@ -2082,11 +2103,13 @@ impl Track {
             }
             (Value::Number(a), Value::Number(b)) if a.unit == b.unit => {
                 Ok(Value::Number(crate::Number {
-                    value: scalar_lerp(a.value, b.value)?,
+                    value: numeric_lerp(a.value, b.value, scalar_progress)?,
                     unit: a.unit,
                 }))
             }
-            (Value::Fraction(a), Value::Fraction(b)) => Ok(Value::Fraction(scalar_lerp(*a, *b)?)),
+            (Value::Fraction(a), Value::Fraction(b)) => {
+                Ok(Value::Fraction(numeric_lerp(*a, *b, scalar_progress)?))
+            }
             (Value::List(a), Value::List(b))
                 if a.len() == b.len()
                     && math::operations::scalar_unit(&a.element_type).is_some()
@@ -2107,11 +2130,7 @@ impl Track {
                 for (index, (from, to)) in a.values.iter().zip(&b.values).enumerate() {
                     let from = from.number()?;
                     let to = to.number()?;
-                    let value = if overshooting {
-                        math::visual_lerp(from.value, to.value, p)?
-                    } else {
-                        lerp(from.value, to.value, p)?
-                    };
+                    let value = numeric_lerp(from.value, to.value, p)?;
                     let changed = if fraction {
                         Value::Fraction(value)
                     } else {

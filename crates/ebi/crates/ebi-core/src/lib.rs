@@ -20,6 +20,7 @@ pub mod plan;
 pub use paint::{GradientStop, Paint};
 pub mod reactive;
 pub mod reflection;
+pub mod ripple;
 pub mod scene;
 pub mod scrolling;
 pub mod time_map;

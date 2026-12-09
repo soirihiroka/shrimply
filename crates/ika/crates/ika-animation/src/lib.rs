@@ -6,6 +6,7 @@ pub mod schedule;
 pub mod temporal;
 
 use fraction::Fraction;
+use panko_interpolation::Interpolation;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,48 +20,55 @@ pub enum Easing {
     Smooth,
     Smootherstep,
     Overshoot,
+    Interpolation(Interpolation),
 }
 impl Easing {
     const OPTIONS: &'static [(&'static str, Self)] = &[
-        ("spring", Easing::Spring),
-        ("spring_bouncy", Easing::SpringBouncy),
-        ("linear", Easing::Linear),
-        ("cubic_in", Easing::CubicIn),
-        ("cubic_out", Easing::CubicOut),
-        ("smooth", Easing::Smooth),
-        ("smootherstep", Easing::Smootherstep),
-        ("overshoot", Easing::Overshoot),
+        ("spring_bouncy", Self::SpringBouncy),
+        ("smooth", Self::Smooth),
+        ("smootherstep", Self::Smootherstep),
+        ("overshoot", Self::Overshoot),
     ];
 
     pub fn names() -> impl Iterator<Item = &'static str> {
-        Self::OPTIONS.iter().map(|(name, _)| *name)
+        Self::OPTIONS.iter().map(|(name, _)| *name).chain(
+            Interpolation::NAMES
+                .iter()
+                .copied()
+                .filter(|name| Self::OPTIONS.iter().all(|(existing, _)| existing != name)),
+        )
     }
 
     pub fn parse(name: &str) -> Result<Self, String> {
-        Self::OPTIONS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| *value)
-            .ok_or_else(|| {
-                format!(
+        if let Some((_, easing)) = Self::OPTIONS.iter().find(|(key, _)| *key == name) {
+            return Ok(*easing);
+        }
+        Ok(match Interpolation::from_name(name) {
+            Some(Interpolation::Linear) => Self::Linear,
+            Some(Interpolation::Spring) => Self::Spring,
+            Some(Interpolation::CubicIn) => Self::CubicIn,
+            Some(Interpolation::CubicOut) => Self::CubicOut,
+            Some(curve) => Self::Interpolation(curve),
+            None => {
+                return Err(format!(
                     "unknown easing '{name}'; use {}",
                     Self::names().collect::<Vec<_>>().join(", ")
-                )
-            })
+                ));
+            }
+        })
     }
-}
 
-impl Easing {
     pub fn apply(self, p: Fraction) -> Result<Fraction, String> {
         Ok(match self {
-            Easing::Linear => p,
-            Easing::Spring => math::spring(p)?,
-            Easing::SpringBouncy => math::spring_bouncy(p)?,
-            Easing::CubicIn => math::visual_polynomial(p, &[0, 0, 0, 1])?,
-            Easing::CubicOut => math::visual_polynomial(p, &[0, 3, -3, 1])?,
-            Easing::Smooth => math::visual_polynomial(p, &[0, 0, 3, -2])?,
-            Easing::Smootherstep => math::smootherstep(p)?,
-            Easing::Overshoot => math::overshoot(p)?,
+            Self::Linear => p,
+            Self::Spring => Interpolation::Spring.fraction_value(p)?,
+            Self::CubicIn => Interpolation::CubicIn.fraction_value(p)?,
+            Self::CubicOut => Interpolation::CubicOut.fraction_value(p)?,
+            Self::SpringBouncy => math::spring_bouncy(p)?,
+            Self::Smooth => math::visual_polynomial(p, &[0, 0, 3, -2])?,
+            Self::Smootherstep => math::smootherstep(p)?,
+            Self::Overshoot => math::overshoot(p)?,
+            Self::Interpolation(curve) => curve.fraction_value(p)?,
         })
     }
 }

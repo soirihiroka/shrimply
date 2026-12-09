@@ -251,7 +251,9 @@ pub fn evaluate_with(
                             track.curve.is_some()
                                 || matches!(
                                     track.easing,
-                                    crate::Easing::Overshoot | crate::Easing::SpringBouncy
+                                    crate::Easing::Overshoot
+                                        | crate::Easing::SpringBouncy
+                                        | crate::Easing::Interpolation(_)
                                 )
                         })
                     })

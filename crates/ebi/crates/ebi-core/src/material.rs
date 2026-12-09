@@ -53,12 +53,6 @@ pub enum Material {
         refraction: f32,
         tint: Color,
     },
-    Ripple {
-        tint: Color,
-        origin: [f32; 2],
-        progress: f32,
-        grain: f32,
-    },
     Shader {
         source: Arc<str>,
         inputs: [[f32; 4]; INPUT_COUNT],
@@ -113,12 +107,6 @@ impl Material {
                 blur: scalar(blur, "blur", Unit::Length, 0.0..=f32::MAX)?,
                 refraction: scalar(refraction, "refraction", Unit::Length, 0.0..=f32::MAX)?,
                 tint: color(tint, "tint")?,
-            }),
-            ("ripple", [tint, origin, progress, grain]) => Ok(Self::Ripple {
-                tint: color(tint, "tint")?,
-                origin: vector(origin, "origin", 0.0..=1.0)?,
-                progress: scalar(progress, "progress", Unit::Number, 0.0..=1.0)?,
-                grain: scalar(grain, "grain", Unit::Number, 0.0..=1.0)?,
             }),
             ("paper" | "eggshell", [base, grain, scale, variation @ ..])
                 if variation.len() == usize::from(tag == "paper") =>
@@ -205,26 +193,6 @@ impl Material {
                     rgba(tint),
                 ],
             ),
-            Self::Ripple {
-                tint,
-                origin,
-                progress,
-                grain,
-            } => (
-                Op::Ripple,
-                vec![
-                    rgba(tint),
-                    Value::List(List::typed(
-                        Type::Numeric(Unit::Number),
-                        origin
-                            .iter()
-                            .map(|&value| numeric(value, Unit::Number))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    )),
-                    numeric(*progress, Unit::Number)?,
-                    numeric(*grain, Unit::Number)?,
-                ],
-            ),
             Self::Paper {
                 color,
                 grain,
@@ -308,7 +276,6 @@ impl Material {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     Glass,
-    Ripple,
     Shader,
     Paper,
     Eggshell,
@@ -317,9 +284,8 @@ pub enum Op {
 }
 
 impl Op {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Glass,
-        Self::Ripple,
         Self::Shader,
         Self::Paper,
         Self::Eggshell,
@@ -332,10 +298,6 @@ impl Op {
             Self::Glass => (
                 "Material.glass",
                 "Blur, refract and tint the previously drawn scene inside a Box.",
-            ),
-            Self::Ripple => (
-                "Material.ripple",
-                "Draw a soft press wave with edge sparkles, using a normalized origin and progress.",
             ),
             Self::Paper => (
                 "Material.paper",
@@ -376,12 +338,6 @@ impl Op {
                 ("blur", length.clone(), false),
                 ("refraction", length, false),
                 ("tint", Type::Color, false),
-            ],
-            Self::Ripple => vec![
-                ("tint", Type::Color, false),
-                ("origin", numbers(2), false),
-                ("progress", number.clone(), false),
-                ("grain", number, false),
             ],
             Self::Paper | Self::Eggshell => {
                 let mut parameters = vec![
@@ -458,12 +414,6 @@ impl Op {
                 raw("blur", number(4.into(), Unit::Length)),
                 raw("refraction", number(3.into(), Unit::Length)),
                 default_color("tint", "light1", Fraction::new(48u64, 255u64))?,
-            ],
-            Self::Ripple => vec![
-                default_color("tint", "blue2", Fraction::new(176u64, 255u64))?,
-                raw("origin", Value::from_vector(vec![0.5, 0.5], Unit::Number)?),
-                raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
-                raw("grain", number(1.into(), Unit::Number)),
             ],
             Self::Paper | Self::Eggshell => {
                 let mut fields = vec![
@@ -585,22 +535,6 @@ fn scalar(
         return Err(format!("Material {name} must be finite and in {range:?}"));
     }
     Ok(value as f32)
-}
-
-fn vector<const N: usize>(
-    value: &Value,
-    name: &str,
-    range: std::ops::RangeInclusive<f32>,
-) -> Result<[f32; N], String> {
-    let value = value.list()?;
-    if value.len() != N {
-        return Err(format!("Material {name} needs exactly {N} numbers"));
-    }
-    let mut output = [0.0; N];
-    for (slot, value) in output.iter_mut().zip(value.iter()) {
-        *slot = scalar(value, name, Unit::Number, range.clone())?;
-    }
-    Ok(output)
 }
 
 fn color(value: &Value, name: &str) -> Result<Color, String> {

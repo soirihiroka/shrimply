@@ -22,9 +22,7 @@ fn material_constructors_appear_in_editor_completion() {
         .collect();
     assert_eq!(
         names,
-        [
-            "eggshell", "glass", "hatches", "marble", "paper", "ripple", "shader"
-        ]
+        ["eggshell", "glass", "hatches", "marble", "paper", "shader"]
     );
 }
 

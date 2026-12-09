@@ -673,6 +673,7 @@ pub(crate) fn make_element_with_geometry(
             .map(Material::from_value)
             .transpose()?
             .map(Arc::new),
+        ripple: None,
         effects: args
             .get("effects")
             .map(ebi_core::effect::list)

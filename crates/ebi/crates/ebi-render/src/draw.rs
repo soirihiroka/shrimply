@@ -79,7 +79,7 @@ impl Surface {
         element: &Element,
         transform: Affine2,
     ) -> Result<Option<Self>, String> {
-        use render::materials::{Eggshell, Glass, Hatches, Marble, Paper, Ripple};
+        use render::materials::{Eggshell, Glass, Hatches, Marble, Paper};
         let scale = transform
             .matrix2
             .x_axis
@@ -92,11 +92,6 @@ impl Surface {
                 refraction,
                 tint,
             } if *blur == 0. && *refraction == 0. && tint.0.a == 0.into() => return Ok(None),
-            Material::Ripple { tint, progress, .. }
-                if *progress <= 0. || *progress >= 1. || tint.0.a == 0.into() =>
-            {
-                return Ok(None);
-            }
             Material::Paper { color, .. } | Material::Eggshell { color, .. }
                 if color.0.a == 0.into() =>
             {
@@ -123,20 +118,6 @@ impl Surface {
                     blur: (blur * scale).min(128.),
                     refraction: (refraction * scale).min(128.),
                     corners: geometry::box_corners(element)?,
-                }
-                .material(),
-            ),
-            Material::Ripple {
-                tint,
-                origin,
-                progress,
-                grain,
-            } => Self::BuiltIn(
-                Ripple {
-                    tint: color(tint)?,
-                    origin: *origin,
-                    progress: *progress,
-                    grain: *grain,
                 }
                 .material(),
             ),
@@ -1069,6 +1050,27 @@ impl Drawing<'_> {
         if let Some(surface) = foreground {
             self.paint_surface(context, &surface_shape, surface, hit.clone())?;
         }
+        if let Some(ripple) = &element.layout.ripple
+            && ripple.tint.0.a != 0.into()
+        {
+            let surface = render::materials::Ripple {
+                tint: panko::Color::from(ripple.tint.srgba()?),
+                origin: [
+                    to_f64(ripple.origin[0])? as f32,
+                    to_f64(ripple.origin[1])? as f32,
+                ],
+                progress: to_f64(ripple.phase)? as f32,
+                elapsed_ms: (to_f64(ripple.elapsed)? * 1000.) as f32,
+                grain: to_f64(ripple.grain)? as f32,
+            }
+            .material();
+            self.paint_surface(
+                context,
+                &surface_shape,
+                Surface::BuiltIn(surface),
+                hit.clone(),
+            )?;
+        }
         if let Some(stroke) = &element.stroke {
             self.path(
                 context,
@@ -1451,7 +1453,8 @@ impl Drawing<'_> {
                 let box_surface = matches!(element.geometry.as_ref(), Geometry::Box { .. })
                     && (!matches!(&element.fill, Paint::Solid(color) if color.0.a == 0.into())
                         || element.stroke.is_some()
-                        || element.layout.material.is_some());
+                        || element.layout.material.is_some()
+                        || element.layout.ripple.is_some());
                 self.layer(&local, opacity, |drawing| {
                     if box_surface {
                         drawing.shape(&local, element, reveal, 1.)?;

@@ -151,9 +151,7 @@ fn<sig> sheen(ctx: ShaderContext, sig sweep: Number, shade: Color, shine: Color)
 mut progress = 0.12
 sig sweep = -0.42 + 1.46 * progress
 let glass = Material.glass(blur = 4pt, refraction = 14pt, tint = Color("yellow1").alpha(24%))
-sig ripple = Material.ripple(
-    tint = Color("purple1").alpha(85%), origin = [0.27, 0.58], progress = progress, grain = 0.65,
-)
+let press_example = <Box w-full h-108 rounded-18 corner_style="continuous" fill="purple5"/>
 let highlight = sheen(sweep = sweep, shade = Color("dark4"), shine = Color("blue1"))
 
 <Box w-full h-full p-14 gap-10 flex-row items-center fill="dark4">
@@ -172,7 +170,7 @@ let highlight = sheen(sweep = sweep, shade = Color("dark4"), shine = Color("blue
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
         <Text text-sm fill="light1">Press ripple</Text>
-        <Box w-full h-108 rounded-18 corner_style="continuous" fill="purple5" material={ripple}/>
+        {press_example}
     </Box>
     <Box flex-1 h-130 gap-6 flex-col>
         <Text text-sm fill="light1">Shader</Text>
@@ -180,7 +178,10 @@ let highlight = sheen(sweep = sweep, shade = Color("dark4"), shine = Color("blue
     </Box>
 </Box>
 
-animate(progress, to = 1, duration = 1.8s, ease = "linear")
+<Animation flow="parallel">
+    {press_example.ripple(tint = Color("purple1").alpha(85%), origin = [0.27, 0.58], grain = 0.65)}
+    {animate(progress, to = 1, duration = 1.8s, ease = "linear")}
+</Animation>
 wait(350ms)
 ```
 
@@ -189,12 +190,6 @@ wait(350ms)
   brightness of the tinted backdrop. Set `blur` to the Gaussian standard
   deviation in points, and `refraction` to the maximum bend in points.
   Change the tint's alpha to adjust its strength.
-- `Material.ripple` draws a soft expanding wave over a box's fill. It starts
-  at `origin`, drifts toward the center, and fades as `progress` approaches 1.
-  The origin is relative to the box, from `[0, 0]` at the top left to
-  `[1, 1]` at the bottom right. `grain` controls the white sparkles along
-  the expanding edge. Set it to 0 for a smooth wave. Animate `progress` linearly
-  to play the built-in Android press curve followed by a linear release.
 - `Material.shader` runs a GPU function directly on the box surface.
   A bound `sig` argument updates the shader as the signal changes.
   See [GPU functions](../functions.md#gpu-functions) for `ShaderContext` fields.
@@ -287,6 +282,19 @@ let ink = Color("dark4").alpha(72%)
     </Box>
 </Box>
 ```
+
+## Ripple effects
+
+`box.ripple()` plays a transient press wave over a box. It starts at
+`origin`, which defaults to the center. Use `[0, 0]` for the top left
+or `[1, 1]` for the bottom right. Set `tint` to change the color and
+`grain=0` to remove the edge sparkles.
+
+The default lasts `825ms` with Android's `fast_out_slow_in` press
+and linear release. Set `duration` to scale both phases, or supply
+`ease` to control the wave across the whole effect. The easing can be a
+name such as `"linear"` or a scalar [Curve](../types/curves.md) that maps
+normalized time to wave progress from 0 to 1.
 
 ## Scrolling
 
