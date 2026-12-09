@@ -20,15 +20,20 @@ pub(super) fn scene() -> Scene {
 }
 
 impl Compositor {
+    pub(super) fn warm_generated_output(&mut self) -> Result<(), String> {
+        if self.ebi_gpu.is_none() {
+            self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
+        }
+        Ok(())
+    }
+
     pub(super) fn render_generated(
         &mut self,
         frame: &GeneratedFrame,
         bounded: bool,
         submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
-        if self.ebi_gpu.is_none() {
-            self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
-        }
+        self.warm_generated_output()?;
         let result = self
             .ebi_gpu
             .as_mut()
