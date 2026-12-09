@@ -624,9 +624,11 @@ QVariantList TimelineSurface::contextMenuItems() const {
         item.insert(QStringLiteral("index"), static_cast<qulonglong>(index));
         item.insert(QStringLiteral("kind"), shrimply_qt_timeline_context_menu_kind(index));
         item.insert(QStringLiteral("label"),
-                    QString::fromUtf8(text.label.data(), text.label.size()));
+                    QString::fromUtf8(text.label.data(),
+                                      static_cast<qsizetype>(text.label.size())));
         item.insert(QStringLiteral("icon"),
-                    QString::fromUtf8(text.icon.data(), text.icon.size()));
+                    QString::fromUtf8(text.icon.data(),
+                                      static_cast<qsizetype>(text.icon.size())));
         item.insert(QStringLiteral("enabled"),
                     shrimply_qt_timeline_context_menu_enabled(index));
         const std::int8_t checked = shrimply_qt_timeline_context_menu_checked(index);
@@ -762,7 +764,7 @@ void TimelineSurface::confirmSourceDeletion(bool remove) {
 }
 
 void TimelineSurface::setContextMenuControl(int index, qreal value) {
-    if (index < 0 || index >= contextMenuItems().size()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= shrimply_qt_timeline_context_menu_count()) {
         return;
     }
     shrimply_qt_timeline_set_context_menu_control(static_cast<std::size_t>(index), value);
@@ -835,8 +837,10 @@ void TimelineSurface::handleActionResult(TimelineActionResult result) {
     }
     case TimelineActionResult::AdjustClipSpeed: {
         const auto values = clip_speed_dialog_values();
-        emit clipSpeedDialogRequested(QString::fromUtf8(values.title.data(), values.title.size()),
-                                      values.percentage, values.minimum, values.maximum, values.step);
+        const auto title = QString::fromUtf8(values.title.data(),
+                                            static_cast<qsizetype>(values.title.size()));
+        emit clipSpeedDialogRequested(title, values.percentage, values.minimum, values.maximum,
+                                      values.step);
         break;
     }
     }
