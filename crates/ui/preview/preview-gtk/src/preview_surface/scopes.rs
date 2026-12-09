@@ -2,7 +2,7 @@ use super::*;
 use shrimply_components_gtk::tr;
 use shrimply_preview_runtime::renderer::{self, Presenter, WaveformMode};
 
-const PANE_WIDTH: i32 = 320;
+pub(crate) const DEFAULT_WIDTH: i32 = 320;
 
 pub(super) fn sync_target(
     state: &mut VideoSurfaceState,
@@ -61,7 +61,6 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     content.set_margin_bottom(8);
     content.append(&mode);
     content.append(&plot_row);
-    content.set_width_request(PANE_WIDTH);
     content.set_visible(false);
 
     let state = preview.state.clone();

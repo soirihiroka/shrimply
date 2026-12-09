@@ -299,13 +299,20 @@ fn player(
         split.set_start_child(Some(&controls_host));
         split.set_end_child(Some(&pane));
         split.set_shrink_start_child(false);
-        split.set_shrink_end_child(true);
+        split.set_shrink_end_child(false);
         split.set_resize_start_child(true);
         split.set_resize_end_child(false);
         layout.append(&split);
-        let weak = pane.downgrade();
+        let weak = split.downgrade();
         toggle.connect_toggled(move |button| {
-            if let Some(pane) = weak.upgrade() {
+            if let Some(split) = weak.upgrade()
+                && let Some(pane) = split.end_child()
+            {
+                if button.is_active() && !split.is_position_set() {
+                    split.set_position(
+                        (split.width() - preview_surface::scopes::DEFAULT_WIDTH).max(0),
+                    );
+                }
                 pane.set_visible(button.is_active());
             }
         });
