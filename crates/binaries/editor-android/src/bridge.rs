@@ -898,16 +898,7 @@ fn run_project(
                     [preview_viewport.width, preview_viewport.height]
                 }
             });
-            if media.set_preview_extent(extent)
-                && scopes_visible
-                && runtime
-                    .preview_frame
-                    .as_ref()
-                    .and_then(PresentedFrame::image)
-                    .is_some_and(|frame| frame.scaled_preview)
-            {
-                media.request_current_frame();
-            }
+            media.set_preview_extent(extent);
         }
         changed |= readonly_request_changed;
         if let Some(update) = runtime.poll_preview_media() {

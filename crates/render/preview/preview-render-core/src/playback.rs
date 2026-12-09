@@ -653,12 +653,19 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         }
     }
 
-    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) -> bool {
+    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {
+        // Preserve explicit pixel sampling when the user requests it.
+        let extent = extent.filter(|_| {
+            preferences_store::preview_downsample_method(&self.inner.preferences)
+                != preferences_store::PreviewDownsampleMethod::Nearest
+        });
         if self.inner.preview_extent.replace(extent) == extent {
-            return false;
+            return;
         }
         send(&self.inner.video_tx, VideoCommand::SetPreviewExtent(extent));
-        true
+        if extent.is_none() {
+            self.request_current_frame();
+        }
     }
 
     /// Hidden native surfaces can retain the player clock without rendering frames.
