@@ -20,32 +20,32 @@ impl InspectorPropertyRow {
 
     fn build(label: &str, editor: &impl IsA<gtk::Widget>, wide: bool) -> Self {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let keyframes = gtk::ToggleButton::builder()
-            .icon_name(KEYFRAMES_ICON)
-            .tooltip_text(crate::tr!("Keyframes").as_ref())
-            .css_classes(["flat"])
-            .build();
-        let expression = gtk::ToggleButton::builder()
-            .icon_name(EXPRESSION_ICON)
-            .tooltip_text(crate::tr!("Expression").as_ref())
-            .css_classes(["flat"])
-            .build();
+        let [keyframes, expression] = [
+            (KEYFRAMES_ICON, crate::tr!("Keyframes")),
+            (EXPRESSION_ICON, crate::tr!("Expression")),
+        ]
+        .map(|(icon, tooltip)| {
+            gtk::ToggleButton::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip.as_ref())
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "image-button"])
+                .build()
+        });
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        editor.set_hexpand(true);
         if wide {
             let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             spacer.set_hexpand(true);
             content.append(&spacer);
-            content.append(&keyframes);
-            content.append(&expression);
-            root.append(&super::control_row(label, &content));
-            editor.set_hexpand(true);
-            root.append(editor);
         } else {
-            editor.set_hexpand(true);
             content.append(editor);
-            content.append(&keyframes);
-            content.append(&expression);
-            root.append(&super::control_row(label, &content));
+        }
+        content.append(&keyframes);
+        content.append(&expression);
+        root.append(&super::control_row(label, &content));
+        if wide {
+            root.append(editor);
         }
         let keyframe_revealer = gtk::Revealer::builder()
             .reveal_child(false)
