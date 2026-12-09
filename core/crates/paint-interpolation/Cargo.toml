@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-paint-interpolation"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+expressions = ["shrimply-timeline-value/expressions"]
+
+[dependencies]
+hashbrown.workspace = true
+panko.workspace = true
+rayon.workspace = true
+serde = { workspace = true, features = ["derive"] }
+shrimply-timeline-value = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }

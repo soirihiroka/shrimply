@@ -1,0 +1,22 @@
+[package]
+name = "shrimply-visual-modifiers"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["preview", "text-mesh"]
+preview = ["dep:shrimply-preview-provider-nori"]
+text-mesh = ["shrimply-scene-3d-modifiers/text-mesh"]
+
+[dependencies]
+hashbrown.workspace = true
+shrimply-project-types.workspace = true
+panko.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+shrimply-property-model = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true, optional = true }
+shrimply-scene-3d-modifiers.workspace = true
+strum = { workspace = true, features = ["derive"] }
+panko-geometry = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }

@@ -3,81 +3,20 @@ name: Project server Dev image
 on:
   push:
     branches: [main]
-    # Match the locked project-server dependency tree and Docker build inputs.
     paths: &inputs
       - ".github/workflows/project-server.yml"
       - ".dockerignore"
-      - ".gitmodules"
-      - "Cargo.lock"
       - "Cargo.toml"
-      - "Dockerfile.project-server"
       - "Makefile"
       - "rust-toolchain.toml"
-      - "assets/icons/**"
-      - "external/adwaita-icon-theme"
-      - "external/icon-development-kit"
-      - "crates/application/path-core/**"
-      - "crates/application/trust-core/**"
-      - "crates/diagnostics/profiling/**"
-      - "crates/ebi/crates/ebi-core/**"
-      - "crates/i18n/**"
-      - "crates/ika/Cargo.toml"
-      - "crates/ika/src/**"
-      - "crates/ika/build.rs"
-      - "crates/ika/crates/ika-animation/**"
-      - "crates/ika/crates/ika-compositing/**"
-      - "crates/ika/crates/ika-fonts/**"
-      - "crates/ika/crates/ika-icons/**"
-      - "crates/ika/crates/ika-image/**"
-      - "crates/ika/crates/ika-layout/**"
-      - "crates/ika/crates/ika-video/**"
-      - "crates/integrations/compute-client/**"
-      - "crates/integrations/project-protocol/**"
-      - "crates/integrations/project-server/**"
-      - "crates/integrations/rpc/**"
-      - "crates/media/asset/**"
-      - "crates/media/audio/audio-modifiers/**"
-      - "crates/media/audio/lip-sync/**"
-      - "crates/media/audio/tts/**"
-      - "crates/media/media-info/**"
-      - "crates/media/visual/3d/3dgs/3dgs-core/**"
-      - "crates/media/visual/3d/scene-3d/**"
-      - "crates/media/visual/3d/scene-3d-modifiers/**"
-      - "crates/media/visual/3d/shape-3d/**"
-      - "crates/media/visual/3d/text-3d/**"
-      - "crates/media/visual/3d/transform-3d/**"
-      - "crates/media/visual/background/**"
-      - "crates/media/visual/paint/paint-interpolation/**"
-      - "crates/media/visual/paint/paint-model/**"
-      - "crates/media/visual/video/video-generation/**"
-      - "crates/media/visual/visual-frame/**"
-      - "crates/media/visual/visual-modifiers/**"
-      - "crates/nori/**"
-      - "crates/panko/Cargo.toml"
-      - "crates/panko/src/**"
-      - "crates/panko/build.rs"
-      - "crates/panko/crates/panko-core/**"
-      - "crates/panko/crates/panko-geometry/**"
-      - "crates/panko/crates/panko-interpolation/**"
-      - "crates/panko/crates/panko-media/**"
-      - "crates/project/project-document/**"
-      - "crates/project/project-types/**"
-      - "crates/project/property-model/**"
-      - "crates/project/timeline/timeline-value/**"
-      - "crates/render/render-core/**"
-      - "crates/resource-pipeline/**"
-      - "crates/ui/3d/3d-control-core/**"
+      - "core/**"
+      - "project-server/**"
       - "vendor/deepfilternet/libDF/**"
       - "vendor/deepfilternet/models/**"
-      - "vendor/libcodec/shrimply-video-codec/**"
-      - "vendor/nonfree-codec/codec-ipc/**"
+      - "vendor/libcodec/shrimply-braw/**"
       - "vendor/pocketsphinx/**"
       - "vendor/rhubarb-lip-sync/**"
       - "vendor/rubberband/**"
-      - "!crates/ika/crates/ika-video/Makefile"
-      - "!crates/ika/crates/ika-video/src/browser.rs"
-      - "!crates/ika/crates/ika-video/web/**"
-      - "!vendor/libcodec/shrimply-video-codec/src/web.c"
       - "!**/*.md"
       - "!**/*.rst"
       - "!**/docs/**"
@@ -107,9 +46,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out bundled icons
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
-
       - uses: docker/setup-buildx-action@v4
 
       - name: Sign in to GitHub Container Registry
@@ -124,7 +60,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile.project-server
+          file: project-server/Dockerfile
           load: true
           tags: ${{ env.SERVER_IMAGE }}:dev
           labels: |
@@ -139,7 +75,7 @@ jobs:
           SHRIMPLY_PROJECT_SERVER_USERNAME: editor
           SHRIMPLY_PROJECT_SERVER_PASSWORD: ci-smoke-test
         run: |
-          expected="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          expected="$(python3 -c 'import tomllib; print(tomllib.load(open("project-server/Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           test "$(docker run --rm "$SERVER_IMAGE:dev" --version)" = "shrimply-project-server ${expected}"
           exposed="$(docker image inspect --format '{{range $port, $_ := .Config.ExposedPorts}}{{$port}}{{end}}' "$SERVER_IMAGE:dev")"
           port="${exposed%/tcp}"

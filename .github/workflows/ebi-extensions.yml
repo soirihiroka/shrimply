@@ -8,13 +8,13 @@ on:
       - ".github/workflows/ebi-extensions.yml"
       - ".github/actions/cache-cargo/**"
       - ".github/actions/release-cache/**"
-      - "crates/ebi/editors/**"
+      - "editor/crates/ebi/editors/**"
   pull_request:
     paths:
       - ".github/workflows/ebi-extensions.yml"
       - ".github/actions/cache-cargo/**"
       - ".github/actions/release-cache/**"
-      - "crates/ebi/editors/**"
+      - "editor/crates/ebi/editors/**"
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: crates/ebi/editors/zed
+        working-directory: editor/crates/ebi/editors/zed
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,11 +58,11 @@ jobs:
         with:
           name: ebi-zed
           path: |
-            crates/ebi/editors/zed/extension.toml
-            crates/ebi/editors/zed/extension.wasm
-            crates/ebi/editors/zed/languages/
-            crates/ebi/editors/zed/install.py
-            crates/ebi/editors/zed/README.md
+            editor/crates/ebi/editors/zed/extension.toml
+            editor/crates/ebi/editors/zed/extension.wasm
+            editor/crates/ebi/editors/zed/languages/
+            editor/crates/ebi/editors/zed/install.py
+            editor/crates/ebi/editors/zed/README.md
           if-no-files-found: error
 
   vscode:
@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: crates/ebi/editors/vscode
+        working-directory: editor/crates/ebi/editors/vscode
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,5 +91,5 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: ebi-vscode
-          path: crates/ebi/editors/vscode/*.vsix
+          path: editor/crates/ebi/editors/vscode/*.vsix
           if-no-files-found: error

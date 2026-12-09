@@ -1,6 +1,6 @@
 import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
 import { INITIAL, Registry, type IGrammar, type IRawGrammar } from "vscode-textmate";
-import { formatEbiTranscript, highlightSource, highlightTranscript, renderToken } from "../crates/ebi/web/code-highlight";
+import { formatEbiTranscript, highlightSource, highlightTranscript, renderToken } from "../editor/crates/ebi/web/code-highlight";
 import { ebiCodeTools } from "./ebi-web";
 
 export function highlightCode(code: string, language: string) {
@@ -35,7 +35,7 @@ function renderComposeToken(kind: string | undefined, text: string) {
 
 const definitions = new Map<string, IRawGrammar>([
   ["dotenv", await Bun.file(import.meta.dir + "/dotenv.tmLanguage.json").json()],
-  ["ebi-signature", await Bun.file(import.meta.dir + "/../crates/ebi/editors/vscode/syntaxes/ebi.tmLanguage.json").json()],
+  ["ebi-signature", await Bun.file(import.meta.dir + "/../editor/crates/ebi/editors/vscode/syntaxes/ebi.tmLanguage.json").json()],
   ["lua", await Bun.file(import.meta.dir + "/lua.tmLanguage.json").json()],
 ]);
 await loadWASM(await Bun.file(new URL(import.meta.resolve("vscode-oniguruma/release/onig.wasm"))).arrayBuffer());

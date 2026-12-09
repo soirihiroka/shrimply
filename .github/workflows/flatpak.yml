@@ -16,7 +16,8 @@ on:
       - ".cargo/**"
       - ".gitmodules"
       - "assets/**"
-      - "crates/**"
+      - "core/**"
+      - "editor/**"
       - "external/**"
       - "vendor/**"
       - "!vendor/nonfree-codec/**"
@@ -27,14 +28,13 @@ on:
       - "Cargo.toml"
       - "Makefile"
       - "rust-toolchain.toml"
-      - "!crates/ebi/crates/ebi-presenter/**"
-      - "!crates/ika/crates/ika-video/src/browser.rs"
-      - "!crates/ebi/crates/ebi-web/**"
-      - "!crates/ebi/editors/**"
-      - "!crates/ebi/web/**"
-      - "!crates/ika/crates/ika-video/web/**"
-      - "!crates/ika/crates/ika-video/Makefile"
-      - "!crates/integrations/project-server/**"
+      - "!editor/crates/ebi/crates/ebi-presenter/**"
+      - "!core/crates/ika/crates/ika-video/src/browser.rs"
+      - "!editor/crates/ebi/crates/ebi-web/**"
+      - "!editor/crates/ebi/editors/**"
+      - "!editor/crates/ebi/web/**"
+      - "!core/crates/ika/crates/ika-video/web/**"
+      - "!core/crates/ika/crates/ika-video/Makefile"
       - "!vendor/libcodec/shrimply-prores/**"
       - "!vendor/libcodec/shrimply-video-codec/src/web.c"
       - "!**/*.md"
@@ -132,11 +132,11 @@ jobs:
 
       - name: Verify on-demand Manim setup
         run: |
-          worker="$FLATPAK_BUILD_DIR/files/share/shrimply/crates/media/visual/manim/manim-bridge/python"
+          worker="$FLATPAK_BUILD_DIR/files/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python"
           test ! -e "$worker/.venv"
           test ! -e "$FLATPAK_BUILD_DIR/files/share/shrimply/external/manim"
           flatpak run --user --command=sh dev.shrimply.Shrimply -ec '
-            worker=/app/share/shrimply/crates/media/visual/manim/manim-bridge/python
+            worker=/app/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
             cd "$worker"
             scratch=$(mktemp -d)
             trap "rm -rf -- \"$scratch\"" EXIT

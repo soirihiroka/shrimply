@@ -51,12 +51,12 @@ try {
 Copy-Item (Join-Path $root "target/nonfree-codec/shrimply-red-worker.exe") $stage
 Copy-Item (Join-Path $root "target/nonfree-codec/shrimply-braw-worker.exe") $stage
 foreach ($qmlDir in @(
-    "crates/binaries/launcher-qt/qml"
-    "crates/binaries/editor-qt/qml"
-    "crates/ui/components/components-qt/qml"
-    "crates/ui/export/export-qt/qml"
-    "crates/ui/inspector/inspector-qt/qml"
-    "crates/ui/preferences/preferences-qt/qml"
+    "editor/crates/binaries/launcher-qt/qml"
+    "editor/crates/binaries/editor-qt/qml"
+    "editor/crates/ui/components/components-qt/qml"
+    "editor/crates/ui/export/export-qt/qml"
+    "editor/crates/ui/inspector/inspector-qt/qml"
+    "editor/crates/ui/preferences/preferences-qt/qml"
 )) {
     $qmlPath = Join-Path $root $qmlDir
     & windeployqt.exe --release --include-plugins "qgif,qsvg" --qmldir $qmlPath (Join-Path $stage "shrimply.exe")
@@ -107,12 +107,12 @@ foreach ($license in @(
     @{ Source = "vendor/vision/LICENSE"; Name = "OpenCV-Vision.txt" },
     @{ Source = "vendor/nonfree-codec/LICENSE"; Name = "Nonfree-Codec-Worker.txt" },
     @{ Source = "vendor/rubberband/COPYING"; Name = "Rubber-Band.txt" },
-    @{ Source = "crates/panko/src/css/LICENSE"; Name = "GTK-Pango-Color.txt" },
-    @{ Source = "crates/panko/src/css/NOTICE"; Name = "GTK-Pango-Color-NOTICE.txt" },
-    @{ Source = "crates/panko/crates/panko-media/LICENSE-FunDSP"; Name = "FunDSP.txt" },
-    @{ Source = "crates/ika/crates/ika-icons/catalogs/Fluent-LICENSE"; Name = "Fluent-LICENSE" },
-    @{ Source = "crates/ika/crates/ika-icons/catalogs/Material-LICENSE"; Name = "Material-LICENSE" },
-    @{ Source = "crates/ika/crates/ika-icons/catalogs/Libpanel-LICENSE"; Name = "Libpanel-LICENSE" }
+    @{ Source = "core/crates/panko/src/css/LICENSE"; Name = "GTK-Pango-Color.txt" },
+    @{ Source = "core/crates/panko/src/css/NOTICE"; Name = "GTK-Pango-Color-NOTICE.txt" },
+    @{ Source = "core/crates/panko/crates/panko-media/LICENSE-FunDSP"; Name = "FunDSP.txt" },
+    @{ Source = "editor/crates/ika-icons/catalogs/Fluent-LICENSE"; Name = "Fluent-LICENSE" },
+    @{ Source = "editor/crates/ika-icons/catalogs/Material-LICENSE"; Name = "Material-LICENSE" },
+    @{ Source = "editor/crates/ika-icons/catalogs/Libpanel-LICENSE"; Name = "Libpanel-LICENSE" }
 )) {
     Copy-Item (Join-Path $root $license.Source) (Join-Path $licenses $license.Name)
 }
@@ -124,7 +124,7 @@ foreach ($license in @(
 
 $uv = (Get-Command uv.exe -ErrorAction Stop).Source
 Copy-Item $uv (Join-Path $stage "uv.exe")
-$manimSource = Join-Path $root "crates/media/visual/manim/manim-bridge/python"
+$manimSource = Join-Path $root "editor/crates/media/visual/manim/manim-bridge/python"
 $manim = Join-Path $stage "resources/manim-worker"
 New-Item -ItemType Directory -Force $manim | Out-Null
 Copy-Item (Join-Path $manimSource "shrimply_manim") $manim -Recurse

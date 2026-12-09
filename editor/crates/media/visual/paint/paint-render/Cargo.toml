@@ -1,0 +1,14 @@
+[package]
+name = "shrimply-paint-render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika = { workspace = true, features = ["draw", "scene"] }
+ika-image = { path = "../../../../../../core/crates/ika/crates/ika-image", features = ["codecs"] }
+lyon_path = "1"
+shrimply-asset = { workspace = true }
+shrimply-paint-geometry = { workspace = true }
+shrimply-paint-model = { workspace = true }
+panko.workspace = true
+panko-geometry = { workspace = true }

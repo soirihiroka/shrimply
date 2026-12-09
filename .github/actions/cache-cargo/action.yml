@@ -29,7 +29,7 @@ runs:
           registry/cache
           registry/index
           git/db
-        key: ${{ hashFiles('Cargo.lock', 'crates/ebi/Cargo.lock', 'crates/ebi/editors/zed/Cargo.lock') }}
+        key: ${{ hashFiles('Cargo.lock', 'core/Cargo.lock', 'project-server/Cargo.lock', 'editor/crates/ebi/Cargo.lock', 'editor/crates/ebi/editors/zed/Cargo.lock') }}
         restore-prefix: '*'
 
     - name: Cache Rust compiler outputs

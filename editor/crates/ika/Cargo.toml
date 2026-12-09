@@ -1,0 +1,54 @@
+[package]
+name = "ika"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+animation = ["dep:ika-animation"]
+compositing = ["dep:ika-compositing"]
+draw = ["dep:ika-2d"]
+draw-svg = ["draw", "ika-2d/svg"]
+fonts = ["dep:ika-fonts"]
+gpu = ["dep:ika-wgpu"]
+icons = ["dep:ika-icons"]
+icon-draw = ["icons", "draw-svg", "scene", "dep:usvg", "dep:panko"]
+image = ["dep:ika-image"]
+image-codecs = ["image", "ika-image/codecs"]
+media = ["svg-native-text", "dep:panko-geometry", "dep:shrimply-resource-pipeline"]
+svg-paint = ["draw-svg", "scene", "dep:usvg", "dep:panko"]
+svg = ["svg-paint", "image", "ika-image/codecs", "dep:svgtypes"]
+svg-native-text = ["svg", "fonts", "ika-fonts/native", "dep:quick-xml", "dep:pango"]
+layout = ["dep:ika-layout"]
+loading = ["draw", "fonts", "ika-fonts/system", "scene", "dep:panko"]
+overlay = ["icon-draw", "fonts", "ika-fonts/system", "dep:lyon_path", "dep:panko-geometry"]
+scene = ["gpu", "ika-wgpu/scene", "dep:wgpu"]
+video = ["dep:ika-video"]
+
+[dependencies]
+panko = { workspace = true, optional = true }
+panko-geometry = { workspace = true, optional = true }
+shrimply-resource-pipeline = { workspace = true, optional = true }
+ika-animation = { path = "crates/ika-animation", optional = true }
+ika-compositing = { path = "crates/ika-compositing", optional = true }
+ika-2d = { path = "crates/ika-2d", optional = true }
+ika-fonts = { workspace = true, optional = true }
+ika-wgpu = { path = "crates/ika-wgpu", optional = true }
+usvg = { workspace = true, optional = true }
+svgtypes = { version = "0.16", optional = true }
+quick-xml = { workspace = true, optional = true }
+pango = { workspace = true, optional = true }
+lyon_path = { version = "1", optional = true }
+ika-icons = { path = "../../../editor/crates/ika-icons", optional = true }
+ika-image = { path = "crates/ika-image", optional = true }
+ika-layout = { path = "crates/ika-layout", optional = true }
+ika-video = { path = "crates/ika-video", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"], optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"], optional = true }

@@ -1,10 +1,10 @@
 import { chmod, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { EbiCodeTools } from "../crates/ebi/web/code-highlight";
+import type { EbiCodeTools } from "../editor/crates/ebi/web/code-highlight";
 import { ebiRuntimeKey } from "./ebi-runtime-key";
 
-const workspace = resolve(import.meta.dir, "../crates/ebi");
+const workspace = resolve(import.meta.dir, "../editor/crates/ebi");
 const target = "wasm32-unknown-unknown";
 const output = join(workspace, "target", "docs-web");
 const pkg = join(output, "pkg");

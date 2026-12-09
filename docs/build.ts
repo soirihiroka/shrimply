@@ -1,20 +1,20 @@
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
-import { playgroundMarkup, type PlaygroundMode } from "../crates/ebi/web/playground-markup";
+import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/playground-markup";
 import { bindings, ebiCodeTools, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { movedPages, pageTree, sections } from "./navigation";
 import { renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
-export const ebiWeb = resolve(import.meta.dir, "../crates/ebi/web");
+export const ebiWeb = resolve(import.meta.dir, "../editor/crates/ebi/web");
 const output = import.meta.dir + "/build";
 const site = "https://docs.invalid";
 const headingOptions = { headings: { ids: true, autolink: false } };
 const adwaita = resolve(import.meta.dir, "../external/adwaita-icon-theme/Adwaita/symbolic");
 const iconRoots = [resolve(import.meta.dir, "../assets/icons") + sep, adwaita + sep];
 const iconLicenses = new Map(["Fluent-LICENSE", "Material-LICENSE"].map((file) => [
-  "_ebi/" + file, resolve(import.meta.dir, "../crates/ika/crates/ika-icons/catalogs", file),
+  "_ebi/" + file, resolve(import.meta.dir, "../editor/crates/ika-icons/catalogs", file),
 ]));
 const playgroundModes = new Map<string, PlaygroundMode>([
   ["ebi-demo", "expression"],

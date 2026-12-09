@@ -1,0 +1,27 @@
+[package]
+name = "shrimply-settings-ffi"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+async-channel.workspace = true
+serde_json.workspace = true
+shrimply-asset.workspace = true
+shrimply-components-core.workspace = true
+shrimply-font-picker-ffi.workspace = true
+shrimply-i18n.workspace = true
+shrimply-preferences-core.workspace = true
+shrimply-project-service.workspace = true
+shrimply-trust-core.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-path-core.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+reqwest = { workspace = true, features = ["default", "blocking"] }
+sha2.workspace = true
+shrimply-codec-ipc = { path = "../../../../../vendor/nonfree-codec/codec-ipc" }
+tempfile.workspace = true
+zip.workspace = true

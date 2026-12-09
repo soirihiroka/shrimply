@@ -1,0 +1,20 @@
+[package]
+name = "shrimply-timeline-value"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+expressions = ["dep:ebi-core"]
+
+[dependencies]
+ebi-core = { workspace = true, optional = true }
+num-traits.workspace = true
+serde = { workspace = true, features = ["derive"] }
+panko-interpolation = { workspace = true }
+panko = { workspace = true }
+shrimply-project-types.workspace = true
+panko-core = { workspace = true }
+panko-geometry = { workspace = true }
+shrimply-transform-3d = { workspace = true }
+unicode-segmentation.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }

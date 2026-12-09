@@ -1,6 +1,6 @@
 # VS Code
 
-The VS Code extension (`crates/ebi/editors/vscode`) provides `.ebi` TextMate
+The VS Code extension (`editor/crates/ebi/editors/vscode`) provides `.ebi` TextMate
 syntax highlighting and connects to `shrimply ebi lsp`.
 
 * Double-click an inferred type inlay hint to insert its explicit `: Type`
@@ -14,7 +14,7 @@ syntax highlighting and connects to `shrimply ebi lsp`.
 To build and install the VSIX locally:
 
 ```console
-$ cd crates/ebi/editors/vscode
+$ cd editor/crates/ebi/editors/vscode
 $ npm ci && npm run package
 $ code --install-extension ebi-0.1.0.vsix
 ```

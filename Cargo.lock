@@ -9585,38 +9585,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-project-server"
-version = "0.2.1"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "mdns-sd",
- "nix",
- "ring",
- "rmp-serde",
- "rusqlite",
- "serde",
- "serde-value",
- "serde_json",
- "shrimply-media-info",
- "shrimply-project-document",
- "shrimply-project-protocol",
- "shrimply-project-types",
- "shrimply-resource-pipeline",
- "shrimply-rpc",
- "tokio",
- "tokio-util",
- "tonic",
- "tower",
- "url",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "shrimply-project-service"
 version = "0.2.1"
 dependencies = [
