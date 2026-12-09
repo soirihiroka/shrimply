@@ -3,7 +3,6 @@ import AppKit
 @MainActor
 final class SearchPane: NSView {
     private var splitController: NSSplitViewController?
-    private var toolbarWidth: NSLayoutConstraint?
 
     init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         super.init(frame: .zero)
@@ -46,7 +45,16 @@ final class SearchPane: NSView {
             let split = NSSplitViewController()
             let item = NSSplitViewItem(viewController: list)
             let accessory = NSSplitViewItemAccessoryViewController()
-            accessory.view = toolbar
+            let header = NSView(frame: NSRect(origin: .zero, size: toolbar.fittingSize))
+            toolbar.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(toolbar)
+            NSLayoutConstraint.activate([
+                toolbar.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+                toolbar.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+                toolbar.topAnchor.constraint(equalTo: header.topAnchor),
+                toolbar.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            ])
+            accessory.view = header
             if #available(macOS 26.1, *) {
                 accessory.preferredScrollEdgeEffectStyle = .soft
             }
@@ -55,10 +63,6 @@ final class SearchPane: NSView {
             scroll.automaticallyAdjustsContentInsets = true
             splitController = split
             content = split.view
-            let width = toolbar.widthAnchor.constraint(equalToConstant: toolbar.fittingSize.width)
-            width.priority = .defaultHigh
-            width.isActive = true
-            toolbarWidth = width
         } else {
             let stack = NSStackView(views: [toolbar, scroll])
             stack.orientation = .vertical
@@ -80,12 +84,6 @@ final class SearchPane: NSView {
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
 
-    override func layout() {
-        if bounds.width > 0, let toolbarWidth, toolbarWidth.constant != bounds.width {
-            toolbarWidth.constant = bounds.width
-        }
-        super.layout()
-    }
 }
 
 @MainActor

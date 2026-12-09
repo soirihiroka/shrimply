@@ -98,6 +98,11 @@ struct Main {
         let track = scroller.convert(scroller.bounds, to: pane)
         try capture(files, "files-initial")
         log("Files header \(header), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
+        var node: NSView? = field
+        while let view = node {
+            log("\(type(of: view)) frame \(view.frame) fitting \(view.fittingSize)")
+            node = view.superview
+        }
         precondition(header.height > 20 && header.width > 250)
         precondition(track.maxY <= header.minY + 1, "Scroll track overlaps the header")
         func go(_ y: Double) {
