@@ -36,9 +36,10 @@ impl CanvasView {
     }
 
     pub(in crate::macos::canvas) fn prepare_preview(&self) -> Result<(), String> {
-        if self.window().is_none_or(|window| !window.isKeyWindow())
-            || self.isHiddenOrHasHiddenAncestor()
-        {
+        let Some(window) = self.window() else {
+            return Ok(());
+        };
+        if !window.isKeyWindow() || self.isHiddenOrHasHiddenAncestor() {
             return Ok(());
         }
         let session = &self.ivars().session;
@@ -64,6 +65,15 @@ impl CanvasView {
                 state
                     .surface
                     .ensure(&mut project, selected.as_ref(), clock, configuration)?;
+            let content = state
+                .surface
+                .layout(&project, configuration)
+                .viewport
+                .content_rect;
+            let extent = content.size() * window.backingScaleFactor() as f32;
+            let extent =
+                (!state.scopes_visible).then(|| [extent.x.ceil() as u32, extent.y.ceil() as u32]);
+            state.media.set_preview_extent(extent);
             if had_provider != state.surface.provider().is_some() || invalidated {
                 self.ivars().surface_dirty.set(true);
             }

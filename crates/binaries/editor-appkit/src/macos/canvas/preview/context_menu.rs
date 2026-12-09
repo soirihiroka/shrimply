@@ -62,7 +62,13 @@ impl CanvasView {
         if text {
             self.ivars().surface_dirty.set(true);
         }
-        let enabled = matches!(&*self.ivars().content.borrow(), Content::Preview(state) if state.presenter.has_frame());
+        let enabled = matches!(
+            &*self.ivars().content.borrow(),
+            Content::Preview(state)
+                if state.presenter.has_frame()
+                    && (!state.presenter.scaled_preview()
+                        || state.surface.presented_position(self.preview_clock().revision).is_some())
+        );
         self.ivars().menu_choice.set(None);
         let menu = NSMenu::initWithTitle(NSMenu::alloc(self.mtm()), ns_string!("Preview"));
         menu.setAutoenablesItems(false);

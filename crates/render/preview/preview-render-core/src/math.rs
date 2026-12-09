@@ -69,3 +69,29 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
         (((w * u64::from(height) / h) as u32).max(1), height)
     }
 }
+
+#[cfg(any(
+    target_os = "linux",
+    windows,
+    target_os = "android",
+    target_os = "macos"
+))]
+pub fn scale_playback_layers<T>(
+    plan: &crate::FramePlan,
+    layers: &mut [(shrimply_render_core::Nv12LayerParams, T)],
+    output: (u32, u32),
+) {
+    use shrimply_render_core::math::{Mat3, Vec2};
+
+    let scale = Mat3::from_scale(Vec2::new(
+        plan.width as f32 / output.0 as f32,
+        plan.height as f32 / output.1 as f32,
+    ));
+    for (layer, (parameters, _)) in plan.layers.iter().zip(layers) {
+        parameters.inverse *= scale;
+        // Bounded generated rasters use nearest sampling at authored size.
+        if matches!(layer.source, crate::Source::Generated(_)) {
+            parameters.sample_method = layer.parameters.sample_method;
+        }
+    }
+}

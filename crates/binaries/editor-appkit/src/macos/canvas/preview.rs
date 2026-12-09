@@ -14,6 +14,7 @@ pub struct State {
     presented_revision: Option<u64>,
     pub surface: Surface,
     pub guides_visible: bool,
+    scopes_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
     text_selection: Retained<objc2_app_kit::NSButton>,
@@ -58,6 +59,7 @@ impl State {
             presented_revision: None,
             surface: Surface::new(&session.selection_state),
             guides_visible: false,
+            scopes_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
             text_selection,
@@ -127,10 +129,14 @@ impl CanvasView {
         &self,
         visible: bool,
     ) -> Option<shrimply_preview_render_metal::PreviewTexture> {
-        let content = self.ivars().content.borrow();
-        let Content::Preview(preview) = &*content else {
+        let mut content = self.ivars().content.borrow_mut();
+        let Content::Preview(preview) = &mut *content else {
             return None;
         };
+        preview.scopes_visible = visible;
+        if visible {
+            preview.media.set_preview_extent(None);
+        }
         preview
             .media
             .sync_scope_selection(visible.then_some(&self.ivars().session.selection_state));
@@ -139,7 +145,8 @@ impl CanvasView {
         }
         match preview.media.scope_target() {
             Some(target) => preview.presenter.scope_texture(&target),
-            None => preview.presenter.texture(),
+            None if !preview.presenter.scaled_preview() => preview.presenter.texture(),
+            None => None,
         }
         .cloned()
     }

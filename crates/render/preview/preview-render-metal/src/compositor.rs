@@ -51,6 +51,7 @@ pub(super) struct Pending {
     scope: Option<ScopeTexture>,
     width: u32,
     height: u32,
+    authored_size: (u32, u32),
     revision: u64,
     effect_submissions: Vec<shrimply_render_metal::Submission>,
 }
@@ -86,6 +87,7 @@ impl Pending {
                 texture: self.texture.expect("Metal preview frame texture"),
                 scope: self.scope,
                 size: (self.width, self.height),
+                authored_size: self.authored_size,
                 contains_live_input: self.contains_live_input,
             },
             self.audio_analysis,
@@ -447,7 +449,21 @@ impl Compositor {
         self.retain_used_sources(&used_manim);
         let compute = self.compute.as_mut().expect("initialized Metal compositor");
         let background = u32::from(self.background_alpha) << 24;
-        let buffer = if shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
+        let authored_size = (plan.width, plan.height);
+        let output_size = if display {
+            shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent)
+        } else {
+            authored_size
+        };
+        if output_size != authored_size {
+            shrimply_preview_render_core::math::scale_playback_layers(
+                &plan,
+                &mut layers,
+                output_size,
+            );
+        }
+        let buffer = if output_size == authored_size
+            && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
             && (display || matches!(plan.layers[0].source, Source::Image(_)))
         {
             layers.swap_remove(0).1
@@ -457,19 +473,19 @@ impl Compositor {
                     compute,
                     &plan.layers,
                     &mut layers,
-                    [plan.width, plan.height],
+                    [output_size.0, output_size.1],
                     &mut effect_submissions,
                 )?;
             }
             let (buffer, submission) = compute
-                .composite_buffers(&layers, plan.width, plan.height, background)?
+                .composite_buffers(&layers, output_size.0, output_size.1, background)?
                 .into_parts();
             effect_submissions.push(submission);
             buffer
         };
         let texture = if display {
             let (texture, presentation) =
-                compute.presentation_texture(&buffer, (plan.width, plan.height), true)?;
+                compute.presentation_texture(&buffer, output_size, true)?;
             effect_submissions.push(presentation);
             Some(texture)
         } else {
@@ -479,8 +495,7 @@ impl Compositor {
             && let Some(target) = self.scene.scope_target.clone()
         {
             let size = (parameters.source_width, parameters.source_height);
-            let view = if size == (plan.width, plan.height)
-                && std::ptr::eq(&**source.metal(), &**buffer.metal())
+            let view = if size == output_size && std::ptr::eq(&**source.metal(), &**buffer.metal())
             {
                 texture.clone().expect("display texture for selected clip")
             } else {
@@ -502,8 +517,9 @@ impl Compositor {
             buffer,
             texture,
             scope,
-            width: plan.width,
-            height: plan.height,
+            width: output_size.0,
+            height: output_size.1,
+            authored_size,
             revision: self.revision,
             effect_submissions,
         }))

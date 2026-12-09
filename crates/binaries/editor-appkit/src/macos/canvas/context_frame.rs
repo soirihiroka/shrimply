@@ -22,8 +22,8 @@ enum Destination {
 
 enum Source {
     Presented(RgbaFrame),
-    Selected {
-        project: Box<shrimply_project_document::project::Project>,
+    Render {
+        project: Option<Box<shrimply_project_document::project::Project>>,
         position: panko_core::Time,
     },
 }
@@ -54,8 +54,8 @@ impl CanvasView {
         let project = video_selection::selected_video_project(&original, &item_ids)?;
         self.capture_frame(
             original,
-            Source::Selected {
-                project: Box::new(project),
+            Source::Render {
+                project: Some(Box::new(project)),
                 position,
             },
             save,
@@ -63,19 +63,32 @@ impl CanvasView {
     }
 
     pub(super) fn capture_preview_image(&self, save: bool) -> Result<(), String> {
-        let frame = {
+        let source = {
             let content = self.ivars().content.borrow();
             let Content::Preview(state) = &*content else {
                 return Ok(());
             };
-            state.presenter.capture_rgba()?
-        };
-        let Some(frame) = frame else {
-            return Ok(());
+            if state.presenter.scaled_preview() {
+                let Some(position) = state
+                    .surface
+                    .presented_position(self.preview_clock().revision)
+                else {
+                    return Ok(());
+                };
+                Source::Render {
+                    project: None,
+                    position,
+                }
+            } else {
+                let Some(frame) = state.presenter.capture_rgba()? else {
+                    return Ok(());
+                };
+                Source::Presented(frame)
+            }
         };
         // Snapshot the displayed frame before opening a picker or yielding to playback.
         let original = self.ivars().session.project.borrow().clone();
-        self.capture_frame(original, Source::Presented(frame), save)
+        self.capture_frame(original, source, save)
     }
 
     fn capture_frame(
@@ -87,7 +100,13 @@ impl CanvasView {
         if self.ivars().frame_capture.borrow().is_some() {
             return Err("A frame capture is already running.".into());
         }
-        let preview = matches!(&source, Source::Presented(_));
+        let preview = !matches!(
+            &source,
+            Source::Render {
+                project: Some(_),
+                ..
+            }
+        );
         let destination = if save {
             let panel = NSSavePanel::savePanel(self.mtm());
             panel.setTitle(Some(&NSString::from_str(if preview {
@@ -167,9 +186,9 @@ impl CanvasView {
                     return Err("Frame capture cancelled".into());
                 }
                 let png = match source {
-                    Source::Selected { project, position } => {
+                    Source::Render { project, position } => {
                         shrimply_preview_render_metal::render_png_cancelable(
-                            &project,
+                            project.as_deref().unwrap_or(&original),
                             position,
                             maximum_decoders,
                             &cancelled,
