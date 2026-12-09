@@ -85,6 +85,7 @@ struct State<F> {
     stopped: Cell<bool>,
     visible: Cell<bool>,
     scope_target: RefCell<Option<Arc<ItemAddress>>>,
+    preview_extent: Cell<Option<[u32; 2]>>,
     preferences: preferences_store::SharedPreferences,
     text_selection_enabled: Cell<bool>,
     text_toolbar: Cell<toolbar::TextSelection>,
@@ -199,6 +200,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
                 scope_target: RefCell::default(),
+                preview_extent: Cell::default(),
                 preferences: preferences.clone(),
                 text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
                 text_toolbar: Cell::new(toolbar::TextSelection::default()),
@@ -648,6 +650,12 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         self.inner.pipeline.borrow_mut().clear();
         if !self.inner.stopped.replace(true) {
             send(&self.inner.video_tx, VideoCommand::Stop);
+        }
+    }
+
+    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {
+        if self.inner.preview_extent.replace(extent) != extent {
+            send(&self.inner.video_tx, VideoCommand::SetPreviewExtent(extent));
         }
     }
 

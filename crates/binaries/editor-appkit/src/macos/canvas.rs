@@ -1079,15 +1079,7 @@ impl CanvasView {
                             },
                         );
                         if let Some(view) = preview.texture_view(&renderer)? {
-                            let authored =
-                                panko::Vec2::new(frame.width as f32, frame.height as f32);
-                            let source = view.texture().size();
-                            let source =
-                                panko::Vec2::new(source.width as f32, source.height as f32);
-                            let drawn = Rect::from_min_size(
-                                content.min,
-                                content.size() * source / authored,
-                            );
+                            let drawn = Rect::from_min_size(content.min, content.size());
                             let sampling =
                                 shrimply_preview_interaction_nori::surface::video_sampling(
                                     content.size(),
