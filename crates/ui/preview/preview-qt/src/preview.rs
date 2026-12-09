@@ -21,6 +21,7 @@ pub struct ToolkitPreview {
     surface: Surface,
     frame: Option<CompositedVideoFrame>,
     fullscreen: bool,
+    scopes_visible: bool,
     provider_invalidated: Rc<Cell<bool>>,
 }
 
@@ -66,6 +67,7 @@ impl ToolkitPreview {
             surface,
             frame: None,
             fullscreen: false,
+            scopes_visible: false,
             provider_invalidated,
         })
     }
@@ -105,6 +107,8 @@ impl ToolkitPreview {
 
     fn prepare_invalidation(&mut self) {
         if self.provider_invalidated.replace(false) {
+            self.media
+                .sync_scope_selection(self.scopes_visible.then_some(&self.selection_state));
             if self.surface.active() {
                 self.pointer_cancel();
             }
@@ -119,8 +123,14 @@ impl ToolkitPreview {
         pixels_per_point: f32,
         background_color: Color,
         fullscreen: bool,
+        scopes_visible: bool,
     ) -> Result<(), String> {
         self.fullscreen = fullscreen;
+        if self.scopes_visible != scopes_visible {
+            self.scopes_visible = scopes_visible;
+            self.media
+                .sync_scope_selection(scopes_visible.then_some(&self.selection_state));
+        }
         self.prepare_invalidation();
         let background_color =
             shrimply_preview_runtime::background_color(background_color, fullscreen);
@@ -237,6 +247,31 @@ impl ToolkitPreview {
             renderer.destroy();
         }
         self.renderer = None;
+    }
+
+    pub(crate) fn scope_needs_render(&self) -> bool {
+        self.renderer.as_ref().is_none_or(|renderer| {
+            renderer.scope_needs_render(self.frame.as_ref(), self.media.scope_target().as_deref())
+        })
+    }
+
+    pub(crate) fn render_scope(
+        &mut self,
+        size: [u32; 2],
+        mode: shrimply_preview_runtime::renderer::WaveformMode,
+    ) -> Result<(), String> {
+        if self.renderer.is_none() {
+            self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
+        }
+        self.renderer
+            .as_mut()
+            .expect("initialized Qt preview renderer")
+            .render_scope(
+                size,
+                self.frame.as_ref(),
+                self.media.scope_target().as_deref(),
+                mode,
+            )
     }
 
     pub fn toolbar(&self) -> toolbar::Presentation {

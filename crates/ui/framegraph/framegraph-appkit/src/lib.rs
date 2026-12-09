@@ -451,7 +451,7 @@ impl FrameGraphView {
             .state
             .draw(&TimelinePainter::new(&canvas), size.width, size.height);
         if renderer
-            .present(&canvas)
+            .present(&canvas, Default::default())
             .expect("present Ika Metal frame graph")
         {
             self.ivars().rendered_size.set(Some((size, scale)));

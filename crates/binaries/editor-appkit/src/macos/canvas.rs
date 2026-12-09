@@ -1132,7 +1132,7 @@ impl CanvasView {
                 Ok::<_, String>(())
             })();
             result = record.and_then(|()| {
-                let presented = renderer.present(&canvas)?;
+                let presented = renderer.present(&canvas, Default::default())?;
                 self.ivars().surface_dirty.set(!presented);
                 Ok(())
             });

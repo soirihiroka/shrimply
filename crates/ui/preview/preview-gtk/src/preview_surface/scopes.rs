@@ -7,25 +7,6 @@ pub(crate) const DEFAULT_WIDTH: i32 = 320;
 const WAVEFORM: &str = "waveform";
 const PARADE: &str = "parade";
 
-pub(super) fn sync_target(
-    state: &mut VideoSurfaceState,
-    project: &Project,
-    selection: &SharedSelectionState,
-) {
-    let target = selection_state::focused_video_address(selection, project)
-        .filter(|address| project.video_item(address).is_some())
-        .or_else(|| {
-            selection_state::selected_item_addresses(selection, project)
-                .into_iter()
-                .find(|address| project.video_item(address).is_some())
-        });
-    if state.scope_target.as_deref() != target.as_ref() {
-        state.scope_target = target.map(Arc::new);
-        state.media.set_scope_target(state.scope_target.clone());
-    }
-    state.queue_scope();
-}
-
 pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     let area = gpu_area();
     area.update_property(&[gtk::accessible::Property::Label(
@@ -59,7 +40,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         let VideoSurfaceState {
             renderer,
             frame,
-            scope_target,
+            media,
             ..
         } = &mut *draw_state.borrow_mut();
         let Some(renderer) = renderer else {
@@ -74,7 +55,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
                 presenter.as_mut().expect("initialized scope presenter"),
                 size,
                 frame.as_ref().and_then(PresentedFrame::image),
-                scope_target.as_deref(),
+                media.scope_target().as_deref(),
                 mode,
             )
         })();
@@ -85,17 +66,13 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     });
 
     let map_state = state.clone();
-    let project = preview.project.clone();
     let selection = preview.selection_state.clone();
     area.connect_map(move |_| {
-        sync_target(&mut map_state.borrow_mut(), &project.borrow(), &selection)
+        let state = map_state.borrow();
+        state.media.sync_scope_selection(Some(&selection));
+        state.queue_scope();
     });
-    area.connect_unmap(move |_| {
-        let mut state = state.borrow_mut();
-        if state.scope_target.take().is_some() {
-            state.media.set_scope_target(None);
-        }
-    });
+    area.connect_unmap(move |_| state.borrow().media.sync_scope_selection(None));
     area.connect_unrealize(move |area| {
         if let Some(presenter) = presenter.borrow_mut().take() {
             area.make_current();

@@ -112,9 +112,6 @@ pub mod qobject {
         #[cxx_name = "reportPreviewImageError"]
         fn report_preview_image_error(self: Pin<&mut EditorBackend>, error: &QString);
         #[qinvokable]
-        #[cxx_name = "previewContextBottomSheet"]
-        fn preview_context_bottom_sheet(self: &EditorBackend, touch: bool) -> bool;
-        #[qinvokable]
         fn begin(self: Pin<&mut EditorBackend>);
         #[qinvokable]
         fn poll(self: Pin<&mut EditorBackend>);
@@ -1116,14 +1113,6 @@ impl qobject::EditorBackend {
                 &error
             },
         );
-    }
-
-    pub fn preview_context_bottom_sheet(&self, touch: bool) -> bool {
-        shrimply_components_qt::layout::menu_uses_bottom_sheet(if touch {
-            "touch"
-        } else {
-            "pointer"
-        })
     }
 
     fn toggle_inspector(self: Pin<&mut Self>) {

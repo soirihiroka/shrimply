@@ -24,11 +24,13 @@ use shrimply_preview_render_core::{
     capture::{PresentedFrame, RgbaFrame},
     worker::*,
 };
-use shrimply_project_document::project::{CanvasSize, Project};
+use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
     thread,
 };
+
+pub type PreviewTexture = Retained<ProtocolObject<dyn MTLTexture>>;
 
 pub struct ExportRenderer {
     compositor: compositor::Compositor,
@@ -68,7 +70,8 @@ impl ExportRenderer {
 #[derive(Clone)]
 pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
-    pub(crate) texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    pub(crate) texture: PreviewTexture,
+    scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
     pub size: (u32, u32),
     contains_live_input: bool,
 }
@@ -122,11 +125,16 @@ impl Presenter {
     }
 
     /// The latest immutable playback texture, after all producer command buffers completed.
-    pub fn texture(&self) -> Option<&Retained<ProtocolObject<dyn MTLTexture>>> {
+    pub fn texture(&self) -> Option<&PreviewTexture> {
         self.frame
             .as_ref()
             .and_then(PresentedFrame::image)
             .map(|frame| &frame.texture)
+    }
+
+    pub fn scope_texture(&self, target: &ItemAddress) -> Option<&PreviewTexture> {
+        let (item, texture) = self.frame.as_ref()?.image()?.scope.as_ref()?;
+        (item.as_ref() == target).then_some(texture)
     }
 }
 

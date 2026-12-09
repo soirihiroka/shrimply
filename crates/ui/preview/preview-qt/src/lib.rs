@@ -557,6 +557,7 @@ pub extern "C" fn shrimply_qt_render_preview(
     alpha: f32,
     dark: bool,
     fullscreen: bool,
+    scopes_visible: bool,
 ) -> bool {
     shrimply_cross_ui_theme::set_dark(dark);
     SURFACES.with_borrow_mut(|surfaces| {
@@ -570,8 +571,37 @@ pub extern "C" fn shrimply_qt_render_preview(
                 scale,
                 Color::new(red, green, blue, alpha),
                 fullscreen,
+                scopes_visible,
             ),
             "preview",
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_scope_needs_render() -> bool {
+    SURFACES.with_borrow(|surfaces| {
+        surfaces
+            .as_ref()
+            .is_some_and(|surfaces| surfaces.preview.scope_needs_render())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_render_scope(width: u32, height: u32, parade: bool) -> bool {
+    use shrimply_preview_runtime::renderer::WaveformMode;
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return missing("scopes");
+        };
+        let mode = if parade {
+            WaveformMode::Parade
+        } else {
+            WaveformMode::Waveform
+        };
+        render(
+            surfaces.preview.render_scope([width, height], mode),
+            "scopes",
         )
     })
 }
