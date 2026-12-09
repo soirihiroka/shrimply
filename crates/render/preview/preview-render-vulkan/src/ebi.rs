@@ -79,8 +79,12 @@ fn render_native(
     frame: &GeneratedFrame,
     bounded: bool,
 ) -> Result<(Buffer, Region), String> {
-    let (output, region) = output.render(frame, bounded)?;
-    Ok((native.import_rgba_hardware(&output.buffer)?, region))
+    let (target, region, ready) = output.render(frame, bounded, |input, target, ready| {
+        native.copy_video_to_hardware(&input.frame, &target.buffer, ready)
+    })?;
+    let (buffer, ready) = native.import_rgba_hardware(&target.buffer, ready)?;
+    output.complete_transfer(ready);
+    Ok((buffer, region))
 }
 
 #[cfg(any(target_os = "linux", windows))]

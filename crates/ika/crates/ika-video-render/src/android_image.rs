@@ -3,21 +3,27 @@
 use super::{Buffer, DispatchBindings, Renderer, Submission, device::Device};
 use ash::vk;
 use ndk::hardware_buffer::HardwareBuffer;
+use shrimply_gpu_vulkan::{SyncFd, SyncSemaphore};
 use shrimply_visual_frame::{VideoFrame, android::AndroidFramePool};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, os::fd::OwnedFd, rc::Rc, sync::Arc};
 
 pub fn decoder_backend(
-    width: u32,
-    height: u32,
     maximum_images: u32,
 ) -> Result<shrimply_video_decoder::DecoderBackend, String> {
     let device = Device::get()?;
-    let pool = AndroidFramePool::new(width, height, maximum_images, move |buffer| {
-        device
-            .hardware_buffer_properties(buffer)
-            .map(|properties| properties.allocation_size)
-    })?;
-    shrimply_video_decoder::DecoderBackend::mediacodec(pool)
+    Ok(shrimply_video_decoder::DecoderBackend::Android(Arc::new(
+        move |parameters| {
+            let native = unsafe { &*parameters.as_ptr() };
+            let width = u32::try_from(native.width).map_err(|_| "Invalid decoder width")?;
+            let height = u32::try_from(native.height).map_err(|_| "Invalid decoder height")?;
+            let device = device.clone();
+            AndroidFramePool::new(width, height, maximum_images, move |buffer| {
+                device
+                    .hardware_buffer_properties(buffer)
+                    .map(|properties| properties.allocation_size)
+            })
+        },
+    )))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,7 +143,7 @@ impl Drop for Sampler {
 pub(super) struct ImportedImage {
     // The lease returns the AImage only after Submission has waited for GPU readers.
     _allocation: Rc<HardwareImage>,
-    _source: Arc<dyn std::any::Any + Send + Sync>,
+    _source: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 pub(super) struct HardwareImage {
@@ -170,29 +176,60 @@ impl Drop for HardwareImage {
 }
 
 impl Renderer {
-    pub fn import_rgba_hardware(&mut self, buffer: &HardwareBuffer) -> Result<Buffer, String> {
+    fn retire_native_transfers(&mut self) -> Result<(), String> {
+        while let Some(transfer) = self.native_transfers.front() {
+            if !transfer.completed()? {
+                break;
+            }
+            self.native_transfers.pop_front();
+        }
+        Ok(())
+    }
+
+    pub fn import_rgba_hardware(
+        &mut self,
+        buffer: &HardwareBuffer,
+        ready: SyncFd,
+    ) -> Result<(Buffer, SyncFd), String> {
+        self.retire_native_transfers()?;
+        let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
         let description = buffer.describe();
         let size = (description.width, description.height);
-        let (output, submission) = self.import_hardware_image(
+        let (output, mut submission) = self.import_hardware_image(
             buffer,
             size,
             [0, 0, size.0 as i32, size.1 as i32],
+            ready.0,
             // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
-            Arc::new(()),
+            None,
+            &[(done.raw(), 0)],
         )?;
-        // Wait before returning so the caller's single reused HardwareOutput cannot
-        // be overwritten on WGPU while this Vulkan device is still sampling it.
-        submission.wait()?;
-        Ok(output)
+        let fence = done.export();
+        submission._native_semaphores.push(done);
+        self.native_transfers.push_back(submission);
+        Ok((output, fence?))
+    }
+
+    pub fn copy_video_to_hardware(
+        &mut self,
+        source: &Arc<VideoFrame>,
+        target: &HardwareBuffer,
+        ready: Option<SyncFd>,
+    ) -> Result<SyncFd, String> {
+        let (buffer, import) = self.import_video(source)?;
+        self.native_transfers.push_back(import);
+        self.copy_buffer_to_hardware(&buffer, target, ready)
     }
 
     /// Copy a composited RGBA8 buffer into an AHardwareBuffer and release it to
-    /// `QUEUE_FAMILY_FOREIGN_EXT` in `SHADER_READ_ONLY_OPTIMAL` for WGPU sampling.
+    /// `QUEUE_FAMILY_EXTERNAL` in `SHADER_READ_ONLY_OPTIMAL` for WGPU sampling.
     pub fn copy_buffer_to_hardware(
         &mut self,
         source: &Buffer,
         target: &HardwareBuffer,
-    ) -> Result<Submission, String> {
+        ready: Option<SyncFd>,
+    ) -> Result<SyncFd, String> {
+        self.retire_native_transfers()?;
         let description = target.describe();
         let (width, height) = (description.width, description.height);
         if (width as usize)
@@ -206,37 +243,43 @@ impl Renderer {
         if !imported.transfer_dst {
             return Err("Android hardware buffer does not support TRANSFER_DST on this GPU".into());
         }
+        let written = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
+        let reused = ready.is_some();
+        let read = unsafe {
+            SyncSemaphore::from_fd(
+                &self.device.instance,
+                &self.device.raw,
+                ready.and_then(|ready| ready.0),
+            )
+        }?;
         let command = self.command()?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let prepare = [vk::ImageMemoryBarrier::default()
+        let prepare = vk::ImageMemoryBarrier::default()
             .image(imported.image)
             .subresource_range(range)
-            .old_layout(vk::ImageLayout::UNDEFINED)
             .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
-        // Transition layout in-family first so the subsequent QFO release and
-        // foreign acquire use identical oldLayout/newLayout (SHADER_READ_ONLY_OPTIMAL),
-        // and keep TRANSFER_WRITE as the release source access for foreign visibility.
-        let to_read_only = [vk::ImageMemoryBarrier::default()
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        let prepare = if reused {
+            prepare
+                .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .dst_queue_family_index(self.device.family)
+        } else {
+            prepare
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        };
+        let release = [vk::ImageMemoryBarrier::default()
             .image(imported.image)
             .subresource_range(range)
             .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
-        let release = [vk::ImageMemoryBarrier::default()
-            .image(imported.image)
-            .subresource_range(range)
-            .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .src_queue_family_index(self.device.family)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
         unsafe {
             let gpu = &self.device.raw;
@@ -251,7 +294,7 @@ impl Renderer {
                     )
                     .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
                 &[],
-                &prepare,
+                &[prepare],
             );
             gpu.cmd_copy_buffer_to_image(
                 command,
@@ -273,15 +316,6 @@ impl Renderer {
             gpu.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &to_read_only,
-            );
-            gpu.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::DependencyFlags::empty(),
                 &[],
@@ -289,12 +323,22 @@ impl Renderer {
                 &release,
             );
         }
-        let mut submission = self.submit(command, vec![source.clone()])?;
+        let wait = read.as_ref().map(|semaphore| (semaphore.raw(), 0));
+        let mut submission = self.submit_with_semaphores(
+            command,
+            vec![source.clone()],
+            wait.as_slice(),
+            &[(written.raw(), 0)],
+        )?;
         submission._native_images.push(ImportedImage {
             _allocation: imported,
-            _source: Arc::new(()),
+            _source: None,
         });
-        Ok(submission)
+        let ready = written.export();
+        submission._native_semaphores.push(written);
+        submission._native_semaphores.extend(read);
+        self.native_transfers.push_back(submission);
+        ready
     }
 
     pub(super) fn import_video(
@@ -308,7 +352,9 @@ impl Renderer {
             native.buffer(),
             (source.native().width(), source.native().height()),
             native.crop_rect()?,
-            source.clone(),
+            native.ready_fence()?,
+            Some(source.clone()),
+            &[],
         )
     }
 
@@ -322,7 +368,14 @@ impl Renderer {
             let description = buffer.describe();
             [0, 0, description.width as i32, description.height as i32]
         });
-        self.import_hardware_image(buffer, size, crop, native.clone())
+        self.import_hardware_image(
+            buffer,
+            size,
+            crop,
+            native.ready_fence()?,
+            Some(native.clone()),
+            &[],
+        )
     }
 
     fn import_hardware_image(
@@ -330,7 +383,9 @@ impl Renderer {
         buffer: &HardwareBuffer,
         size: (u32, u32),
         crop: [i32; 4],
-        source: Arc<dyn std::any::Any + Send + Sync>,
+        ready: Option<OwnedFd>,
+        source: Option<Arc<dyn std::any::Any + Send + Sync>>,
+        signals: &[(vk::Semaphore, u64)],
     ) -> Result<(Buffer, Submission), String> {
         let description = buffer.describe();
         let imported = self.hardware_image(buffer)?;
@@ -338,21 +393,29 @@ impl Renderer {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
+        let (producer, producer_layout) = if signals.is_empty() {
+            (vk::QUEUE_FAMILY_FOREIGN_EXT, vk::ImageLayout::GENERAL)
+        } else {
+            (
+                vk::QUEUE_FAMILY_EXTERNAL,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            )
+        };
         let acquire = [vk::ImageMemoryBarrier::default()
             .image(imported.image)
             .subresource_range(range)
-            .old_layout(vk::ImageLayout::GENERAL)
+            .old_layout(producer_layout)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+            .src_queue_family_index(producer)
             .dst_queue_family_index(self.device.family)
             .dst_access_mask(vk::AccessFlags::SHADER_READ)];
         let release = [vk::ImageMemoryBarrier::default()
             .image(imported.image)
             .subresource_range(range)
             .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .new_layout(vk::ImageLayout::GENERAL)
+            .new_layout(producer_layout)
             .src_queue_family_index(self.device.family)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+            .dst_queue_family_index(producer)
             .src_access_mask(vk::AccessFlags::SHADER_READ)];
         if crop[0] < 0
             || crop[1] < 0
@@ -382,6 +445,9 @@ impl Renderer {
             .set("height", &size.1.to_ne_bytes())?
             .set("crop", &crop.map(f32::to_ne_bytes).concat())?
             .set("source_size", &dimensions.map(f32::to_ne_bytes).concat())?;
+        let ready =
+            unsafe { SyncSemaphore::from_fd(&self.device.instance, &self.device.raw, ready) }?;
+        let wait = ready.as_ref().map(|semaphore| (semaphore.raw(), 0));
         let mut submission = unsafe {
             self.dispatch_bound(
                 arguments,
@@ -392,6 +458,8 @@ impl Renderer {
                     sets: &[imported.set],
                     acquire: &acquire,
                     release: &release,
+                    waits: wait.as_slice(),
+                    signals,
                 },
             )
         }?;
@@ -399,6 +467,7 @@ impl Renderer {
             _allocation: imported,
             _source: source,
         });
+        submission._native_semaphores.extend(ready);
         Ok((output, submission))
     }
 
@@ -481,11 +550,20 @@ impl Renderer {
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
         let mut external_format =
             vk::ExternalFormatANDROID::default().external_format(key.external);
-        let usage = if transfer_dst {
-            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST
-        } else {
-            vk::ImageUsageFlags::SAMPLED
-        };
+        let mut usage = vk::ImageUsageFlags::SAMPLED;
+        if transfer_dst {
+            usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        }
+        if key.format != vk::Format::UNDEFINED
+            && description
+                .usage
+                .contains(ndk::hardware_buffer::HardwareBufferUsage::GPU_COLOR_OUTPUT)
+            && format
+                .format_features
+                .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+        {
+            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        }
         let mut info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(key.format)

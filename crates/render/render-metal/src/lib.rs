@@ -131,7 +131,7 @@ impl Renderer {
     /// This renderer's queue orders both operations after the frame's compute work.
     pub fn presentation_texture(
         &self,
-        frame: &Frame,
+        buffer: &Buffer,
         size: (u32, u32),
     ) -> Result<(Retained<ProtocolObject<dyn MTLTexture>>, Submission), String> {
         let row_bytes = (size.0 as usize)
@@ -140,7 +140,7 @@ impl Renderer {
         let length = row_bytes
             .checked_mul(size.1 as usize)
             .ok_or("Presentation image size overflow")?;
-        if size.0 == 0 || size.1 == 0 || length != frame.output.metal().length() {
+        if size.0 == 0 || size.1 == 0 || length != buffer.metal().length() {
             return Err("Presentation dimensions do not match the composite buffer".into());
         }
         let descriptor = unsafe {
@@ -170,7 +170,7 @@ impl Renderer {
         // buffer. The texture is immutable once this submission completes.
         unsafe {
             blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                frame.output.metal(),
+                buffer.metal(),
                 0,
                 row_bytes,
                 length,
@@ -186,10 +186,7 @@ impl Renderer {
         }
         blit.endEncoding();
         command.commit();
-        Ok((
-            texture,
-            Submission::new(command, vec![frame.output.clone()]),
-        ))
+        Ok((texture, Submission::new(command, vec![buffer.clone()])))
     }
 }
 
@@ -749,7 +746,7 @@ impl Renderer {
                 .rgba_pitch
                 .checked_mul(params.source_height as usize)
                 .ok_or("Source buffer size overflow")?;
-            if !matches!(params.kind, shrimply_render_core::LayerKind::Rgba)
+            if params.kind != shrimply_render_core::LayerKind::Rgba
                 || params.source_width == 0
                 || params.source_height == 0
                 || params.rgba_pitch < row_bytes
@@ -802,17 +799,34 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let mut arguments = self.arguments("composite_nv12_layers")?;
+        let normal = !parameters.is_empty()
+            && parameters
+                .iter()
+                .all(shrimply_render_core::normal_rgba_layer);
+        let mut arguments = self.arguments(if normal {
+            "composite_normal_rgba"
+        } else {
+            "composite_nv12_layers"
+        })?;
         arguments
             .set("layers", &layers_address.to_ne_bytes())?
             .set("layer_count", &(parameters.len() as u64).to_ne_bytes())?
-            .set("transforms", &transforms_address.to_ne_bytes())?
-            .set("transform_count", &(transforms.len() as u64).to_ne_bytes())?
             .set("output", &output.address().to_ne_bytes())?
-            .set("output_count", &(count as u64).to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
+        let extent = if normal {
+            arguments
+                .set("width", &width.to_ne_bytes())?
+                .set("height", &height.to_ne_bytes())?;
+            [width as usize, height as usize, 1]
+        } else {
+            arguments
+                .set("transforms", &transforms_address.to_ne_bytes())?
+                .set("transform_count", &(transforms.len() as u64).to_ne_bytes())?
+                .set("output_count", &(count as u64).to_ne_bytes())?;
+            [count, 1, 1]
+        };
         // All indirect addresses refer to the validated buffers retained above.
-        let submission = unsafe { self.dispatch(arguments, resources, [count, 1, 1])? };
+        let submission = unsafe { self.dispatch(arguments, resources, extent)? };
         Ok(Frame { submission, output })
     }
 }
