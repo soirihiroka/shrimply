@@ -14,7 +14,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
 use shrimply_components_core::layout::{
-    PANEL_DIVIDER_WIDTH, SCOPES_MIN_EXTENT, scopes_extent_with_divider, scopes_stacked,
+    SCOPES_MIN_EXTENT, scopes_extent_with_divider, scopes_stacked_with_divider,
 };
 use shrimply_components_nori::tree::ROW_HEIGHT;
 use shrimply_cross_ui_core::editor::EditorSession;
@@ -259,15 +259,14 @@ impl Scopes {
         }
     }
 
-    pub(super) fn update_orientation(&self) {
+    fn update_orientation(&self) {
         let split = &self.split;
         let size = split.bounds().size;
         if self.layout_size.replace(size) == size {
             return;
         }
-        let stacked = scopes_stacked(
-            size.width as f32 + PANEL_DIVIDER_WIDTH - split.dividerThickness() as f32,
-        );
+        let stacked =
+            scopes_stacked_with_divider(size.width as f32, split.dividerThickness() as f32);
         let changed = split.isVertical() == stacked;
         if changed {
             self.remember_extent();

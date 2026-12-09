@@ -1152,10 +1152,6 @@ impl Switch {
     }
 }
 
-pub struct ActionButton {
-    view: Retained<NSButton>,
-}
-
 pub fn search_field(
     query: &str,
     placeholder: &str,
@@ -1172,6 +1168,10 @@ pub fn search_field(
         mtm,
     );
     field
+}
+
+pub struct ActionButton {
+    view: Retained<NSButton>,
 }
 
 impl ActionButton {

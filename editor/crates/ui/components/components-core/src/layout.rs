@@ -18,7 +18,11 @@ pub const SCOPES_MIN_EXTENT: f32 = 80.0;
 pub const SCOPES_STACK_WIDTH: f32 = MIN_PREVIEW_WIDTH + SCOPES_WIDTH + PANEL_DIVIDER_WIDTH;
 
 pub fn scopes_stacked(width: f32) -> bool {
-    width < SCOPES_STACK_WIDTH
+    scopes_stacked_with_divider(width, PANEL_DIVIDER_WIDTH)
+}
+
+pub fn scopes_stacked_with_divider(width: f32, divider: f32) -> bool {
+    width < MIN_PREVIEW_WIDTH + SCOPES_WIDTH + divider
 }
 
 pub fn scopes_extent(total: f32, stacked: bool, preferred: f32) -> f32 {

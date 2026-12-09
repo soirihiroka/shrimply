@@ -20,7 +20,7 @@ mod scrolling;
 mod spinner;
 mod text_input;
 
-pub use action::attach_menu;
+pub use action::{attach as attach_control, attach_menu};
 pub use color_picker::{ColorPicker, ColorPickerBuilder};
 pub use controls::{
     ActionButton, ProgressButton, ProgressButtonState, ReadOnlyField, SearchChoices, StringChoice,

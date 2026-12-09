@@ -439,7 +439,7 @@ define_class!(
         }
 
         #[unsafe(method(verifyScopeDivider:))]
-        fn verify_scope_divider(&self, _timer: &NSTimer) {
+        fn verify_scope_divider(&self, timer: &NSTimer) {
             use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
             use objc2_foundation::{NSProcessInfo, NSSize};
             let window = self.ivars().window.get().unwrap();
@@ -473,7 +473,7 @@ define_class!(
                 }
                 let target = content.hitTest(content.superview().unwrap().convertPoint_fromView(start, None))
                     .expect("active divider is in the window");
-                assert!(std::ptr::eq(&*target, split.as_super()), "editor hit {target:?} instead of the Scopes splitter");
+                assert!(std::ptr::eq(&*target, &***split), "editor hit {target:?} instead of the Scopes splitter");
                 let extent = || if stacked { scope.frame().size.height } else { scope.frame().size.width };
                 let before = extent();
                 let uptime = NSProcessInfo::processInfo().systemUptime();
@@ -491,15 +491,21 @@ define_class!(
                 assert!((after - before).abs() >= 40.0, "drag left extent at {before} -> {after}, stacked={stacked}");
                 println!("Editor window dragged Scopes {before:.1}pt -> {after:.1}pt, stacked={stacked}");
             };
-            window.setContentSize(NSSize::new(1340.0, 800.0));
-            window.contentView().unwrap().layoutSubtreeIfNeeded();
-            layout.scopes.toggle();
-            check(1340.0, false);
-            window.setContentSize(NSSize::new(900.0, 800.0));
-            window.contentView().unwrap().layoutSubtreeIfNeeded();
-            layout.scopes.update_orientation();
-            check(900.0, true);
-            window.performClose(None);
+            if timer.userInfo().is_none() {
+                window.setContentSize(NSSize::new(1340.0, 800.0));
+                window.contentView().unwrap().layoutSubtreeIfNeeded();
+                layout.scopes.toggle();
+                check(1340.0, false);
+                window.setContentSize(NSSize::new(900.0, 800.0));
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                        0.8, self, sel!(verifyScopeDivider:), Some(self), false,
+                    );
+                }
+            } else {
+                check(900.0, true);
+                window.performClose(None);
+            }
         }
 
         #[unsafe(method(toggleScopes:))]
