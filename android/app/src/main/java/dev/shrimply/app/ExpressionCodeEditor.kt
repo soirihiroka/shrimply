@@ -106,6 +106,7 @@ private class CodeEditorView(context: Context, source: String, names: String) :
         framePosted = false
         if (!released && visible && nativeSurface != null) {
             val state = JSONObject(NativeCodeEditor.event(id, "{\"op\":\"frame\"}"))
+            check(state.isNull("surface_error")) { state.getString("surface_error") }
             if (state.optBoolean("selection")) event("query")
             if (dirty || state.optBoolean("redraw")) {
                 dirty = false
@@ -131,11 +132,11 @@ private class CodeEditorView(context: Context, source: String, names: String) :
     }
 
     fun release() {
+        textActions?.finish()
+        clearFocus()
         released = true
         removeCallbacks(frame)
         framePosted = false
-        textActions?.finish()
-        clearFocus()
         if (nativeSurface == null) closeEditor()
     }
 
@@ -169,7 +170,7 @@ private class CodeEditorView(context: Context, source: String, names: String) :
     }
 
     private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null, key: JSONObject? = null): Boolean {
-        if (id == 0L) return false
+        if (released || id == 0L) return false
         val input = JSONObject().put("op", op).put("first", first).put("second", second)
             .put("flags", flags).put("text", value)
         if (pointer != null) input.put("pointer", pointer)
@@ -267,7 +268,7 @@ private class CodeEditorView(context: Context, source: String, names: String) :
         .put("meta", event.metaState and KeyEvent.META_META_ON != 0)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return false
+        if (released || !isEnabled) return false
         val pointer = pointer(event)
         val touch = pointer.getBoolean("touch")
         if (touch) longPress.onTouchEvent(event)
@@ -306,7 +307,7 @@ private class CodeEditorView(context: Context, source: String, names: String) :
         else super.onResolvePointerIcon(event, pointerIndex)
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (id == 0L) return super.onHoverEvent(event)
+        if (released || id == 0L) return super.onHoverEvent(event)
         val input = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             JSONObject().put("op", "hover_leave")
         } else {
@@ -420,6 +421,7 @@ private class CodeEditorView(context: Context, source: String, names: String) :
     }
 
     private fun copy(cut: Boolean): Boolean {
+        if (released) return false
         NativeCodeEditor.copyToClipboard(id, clipboard, cut)
         return event("query")
     }
@@ -430,10 +432,10 @@ private class CodeEditorView(context: Context, source: String, names: String) :
         return true
     }
 
-    override fun onCheckIsTextEditor() = isEnabled
+    override fun onCheckIsTextEditor() = !released && isEnabled
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection? {
-        if (!isEnabled) return null
+        if (!onCheckIsTextEditor()) return null
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         info.initialSelStart = anchor

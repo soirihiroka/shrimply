@@ -4,6 +4,7 @@ use jni::{
     errors::ThrowRuntimeExAndDefault,
     jni_sig, jni_str,
     objects::{JObject, JString},
+    strings::JNIString,
     sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject},
 };
 use ndk::native_window::NativeWindow;
@@ -22,7 +23,7 @@ struct CodeEditor {
 }
 
 struct CodeSurface {
-    latest: Arc<Mutex<SurfaceUpdate>>,
+    state: Arc<Mutex<SurfaceState>>,
     worker: Option<(mpsc::SyncSender<()>, JoinHandle<()>)>,
 }
 
@@ -34,10 +35,17 @@ enum SurfaceUpdate {
     Frame(Canvas),
 }
 
+#[derive(Default)]
+struct SurfaceState {
+    update: SurfaceUpdate,
+    pending: bool,
+    error: Option<String>,
+}
+
 impl CodeSurface {
     fn new(window: NativeWindow) -> Self {
-        let latest = Arc::new(Mutex::new(SurfaceUpdate::default()));
-        let shared = latest.clone();
+        let state = Arc::new(Mutex::new(SurfaceState::default()));
+        let shared = state.clone();
         let (wake, updates) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("shrimply-expression".into())
@@ -63,7 +71,8 @@ impl CodeSurface {
                         {
                             break;
                         }
-                        match std::mem::take(&mut *shared.lock().expect("expression canvas")) {
+                        match std::mem::take(&mut shared.lock().expect("expression canvas").update)
+                        {
                             SurfaceUpdate::Idle => (),
                             SurfaceUpdate::Hidden => pending = None,
                             SurfaceUpdate::Frame(canvas) => pending = Some(canvas),
@@ -72,23 +81,32 @@ impl CodeSurface {
                             && presenter.present(&mut gpu, canvas, Color::TRANSPARENT)?
                         {
                             pending = None;
+                            let mut state = shared.lock().expect("expression canvas");
+                            if matches!(state.update, SurfaceUpdate::Idle) {
+                                state.pending = false;
+                            }
                         }
                     }
                     Ok(())
                 };
                 if let Err(error) = render() {
                     tracing::error!(%error, "Could not present Android expression editor");
+                    shared.lock().expect("expression canvas").error = Some(error);
                 }
             })
             .expect("start Android expression surface worker");
         Self {
-            latest,
+            state,
             worker: Some((wake, worker)),
         }
     }
 
     fn submit(&self, update: SurfaceUpdate) -> Result<(), String> {
-        *self.latest.lock().expect("expression canvas") = update;
+        {
+            let mut state = self.state.lock().expect("expression canvas");
+            state.pending = matches!(update, SurfaceUpdate::Frame(_));
+            state.update = update;
+        }
         let (wake, _) = self.worker.as_ref().expect("expression surface worker");
         // The canvas slot always holds the latest recording. An existing wake
         // carries it when the worker has yet to consume the notification.
@@ -102,7 +120,7 @@ impl CodeSurface {
 
     fn stop(&mut self) -> Option<JoinHandle<()>> {
         let (wake, worker) = self.worker.take()?;
-        *self.latest.lock().expect("expression canvas") = SurfaceUpdate::Hidden;
+        self.state.lock().expect("expression canvas").update = SurfaceUpdate::Hidden;
         drop(wake);
         Some(worker)
     }
@@ -275,17 +293,21 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw(
             return Ok(false);
         };
         editor.set_scroll_animations(animate);
-        let pending = editor.tick().1;
         let canvas = editor.prepare_canvas([width as u32, height as u32], scale, dark);
         editor.draw(&canvas)?;
         surface.submit(SurfaceUpdate::Frame(canvas))?;
-        Ok(pending)
+        Ok(true)
     });
     match result {
         Ok(pending) => pending,
         Err(error) => {
-            raw.with_env(|env| env.throw_new(jni_str!("java/lang/IllegalStateException"), error))
-                .resolve::<ThrowRuntimeExAndDefault>();
+            raw.with_env(|env| {
+                env.throw_new(
+                    jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(error),
+                )
+            })
+            .resolve::<ThrowRuntimeExAndDefault>();
             false
         }
     }
@@ -308,7 +330,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
         let (first, second, flags) = (number("first"), number("second"), number("flags"));
         let text = input["text"].as_str().unwrap_or_default();
         let reply = EDITORS.with_borrow_mut(|(_, editors)| {
-            let Some(CodeEditor { editor, .. }) = editors.get_mut(&id) else {
+            let Some(CodeEditor { editor, surface }) = editors.get_mut(&id) else {
                 return json!(null);
             };
             let range = || first.max(0) as usize..second.max(0) as usize;
@@ -320,7 +342,13 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "frame" => {
                     let selection = editor.selection_utf16();
                     let (redraw, pending) = editor.tick();
-                    return json!({"redraw": redraw, "pending": pending, "selection": selection != editor.selection_utf16()});
+                    let surface = surface.as_ref().map(|surface| surface.state.lock().expect("expression canvas"));
+                    return json!({
+                        "redraw": redraw,
+                        "pending": pending || surface.as_ref().is_some_and(|state| state.pending),
+                        "selection": selection != editor.selection_utf16(),
+                        "surface_error": surface.as_ref().and_then(|state| state.error.as_deref()),
+                    });
                 }
                 "type" => editor.type_text(text),
                 "insert" => editor.insert(text),
