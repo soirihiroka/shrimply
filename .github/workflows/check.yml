@@ -135,6 +135,32 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Render patterned ripple preview
+        if: matrix.platform == 'linux'
+        run: |
+          preview="$RUNNER_TEMP/ripple-preview"
+          mkdir -p "$preview"
+          cat > "$preview/press.ebi" <<'EBI'
+          bg(Color("#151517"))
+          mut progress = 0
+          <Box width={88%} height={76%} radius={22pt}
+              x_align={Align.Center} y_align={Align.Center} fill="#262626"
+              material={Material.ripple(tint=Color("blue2").alpha(45%),origin=[0.22,0.58],progress=progress)}/>
+          animate(progress,to=1,duration=825ms,ease="linear")
+          wait(100ms)
+          EBI
+          for frame in 0 6 15 24 36 50; do
+            nix develop .#gtk --accept-flake-config --command make -C crates/ebi run \
+              "ARGS=render $preview/press.ebi --width 720 --height 480 --fps 60 --frame $frame --output $preview/frame-$frame.png"
+          done
+      - name: Upload patterned ripple preview
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: patterned-ripple-preview
+          path: ${{ runner.temp }}/ripple-preview/*.png
+          if-no-files-found: error
+
       - name: Check
         run: ${{ matrix.command }}
 
