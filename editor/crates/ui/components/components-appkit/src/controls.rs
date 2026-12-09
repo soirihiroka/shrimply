@@ -223,7 +223,7 @@ pub fn control_row_with_suffix(
     // letting native divider/window sizing take precedence.
     fill.setPriority(objc2_app_kit::NSLayoutPriorityDragThatCannotResizeWindow - 1.0);
     fill.setActive(true);
-    for view in [label.as_ref(), &slot].into_iter().chain(suffix) {
+    for view in [label.as_ref(), &*slot].into_iter().chain(suffix) {
         view.setTranslatesAutoresizingMaskIntoConstraints(false);
         row.addSubview(view);
         view.centerYAnchor()

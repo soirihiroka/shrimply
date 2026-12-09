@@ -564,7 +564,6 @@ fn color(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) -
             },
             mtm,
         );
-    picker.setEnabled(control.editable && control.sensitive);
     labelled(control, picker.view().into(), mtm)
 }
 
