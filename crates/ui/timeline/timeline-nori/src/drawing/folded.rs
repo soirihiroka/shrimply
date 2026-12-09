@@ -363,7 +363,7 @@ pub fn draw_expanded_audio_tracks(
     }
 }
 
-fn draw_unplayed_item_ranges(
+pub(super) fn draw_unplayed_item_ranges(
     painter: &TimelinePainter,
     item_start: Time,
     item_end: Time,

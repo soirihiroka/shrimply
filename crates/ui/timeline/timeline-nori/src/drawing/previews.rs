@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::ItemRef;
+use crate::project::{ItemKind, ItemRef, ProjectItem};
 use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_cubic};
 use shrimply_i18n::{text, text_args};
 use std::time::Duration;
@@ -151,6 +151,69 @@ pub(crate) struct MovePreview {
     items: HashMap<usize, [Transition; 2]>,
     pointer: Option<panko::DVec2>,
     pointer_delta: panko::DVec2,
+    projected_items: HashMap<usize, Option<ProjectedClip>>,
+}
+
+struct ProjectedClip {
+    item: ProjectItem,
+    sequence_path: Option<Vec<uuid::Uuid>>,
+    played_range: Option<(Time, Time)>,
+}
+
+impl ProjectedClip {
+    fn find(project: &Project, address: &project::ItemAddress) -> Option<Self> {
+        let root = *address.sequence_path().first()?;
+        let path = address.sequence_path();
+        let track_id = address.track_id();
+        let item_id = address.item_id();
+        match address.kind() {
+            ItemKind::Video => {
+                let index = project
+                    .video_tracks
+                    .iter()
+                    .position(|track| track.items.iter().any(|item| item.id == root))?;
+                folded_sequence::projected_video_tracks(project, index, 0)
+                    .into_iter()
+                    .find(|track| track.sequence_path == path && track.track_id == track_id)?
+                    .items
+                    .into_iter()
+                    .find(|item| item.item.id == item_id)
+                    .map(|item| Self {
+                        item: ProjectItem::Video(item.item),
+                        sequence_path: item.sequence_path,
+                        played_range: item.played_range,
+                    })
+            }
+            ItemKind::Audio => {
+                let index = project
+                    .audio_tracks
+                    .iter()
+                    .position(|track| track.items.iter().any(|item| item.id == root))?;
+                folded_sequence::projected_audio_tracks(project, index, 0)
+                    .into_iter()
+                    .find(|track| track.sequence_path == path && track.track_id == track_id)?
+                    .items
+                    .into_iter()
+                    .find(|item| item.item.id == item_id)
+                    .map(|item| Self {
+                        item: ProjectItem::Audio(item.item),
+                        sequence_path: item.sequence_path,
+                        played_range: item.played_range,
+                    })
+            }
+            ItemKind::Comment | ItemKind::Caption => None,
+        }
+    }
+
+    fn appearance(&self) -> (ItemRef<'_>, Option<&[uuid::Uuid]>, Option<(Time, Time)>) {
+        let item = match &self.item {
+            ProjectItem::Video(item) => ItemRef::Video(item),
+            ProjectItem::Audio(item) => ItemRef::Audio(item),
+            ProjectItem::Comment(item) => ItemRef::Comment(item),
+            ProjectItem::Caption(item) => ItemRef::Caption(item),
+        };
+        (item, self.sequence_path.as_deref(), self.played_range)
+    }
 }
 
 struct MovePlacement<'a> {
@@ -169,6 +232,7 @@ impl MovePreview {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.projected_items.clear();
         self.pointer = None;
         self.pointer_delta = panko::DVec2::ZERO;
     }
@@ -231,6 +295,14 @@ impl MovePreview {
         let mut draw = *draw;
         draw.view.scroll_seconds += (target_x - horizontal.value()) * drag_scale;
         let y = vertical.value() - draw.view.scroll_y;
+        let projected = if placement.address.is_root() {
+            None
+        } else {
+            self.projected_items
+                .entry(index)
+                .or_insert_with(|| ProjectedClip::find(project, placement.address))
+                .as_ref()
+        };
         draw_preview_item(
             &draw,
             project,
@@ -238,6 +310,7 @@ impl MovePreview {
             range,
             PreviewTimeMode::Move,
             y,
+            projected,
         );
         draw_item_drag_status_outline(
             draw.painter,
@@ -275,7 +348,10 @@ pub(super) fn draw_dragged_group(
         let Some(source_row) = row_for_track(project, item.key.kind, item.key.track_index) else {
             continue;
         };
-        let Some(range) = target_item_times(group, item) else {
+        let Some(range) = group
+            .preview_range
+            .or_else(|| target_item_times(group, item))
+        else {
             continue;
         };
         let destination_row = group
@@ -299,7 +375,7 @@ pub(super) fn draw_dragged_group(
                 destination: (range, destination_row),
                 status,
                 valid: group.valid_drop,
-                snap_time,
+                snap_time: snap_time || group.preview_range.is_some(),
             },
         );
     }
@@ -330,6 +406,10 @@ pub(super) fn draw_dragged_folded_items(
             .cross_scope_preview_row
             .or_else(|| row_for(&item.target_track))
             .unwrap_or(source_row);
+        let range = (item.target_start, item.target_end);
+        let track_times = (drag.cross_scope_preview_row.is_none() && drag.valid_drop)
+            .then(|| crate::drop_area::track_preview_range(project, &item.target_track, range))
+            .flatten();
         motion.draw_item(
             index,
             draw,
@@ -337,10 +417,10 @@ pub(super) fn draw_dragged_folded_items(
             MovePlacement {
                 address: &item.key,
                 source: (item.start, source_row),
-                destination: ((item.target_start, item.target_end), destination_row),
+                destination: (track_times.unwrap_or(range), destination_row),
                 status: drag.preview_status,
                 valid: drag.valid_drop,
-                snap_time,
+                snap_time: snap_time || track_times.is_some(),
             },
         );
     }
@@ -353,10 +433,21 @@ fn draw_preview_item(
     (start, end): (Time, Time),
     mode: PreviewTimeMode,
     y: f64,
+    projected: Option<&ProjectedClip>,
 ) {
-    let Some(source) = project.item(address) else {
+    let Some((source, path, played_range)) = projected
+        .map(ProjectedClip::appearance)
+        .or_else(|| project.item(address).map(|item| (item, None, None)))
+    else {
         return;
     };
+    let folder_icon = path.map(|path| {
+        if folded_sequence::expanded(project, path) {
+            Icon("folder-open-symbolic")
+        } else {
+            Icon("folder-symbolic")
+        }
+    });
     let color = match source {
         ItemRef::Comment(source) => {
             let mut item = source.clone();
@@ -376,12 +467,28 @@ fn draw_preview_item(
             draw_video_item(
                 draw.painter,
                 preview_video_marker(source, project.canvas_size, start, end, mode),
-                video_item_icon(&source.content),
+                folder_icon.unwrap_or_else(|| video_item_icon(&source.content)),
                 draw.timeline_x,
                 y,
                 draw.view,
                 false,
             );
+            if projected.is_some() {
+                let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+                draw_live_playback_lock(draw.painter, source, rect(x, y, width, TRACK_HEIGHT));
+                if matches!(source.content, VideoItemContent::Ebi(_))
+                    && let Some(source_item) = project.video_item(address)
+                {
+                    let events = shrimply_project_document::source_events::for_item(
+                        source_item,
+                        project.canvas_size,
+                    );
+                    let mut item = source.clone();
+                    item.start = start;
+                    item.end = end;
+                    super::source_events::draw(draw, &item, events.as_deref(), y);
+                }
+            }
             Color::BLUE1
         }
         ItemRef::Audio(source) => {
@@ -391,9 +498,29 @@ fn draw_preview_item(
                 PreviewTimeMode::Resize => source.start,
             };
             draw_audio_item(draw, &item, waveform_start, y, false);
+            if let Some(icon) = folder_icon {
+                let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+                draw_item_icon(
+                    draw.painter,
+                    rect(x, y, width, TRACK_HEIGHT),
+                    icon,
+                    Color::GREEN1,
+                );
+            }
             Color::GREEN1
         }
     };
+    if projected.is_some() {
+        super::folded::draw_unplayed_item_ranges(
+            draw.painter,
+            start,
+            end,
+            played_range,
+            y,
+            draw.timeline_x,
+            draw.view,
+        );
+    }
     let Some((mut intro, mut outro)) = transition_durations(project, address) else {
         return;
     };
@@ -612,6 +739,7 @@ pub fn draw_resize_drag(
                 (start, end),
                 PreviewTimeMode::Resize,
                 y,
+                None,
             );
         }
         draw_item_drag_status_outline(

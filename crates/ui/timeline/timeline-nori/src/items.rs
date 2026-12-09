@@ -220,6 +220,7 @@ pub struct DraggedGroup {
     pub overwrite_indicators: Vec<DragIndicator>,
     pub items: Vec<DraggedGroupItem>,
     pub cross_scope_preview_row: Option<usize>,
+    pub preview_range: Option<(Time, Time)>,
 }
 
 #[derive(Clone, Copy)]

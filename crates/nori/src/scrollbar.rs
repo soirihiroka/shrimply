@@ -229,7 +229,7 @@ pub fn draw_indicator(
     if opacity > 0. {
         scrollbar.color = scrollbar.color.alpha_multiply(opacity);
         scrollbar.outline_color = scrollbar.outline_color.alpha_multiply(opacity);
-        draw_shapes(scrollbar, indicator.thumb.value, shape);
+        draw_shapes(scrollbar, indicator.thumb.value() as f32, shape);
     }
 }
 

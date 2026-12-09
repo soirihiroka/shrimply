@@ -386,13 +386,11 @@ fn apply_group_drag(
         {
             return None;
         }
-        let first = project
-            .timeline_time_to_sequence(&member.target_track, member.target_start)?
-            .snapped(project.frame_step());
-        let second = project
-            .timeline_time_to_sequence(&member.target_track, member.target_end)?
-            .snapped(project.frame_step());
-        let (start, end) = (first.min(second), first.max(second));
+        let (start, end) = crate::drop_area::track_drop_range(
+            project,
+            &member.target_track,
+            (member.target_start, member.target_end),
+        )?;
         if start >= end {
             return None;
         }

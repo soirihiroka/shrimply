@@ -132,11 +132,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         rect(0.0, 0.0, width, height),
         Corners::Round(0.0),
     );
-    painter.rect_filled(
-        rect(0.0, RULER_HEIGHT, width, 1.0),
-        0,
-        crate::theme::current().sidebar_border,
-    );
+    painter.rect_filled(rect(0.0, RULER_HEIGHT, width, 1.0), 0, theme.sidebar_border);
 
     let timeline_empty = project
         .caption_tracks
@@ -292,8 +288,11 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
     if blur_ruler {
         const BLUR_SIGMA: f32 = 9.0;
         const TINT_ALPHA: f32 = 0.65;
+        let scrolled = (view.scroll_y / f64::from(BLUR_SIGMA)).min(1.0) as f32;
         Background::Gaussian {
-            tint: theme.view_bg.alpha_multiply(TINT_ALPHA),
+            tint: theme
+                .view_bg
+                .alpha_multiply(1.0 - (1.0 - TINT_ALPHA) * scrolled),
             sigma: BLUR_SIGMA,
         }
         .draw(

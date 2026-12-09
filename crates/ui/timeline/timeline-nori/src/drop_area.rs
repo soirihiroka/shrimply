@@ -39,9 +39,13 @@ pub fn root_item_drop(
 }
 
 pub fn update_root_preview(context: DragDropContext<'_>, group: &mut crate::items::DraggedGroup) {
-    if let Some(drop) = root_item_drop(context, group)
-        && drop.is_nested()
-    {
+    if let Some(drop) = root_item_drop(context, group) {
+        group.preview_range = drop
+            .target_track()
+            .and_then(|track| track_preview_range(context.project, track, (drop.start, drop.end)));
+        if !drop.is_nested() {
+            return;
+        }
         group.valid_drop = drop.can_apply(context.project);
         group.preview_status = if !group.valid_drop {
             crate::items::DragPreviewStatus::Blocked
@@ -132,13 +136,7 @@ impl DropDestination {
     ) -> Option<ItemAddress> {
         match self {
             Self::Track(track) => {
-                let start = project
-                    .timeline_time_to_sequence(track, start)?
-                    .snapped(project.frame_step());
-                let end = project
-                    .timeline_time_to_sequence(track, end)?
-                    .snapped(project.frame_step());
-                let (start, end) = ordered_times(start, end);
+                let (start, end) = track_drop_range(project, track, (start, end))?;
                 crate::folded_sequence::move_item_with_collision(
                     project,
                     source,
@@ -171,6 +169,30 @@ impl DropDestination {
             Self::NewTrack(path) => !path.is_empty(),
         }
     }
+}
+
+pub(crate) fn track_drop_range(
+    project: &Project,
+    track: &TrackAddress,
+    (start, end): (Time, Time),
+) -> Option<(Time, Time)> {
+    let step = project.frame_step();
+    let start = project
+        .timeline_time_to_sequence(track, start)?
+        .snapped(step);
+    let end = project.timeline_time_to_sequence(track, end)?.snapped(step);
+    Some(ordered_times(start, end))
+}
+
+pub(crate) fn track_preview_range(
+    project: &Project,
+    track: &TrackAddress,
+    range: (Time, Time),
+) -> Option<(Time, Time)> {
+    let (start, end) = track_drop_range(project, track, range)?;
+    let start = project.sequence_time_to_timeline(track, start)?;
+    let end = project.sequence_time_to_timeline(track, end)?;
+    Some(ordered_times(start, end))
 }
 
 trait DropArea {
