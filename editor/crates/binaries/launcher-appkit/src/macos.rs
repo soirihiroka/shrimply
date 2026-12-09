@@ -491,6 +491,11 @@ define_class!(
                 });
         }
 
+        #[unsafe(method(showLauncherAbout:))]
+        fn show_launcher_about(&self, _sender: &NSObject) {
+            shrimply_editor_appkit::show_about(self.mtm());
+        }
+
         #[unsafe(method(showProjectInfo:))]
         fn show_project_info(&self, sender: &NSMenuItem) {
             if let Some(project) = self.menu_project(sender) {

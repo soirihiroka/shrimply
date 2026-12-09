@@ -72,6 +72,8 @@ public func installLauncherMainMenu(_ owner: UnsafeRawPointer) {
     }
 
     let application = menu("Shrimply")
+    command(application, "About Shrimply", "showLauncherAbout:", target: target)
+    application.addItem(.separator())
     command(application, "Settings…", "showSettings:", ",", target: target)
     application.addItem(.separator())
     command(application, "Hide Shrimply", "hide:", "h", target: NSApp)

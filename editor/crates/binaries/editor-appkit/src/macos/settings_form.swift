@@ -219,13 +219,21 @@ public func makeSettingsListRow(
     let button = Unmanaged<NSButton>.fromOpaque(buttonPointer).takeUnretainedValue()
     button.setContentHuggingPriority(.required, for: .horizontal)
     button.setContentCompressionResistancePriority(.required, for: .horizontal)
-    let row = NSStackView()
-    row.orientation = .horizontal
-    row.alignment = .centerY
-    row.spacing = 6
-    for view in trailing ? [labels, button] : [button, labels] {
-        row.addArrangedSubview(view)
+    let row = NSView()
+    for view in [labels, button] {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(view)
     }
+    let first: NSView = trailing ? labels : button
+    let last: NSView = trailing ? button : labels
+    NSLayoutConstraint.activate([
+        first.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+        last.leadingAnchor.constraint(equalTo: first.trailingAnchor, constant: 6),
+        last.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        labels.topAnchor.constraint(equalTo: row.topAnchor),
+        labels.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+        button.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+    ])
     return Unmanaged.passRetained(row).toOpaque()
 }
 

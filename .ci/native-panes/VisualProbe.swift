@@ -4,6 +4,13 @@ import AppKit
 final class FileRows: NSView {
     override var isFlipped: Bool { true }
 }
+@MainActor
+final class LauncherProbe: NSObject {
+    var refreshes = 0
+
+    @objc func refreshLauncherProjects(_ sender: Any?) { refreshes += 1 }
+}
+
 @main
 struct Main {
     static func main() throws {
@@ -34,10 +41,7 @@ struct Main {
             let addressLabel = NSTextField(labelWithString: "https://compute.example")
             let radio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
             radio.state = .on
-            let labels = NSStackView(views: [addressLabel])
-            labels.orientation = .vertical
-            labels.alignment = .leading
-            let list = Unmanaged<NSView>.fromOpaque(makeSettingsListRow(pointer(labels), pointer(radio), true)).takeRetainedValue()
+            let list = Unmanaged<NSView>.fromOpaque(makeSettingsListRow(pointer(addressLabel), pointer(radio), true)).takeRetainedValue()
             list.frame = NSRect(x: 16, y: 206, width: 440, height: 24)
             titleLabel.frame = NSRect(x: 16, y: 242, width: 380, height: 24)
             form.addSubview(titleLabel)
@@ -57,7 +61,7 @@ struct Main {
             let labelX = addressLabel.convert(addressLabel.bounds, to: form).minX
             let buttonX = radio.convert(radio.bounds, to: form).minX
             print("Server row label x \(labelX), plain label x \(titleLabel.frame.minX), radio x \(buttonX)")
-            precondition(abs(labelX - titleLabel.frame.minX) < 1, "Server text moved from its leading alignment")
+            precondition(abs(labelX - titleLabel.frame.minX) < 1, "Server text moved from its leading alignment: \(labelX)")
             precondition(buttonX > labelX + 300, "Server radio is not at the trailing edge")
             try capture(sheet, "settings-\(name)")
             parent.endSheet(sheet)
@@ -113,6 +117,33 @@ struct Main {
         print("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue > 0.99)
         precondition(abs(scroll.documentVisibleRect.maxY - rows.bounds.maxY) <= 1, "The range must finish after the final file")
+
+        let launcher = LauncherProbe()
+        installLauncherMainMenu(pointer(launcher))
+        let menu = app.mainMenu!
+        precondition(menu.items.map(\.title) == ["Shrimply", "File", "Edit", "Window"])
+        let refresh = menu.items[1].submenu!.item(withTitle: "Refresh Projects")!
+        precondition(refresh.keyEquivalent == "r")
+        precondition(app.sendAction(refresh.action!, to: refresh.target, from: refresh))
+        precondition(launcher.refreshes == 1)
+        let projectScroll = Unmanaged<NSScrollView>.fromOpaque(makeLauncherProjectScroll(pointer(launcher), 420, 250)).takeRetainedValue()
+        precondition(projectScroll.autohidesScrollers)
+        precondition(projectScroll.scrollerStyle == NSScroller.preferredScrollerStyle)
+        projectScroll.documentView = FileRows(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        files.contentView = projectScroll
+        projectScroll.layoutSubtreeIfNeeded()
+        func wheel(_ delta: Int32, _ phase: Int64) {
+            let raw = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)!
+            raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            let event = NSEvent(cgEvent: raw)!
+            print("Launcher wheel \(event.phase.rawValue), \(event.scrollingDeltaY), precise \(event.hasPreciseScrollingDeltas)")
+            projectScroll.scrollWheel(with: event)
+        }
+        wheel(25, 1)
+        wheel(30, 2)
+        wheel(30, 2)
+        wheel(0, 4)
+        print("Launcher refresh actions \(launcher.refreshes)")
     }
 
     static func pointer(_ object: AnyObject) -> UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()) }
