@@ -99,15 +99,10 @@ impl GeneratedFrame {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
-        let content = visual.cache_key()?;
-        if extent == CanvasExtent::LocalRaster
-            && !matches!(
-                &content,
-                CanvasContentKey::Shape(_) | CanvasContentKey::Text(_)
-            )
-        {
+        if extent == CanvasExtent::LocalRaster && !visual.supports_local_raster() {
             return None;
         }
+        let content = visual.cache_key()?;
         Some(CanvasKey {
             content,
             dimensions: [size(self.render_size), size(self.canvas_size)],
