@@ -462,7 +462,7 @@ fn run_project(
             while let Some(event) = events.pop_front() {
                 use crate::input::Input;
                 use shrimply_components_nori::input::TouchPhase;
-                use shrimply_preferences_core::shortcuts::{Command, Scope};
+                use shrimply_preferences_core::shortcuts::{self, Command, Focus, Platform};
                 use shrimply_timeline_nori::scene::Event;
                 let begins_edit = match &event {
                     Input::Scene(Event::Press { .. } | Event::ContextMenu { .. })
@@ -587,24 +587,27 @@ fn run_project(
                     }
                     Input::PreviewKey { event, chord } => {
                         use shrimply_preview_interaction_nori::surface::KeyState;
-                        let pressed = chord.filter(|_| event.state == KeyState::Pressed);
-                        let preferences = &runtime.backend.preferences;
-                        if let Some(input) = pressed.and_then(|chord| {
-                            [Scope::Editor, Scope::Playback]
-                                .into_iter()
-                                .find_map(|scope| {
-                                    crate::input::resolve_shortcut(preferences, chord, scope)
-                                })
-                                .map(crate::input::key_input)
-                        }) {
-                            events.push_front(input);
-                        } else if (!pressed.is_some_and(|chord| {
-                            crate::input::resolve_shortcut(preferences, chord, Scope::Preview)
-                                == Some(Command::CopyPreviewText)
-                        }) || !runtime.copy_preview_shortcut())
-                            && let Err(error) = runtime.preview_keyboard(event)
-                        {
-                            runtime.error = Some(error);
+                        let command =
+                            chord
+                                .filter(|_| event.state == KeyState::Pressed)
+                                .and_then(|chord| {
+                                    shortcuts::resolve_in_focus(
+                                        &runtime.backend.preferences,
+                                        Focus::Preview,
+                                        Platform::Android,
+                                        chord,
+                                    )
+                                });
+                        match command {
+                            Some(Command::CopyPreviewText) if runtime.copy_preview_shortcut() => {}
+                            Some(command) if command != Command::CopyPreviewText => {
+                                events.push_front(crate::input::key_input(command));
+                            }
+                            _ => {
+                                if let Err(error) = runtime.preview_keyboard(event) {
+                                    runtime.error = Some(error);
+                                }
+                            }
                         }
                         changed = true;
                     }
@@ -2002,10 +2005,11 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_input(
             let mut pending = session.input.lock().expect("Android input queue poisoned");
             // Lifecycle cancellations share the queue but are not user-input samples.
             let input = if let crate::input::Input::Shortcut(chord) = input {
-                use shrimply_preferences_core::shortcuts::{Platform, Scope};
-                let Some(command) = [Scope::Editor, Scope::Playback, Scope::Timeline]
-                    .into_iter()
-                    .find_map(|scope| pending.shortcuts.find(scope, Platform::Android, chord))
+                use shrimply_preferences_core::shortcuts::{Focus, Platform};
+                let Some(command) =
+                    pending
+                        .shortcuts
+                        .find_in_focus(Focus::Timeline, Platform::Android, chord)
                 else {
                     return false;
                 };

@@ -7,7 +7,7 @@ use shrimply_cross_ui_core::editor::project_menu::{self, Action as ProjectAction
 use shrimply_cross_ui_core::editor::{EditorSession, LoadEvent, ProjectLoader, VersionChoice};
 use shrimply_editor_state::{
     player_state,
-    preferences::shortcuts::{self, Command, Platform, Scope},
+    preferences::shortcuts::{self, Command, Focus, Platform, Scope},
 };
 use shrimply_preview_render_core::playback::toolbar as preview_toolbar;
 use shrimply_project_document::project::{self, CanvasSize};
@@ -904,6 +904,7 @@ impl qobject::EditorBackend {
             .map(|command| serde_json::json!({
                 "id":command.id(),
                 "scope":command.scope().id(),
+                "focus":Focus::ALL.into_iter().filter(|focus| focus.accepts(command.scope())).map(Focus::id).collect::<Vec<_>>(),
                 "sequences":keymap.bindings(command, Platform::Qt).map(shrimply_preview_qt::shortcuts::sequence).collect::<Vec<_>>(),
             })).collect::<Vec<_>>();
         QString::from(serde_json::Value::Array(commands).to_string())

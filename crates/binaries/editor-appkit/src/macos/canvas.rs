@@ -541,33 +541,39 @@ define_class!(
 
 impl CanvasView {
     pub(super) fn handle_shortcut(&self, event: &NSEvent) -> bool {
-        use shrimply_editor_state::preferences::shortcuts::{self, Command, Platform, Scope};
+        use shrimply_editor_state::preferences::shortcuts::{
+            self, Command, Focus, Platform, Scope,
+        };
         use shrimply_timeline_nori::scene::KeyAction;
         let session = &self.ivars().session;
-        let chord = super::shortcuts::chord(event);
-        let resolve = |scope| {
-            chord.and_then(|chord| {
-                shortcuts::resolve(&session.preferences, scope, Platform::AppKit, chord)
-            })
+        let focus = match &*self.ivars().content.borrow() {
+            Content::Timeline(_) => Focus::Timeline,
+            Content::Preview(_) => Focus::Preview,
+            Content::Meter(_) => return false,
         };
-        if let Some(command) = resolve(Scope::Playback) {
-            shrimply_editor_state::shortcuts::playback(&session.player_state, command);
-            return true;
-        }
-        let timeline = matches!(&*self.ivars().content.borrow(), Content::Timeline(_));
-        if !timeline {
-            return resolve(Scope::Preview) == Some(Command::CopyPreviewText)
-                && self.copy_preview_text();
-        }
-        let action = if event
-            .charactersIgnoringModifiers()
-            .is_some_and(|key| key.to_string() == "\u{1b}")
+        let action = if focus == Focus::Timeline
+            && event
+                .charactersIgnoringModifiers()
+                .is_some_and(|key| key.to_string() == "\u{1b}")
         {
             KeyAction::Cancel
-        } else if let Some(command) = resolve(Scope::Timeline) {
-            KeyAction::from_shortcut(command)
         } else {
-            return false;
+            let Some(command) = super::shortcuts::chord(event).and_then(|chord| {
+                shortcuts::resolve_in_focus(&session.preferences, focus, Platform::AppKit, chord)
+            }) else {
+                return false;
+            };
+            match command.scope() {
+                Scope::Timeline => KeyAction::from_shortcut(command),
+                Scope::Preview => {
+                    return command == Command::CopyPreviewText && self.copy_preview_text();
+                }
+                Scope::Playback => {
+                    shrimply_editor_state::shortcuts::playback(&session.player_state, command);
+                    return true;
+                }
+                Scope::Editor => return false,
+            }
         };
         let result = {
             let mut content = self.ivars().content.borrow_mut();

@@ -3,10 +3,7 @@ use shrimply_components_nori::{
     canvas::vec2,
     input::{TouchChange, TouchPhase},
 };
-use shrimply_preferences_core::{
-    SharedPreferences,
-    shortcuts::{self, Chord, Command, Keymap, Modifiers, Platform, Scope},
-};
+use shrimply_preferences_core::shortcuts::{self, Chord, Command, Keymap, Modifiers, Scope};
 use shrimply_timeline_nori::{
     scene::{Event, KeyAction, PointerButton, TimelineModifiers},
     view::{TimelineScrollEvent, TimelineScrollInput},
@@ -429,14 +426,6 @@ pub fn android_chord(key_code: i32, character: u32, flags: u32) -> Option<Chord>
             shift: modifiers.contains(NativeModifiers::SHIFT),
         },
     )
-}
-
-pub fn resolve_shortcut(
-    preferences: &SharedPreferences,
-    chord: Chord,
-    scope: Scope,
-) -> Option<Command> {
-    shortcuts::resolve(preferences, scope, Platform::Android, chord)
 }
 
 pub fn key_input(command: Command) -> Input {
