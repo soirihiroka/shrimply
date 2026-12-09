@@ -990,6 +990,21 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
     first = 1u;
   }
 #endif
+  // A fully covered pixel contributes nothing to the layers above it.
+  for (BufferIndex index = layer_count; index > first + 1u; --index) {
+    Nv12LayerParams layer = layers[index - 1u];
+    if (layer_kind(layer) != LayerKind::RgbaOpaque || layer.opacity < 1.0f)
+      continue;
+    float2 position = transform_point2(layer.inverse, point);
+    VideoSampleMethod method = layer_sample_method(layer);
+    float2 margin = method == VideoSampleMethod::Nearest ? float2(0.0f) :
+        (method == VideoSampleMethod::Bilinear ? float2(0.5f) : float2(1.5f));
+    if (all(position >= margin) &&
+        all(position < float2(layer.source_width, layer.source_height) - margin)) {
+      first = index - 1u;
+      break;
+    }
+  }
   for (BufferIndex index = first; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
     float2 position = transform_point2(layer.inverse, point);
