@@ -1035,6 +1035,7 @@ dependencies = [
  "ebi-runtime",
  "ika",
  "js-sys",
+ "panko",
  "panko-core",
  "serde",
  "serde_json",

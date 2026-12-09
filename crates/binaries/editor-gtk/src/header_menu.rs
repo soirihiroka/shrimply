@@ -9,7 +9,7 @@ use shrimply_cross_ui_core::editor::{
     EditorSession,
     project_menu::{self, Action, Entry},
 };
-use shrimply_inspector_gtk::EBI_SOURCE_SAVE_ACTION;
+use shrimply_inspector_gtk::{CLIP_GAIN_EDITOR_CLASS, EBI_SOURCE_SAVE_ACTION};
 use shrimply_preferences_core::shortcuts::{self, Command, Platform, Scope};
 use std::rc::Rc;
 
@@ -17,6 +17,7 @@ pub(crate) fn add(
     header_bar: &adw::HeaderBar,
     window: &adw::ApplicationWindow,
     toasts: &adw::ToastOverlay,
+    timeline_area: &gtk::GLArea,
     session: Rc<EditorSession>,
 ) {
     let menu = gio::Menu::new();
@@ -65,20 +66,37 @@ pub(crate) fn add(
     keys.connect_key_pressed(glib::clone!(
         #[weak]
         window,
+        #[weak]
+        timeline_area,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, key, _, modifiers| {
+        move |controller, key, _, modifiers| {
             if window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
-            let Some(command) =
-                shrimply_components_gtk::shortcuts::chord(key, modifiers).and_then(|chord| {
-                    shortcuts::resolve(&preferences, Scope::Editor, Platform::Gtk, chord)
+            let Some(chord) = shrimply_components_gtk::shortcuts::chord(key, modifiers) else {
+                return glib::Propagation::Proceed;
+            };
+            let focus = gtk::prelude::RootExt::focus(&window);
+            if chord.modifiers.primary
+                && shortcuts::resolve(&preferences, Scope::Timeline, Platform::Gtk, chord)
+                    == Some(Command::Copy)
+                && focus.as_ref().is_some_and(|focus| {
+                    std::iter::successors(Some(focus.clone()), |widget| widget.parent())
+                        .any(|widget| widget.has_css_class(CLIP_GAIN_EDITOR_CLASS))
                 })
+                // Leaving the Gain entry commits its value before the timeline reads it.
+                && timeline_area.grab_focus()
+                && controller.forward(&timeline_area)
+            {
+                return glib::Propagation::Stop;
+            }
+            let Some(command) =
+                shortcuts::resolve(&preferences, Scope::Editor, Platform::Gtk, chord)
             else {
                 return glib::Propagation::Proceed;
             };
-            if let Some(focus) = gtk::prelude::RootExt::focus(&window) {
+            if let Some(focus) = focus {
                 if matches!(command, Command::Undo | Command::Redo) {
                     if activate_code_editor_history_command(&focus, command == Command::Redo) {
                         return glib::Propagation::Stop;

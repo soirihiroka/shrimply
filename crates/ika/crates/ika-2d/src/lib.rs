@@ -8,10 +8,12 @@ use lyon_tessellation::{
 use panko::Color;
 
 mod corners;
+mod circular_arc;
 mod loading_circle;
 mod path_measure;
 mod shaky;
 pub use corners::{Corners, box_contains, box_path};
+pub use circular_arc::circular_arc;
 pub use loading_circle::LoadingCircle;
 pub use lyon_path::math::Point;
 pub use lyon_path::{FillRule, LineCap, LineJoin, Path, path::Builder as PathBuilder};
@@ -98,12 +100,13 @@ pub fn tessellate(
     tolerance: f32,
     work: &mut usize,
 ) -> Result<Mesh, String> {
-    let stroke = stroke.map(|width| {
-        StrokeOptions::default()
-            .with_line_width(width)
-            .with_line_join(LineJoin::Round)
-    });
-    tessellate_path(path, stroke, fill, tolerance, work)
+    tessellate_path(path, stroke.map(stroke_options), fill, tolerance, work)
+}
+
+pub fn stroke_options(width: f32) -> StrokeOptions {
+    StrokeOptions::default()
+        .with_line_width(width)
+        .with_line_join(LineJoin::Round)
 }
 
 pub fn tessellate_path(

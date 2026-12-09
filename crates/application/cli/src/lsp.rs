@@ -8,13 +8,14 @@ use shrimply_project_document::project;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const SUMMARY: &str = "Serve Ebi language features over stdio, with live project reflection values; --project selects an active project explicitly";
+pub const SUMMARY: &str =
+    "Serve Ebi language features over stdio with live project reflection values";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn schema() -> Value {
     json!({"command":"shrimply ebi lsp","summary":SUMMARY,"read_only":true,
         "transport":"LSP Content-Length framed JSON-RPC on stdin/stdout; diagnostics on stderr",
-        "project":"Optional --project PATH; otherwise discover active projects in source-file ancestor directories",
+        "project":format!("Use --project or {} to select a project. Otherwise discover active projects in source-file ancestor directories.",crate::catalog::PROJECT_ENV),
         "runtime":"Read-only active-owner queries; never opens an editor or starts a headless owner"})
 }
 
@@ -46,7 +47,7 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
     let source = source.canonicalize().map_err(|error| error.to_string())?;
     let mut projects = std::collections::BTreeSet::new();
     if let Some(path) = explicit_project {
-        projects.insert(path.canonicalize().map_err(|error| error.to_string())?);
+        projects.insert(path.to_path_buf());
     } else {
         for directory in source.ancestors().skip(1) {
             for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {

@@ -29,10 +29,26 @@ $ shrimply project sessions list
 
 `project sessions list` shows active editing services for the current Shrimply
 installation, including sessions for shared projects. Both commands return a `target`
-you can pass to `--project`.
+you can pass to `--project` or set as the default in `SHRIMPLY_PROJECT`.
 
 ```console
-$ shrimply project get --project 'http://localhost:27486#PROJECT_UUID'
+$ export SHRIMPLY_PROJECT='http://localhost:27486#PROJECT_UUID'
+$ shrimply project get
+$ shrimply clips list
+```
+
+Use a local `.shrimp` path for a local project. Explicit project arguments
+override the default. In PowerShell, set the variable with
+`$env:SHRIMPLY_PROJECT = 'C:\Videos\Demo.shrimp'`.
+
+Set `SHRIMPLY_CLIP` to the clip UUID from `clips list` to reuse it with
+commands such as `clips get`, `clips trim`, and `ebi get`. Clip edits
+resolve the UUID to a unique presentation in the selected project. An
+explicit clip address or ID overrides this default.
+
+```console
+$ export SHRIMPLY_CLIP='CLIP_UUID'
+$ shrimply clips get
 ```
 
 ## Render a project

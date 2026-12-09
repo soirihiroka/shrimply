@@ -73,6 +73,11 @@ unit—for example, `Number<0.25, 3, 0.05>` for playback speed or
 `Duration<0s, 2s, 50ms>` for a delay. An explicit value such as `53%` is still
 valid inside the bounds, and Ebi checks bounds on both defaults and overrides.
 
+Name any of the arguments to set them independently. For example,
+`Length<step=1pt>` keeps the length unbounded and gives its inspector
+control a 1 pt increment. `Length<12pt, step=1pt>` also sets a minimum.
+Omitted bounds and increments use the base type's settings.
+
 ### Reflection rules
 
 - Default keys are `relative/file.ebi::variable_name` (plus nested field paths

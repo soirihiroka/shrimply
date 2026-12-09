@@ -9,11 +9,12 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor, NSEvent,
     NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSToolTipTag,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewToolTipOwner,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewToolTipOwner, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol,
-    NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString, NSTimer,
+    NSPoint, NSRange, NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
+    NSTimer,
 };
 use panko::{Affine2, Vec2};
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer, copilot::Inline};
@@ -34,6 +35,7 @@ pub struct Ivars {
     editor: RefCell<Editor>,
     copilot: RefCell<Option<Inline>>,
     copilot_timer: RefCell<Option<Retained<NSTimer>>>,
+    motion_timer: RefCell<Option<Retained<NSTimer>>>,
     renderer: RefCell<Option<CanvasRenderer>>,
     tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
     edited: Box<dyn Fn(String)>,
@@ -168,7 +170,7 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            self.ivars().editor.borrow_mut().pointer_up(self.pointer(event));
+            self.update(|editor| { editor.pointer_up(self.pointer(event)); });
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -456,6 +458,7 @@ impl CodeEditorView {
             editor: RefCell::new(Editor::new(source.into(), names)),
             copilot: RefCell::new(None),
             copilot_timer: RefCell::new(None),
+            motion_timer: RefCell::new(None),
             renderer: RefCell::new(None),
             tracking_area: RefCell::new(None),
             edited: Box::new(edited),
@@ -591,6 +594,32 @@ impl CodeEditorView {
         canvas.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
         let mut editor = self.ivars().editor.borrow_mut();
         editor.viewport(size.width as f32, size.height as f32, dark);
+        editor.set_scroll_animations(
+            !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+        );
+        if self.ivars().motion_timer.borrow().is_none() && editor.tick().1 {
+            let weak = Weak::new(self);
+            let callback = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
+                let Some(view) = weak.load() else {
+                    unsafe { timer.as_ref() }.invalidate();
+                    return;
+                };
+                let (redraw, pending) = view.ivars().editor.borrow_mut().tick();
+                if !pending || view.window().is_none() || view.isHiddenOrHasHiddenAncestor() {
+                    unsafe { timer.as_ref() }.invalidate();
+                    view.ivars().motion_timer.borrow_mut().take();
+                }
+                if redraw {
+                    view.render();
+                }
+            });
+            let timer = unsafe {
+                let timer = NSTimer::timerWithTimeInterval_repeats_block(1. / 60., true, &callback);
+                NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+                timer
+            };
+            self.ivars().motion_timer.replace(Some(timer));
+        }
         let mut copilot = self.ivars().copilot.borrow_mut();
         let ghost = copilot
             .as_mut()

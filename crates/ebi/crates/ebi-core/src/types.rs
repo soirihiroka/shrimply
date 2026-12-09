@@ -847,7 +847,7 @@ impl std::fmt::Display for Type {
             },
             Self::Fraction => write!(f, "Fraction"),
             Self::RefinedNumeric(domain) => {
-                if let Some(([min, max, step], suffix)) = domain.display_range() {
+                if let Some(([min, max], Some(step), suffix)) = domain.display_controls() {
                     let name = match domain.unit {
                         Unit::Number if domain.integer => "Int",
                         Unit::Number => "Number",
@@ -857,10 +857,32 @@ impl std::fmt::Display for Type {
                         Unit::Rate => "Rate",
                         Unit::Percent => "Percent",
                     };
-                    return write!(
-                        f,
-                        "{name}<{min:.64}{suffix}, {max:.64}{suffix}, {step:.64}{suffix}>"
-                    );
+                    if let (Some(min), Some(max)) = (min, max) {
+                        return write!(
+                            f,
+                            "{name}<{min:.64}{suffix}, {max:.64}{suffix}, {step:.64}{suffix}>"
+                        );
+                    }
+                    write!(f, "{name}<")?;
+                    if let Some(min) = min {
+                        write!(f, "min={min:.64}{suffix}, ")?;
+                    }
+                    if let Some(max) = max {
+                        write!(f, "max={max:.64}{suffix}, ")?;
+                    }
+                    write!(f, "step={step:.64}{suffix}>")?;
+                    for (operator, bound) in [(">", domain.lower), ("<", domain.upper)] {
+                        if let Some((value, false)) = bound {
+                            let (value, suffix) = Number {
+                                value,
+                                unit: domain.unit,
+                            }
+                            .display_parts()
+                            .map_err(|_| std::fmt::Error)?;
+                            write!(f, " {operator} {value:.64}{suffix}")?;
+                        }
+                    }
+                    return Ok(());
                 }
                 if domain.integer && domain.unit == Unit::Number {
                     write!(f, "Int")?;

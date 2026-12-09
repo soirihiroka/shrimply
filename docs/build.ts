@@ -82,7 +82,7 @@ export async function renderSite() {
             }
             if (mode) {
               const active = mode !== "animation" || animationCount++ === 0;
-              const widget = playgroundMarkup(code, mode, html, active);
+              const widget = playgroundMarkup(code, mode, { highlighted: html, active });
               element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
             } else {
               element.setInnerContent(`<code class="language-${Bun.escapeHTML(language)}">${html}</code>`, { html: true });

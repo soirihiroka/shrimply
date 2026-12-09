@@ -9,7 +9,10 @@ double(21)
 ```
 
 Generic functions support type parameter defaults (`<T = Data>`) and
-constraints (`<T: Numeric>`).
+constraints (`<T: Numeric>`). Pass type arguments in declaration order
+or name them, as in `choose<Right = String>(...)`. Positional arguments
+precede named ones. A type argument you omit can still be inferred or use
+its declared default. Generic type aliases accept named arguments too.
 
 ## Pure functions and capabilities
 

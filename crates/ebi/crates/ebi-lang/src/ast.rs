@@ -109,7 +109,8 @@ pub enum TypeExpr {
         Vec<(BindingKind, String, TypeExpr)>,
         Box<TypeExpr>,
     ),
-    ConstLength(usize),
+    NumericArgument(ebi_core::Number),
+    NamedArgument(String, Box<TypeExpr>),
     Refined(Box<TypeExpr>, String, ebi_core::Number),
     StringLiteral(String),
     Named(String, Vec<TypeExpr>),
@@ -118,7 +119,71 @@ pub enum TypeExpr {
     Intersection(Vec<TypeExpr>),
     Union(Vec<TypeExpr>),
     Difference(Box<TypeExpr>, Box<TypeExpr>),
-    NumericRange(Box<TypeExpr>, Box<[ebi_core::Number; 3]>),
+}
+
+impl TypeExpr {
+    pub(crate) fn argument(&self) -> (Option<&str>, &Self) {
+        match self {
+            Self::NamedArgument(name, value) => (Some(name), value),
+            value => (None, value),
+        }
+    }
+}
+
+pub(crate) fn argument_slots<'a>(
+    names: impl IntoIterator<Item = Option<&'a str>>,
+    parameters: &[&str],
+) -> Result<Vec<Option<usize>>, (usize, String)> {
+    let mut slots = vec![None; parameters.len()];
+    let mut saw_named = false;
+    for (position, name) in names.into_iter().enumerate() {
+        let index = if let Some(name) = name {
+            saw_named = true;
+            parameters
+                .iter()
+                .position(|parameter| *parameter == name)
+                .ok_or_else(|| {
+                    (
+                        position,
+                        format!(
+                            "unknown argument '{name}'; accepted: {}",
+                            parameters.join(", ")
+                        ),
+                    )
+                })?
+        } else if saw_named {
+            return Err((
+                position,
+                "positional arguments must precede named arguments".into(),
+            ));
+        } else {
+            position
+        };
+        let slot = slots
+            .get_mut(index)
+            .ok_or_else(|| (position, "too many arguments".into()))?;
+        if slot.replace(position).is_some() {
+            return Err((
+                position,
+                format!("argument '{}' supplied twice", parameters[index]),
+            ));
+        }
+    }
+    Ok(slots)
+}
+
+pub(crate) fn type_argument_slots<'a>(
+    args: &'a [TypeExpr],
+    parameters: &[&str],
+) -> Result<Vec<Option<&'a TypeExpr>>, String> {
+    argument_slots(args.iter().map(|arg| arg.argument().0), parameters)
+        .map(|slots| {
+            slots
+                .into_iter()
+                .map(|slot| slot.map(|index| args[index].argument().1))
+                .collect()
+        })
+        .map_err(|(_, message)| message)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

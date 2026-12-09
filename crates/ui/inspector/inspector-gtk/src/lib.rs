@@ -18,6 +18,8 @@ mod section;
 pub use shrimply_inspector_core::INSPECTOR_MIN_WIDTH;
 pub use shrimply_inspector_core::project::{INFO_PAGE, SETTINGS_PAGE};
 
+pub const CLIP_GAIN_EDITOR_CLASS: &str = "clip-gain-editor";
+
 pub fn font_family_selector(
     selected: &shrimply_project_document::project::FontFamily,
     on_change: impl Fn(shrimply_project_document::project::FontFamily) + 'static,

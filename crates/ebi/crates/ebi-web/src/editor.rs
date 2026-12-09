@@ -29,6 +29,30 @@ impl CodeEditor {
         self.0.display().source_offset(offset)
     }
 
+    pub fn gutter_lines(&mut self) -> Result<String, JsError> {
+        serde_json::to_string(self.0.gutter_lines()).map_err(json_error)
+    }
+
+    pub fn toggle_fold_at_line(&mut self, number: usize) -> bool {
+        self.0.toggle_fold_at_line(number)
+    }
+
+    pub fn selection_drag_delta(
+        &self,
+        point: &[f32],
+        viewport: &[f32],
+        milliseconds: f64,
+    ) -> Vec<f32> {
+        let (Ok(point), Ok(viewport), Ok(elapsed)) = (
+            point.try_into(),
+            viewport.try_into(),
+            std::time::Duration::try_from_secs_f64(milliseconds / 1000.),
+        ) else {
+            return vec![0.; 2];
+        };
+        ebi_core::math::scroll::selection_drag_delta(point, viewport, elapsed).to_vec()
+    }
+
     pub fn inlay_color(&self, dark: bool) -> String {
         let [r, g, b] = ebi_editor::DisplayText::inlay_color(dark);
         format!("#{r:02x}{g:02x}{b:02x}")
@@ -132,6 +156,10 @@ impl CodeEditor {
 
     pub fn pointer_up(&mut self, json: &str) -> Result<bool, JsError> {
         Ok(self.0.pointer_up(decode_pointer(json)?))
+    }
+
+    pub fn pointer_is_tap(&self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_is_tap(decode_pointer(json)?))
     }
 
     pub fn pointer_cancel(&mut self, json: &str) -> Result<(), JsError> {

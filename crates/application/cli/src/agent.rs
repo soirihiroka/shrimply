@@ -1,4 +1,8 @@
-use crate::{catalog, search};
+use crate::{
+    catalog,
+    catalog::{CLIP_ENV, PROJECT_ENV},
+    search,
+};
 use clap::ArgMatches;
 use serde_json::{Value, json};
 use shrimply_editing_api::{bridge::Bridge, commands, preview, protocol::*};
@@ -6,9 +10,13 @@ use shrimply_editing_runtime::attached::{self, OpenError, VersionPrompt};
 use shrimply_project_document::project;
 use shrimply_project_service::{ProjectLink, SharedWorkspace, catalog as projects};
 use std::{
+    ffi::OsStr,
     io::{IsTerminal, Read},
     path::{Path, PathBuf},
 };
+
+const PROJECT_REQUIRED: &str =
+    "invalid arguments: select a project with --project or set SHRIMPLY_PROJECT";
 
 pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
     let matches = match catalog::cli().try_get_matches_from(arguments) {
@@ -37,7 +45,13 @@ pub fn run(arguments: Vec<std::ffi::OsString>) -> u8 {
             eprintln!("ebi lsp does not accept --dry-run or --if-revision");
             return 2;
         }
-        return crate::lsp::run(matches.get_one::<String>("project").map(PathBuf::from));
+        return match project_target(matches.get_one::<String>("project").map(String::as_str)) {
+            Ok(project) => crate::lsp::run(project),
+            Err(error) => {
+                eprintln!("shrimply ebi lsp: {error}");
+                2
+            }
+        };
     }
     if let Some(tool) = path.strip_prefix("ebi ")
         && ebi_cli::COMMANDS.iter().any(|command| command.name == tool)
@@ -95,6 +109,19 @@ fn leaf(matches: &ArgMatches) -> (String, &ArgMatches) {
     (parts.join(" "), current)
 }
 
+fn project_target(explicit: Option<&str>) -> Result<Option<PathBuf>, String> {
+    use shrimply_project_service::project_argument;
+    if let Some(target) = explicit {
+        return project_argument(OsStr::new(target)).map(Some);
+    }
+    std::env::var_os(PROJECT_ENV)
+        .filter(|target| !target.is_empty())
+        .as_deref()
+        .map(project_argument)
+        .transpose()
+        .map_err(|error| format!("invalid arguments: {PROJECT_ENV}: {error}"))
+}
+
 fn command_schema(definition: &commands::Command) -> Value {
     json!({"command":format!("shrimply {}",definition.path),"summary":definition.summary,"read_only":definition.read_only,"request":(definition.schema)(),"inputs":"Named flags or --body JSON, @file, @-; complex fields accept JSON or @file","times":"Zero-based integer frames; exact numerator/denominator for frame rates"})
 }
@@ -146,16 +173,15 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             "invalid arguments: specify the project once, positionally or with --project".into(),
         );
     }
-    let project_path = root
+    let explicit_project = root
         .get_one::<String>("project")
         .or(positional)
-        .map(|path| shrimply_project_service::project_argument(std::ffi::OsStr::new(path)))
-        .transpose()?;
+        .map(String::as_str);
     if path == "project serve" {
         let definition = commands::get(path)?;
         (definition.validate)(arguments(leaf, definition)?)
             .map_err(|error| format!("invalid arguments: {error}"))?;
-        let path = project_path.ok_or("invalid arguments: --project is required")?;
+        let path = project_target(explicit_project)?.ok_or(PROJECT_REQUIRED)?;
         if root.get_flag("dry-run") {
             attached::load_saved_snapshot(&path)?;
             return Ok(
@@ -172,7 +198,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
     let if_revision = root.get_one::<String>("if-revision").cloned();
     let mut arguments = arguments(leaf, definition)?;
     if matches!(definition.name, "list_projects" | "list_sessions") {
-        if project_path.is_some() || if_revision.is_some() {
+        if explicit_project.is_some() || if_revision.is_some() {
             return Err(
                 "invalid arguments: discovery does not take --project or --if-revision".into(),
             );
@@ -217,8 +243,8 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         (definition.validate)(arguments).map_err(|error| format!("invalid arguments: {error}"))?;
         let mut editor = None;
         let mut editor_error = None;
-        if let Some(path) = &project_path {
-            match Bridge::connect_or_launch(path).and_then(Bridge::version) {
+        if let Some(path) = project_target(explicit_project)? {
+            match Bridge::connect_or_launch(&path).and_then(Bridge::version) {
                 Ok(value) => editor = Some(value),
                 Err(error) => editor_error = Some(error.to_string()),
             }
@@ -248,7 +274,6 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                 fps: request.fps,
             },
         )?;
-        let path = project_path.or_else(|| request.project_path.map(PathBuf::from));
         let (document, location) = if let Some(server) = request.server {
             if dry_run {
                 return Ok(
@@ -260,8 +285,8 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             let location = json!({"kind":"remote","server":link.server,"id":link.project_id,"target":link.argument()});
             (std::sync::Arc::unwrap_or_clone(version.project), location)
         } else {
-            let path =
-                path.ok_or("invalid arguments: --project is required to create a local project")?;
+            let path = project_target(explicit_project.or(request.project_path.as_deref()))?
+                .ok_or(PROJECT_REQUIRED)?;
             if !project::is_project_path(&path) || SharedWorkspace::open(&path)?.is_some() {
                 return Err("new local projects require a local .shrimp path".into());
             }
@@ -298,9 +323,8 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     .map_err(|error| error.to_string())?;
                 shrimply_project_service::ProjectLink::new(&server, id)?.session_path()
             }
-            (None, None) => project_path
-                .or_else(|| request.project_path.map(PathBuf::from))
-                .ok_or("invalid arguments: --project is required")?,
+            (None, None) => project_target(explicit_project.or(request.project_path.as_deref()))?
+                .ok_or(PROJECT_REQUIRED)?,
             _ => {
                 return Err(
                     "invalid arguments: --server and --remote-project-id must be used together"
@@ -331,17 +355,11 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             json!({"success":true,"project":target,"result":{"mode":mode,"ready":true,"opened":true}}),
         );
     }
-    let path = project_path
-        .or_else(|| {
-            arguments
-                .get("project_path")
-                .and_then(Value::as_str)
-                .map(PathBuf::from)
-        })
-        .ok_or("invalid arguments: --project is required")?;
-    let path = project::normalized_project_path(
-        &std::path::absolute(path).map_err(|error| error.to_string())?,
-    );
+    let path = project_target(
+        explicit_project.or_else(|| arguments.get("project_path").and_then(Value::as_str)),
+    )?
+    .ok_or(PROJECT_REQUIRED)?;
+    let path = project::normalized_project_path(&path);
     if definition.name == "render_project" {
         let request = (definition.validate)(arguments)
             .map_err(|error| format!("invalid arguments: {error}"))?;
@@ -624,19 +642,42 @@ fn resolve_addresses(
     if matches.get_one::<String>("body").is_some() && (item_id.is_some() || track_id.is_some()) {
         return Err("invalid arguments: --body conflicts with ID selector flags".into());
     }
-    if item_id.is_none() && track_id.is_none() {
-        return Ok(());
-    }
-    if arguments.get("address").is_some() || arguments.get("addresses").is_some() {
+    let has_address = arguments.get("address").is_some() || arguments.get("addresses").is_some();
+    if has_address && (item_id.is_some() || track_id.is_some()) {
         return Err("invalid arguments: ID selectors conflict with a complete address".into());
     }
+    let default_clip = if item_id.is_none()
+        && track_id.is_none()
+        && !has_address
+        && arguments.get("item_id").is_none()
+        && arguments.get("track_id").is_none()
+        && catalog::accepts_clip_default(schema.as_value())
+    {
+        std::env::var_os(CLIP_ENV)
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                id.to_str()
+                    .and_then(|id| id.parse::<uuid::Uuid>().ok())
+                    .ok_or_else(|| format!("invalid arguments: {CLIP_ENV} must be a clip UUID"))
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    if item_id.is_none() && track_id.is_none() && default_clip.is_none() {
+        return Ok(());
+    }
     if properties.contains_key("item_id") && !properties.contains_key("addresses") {
+        if let Some(id) = default_clip {
+            arguments["item_id"] = json!(id);
+        }
         return Ok(());
     }
     let item_id = item_id
         .map(|id| id.parse::<uuid::Uuid>())
         .transpose()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .or(default_clip);
     let track_id = track_id
         .map(|id| id.parse::<uuid::Uuid>())
         .transpose()

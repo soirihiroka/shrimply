@@ -53,30 +53,37 @@ impl NumericDomain {
                 number.value < bound || inclusive && number.value == bound
             })
     }
-    pub fn with_range(self, [min, max, step]: [Number; 3]) -> Result<Self, String> {
+    pub fn with_range(mut self, [min, max, step]: [Option<Number>; 3]) -> Result<Self, String> {
         if ![min, max, step]
             .into_iter()
+            .flatten()
             .all(|number| number.unit == self.unit && super::finite(&number.value))
         {
             return Err(
                 "numeric range arguments must be finite and use the annotated type's unit".into(),
             );
         }
-        if min.value > max.value || step.value <= Fraction::from(0) {
+        if min.zip(max).is_some_and(|(min, max)| min.value > max.value)
+            || step.is_some_and(|step| step.value <= Fraction::from(0))
+        {
             return Err("numeric ranges require min <= max and a positive step".into());
         }
-        if !self.contains(min)
-            || !self.contains(max)
-            || self.integer && step.value.fract() != Fraction::from(0)
+        if min.is_some_and(|min| !self.contains(min))
+            || max.is_some_and(|max| !self.contains(max))
+            || self.integer && step.is_some_and(|step| step.value.fract() != Fraction::from(0))
         {
             return Err("numeric range bounds and step must fit the annotated type".into());
         }
-        Ok(Self {
-            lower: Some((min.value, true)),
-            upper: Some((max.value, true)),
-            step: Some(Box::new(step.value)),
-            ..self
-        })
+        if let Some(min) = min {
+            self.lower = Some((min.value, true));
+        }
+        if let Some(max) = max {
+            self.upper = Some((max.value, true));
+        }
+        if let Some(step) = step {
+            self.step = Some(Box::new(step.value));
+        }
+        Ok(self)
     }
 
     pub fn step(&self) -> Option<Fraction> {
@@ -84,24 +91,32 @@ impl NumericDomain {
     }
 
     pub fn display_range(&self) -> Option<([Fraction; 3], &'static str)> {
-        let (min, true) = self.lower? else {
-            return None;
+        let ([min, max], step, suffix) = self.display_controls()?;
+        Some(([min?, max?, step?], suffix))
+    }
+
+    /// Convert inclusive editor bounds and step to the unit shown in the inspector.
+    pub fn display_controls(
+        &self,
+    ) -> Option<([Option<Fraction>; 2], Option<Fraction>, &'static str)> {
+        let display = |value| {
+            Number {
+                unit: self.unit,
+                value,
+            }
+            .display_parts()
+            .ok()
         };
-        let (max, true) = self.upper? else {
-            return None;
+        let (_, suffix) = display(0.into())?;
+        let step = self
+            .step()
+            .and_then(|step| display(step).map(|(step, _)| step));
+        let bound = |bound: Option<(Fraction, bool)>| match bound {
+            Some((value, true)) => display(value).map(|(value, _)| value),
+            _ => None,
         };
-        let [Ok((min, suffix)), Ok((max, _)), Ok((step, _))] =
-            [min, max, self.step()?].map(|value| {
-                Number {
-                    unit: self.unit,
-                    value,
-                }
-                .display_parts()
-            })
-        else {
-            return None;
-        };
-        Some(([min, max, step], suffix))
+        let bounds = [bound(self.lower), bound(self.upper)];
+        (bounds.iter().any(Option::is_some) || step.is_some()).then_some((bounds, step, suffix))
     }
 
     pub fn constrained(self, operator: &str, number: Number) -> Result<Self, String> {

@@ -37,12 +37,14 @@ function previewMarkup() {
 
 export type PlaygroundMode = "expression" | "animation";
 
-export function playgroundMarkup(source: string, mode: PlaygroundMode, highlighted?: string, active = true) {
+export function playgroundMarkup(source: string, mode: PlaygroundMode, {
+  highlighted, active = true, lineNumbers = false, foldControls = false,
+}: { highlighted?: string; active?: boolean; lineNumbers?: boolean; foldControls?: boolean } = {}) {
   const height = editorHeight(source.split("\n").length);
   const preview = mode === "animation";
   return `
   ${preview ? `<div class="ebi-preview-slot" ${active ? "data-loading" : "data-inactive"}>${previewMarkup()}</div>` : ""}
-  <div class="ebi-editor" style="--ebi-editor-height:${height}px">
+  <div class="ebi-editor"${lineNumbers ? " data-line-numbers" : ""}${foldControls ? " data-fold-controls" : ""} style="--ebi-editor-height:${height}px">
     ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
     <div class="ebi-editor-scroll" tabindex="-1"${highlighted === undefined ? "" : " hidden"}>
       <div class="ebi-editor-viewport">

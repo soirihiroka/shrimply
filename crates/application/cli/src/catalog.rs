@@ -3,6 +3,9 @@ use serde_json::Value;
 use shrimply_editing_api::commands::{COMMANDS, Command as Definition};
 use shrimply_editing_api::protocol::BuildVersion;
 
+pub(crate) const PROJECT_ENV: &str = "SHRIMPLY_PROJECT";
+pub(crate) const CLIP_ENV: &str = "SHRIMPLY_CLIP";
+
 const DISCOVERY: &str =
     "Start with shrimply cli search \"<task>\". Do not explore by chaining --help calls.
 Inspect a matched command with --help or shrimply schema <command>.";
@@ -15,8 +18,8 @@ pub fn cli() -> Command {
                 .long("project")
                 .alias("project-path")
                 .global(true)
-                .value_name("PATH")
-                .help("Explicit project target; relative paths are accepted"),
+                .value_name("PROJECT")
+                .help(format!("Local project path or shared target. Defaults to {PROJECT_ENV}")),
         )
         .arg(
             Arg::new("dry-run")
@@ -138,18 +141,27 @@ fn leaf(name: &str, definition: &Definition) -> Command {
             Arg::new("render_project_path")
                 .value_name("PROJECT")
                 .index(1)
-                .help("Shrimply .shrimp project (or use --project)"),
+                .help(format!(
+                    "Project target, also selectable with --project or {PROJECT_ENV}"
+                )),
         );
     }
     command = command.arg(Arg::new("body").long("body").help(
         "Complete JSON operation arguments, @file, or @- for stdin; conflicts with operation flags",
     ));
     if fields.contains("address") || fields.contains("addresses") {
+        let accepts_default = accepts_clip_default(schema.as_value());
+        let description = if accepts_default {
+            format!("Resolve a unique clip presentation. Defaults to {CLIP_ENV}")
+        } else {
+            "Resolve a unique clip presentation".into()
+        };
         if !fields.contains("item_id") {
-            command =
-                command.arg(Arg::new("item_id").long("item-id").help(
-                    "Resolve a unique clip presentation; ambiguity returns concrete addresses",
-                ));
+            command = command.arg(Arg::new("item_id").long("item-id").help(description));
+        } else if accepts_default {
+            command = command.mut_arg("item_id", |arg| {
+                arg.help(format!("Clip UUID. Defaults to {CLIP_ENV}"))
+            });
         }
         if !fields.contains("track_id") {
             command = command.arg(
@@ -176,6 +188,18 @@ fn leaf(name: &str, definition: &Definition) -> Command {
         );
     }
     command
+}
+
+pub(crate) fn accepts_clip_default(schema: &Value) -> bool {
+    let properties = &schema["properties"];
+    let clip = |property: &Value| property["$ref"] == "#/$defs/ItemAddress";
+    let address = &properties["address"];
+    clip(address)
+        || clip(&properties["addresses"]["items"])
+        || (properties.get("item_id").is_some()
+            && address["anyOf"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(clip)))
 }
 
 pub fn is_boolean(property: &Value) -> bool {

@@ -27,6 +27,7 @@ struct CodeEditorState {
     std::optional<int> touch;
     std::optional<QPointF> hover;
     QTimer copilot;
+    QTimer motion;
 };
 
 static rust::Str utf8(const QByteArray &text) {
@@ -100,6 +101,12 @@ CodeEditorItem::CodeEditorItem(QQuickItem *parent)
     state_->copilot.setInterval(60);
     connect(&state_->copilot, &QTimer::timeout, this, [this] {
         if (state_->editor->tick_copilot()) refresh();
+    });
+    state_->motion.setInterval(16);
+    connect(&state_->motion, &QTimer::timeout, this, [this] {
+        const auto frame = state_->editor->tick();
+        if (!frame.pending) state_->motion.stop();
+        if (frame.redraw) refresh();
     });
 }
 
@@ -177,6 +184,7 @@ void CodeEditorItem::refresh() {
     if (size.isEmpty()) return;
     if (image_.size() != size) image_ = QImage(size, QImage::Format_ARGB32_Premultiplied);
     if (image_.isNull()) return;
+    if (!state_->motion.isActive() && state_->editor->tick().pending) state_->motion.start();
     state_->editor->draw({image_.bits(), static_cast<size_t>(image_.sizeInBytes())},
         size.width(), size.height(), image_.bytesPerLine(), scale, dark_);
     update();
@@ -338,12 +346,13 @@ void CodeEditorItem::mouseMoveEvent(QMouseEvent *event) {
 
 void CodeEditorItem::mouseReleaseEvent(QMouseEvent *event) {
     state_->editor->pointer_up(utf8(pointerJson(event->position(), event->timestamp(), event->modifiers())));
-    emit hoverTextChanged();
+    refresh();
     event->accept();
 }
 
 void CodeEditorItem::mouseUngrabEvent() {
     state_->editor->pointer_cancel(utf8(pointerJson({}, 0)));
+    refresh();
 }
 
 void CodeEditorItem::touchUngrabEvent() {
@@ -371,8 +380,8 @@ void CodeEditorItem::touchEvent(QTouchEvent *event) {
             if (state_->editor->pointer_up(utf8(json))) {
                 forceActiveFocus(Qt::MouseFocusReason);
                 QGuiApplication::inputMethod()->show();
-                refresh();
             }
+            refresh();
         } else if (state_->editor->pointer_move(utf8(json))) {
             refresh();
         } else {

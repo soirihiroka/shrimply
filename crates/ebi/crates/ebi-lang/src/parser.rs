@@ -1400,20 +1400,8 @@ impl Parser<'_> {
             )
         } else if self.eat(Keyword::Sig.text()) {
             TypeExpr::Signal(Box::new(self.type_expression(3)?))
-        } else if self
-            .rest()
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-        {
-            let expression = self.atom()?;
-            let ExprKind::Number(text) = expression.kind else {
-                unreachable!("numeric type argument")
-            };
-            let length = ebi_core::Number::parse(&text)
-                .and_then(ebi_core::Number::usize)
-                .map_err(|reason| self.error(format!("List length {reason}")))?;
-            TypeExpr::ConstLength(length)
+        } else if Self::after_numeric_literal(self.rest()).is_some() {
+            TypeExpr::NumericArgument(self.numeric_type_literal()?)
         } else if self.quoted() {
             let expression = self.string_expression()?;
             match expression.kind {
@@ -1468,34 +1456,14 @@ impl Parser<'_> {
                     span: type_span,
                 });
             }
-            if self.numeric_range_ahead() {
-                self.expect("<")?;
-                let min = self.numeric_type_literal()?;
-                self.skip_lines();
-                self.expect(",")?;
-                let max = self.numeric_type_literal()?;
-                self.skip_lines();
-                self.expect(",")?;
-                let step = self.numeric_type_literal()?;
-                self.skip_lines();
-                self.expect(">")?;
-                TypeExpr::NumericRange(
-                    Box::new(TypeExpr::Named(name, vec![])),
-                    Box::new([min, max, step]),
-                )
+            let args = if self.is("<")
+                && (self.numeric_range_ahead() || !self.numeric_refinement_ahead())
+            {
+                self.call_type_arguments()?.0
             } else {
-                let mut args = vec![];
-                if self.is("<") && !self.numeric_refinement_ahead() && self.eat("<") {
-                    loop {
-                        args.push(self.ty()?);
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    self.expect(">")?;
-                }
-                TypeExpr::Named(name, args)
-            }
+                vec![]
+            };
+            TypeExpr::Named(name, args)
         };
         while self.numeric_refinement_ahead() {
             let operator = ["<=", ">=", "==", "<", ">"]
@@ -1587,8 +1555,16 @@ impl Parser<'_> {
             .strip_prefix('<')
             .and_then(Self::after_numeric_literal)
             .and_then(|rest| rest.strip_prefix(','))
-            .and_then(Self::after_numeric_literal)
-            .is_some_and(|rest| rest.starts_with(','))
+            .is_some_and(|rest| {
+                let rest = Self::skip_numeric_type_trivia(rest);
+                Self::after_numeric_literal(rest).is_some_and(|rest| rest.starts_with(','))
+                    || ["min", "max", "step"].iter().any(|name| {
+                        rest.strip_prefix(name)
+                            .and_then(|rest| Self::skip_numeric_type_trivia(rest).strip_prefix('='))
+                            .and_then(Self::after_numeric_literal)
+                            .is_some()
+                    })
+            })
     }
     fn after_numeric_literal(rest: &str) -> Option<&str> {
         let rest = Self::skip_numeric_type_trivia(rest);
@@ -1716,10 +1692,34 @@ impl Parser<'_> {
     }
     fn call_type_arguments(&mut self) -> Result<(Vec<TypeExpr>, usize), Diagnostic> {
         self.expect("<")?;
+        let parse_argument = |parser: &mut Self| {
+            parser.skip_lines();
+            if Self::after_numeric_literal(parser.rest()).is_some() {
+                Ok(TypeExpr::NumericArgument(parser.numeric_type_literal()?))
+            } else {
+                parser.ty()
+            }
+        };
         let mut types = Vec::new();
         loop {
-            types.push(self.ty()?);
+            let candidate = parse_argument(self)?;
+            let arg = if self.eat("=") {
+                let TypeExpr::Named(name, args) = candidate else {
+                    return Err(self.error("named type argument requires a parameter name"));
+                };
+                if !args.is_empty() || name.contains('.') {
+                    return Err(self.error("named type argument requires a parameter name"));
+                }
+                TypeExpr::NamedArgument(name, Box::new(parse_argument(self)?))
+            } else {
+                candidate
+            };
+            types.push(arg);
             if !self.eat(",") {
+                break;
+            }
+            self.skip_lines();
+            if self.rest().starts_with('>') {
                 break;
             }
         }
