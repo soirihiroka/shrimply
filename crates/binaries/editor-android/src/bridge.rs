@@ -32,6 +32,7 @@ use std::{
 const ANDROID_LOG_INFO: i32 = 4;
 use crate::input::{INPUT_STRIDE, MAX_INPUT_VALUES};
 const BENCHMARK_FRAMES: usize = 1200;
+const PREVIEW_ROLE: usize = 1;
 // Keep only neighboring graph areas warm when lazy inspector rows leave composition.
 const MAX_IDLE_GRAPH_SURFACES: usize = 2;
 const FRAME_BUDGET_NS: u128 = 1_000_000_000 / 60;
@@ -902,7 +903,7 @@ fn run_project(
                 last_preview = Some(preview.clone());
                 publish_frame(
                     &targets,
-                    1,
+                    PREVIEW_ROLE,
                     Frame {
                         size: (preview_viewport.width, preview_viewport.height),
                         palette: runtime.native_palette,
@@ -989,6 +990,7 @@ fn shared_wgpu() -> Result<&'static shrimply_gpu_vulkan::SharedContext, String> 
 fn create_presenter(
     context: &shrimply_gpu_vulkan::SharedContext,
     window: &NativeWindow,
+    role: usize,
 ) -> Result<SurfacePresenter, String> {
     use wgpu::rwh;
     let handle = rwh::AndroidNdkWindowHandle::new(window.ptr().cast());
@@ -1010,6 +1012,11 @@ fn create_presenter(
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureFormat::Bgra8Unorm,
         ],
+        if role == PREVIEW_ROLE {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        },
     )
 }
 
@@ -1070,7 +1077,8 @@ impl RenderState {
             && let Some(window) = self.window.as_ref()
         {
             let context = shared_wgpu().expect("initialize Android WebGPU context");
-            let presenter = create_presenter(context, window).expect("create Android surface");
+            let presenter =
+                create_presenter(context, window, self.role).expect("create Android surface");
             let format = presenter.format();
             if self.gpu.as_ref().is_none_or(|gpu| gpu.format() != format) {
                 self.gpu = Some(GpuRenderer::new(
@@ -1180,11 +1188,9 @@ impl RenderState {
                 .0;
         }
         drop(slot);
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|frame| frame.size == (self.width, self.height) || self.role == 1)
-        {
+        if self.current.as_ref().is_some_and(|frame| {
+            frame.size == (self.width, self.height) || self.role == PREVIEW_ROLE
+        }) {
             let presented = self.draw_current() || self.draw_current();
             self.dirty = !presented;
         } else {
@@ -1292,7 +1298,8 @@ fn run_render(worker: RenderWorker) {
             state.dirty = false;
             continue;
         };
-        if role != 1 && frame.size != (0, 0) && frame.size != (state.width, state.height) {
+        if role != PREVIEW_ROLE && frame.size != (0, 0) && frame.size != (state.width, state.height)
+        {
             state.dirty = false;
             continue;
         }
