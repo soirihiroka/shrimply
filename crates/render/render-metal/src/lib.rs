@@ -143,21 +143,8 @@ impl Renderer {
         if size.0 == 0 || size.1 == 0 || length != buffer.metal().length() {
             return Err("Presentation dimensions do not match the composite buffer".into());
         }
-        let descriptor = unsafe {
-            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                MTLPixelFormat::RGBA8Unorm,
-                size.0 as usize,
-                size.1 as usize,
-                true,
-            )
-        };
-        descriptor.setStorageMode(MTLStorageMode::Private);
-        descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        let texture = self
-            .context
-            .device
-            .newTextureWithDescriptor(&descriptor)
-            .ok_or("Could not allocate the presentation texture")?;
+        let texture =
+            self.new_presentation_texture(size, mipmapped, MTLTextureUsage::ShaderRead)?;
         let command = self
             .context
             .queue
@@ -187,6 +174,28 @@ impl Renderer {
         blit.endEncoding();
         command.commit();
         Ok((texture, Submission::new(command, vec![buffer.clone()])))
+    }
+
+    fn new_presentation_texture(
+        &self,
+        size: (u32, u32),
+        mipmapped: bool,
+        usage: MTLTextureUsage,
+    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>, String> {
+        let descriptor = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Unorm,
+                size.0 as usize,
+                size.1 as usize,
+                true,
+            )
+        };
+        descriptor.setStorageMode(MTLStorageMode::Private);
+        descriptor.setUsage(usage);
+        self.context
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .ok_or_else(|| "Could not allocate the presentation texture".into())
     }
 }
 
@@ -286,10 +295,11 @@ impl Renderer {
         Ok((output, submission))
     }
 
-    /// Compile the complete built-in pipeline set on the renderer's owning worker.
+    /// Compile the kernels used by ordinary video and still preview frames.
     pub fn warmup(&mut self) -> Result<(), String> {
         for kernel in [
             "video_texture_to_rgba",
+            "composite_normal_rgba_texture",
             "composite_normal_rgba",
             "composite_nv12_layers",
         ] {
@@ -705,6 +715,65 @@ impl Renderer {
         background: u32,
         transforms: &[shrimply_render_core::math::Mat3],
     ) -> Result<Frame, String> {
+        let (output, submission) =
+            self.composite_output(layers, (width, height), background, transforms, None)?;
+        Ok(Frame {
+            submission,
+            output: output.expect("allocated Metal composite buffer"),
+        })
+    }
+
+    /// Render a standard preview directly into the shader-readable display
+    /// texture. Accurate export and other kernels still use buffer outputs.
+    pub fn composite_presentation_texture(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        size: (u32, u32),
+        background: u32,
+    ) -> Result<Option<(Retained<ProtocolObject<dyn MTLTexture>>, Vec<Submission>)>, String> {
+        if layers.is_empty()
+            || !layers
+                .iter()
+                .all(|(parameters, _)| shrimply_render_core::normal_rgba_layer(parameters))
+            || layers.iter().all(|(parameters, _)| {
+                shrimply_render_core::aligned_rgba_region(parameters, [size.0, size.1]).is_some()
+            })
+        {
+            return Ok(None);
+        }
+        let texture = self.new_presentation_texture(
+            size,
+            true,
+            MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
+        )?;
+        let (_, composite) =
+            self.composite_output(layers, size, background, &[], Some(&texture))?;
+        let mut submissions = vec![composite];
+        if texture.mipmapLevelCount() > 1 {
+            let command = self
+                .context
+                .queue
+                .commandBuffer()
+                .ok_or("Could not create the mipmap command")?;
+            let blit = command
+                .blitCommandEncoder()
+                .ok_or("Could not create the mipmap encoder")?;
+            blit.generateMipmapsForTexture(&texture);
+            blit.endEncoding();
+            command.commit();
+            submissions.push(Submission::new(command, Vec::new()));
+        }
+        Ok(Some((texture, submissions)))
+    }
+
+    fn composite_output(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        (width, height): (u32, u32),
+        background: u32,
+        transforms: &[shrimply_render_core::math::Mat3],
+        target: Option<&ProtocolObject<dyn MTLTexture>>,
+    ) -> Result<(Option<Buffer>, Submission), String> {
         u32::try_from(transforms.len())
             .map_err(|_| "Motion transform count exceeds the shared ABI")?;
         if transforms.iter().any(|transform| !transform.is_finite()) {
@@ -714,12 +783,18 @@ impl Renderer {
             .checked_mul(height as usize)
             .ok_or("Canvas size overflow")?;
         u32::try_from(count).map_err(|_| "Canvas exceeds the shared kernels' pixel index range")?;
-        let output = self.allocate(
-            count
-                .checked_mul(size_of::<u32>())
-                .ok_or("Canvas byte size overflow")?,
-        )?;
-        let mut resources = vec![output.clone()];
+        let output = if target.is_none() {
+            Some(
+                self.allocate(
+                    count
+                        .checked_mul(size_of::<u32>())
+                        .ok_or("Canvas byte size overflow")?,
+                )?,
+            )
+        } else {
+            None
+        };
+        let mut resources = output.iter().cloned().collect::<Vec<_>>();
         let mut parameters = Vec::with_capacity(layers.len());
         for (params, buffer) in layers {
             if params.opacity.clamp(0.0, 1.0) <= 0.0 {
@@ -781,10 +856,11 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let normal = !parameters.is_empty()
-            && parameters
-                .iter()
-                .all(shrimply_render_core::normal_rgba_layer);
+        let normal = target.is_some()
+            || (!parameters.is_empty()
+                && parameters
+                    .iter()
+                    .all(shrimply_render_core::normal_rgba_layer));
         let transforms_address = if normal || transforms.is_empty() {
             0
         } else {
@@ -801,7 +877,9 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let mut arguments = self.arguments(if normal {
+        let mut arguments = self.arguments(if target.is_some() {
+            "composite_normal_rgba_texture"
+        } else if normal {
             "composite_normal_rgba"
         } else {
             "composite_nv12_layers"
@@ -809,8 +887,10 @@ impl Renderer {
         arguments
             .set("layers", &layers_address.to_ne_bytes())?
             .set("layer_count", &(parameters.len() as u64).to_ne_bytes())?
-            .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
+        if let Some(output) = output.as_ref() {
+            arguments.set("output", &output.address().to_ne_bytes())?;
+        }
         let extent = if normal {
             arguments
                 .set("width", &width.to_ne_bytes())?
@@ -824,7 +904,13 @@ impl Renderer {
             [count, 1, 1]
         };
         // All indirect addresses refer to the validated buffers retained above.
-        let submission = unsafe { self.dispatch(arguments, resources, extent)? };
-        Ok(Frame { submission, output })
+        let submission = unsafe {
+            if let Some(target) = target {
+                self.dispatch_with_textures(arguments, resources, extent, &[("target", target)])?
+            } else {
+                self.dispatch(arguments, resources, extent)?
+            }
+        };
+        Ok((output, submission))
     }
 }

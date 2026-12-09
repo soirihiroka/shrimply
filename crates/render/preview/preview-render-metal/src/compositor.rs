@@ -38,7 +38,7 @@ pub(super) struct Pending {
     loading: bool,
     contains_live_input: bool,
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
-    buffer: shrimply_render_metal::Buffer,
+    buffer: Option<shrimply_render_metal::Buffer>,
     texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     width: u32,
     height: u32,
@@ -354,7 +354,7 @@ impl Compositor {
                         time: pending.time,
                         accuracy: pending.accuracy,
                         loading: pending.loading,
-                        buffer: pending.buffer,
+                        buffer: pending.buffer.expect("accurate Metal capture buffer"),
                         size: (pending.width, pending.height),
                     });
                 }
@@ -434,24 +434,35 @@ impl Compositor {
         self.retain_used_sources(&used_manim);
         let compute = self.compute.as_mut().expect("initialized Metal compositor");
         let background = u32::from(self.background_alpha) << 24;
-        let buffer = if shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
-            && (display || matches!(plan.layers[0].source, Source::Image(_)))
-        {
-            layers.swap_remove(0).1
-        } else {
-            let (buffer, submission) = compute
-                .composite_buffers(&layers, plan.width, plan.height, background)?
-                .into_parts();
-            effect_submissions.push(submission);
-            buffer
-        };
-        let texture = if display {
-            let (texture, presentation) =
-                compute.presentation_texture(&buffer, (plan.width, plan.height))?;
-            effect_submissions.push(presentation);
-            Some(texture)
+        let size = (plan.width, plan.height);
+        let direct = shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
+            && (display || matches!(plan.layers[0].source, Source::Image(_)));
+        let rendered_texture = if display && !direct {
+            compute.composite_presentation_texture(&layers, size, background)?
         } else {
             None
+        };
+        let (buffer, texture) = if let Some((texture, submissions)) = rendered_texture {
+            effect_submissions.extend(submissions);
+            (None, Some(texture))
+        } else {
+            let buffer = if direct {
+                layers.swap_remove(0).1
+            } else {
+                let (buffer, submission) = compute
+                    .composite_buffers(&layers, size.0, size.1, background)?
+                    .into_parts();
+                effect_submissions.push(submission);
+                buffer
+            };
+            let texture = if display {
+                let (texture, presentation) = compute.presentation_texture(&buffer, size, true)?;
+                effect_submissions.push(presentation);
+                Some(texture)
+            } else {
+                None
+            };
+            (Some(buffer), texture)
         };
         Ok(Some(Pending {
             request_id,

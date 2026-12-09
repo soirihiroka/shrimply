@@ -67,7 +67,7 @@ impl ExportRenderer {
 
 #[derive(Clone)]
 pub struct Frame {
-    pub(crate) buffer: shrimply_render_metal::Buffer,
+    buffer: Option<shrimply_render_metal::Buffer>,
     pub(crate) texture: Retained<ProtocolObject<dyn MTLTexture>>,
     pub size: (u32, u32),
     contains_live_input: bool,
@@ -78,6 +78,16 @@ pub struct Frame {
 // publication on; no command encoder or drawing context crosses threads.
 unsafe impl Send for Frame {}
 
+impl Frame {
+    fn capture_rgba(&self) -> Result<RgbaFrame, String> {
+        if let Some(buffer) = &self.buffer {
+            capture::rgba(buffer, self.size)
+        } else {
+            capture::texture(&self.texture, self.size)
+        }
+    }
+}
+
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
     fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
         if self.contains_live_input {
@@ -86,7 +96,7 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
         let frame = Mutex::new(self.clone());
         Some(Arc::new(move || {
             let frame = frame.lock().expect("Metal preview capture poisoned");
-            capture::rgba(&frame.buffer, frame.size)?.png()
+            frame.capture_rgba()?.png()
         }))
     }
 }
@@ -113,9 +123,7 @@ impl Presenter {
     /// Read CPU pixels only when the user explicitly captures the displayed frame.
     pub fn capture_rgba(&self) -> Result<Option<RgbaFrame>, String> {
         match &self.frame {
-            Some(PresentedFrame::Image(frame)) => {
-                capture::rgba(&frame.buffer, frame.size).map(Some)
-            }
+            Some(PresentedFrame::Image(frame)) => frame.capture_rgba().map(Some),
             Some(PresentedFrame::Clear(size)) => Ok(Some(RgbaFrame::transparent(*size))),
             None => Ok(None),
         }

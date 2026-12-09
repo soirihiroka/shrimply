@@ -969,15 +969,9 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   return value / total;
 }
 
-[shader("compute")][numthreads(16, 8, 1)]
-void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
-                           uniform Nv12LayerParams *layers,
-                           uniform BufferIndex layer_count,
-                           uniform uint *output, uniform uint width,
-                           uniform uint height, uniform uint background) {
-  if (id.x >= width || id.y >= height)
-    return;
-  float2 point = float2(id.xy) + 0.5f;
+uint composite_normal_rgba_pixel(uint2 id, Nv12LayerParams *layers,
+                                 BufferIndex layer_count, uint background) {
+  float2 point = float2(id) + 0.5f;
   uint pixel = background;
   for (BufferIndex index = 0; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
@@ -989,8 +983,35 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
     pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
         LayerBlendMode::Normal, source.a * layer.opacity, true));
   }
-  output[id.y * width + id.x] = pixel;
+  return pixel;
 }
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
+                           uniform Nv12LayerParams *layers,
+                           uniform BufferIndex layer_count,
+                           uniform uint *output, uniform uint width,
+                           uniform uint height, uniform uint background) {
+  if (id.x < width && id.y < height)
+    output[id.y * width + id.x] =
+        composite_normal_rgba_pixel(id.xy, layers, layer_count, background);
+}
+
+#if !defined(SHRIMPLY_VULKAN)
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_normal_rgba_texture(uint3 id : SV_DispatchThreadID,
+                                   uniform Nv12LayerParams *layers,
+                                   uniform BufferIndex layer_count,
+                                   uniform RWTexture2D<float4> target,
+                                   uniform uint width, uniform uint height,
+                                   uniform uint background) {
+  if (id.x < width && id.y < height) {
+    Color pixel = color_from_rgba(
+        composite_normal_rgba_pixel(id.xy, layers, layer_count, background));
+    target[id.xy] = float4(pixel.r, pixel.g, pixel.b, pixel.a);
+  }
+}
+#endif
 
 #if defined(SHRIMPLY_VULKAN)
 uint aligned_rgba(Nv12LayerParams p, uint2 pixel) {
