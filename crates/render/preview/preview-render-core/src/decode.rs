@@ -238,7 +238,7 @@ impl Decoder {
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
         if matches!(
             source.native().format(),
-            Pixel::CUDA | Pixel::VAAPI | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
+            Pixel::CUDA | Pixel::VAAPI | Pixel::VULKAN | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
         ) {
             shrimply_profiling::increment("Video decode / Hardware frames for preview");
             return Ok(DecodedImage::Video(source.clone()));
@@ -261,7 +261,7 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
     }
     #[cfg(any(target_os = "linux", windows))]
     {
-        ika_video_render::decoder_backend()
+        ika_video_render::decoder_backend(_parameters)
     }
     #[cfg(target_os = "macos")]
     {

@@ -22,7 +22,7 @@ fn main() -> Result<(), String> {
     let mut decoder = VideoDecoderSession::open(
         &Asset::new(path).snapshot()?,
         0,
-        |_| ika_video_render::decoder_backend(),
+        ika_video_render::decoder_backend,
         None,
     )?;
     let mut renderer = Renderer::new()?;
