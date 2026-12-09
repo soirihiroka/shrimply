@@ -1035,12 +1035,19 @@ impl AudioDecoderSession {
         };
         if item.speed_method == AudioSpeedMethod::PreservePitch
             && !is_default_speed(processing_speed)
-            && let Some((_, source_limit)) = contiguous_source_range(item, timeline_start, item.end)
+            // Extreme tempo chains can produce excessive output from one input batch.
+            && processing_speed >= Fraction::new_raw(1, 4)
+            && processing_speed <= Fraction::from(4_u8)
+            && let Some(source_limit) = contiguous_source_range(item, timeline_start, item.end)
+                .map(|(_, end)| end.as_sample_frame(self.sample_rate))
+            && source_start != source_limit
         {
             let reverse_offset = u64::from(backwards);
-            let source_limit = source_limit
+            let source_limit = source_limit.saturating_add(reverse_offset);
+            let source_chunk = scaled_time_delta(Time::from_fraction(1, 10), processing_speed)
                 .as_sample_frame(self.sample_rate)
-                .saturating_add(reverse_offset);
+                .min(u64::from(self.sample_rate / 10))
+                .max(1);
             let result = (|| {
                 let mut tempo = match self.clip_tempo.take() {
                     Some(tempo)
@@ -1065,7 +1072,7 @@ impl AudioDecoderSession {
                     let frames = tempo
                         .source_cursor
                         .abs_diff(tempo.source_limit)
-                        .min(u64::from((self.sample_rate / 10).max(1)));
+                        .min(source_chunk);
                     let (start, next) = if backwards {
                         let start = tempo.source_cursor - frames;
                         (start, start)
@@ -1797,7 +1804,11 @@ mod tempo_tests {
                 } else {
                     Time::ZERO
                 })
-                .playback_speed(Fraction::new_raw(3 * direction, 2))
+                .playback_speed(if direction < 0 {
+                    -Fraction::new_raw(3, 2)
+                } else {
+                    Fraction::new_raw(3, 2)
+                })
                 .speed_method(AudioSpeedMethod::PreservePitch)
                 .file(path.as_path())
                 .build();
