@@ -112,6 +112,12 @@ pub struct RasterKey {
 }
 
 impl GeneratedVisual for PreparedShape {
+    fn supports_local_raster(&self) -> bool {
+        let shape = &self.shape;
+        shape.shadow_color.a == 0
+            || !generated::has_shadow(shape.shadow_offset, shape.shadow_width, shape.shadow_blur)
+    }
+
     fn cache_key(&self) -> Option<CanvasContentKey> {
         if self.transition.is_some() {
             return None;
@@ -323,9 +329,7 @@ fn resolve_shape_draw(
 fn draw_shadow(canvas: &Canvas, shape: &ShapeDraw, path: &Path, opacity: f32) {
     if shape.shadow_color.a == 0
         || opacity <= 0.
-        || (shape.shadow_offset.length_squared() <= f32::EPSILON
-            && shape.shadow_width <= 0.
-            && shape.shadow_blur <= 0.)
+        || !generated::has_shadow(shape.shadow_offset, shape.shadow_width, shape.shadow_blur)
     {
         return;
     }

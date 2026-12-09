@@ -135,6 +135,13 @@ pub struct RasterKey {
 }
 
 impl GeneratedVisual for PreparedText {
+    fn supports_local_raster(&self) -> bool {
+        let text = &self.draw;
+        text.color_glyphs.is_none()
+            && (text.shadow_color.a == 0
+                || !generated::has_shadow(text.shadow_offset, text.shadow_width, text.shadow_blur))
+    }
+
     fn record(
         &self,
         render_size: CanvasSize,
@@ -216,6 +223,10 @@ pub struct MaskedTextFrame<T, M> {
 impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> GeneratedVisual
     for MaskedTextFrame<T, M>
 {
+    fn supports_local_raster(&self) -> bool {
+        self.masks.as_ref().is_empty() && self.frame.borrow().supports_local_raster()
+    }
+
     fn record(
         &self,
         render_size: CanvasSize,
@@ -567,9 +578,7 @@ impl TextRendering<'_> {
     fn shadow(&self, path: &Path, color: Color) {
         let text = self.text;
         if color.a <= 0.
-            || (text.shadow_offset.length_squared() <= f32::EPSILON
-                && text.shadow_width <= 0.
-                && text.shadow_blur <= 0.)
+            || !generated::has_shadow(text.shadow_offset, text.shadow_width, text.shadow_blur)
         {
             return;
         }

@@ -1,5 +1,5 @@
 use super::{Renderer, generated, wgpu};
-use crate::generated::{CanvasExtent, GeneratedFrame, Source};
+use crate::generated::{CanvasExtent, CanvasRecording, GeneratedFrame, Source};
 use ebi_runtime::ebi_render::VideoFrame;
 use ika::gpu::scene::Region;
 use shrimply_gpu_vulkan::{HardwareInput, HardwareOutput, SyncFd, device_for_uuid};
@@ -35,9 +35,13 @@ impl AndroidOutput {
         frame: &GeneratedFrame,
         extent: CanvasExtent,
         premultiplied: bool,
+        recording: Option<CanvasRecording>,
         mut upload: impl FnMut(&VideoFrame, &HardwareInput, Option<SyncFd>) -> Result<SyncFd, String>,
     ) -> Result<(&HardwareOutput, Region, SyncFd), String> {
-        let recording = frame.record_canvas(extent)?;
+        let recording = match recording {
+            Some(recording) => Some(recording),
+            None => frame.record_canvas(extent)?,
+        };
         let region = recording.as_ref().map_or_else(
             || Region::full(generated::size(frame.render_size)),
             |(_, region)| *region,
