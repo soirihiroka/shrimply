@@ -206,6 +206,9 @@ open class SettingsActivity : ComponentActivity() {
             val interactive = command.optString("action") !in listOf("font_visible", "font_search")
             if (interactive) busy = true
             return try {
+                if (command.optString("action") == "project_server_check" ||
+                    command.optString("action") == "server_config" && command.optString("kind") == "project")
+                    projectServerAccess()
                 val result = model.settings.request(command)
                 if (result.has("show_in_files")) files.showInFiles(result.getString("show_in_files"))
                 if (interactive) failure = null
@@ -338,6 +341,17 @@ open class SettingsActivity : ComponentActivity() {
                 }
                 else -> controls(sections)
             }
+        }
+        current?.optJSONObject("server_config").takeIf { handlesPrompts }?.let { config ->
+            val close = { send(config.getJSONObject("close_command")) }
+            AlertDialog(onDismissRequest = close, title = { Text(config.getString("title")) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        controls(config.getJSONArray("controls").objects())
+                    }
+                },
+                confirmButton = { Button(onClick = close) { Text(config.getString("close_label")) } })
         }
         current?.optJSONObject("dialog").takeIf { handlesPrompts }?.let { dialog ->
             val close = { send(dialog.getJSONObject("command")) }

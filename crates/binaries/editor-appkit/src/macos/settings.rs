@@ -57,6 +57,13 @@ unsafe extern "C" {
         section: isize,
         scroll_request: u64,
     );
+    fn shrimply_settings_server_config(
+        host: *const c_void,
+        owner: *const c_void,
+        title: *const c_void,
+        sections: *const c_void,
+        close_label: *const c_void,
+    );
     fn shrimply_settings_editor_show(
         host: *const c_void,
         owner: *const c_void,
@@ -143,6 +150,7 @@ pub struct PreferencesIvars {
     scroll_request: Cell<u64>,
     selected: Cell<usize>,
     displayed: RefCell<Value>,
+    server_config: RefCell<Value>,
     lists: RefCell<Vec<SettingsList>>,
     editor_command: RefCell<Option<Value>>,
     signing_in: Cell<bool>,
@@ -336,6 +344,14 @@ define_class!(
             self.apply_request(&command, true);
         }
 
+        #[unsafe(method(dismissServerConfig))]
+        fn dismiss_server_config(&self) {
+            let close = self.ivars().server_config.borrow()["close_command"].clone();
+            if close.is_object() {
+                self.apply(&close);
+            }
+        }
+
         #[unsafe(method(dismissSettingsEditor))]
         fn dismiss_settings_editor(&self) {
             self.ivars().editor_command.take();
@@ -376,6 +392,7 @@ impl SettingsWindow {
             scroll_request: Cell::new(0),
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
+            server_config: RefCell::new(Value::Null),
             lists: RefCell::new(Vec::new()),
             editor_command: RefCell::new(None),
             signing_in: Cell::new(false),
@@ -774,6 +791,7 @@ impl SettingsWindow {
         if status["pending"] == false && self.ivars().signing_in.replace(false) {
             self.update_editor(false, status["error"].as_str());
         }
+        self.render_server_config(&document["server_config"], &layout.form);
         let index = self.ivars().selected.get();
         self.update_navigation(&layout.navigation, &document["search_results"], index);
         let page = &items(&document["controls"])[index];
@@ -794,49 +812,7 @@ impl SettingsWindow {
                 .find(|list| list.table == table)
                 .map(|list| list.kind)
         });
-        let mut scroll_section = -1;
-        let sections: Vec<Retained<FormParts>> = items(&page["controls"])
-            .iter()
-            .enumerate()
-            .filter(|(_, section)| {
-                !items(&section["controls"]).is_empty() || section["header_action"].is_object()
-            })
-            .enumerate()
-            .map(|(index, (source, section))| {
-                if target_section == Some(source) {
-                    scroll_section = index as isize;
-                }
-                let title = NSString::from_str(if section["label"] == page["label"] {
-                    ""
-                } else {
-                    string(&section["label"])
-                });
-                let controls = items(&section["controls"]);
-                let mut rows = Vec::new();
-                for control in controls {
-                    if control["widget"] == "settings_list" {
-                        rows.push(self.settings_list(control, &previous_lists));
-                        if let Some(description) = control["add"]["body"].as_str() {
-                            rows.push(settings_row("", description, None));
-                        }
-                    } else {
-                        rows.push(self.control(control));
-                    }
-                }
-                let action = section["header_action"]
-                    .is_object()
-                    .then(|| self.command_button(&section["header_action"]));
-                let heading: Vec<&AnyObject> = std::iter::once(title.as_ref())
-                    .chain(action.as_ref().map(|button| button.view().as_ref()))
-                    .collect();
-                let heading = NSArray::from_slice(&heading);
-                let contents: Vec<&AnyObject> = std::iter::once(heading.as_ref())
-                    .chain(rows.iter().map(|row| (**row).as_ref()))
-                    .collect();
-                NSArray::from_slice(&contents)
-            })
-            .collect();
-        let sections = NSArray::from_retained_slice(&sections);
+        let (sections, scroll_section) = self.form_sections(page, &previous_lists, target_section);
         let page = NSString::from_str(id);
         let scroll_request = self.ivars().scroll_request.get() + u64::from(scroll_section >= 0);
         self.ivars().scroll_request.set(scroll_request);
@@ -860,6 +836,79 @@ impl SettingsWindow {
                 layout.window.makeFirstResponder(Some(&list.table));
             }
         }
+    }
+
+    fn render_server_config(&self, config: &Value, form: &NSView) {
+        if *self.ivars().server_config.borrow() == *config {
+            return;
+        }
+        self.ivars().server_config.replace(config.clone());
+        let title = config["title"].as_str().map(NSString::from_str);
+        let close = NSString::from_str(string(&config["close_label"]));
+        let (sections, _) = self.form_sections(config, &[], None);
+        unsafe {
+            shrimply_settings_server_config(
+                std::ptr::from_ref(form).cast(),
+                std::ptr::from_ref(self).cast(),
+                title
+                    .as_ref()
+                    .map_or(std::ptr::null(), |value| Retained::as_ptr(value).cast()),
+                Retained::as_ptr(&sections).cast(),
+                Retained::as_ptr(&close).cast(),
+            );
+        }
+    }
+
+    fn form_sections(
+        &self,
+        page: &Value,
+        previous_lists: &[SettingsList],
+        target_section: Option<usize>,
+    ) -> (Retained<NSArray<FormParts>>, isize) {
+        let mut scroll_section = -1;
+        let sections: Vec<Retained<FormParts>> = items(&page["controls"])
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| {
+                !items(&section["controls"]).is_empty() || section["header_action"].is_object()
+            })
+            .enumerate()
+            .map(|(index, (source, section))| {
+                if target_section == Some(source) {
+                    scroll_section = index as isize;
+                }
+                let title = NSString::from_str(if section["label"] == page["label"] {
+                    ""
+                } else {
+                    string(&section["label"])
+                });
+                let controls = items(&section["controls"]);
+                let mut rows = Vec::new();
+                for control in controls {
+                    if control["widget"] == "settings_list" {
+                        rows.push(self.settings_list(control, previous_lists));
+                        if let Some(description) = control["add"]["body"].as_str() {
+                            rows.push(settings_row("", description, None));
+                        }
+                    } else {
+                        rows.push(self.control(control));
+                    }
+                }
+                let action = section["header_action"]
+                    .is_object()
+                    .then(|| self.command_button(&section["header_action"]));
+                let heading: Vec<&AnyObject> = std::iter::once(title.as_ref())
+                    .chain(action.as_ref().map(|button| button.view().as_ref()))
+                    .collect();
+                let heading = NSArray::from_slice(&heading);
+                let contents: Vec<&AnyObject> = std::iter::once(heading.as_ref())
+                    .chain(rows.iter().map(|row| (**row).as_ref()))
+                    .collect();
+                NSArray::from_slice(&contents)
+            })
+            .collect();
+        let sections = NSArray::from_retained_slice(&sections);
+        (sections, scroll_section)
     }
 
     fn list_menu(&self, anchor: &NSButton, choices: &[Value]) {
@@ -894,7 +943,7 @@ impl SettingsWindow {
         let (labels, symbol) = match kind {
             ListKind::Trust => (["Add source", "Remove", "Trusted sources"], "ellipsis"),
             ListKind::ProjectServers | ListKind::InferenceServers => {
-                (["Add Server", "Remove Server", "Edit Server"], "pencil")
+                (["Add Server", "Remove Server", "Config"], "gearshape")
             }
         };
         let entries = items(&list["rows"]);
@@ -1117,7 +1166,9 @@ impl SettingsWindow {
         let weak = Weak::new(self);
         let activate = move || {
             if let Some(settings) = weak.load() {
-                if action["choices"].is_array() {
+                if action["editor"].is_object() {
+                    settings.edit(&action["editor"]);
+                } else if action["choices"].is_array() {
                     settings.show_action_dialog(&action);
                 } else {
                     settings.apply(&action["command"]);

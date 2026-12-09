@@ -11,6 +11,8 @@ mod search;
 pub mod shortcuts;
 mod trust;
 use serde_json::{Value, json};
+use shrimply_components_core::presentation::normalize_control;
+use shrimply_i18n::text;
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +29,11 @@ pub fn probe_compute_server(
     Ok(receiver)
 }
 
+enum ServerConfig {
+    Inference(String),
+    Project(project_servers::Config),
+}
+
 #[derive(Default)]
 pub struct Preferences {
     shortcuts: Option<shortcuts::ShortcutSettings>,
@@ -35,6 +42,7 @@ pub struct Preferences {
     fonts: shrimply_font_picker_ffi::Picker,
     trust: trust::Sources,
     servers: project_servers::Settings,
+    server_config: Option<ServerConfig>,
     reveal: Option<PathBuf>,
     #[cfg(not(target_os = "android"))]
     desktop: desktop::Settings,
@@ -82,7 +90,41 @@ impl Preferences {
     }
 
     fn document(&mut self, store: &SharedPreferences, mut document: Value) -> Value {
-        self.servers.decorate(store, &mut document);
+        self.servers.decorate(
+            store,
+            &mut document,
+            match &mut self.server_config {
+                Some(ServerConfig::Project(config)) => Some(config),
+                _ => None,
+            },
+        );
+        if let Some(config) = &mut self.server_config {
+            let current = preferences::snapshot(store);
+            let config = match config {
+                ServerConfig::Inference(url) if current.compute_server_urls.contains(url) => {
+                    Some((
+                        "Inference Server Config",
+                        self.preferences.server_config(url),
+                    ))
+                }
+                ServerConfig::Project(config)
+                    if current.project_server_urls.contains(&config.url) =>
+                {
+                    Some(("Project Server Config", self.servers.config(config)))
+                }
+                _ => None,
+            };
+            if let Some((title, controls)) = config {
+                let mut config = json!({
+                    "widget":"group","title":text(title),"controls":controls,
+                    "close_label":text("Done"),"close_command":{"action":"server_config_close"},
+                });
+                normalize_control(&mut config, "settings:server-config");
+                document["server_config"] = config;
+            } else {
+                self.server_config = None;
+            }
+        }
         let pages = document["controls"]
             .as_array_mut()
             .expect("preference pages");
@@ -108,7 +150,7 @@ impl Preferences {
                     "display":format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
                     "editable":false}],
                 "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
-                    "icon":"edit-clear-symbolic","enabled":bytes != 0,
+                    "icon":"user-trash-symbolic","enabled":bytes != 0,
                     "command":{"action":"http_cache_clear"}}
             })],
         );
@@ -171,6 +213,40 @@ impl Preferences {
                 #[cfg(not(target_os = "android"))]
                 self.desktop.close();
                 self.trust = Default::default();
+                self.server_config = None;
+            }
+            "server_config" => {
+                let url = request["url"].as_str().ok_or("Server URL is required")?;
+                let current = preferences::snapshot(store);
+                self.server_config = Some(match request["kind"].as_str() {
+                    Some("inference")
+                        if current.compute_server_urls.iter().any(|item| item == url) =>
+                    {
+                        self.preferences.check_server(url);
+                        ServerConfig::Inference(url.into())
+                    }
+                    Some("project")
+                        if current.project_server_urls.iter().any(|item| item == url) =>
+                    {
+                        self.servers.refresh(url);
+                        ServerConfig::Project(project_servers::Config::new(url.into()))
+                    }
+                    _ => return Err("Server selection is no longer available".into()),
+                });
+            }
+            "server_config_close" => self.server_config = None,
+            "project_server_check" => {
+                let Some(ServerConfig::Project(config)) = &mut self.server_config else {
+                    return Err("Project server configuration is closed".into());
+                };
+                if request["url"] != config.url {
+                    return Err("Server selection is no longer available".into());
+                }
+                if config.storage_pending() || self.servers.pending() {
+                    return Err("Server request is already running".into());
+                }
+                self.servers.refresh(&config.url);
+                *config = project_servers::Config::new(config.url.clone());
             }
             action if action.starts_with("project_server_") => {
                 self.servers.apply(store, request)?;
@@ -206,6 +282,15 @@ impl Preferences {
             }
             _ => {
                 let document = self.preferences.apply(store, request)?;
+                if action == "server_edit"
+                    && let Some(ServerConfig::Inference(url)) = &mut self.server_config
+                    && request["url"] == *url
+                {
+                    *url = preferences::normalize_server_url(
+                        request["values"][0].as_str().expect("validated URL"),
+                    )
+                    .expect("validated URL");
+                }
                 return Ok(self.document(store, document));
             }
         }

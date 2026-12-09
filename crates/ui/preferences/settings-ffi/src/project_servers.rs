@@ -1,13 +1,17 @@
 use serde_json::{Value, json};
 use shrimply_i18n::{text, text_args};
-use shrimply_preferences_core::{self as preferences, SharedPreferences};
+use shrimply_preferences_core::{
+    self as preferences, SharedPreferences,
+    remote::{server_connection, server_info_row},
+};
 use shrimply_project_service::discovery::DiscoveredServer;
-use shrimply_project_service::{self as service, ProjectClient};
+use shrimply_project_service::{self as service, ProjectClient, ServerVersion, StorageInfoReply};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 type SignIn = Result<(Option<String>, String), String>;
-type VersionResult = Result<String, String>;
+type VersionResult = Result<ServerVersion, String>;
+type StorageResult = Result<Option<StorageInfoReply>, String>;
 type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -15,8 +19,7 @@ fn check_project_server_version(url: String) -> async_channel::Receiver<VersionR
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let result = ProjectClient::new(&url)
-            .and_then(|client| client.version().map_err(|error| error.to_string()))
-            .map(|version| text_args("Version %{version}", &[("version", version.to_string())]));
+            .and_then(|client| client.version().map_err(|error| error.to_string()));
         let _ = sender.send_blocking(result);
     });
     receiver
@@ -32,7 +35,7 @@ fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
 
 struct VersionCheck {
     url: String,
-    subtitle: String,
+    result: Option<VersionResult>,
     receiver: Option<Box<async_channel::Receiver<VersionResult>>>,
     refresh_at: Instant,
 }
@@ -41,7 +44,7 @@ impl VersionCheck {
     fn new(url: String) -> Self {
         Self {
             url,
-            subtitle: text("Checking…").into_owned(),
+            result: None,
             receiver: None,
             refresh_at: Instant::now(),
         }
@@ -49,13 +52,11 @@ impl VersionCheck {
 
     fn poll(&mut self) {
         if let Some(receiver) = &self.receiver {
-            self.subtitle = match receiver.try_recv() {
-                Ok(Ok(version)) => version,
-                Ok(Err(_)) | Err(async_channel::TryRecvError::Closed) => {
-                    text("Could not reach a Shrimply server at this URL").into_owned()
-                }
+            self.result = Some(match receiver.try_recv() {
+                Ok(result) => result,
+                Err(async_channel::TryRecvError::Closed) => Err(String::new()),
                 Err(async_channel::TryRecvError::Empty) => return,
-            };
+            });
             self.receiver = None;
         }
         let now = Instant::now();
@@ -64,6 +65,44 @@ impl VersionCheck {
             self.refresh_at = now + VERSION_REFRESH_INTERVAL;
         }
     }
+}
+
+pub(super) struct Config {
+    pub url: String,
+    receiver: Receiver<StorageResult>,
+    storage: Option<StorageResult>,
+}
+
+impl Config {
+    pub(super) fn new(url: String) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let endpoint = url.clone();
+        std::thread::spawn(move || {
+            let result = ProjectClient::new(&endpoint)
+                .and_then(|client| client.storage_info().map_err(|error| error.to_string()));
+            let _ = sender.send(result);
+        });
+        Self {
+            url,
+            receiver,
+            storage: None,
+        }
+    }
+
+    pub(super) fn storage_pending(&self) -> bool {
+        self.storage.is_none()
+    }
+}
+
+fn storage_size(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        if size < 1024.0 {
+            return format!("{size:.1} {unit}");
+        }
+        size /= 1024.0;
+    }
+    unreachable!("u64 storage size fits in EiB")
 }
 
 #[derive(Default)]
@@ -80,7 +119,12 @@ impl Settings {
         self.sign_in.is_some()
     }
 
-    pub fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
+    pub fn decorate(
+        &mut self,
+        store: &SharedPreferences,
+        document: &mut Value,
+        config: Option<&mut Config>,
+    ) {
         if let Some(receiver) = &self.discovery {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -113,6 +157,11 @@ impl Settings {
                     .and_then(|(previous, url)| {
                         service::update_server(store, previous.as_deref(), Some(&url))?;
                         self.versions.clear();
+                        if let Some(config) =
+                            config.filter(|config| Some(config.url.as_str()) == previous.as_deref())
+                        {
+                            *config = Config::new(url);
+                        }
                         Ok(())
                     })
                     .err();
@@ -138,9 +187,14 @@ impl Settings {
             .map(|check| {
                 check.poll();
                 let url = &check.url;
+                let subtitle = match &check.result {
+                    Some(Ok(version)) => text_args("Version %{version}", &[("version", version.to_string())]),
+                    Some(Err(_)) => text("Could not reach a Shrimply server at this URL").into_owned(),
+                    None => text("Checking…").into_owned(),
+                };
                 json!({
-                    "label":url, "subtitle":check.subtitle, "icon":"network-server-symbolic",
-                    "details":editor("Edit Server", Some(url), self.sign_in.is_none()),
+                    "label":url, "subtitle":subtitle, "icon":"network-server-symbolic",
+                    "details":{"label":text("Config"),"command":{"action":"server_config","kind":"project","url":url}},
                     "remove":{"label":text("Delete Server"),"enabled":self.sign_in.is_none(),
                         "command":{"action":"project_server_remove","url":url}},
                 })
@@ -158,6 +212,76 @@ impl Settings {
             .as_array_mut()
             .expect("Server settings groups")
             .insert(0, group);
+    }
+
+    pub(super) fn refresh(&mut self, url: &str) {
+        if let Some(check) = self.versions.iter_mut().find(|check| check.url == url)
+            && check.receiver.is_none()
+        {
+            check.refresh_at = Instant::now();
+        }
+    }
+
+    pub(super) fn config(&self, config: &mut Config) -> Vec<Value> {
+        let url = &config.url;
+        let mut connection = vec![json!({
+            "widget":"action_row","label":text("Server URL"),"subtitle":url,
+            "actions":[editor("Sign In", Some(url), !self.pending())],
+        })];
+        let status = self
+            .versions
+            .iter()
+            .find(|check| check.url == *url)
+            .and_then(|check| check.result.as_ref());
+        match status {
+            Some(Ok(status)) => {
+                if let Some(name) = &status.name {
+                    connection.push(server_info_row("Name", name));
+                }
+                connection.push(server_info_row("Version", &status.to_string()));
+                connection.push(server_info_row("Protocol", &status.protocol.to_string()));
+            }
+            Some(Err(_)) => connection.push(server_info_row(
+                "Status",
+                &text("Could not reach a Shrimply server at this URL"),
+            )),
+            None => connection.push(json!({"widget":"loading","label":text("Connecting…")})),
+        }
+        if config.storage.is_none() {
+            config.storage = match config.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(text(
+                    "Could not read server storage information",
+                )
+                .into_owned())),
+            };
+        }
+        let storage = match &config.storage {
+            Some(Ok(Some(info))) => vec![
+                server_info_row("Database size", &storage_size(info.database_bytes)),
+                server_info_row("Blob storage size", &storage_size(info.blob_bytes)),
+                server_info_row(
+                    "Disk space available",
+                    &storage_size(info.disk_available_bytes),
+                ),
+                server_info_row("Disk capacity", &storage_size(info.disk_total_bytes)),
+            ],
+            Some(Ok(None)) => vec![server_info_row(
+                "Status",
+                &text("This server does not report storage information"),
+            )],
+            Some(Err(error)) => vec![server_info_row("Status", error)],
+            None => vec![json!({"widget":"loading","label":text("Checking storage…")})],
+        };
+        vec![
+            server_connection(
+                connection,
+                !config.storage_pending() && !self.pending(),
+                json!({"action":"project_server_check","url":url}),
+            ),
+            json!({"widget":"group","label":text("Storage"),"controls":storage}),
+        ]
     }
 
     pub fn apply(&mut self, store: &SharedPreferences, request: &Value) -> Result<(), String> {

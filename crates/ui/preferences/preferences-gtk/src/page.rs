@@ -25,6 +25,7 @@ pub(crate) struct Bridge {
     settings: RefCell<Preferences>,
     store: SharedPreferences,
     dialog: glib::WeakRef<adw::Dialog>,
+    config: RefCell<Option<ServerConfig>>,
     closed: Cell<bool>,
     copilot: copilot::Login,
 }
@@ -34,10 +35,38 @@ impl Bridge {
         self.dialog.upgrade()
     }
 
+    pub(crate) fn active_dialog(&self) -> Option<adw::Dialog> {
+        self.config
+            .borrow()
+            .as_ref()
+            .map(|config| config.dialog.clone())
+            .or_else(|| self.dialog())
+    }
+
     pub(crate) fn snapshot(self: &Rc<Self>) -> Value {
         let document = self.settings.borrow_mut().snapshot(&self.store);
+        self.update_config(&document["server_config"]);
         self.present_async_dialog(&document);
         document
+    }
+
+    fn update_config(self: &Rc<Self>, model: &Value) {
+        if self.closed.get() || !model.is_object() {
+            let config = self.config.take();
+            if let Some(config) = config {
+                config.dialog.force_close();
+            }
+            return;
+        }
+        if let Some(config) = self.config.borrow_mut().as_mut() {
+            config.update(model, self);
+            return;
+        }
+        if let Some(parent) = self.dialog() {
+            let config = ServerConfig::new(model, self);
+            config.dialog.present(Some(&parent));
+            self.config.replace(Some(config));
+        }
     }
 
     fn present_async_dialog(self: &Rc<Self>, document: &Value) {
@@ -60,6 +89,7 @@ impl Bridge {
             let document = settings.apply_with_path(&self.store, command, path)?;
             (document, settings.take_reveal())
         };
+        self.update_config(&document["server_config"]);
         if let Some(dialog) = self.dialog() {
             if document["source_picker"].is_object() {
                 self.pick_file(&dialog, &document["source_picker"]);
@@ -96,7 +126,7 @@ impl Bridge {
     }
 
     pub(crate) fn error(&self, error: &str) {
-        if let Some(parent) = self.dialog() {
+        if let Some(parent) = self.active_dialog() {
             alert(
                 &parent,
                 tr!("Settings").as_ref(),
@@ -107,7 +137,9 @@ impl Bridge {
     }
 
     pub(crate) fn notice(self: &Rc<Self>, notice: &Value) {
-        let Some(parent) = self.dialog() else { return };
+        let Some(parent) = self.active_dialog() else {
+            return;
+        };
         let body = text(&notice["body"]);
         let document = notice["layout"] == "document";
         let builder = adw::AlertDialog::builder()
@@ -211,6 +243,74 @@ impl Bridge {
     }
 }
 
+struct ServerConfig {
+    dialog: adw::Dialog,
+    page: adw::PreferencesPage,
+    groups: Vec<render::Section>,
+}
+
+impl ServerConfig {
+    fn new(model: &Value, bridge: &Rc<Bridge>) -> Self {
+        let dialog = adw::Dialog::builder()
+            .title(text(&model["title"]))
+            .content_width(540)
+            .content_height(550)
+            .build();
+        let header = adw::HeaderBar::new();
+        let done = gtk::Button::with_label(text(&model["close_label"]));
+        done.add_css_class("suggested-action");
+        header.set_show_end_title_buttons(false);
+        header.pack_end(&done);
+        let page = adw::PreferencesPage::new();
+        let content = adw::ToolbarView::new();
+        content.add_top_bar(&header);
+        content.set_content(Some(&page));
+        dialog.set_child(Some(&content));
+        done.connect_clicked({
+            let dialog = dialog.downgrade();
+            move |_| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+            }
+        });
+        dialog.connect_closed({
+            let bridge = Rc::downgrade(bridge);
+            let close = model["close_command"].clone();
+            move |_| {
+                if let Some(bridge) = bridge.upgrade()
+                    && bridge.config.take().is_some()
+                {
+                    bridge.send(&close);
+                }
+            }
+        });
+        let mut config = Self {
+            dialog,
+            page,
+            groups: Vec::new(),
+        };
+        config.update(model, bridge);
+        config
+    }
+
+    fn update(&mut self, model: &Value, bridge: &Rc<Bridge>) {
+        let groups = items(&model["controls"]);
+        while self.groups.len() > groups.len() {
+            self.page
+                .remove(&self.groups.pop().expect("server config group").widget);
+        }
+        for (index, model) in groups.iter().enumerate() {
+            if index == self.groups.len() {
+                let group = render::Section::new();
+                self.page.add(&group.widget);
+                self.groups.push(group);
+            }
+            self.groups[index].update(model, bridge);
+        }
+    }
+}
+
 pub(crate) fn alert(parent: &adw::Dialog, title: &str, body: &str, close: &str) {
     let alert = adw::AlertDialog::builder()
         .heading(title)
@@ -274,6 +374,7 @@ fn show_category_settings(
         settings: RefCell::new(state),
         store: preferences,
         dialog: settings.downgrade(),
+        config: RefCell::new(None),
         closed: Cell::new(false),
         copilot: Default::default(),
     });

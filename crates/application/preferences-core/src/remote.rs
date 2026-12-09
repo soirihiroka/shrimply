@@ -77,6 +77,16 @@ fn group(label: &'static str, controls: Vec<Value>) -> (&'static str, Value) {
     )
 }
 
+pub fn server_info_row(label: &str, display: &str) -> Value {
+    json!({"widget":"text","label":text(label),"display":display,"editable":false})
+}
+
+pub fn server_connection(controls: Vec<Value>, enabled: bool, command: Value) -> Value {
+    let mut connection = group("Connection", controls).1;
+    connection["header_action"] = json!({"widget":"button","label":text("Check Connection"),"enabled":enabled,"command":command});
+    connection
+}
+
 pub fn page(page: PreferencePage, controls: Vec<Value>) -> Value {
     category_page(
         &format!("preferences:{}", page.id()),
@@ -282,9 +292,9 @@ impl PreferencesUi {
             .into_iter()
             .map(|((category, label), controls)| ((category, label), group(label, controls).1))
             .collect::<HashMap<_, _>>();
-        groups.extend(
-            self.compute_servers(store)
-                .map(|(label, group)| ((PreferencePage::Servers.id(), label), group)),
+        groups.insert(
+            (PreferencePage::Servers.id(), "Inference Servers"),
+            self.compute_servers(store),
         );
         let controls = PreferencePage::ALL.map(|id| {
             let controls = id
@@ -300,12 +310,8 @@ impl PreferencesUi {
         document
     }
 
-    fn compute_servers(&self, store: &SharedPreferences) -> [(&'static str, Value); 4] {
+    fn compute_servers(&self, store: &SharedPreferences) -> Value {
         let settings = snapshot(store);
-        let url = &settings.compute_server_url;
-        let status = self.servers.get(url);
-        let server = status.and_then(|result| result.as_ref().ok());
-        let checking = self.requests.contains_key(url);
         let rows = settings.compute_server_urls.iter().map(|endpoint| {
             let subtitle = if self.requests.contains_key(endpoint) {
                 text("Connecting…").into_owned()
@@ -317,68 +323,85 @@ impl PreferencesUi {
                 }
             };
             json!({
-                "label":endpoint, "subtitle":subtitle, "selected":endpoint == url,
+                "label":endpoint, "subtitle":subtitle, "selected":endpoint == &settings.compute_server_url,
                 "select":{"action":"server_select","url":endpoint},
-                "details":compute_server_editor("Edit Server", Some(endpoint)),
+                "details":{"label":text("Config"),"command":{"action":"server_config","kind":"inference","url":endpoint}},
                 "remove":{"label":text("Delete Server"),"enabled":settings.compute_server_urls.len()>1,
                     "command":{"action":"server_remove","url":endpoint}},
             })
         }).collect::<Vec<_>>();
         let endpoints = json!({"widget":"settings_list","label":"","kind":"inference","selection":"radio","rows":rows,
             "actions_label":text("Server actions"),"add":compute_server_editor("Add Server", None)});
-        let row = |label: &str, display: &str| json!({"widget":"text","label":text(label),"display":display,"editable":false});
-        let mut selected = vec![
-            row(
-                "Version",
-                server.map_or("—", |server| server.version.as_str()),
-            ),
-            row(
-                "Protocol",
-                server.map_or("—", |server| server.protocol.as_str()),
-            ),
-        ];
+        group("Inference Servers", vec![endpoints]).1
+    }
+
+    pub fn check_server(&mut self, url: &str) {
+        if !self.requests.contains_key(url) {
+            self.request_server(url.to_owned(), None);
+        }
+    }
+
+    pub fn server_config(&self, url: &str) -> Vec<Value> {
+        let status = self.servers.get(url);
+        let checking = self.requests.contains_key(url);
+        let mut connection = vec![json!({
+            "widget":"action_row","label":text("Server URL"),"subtitle":url,
+            "actions":[compute_server_editor("Edit URL", Some(url))],
+        })];
         if checking {
-            selected.push(json!({"widget":"loading","label":text("Connecting…")}));
+            connection.push(json!({"widget":"loading","label":text("Connecting…")}));
         } else if let Some(Err(error)) = status {
-            selected.push(row("Status", error));
+            connection.push(server_info_row("Status", error));
         }
-        let mut compute = vec![
-            row(
-                "PyTorch",
-                server.map_or("—", |server| server.torch.as_str()),
-            ),
-            row("CUDA", server.map_or("—", |server| server.cuda.as_str())),
-        ];
-        compute.push(json!({"widget":"choice","choice_style":"row","label":text("Device"),"display":server.and_then(|server|server.selected_device.and_then(|index|server.devices.get(index))).map_or("—",|device|device.label.as_str()),"selected_index":server.and_then(|server|server.selected_device),"enabled":!checking && server.is_some_and(|server|server.selected_device.is_some() && !server.devices.is_empty()),"choices":server.map(|server|server.devices.iter().map(|device|json!({"label":device.label,"command":{"action":"server_device","url":url,"device":device.id}})).collect::<Vec<_>>()).unwrap_or_default()}));
-        if let Some(error) = self.device_errors.get(url) {
-            compute.push(row("Status", error));
+        let mut sections = Vec::new();
+        if let Some(Ok(server)) = status {
+            connection.extend([
+                server_info_row("Version", &server.version),
+                server_info_row("Protocol", &server.protocol),
+            ]);
+            let mut compute = vec![
+                server_info_row("PyTorch", &server.torch),
+                server_info_row("CUDA", &server.cuda),
+            ];
+            if !server.devices.is_empty() {
+                let choices = server.devices.iter().map(|device| json!({
+                    "label":device.label,"command":{"action":"server_device","url":url,"device":device.id},
+                })).collect::<Vec<_>>();
+                let display = server
+                    .selected_device
+                    .and_then(|index| server.devices.get(index))
+                    .map_or("—", |device| &device.label);
+                compute.push(json!({
+                    "widget":"choice","choice_style":"row","label":text("Device"),"display":display,
+                    "selected_index":server.selected_device,"enabled":!checking,"choices":choices,
+                }));
+            }
+            if let Some(error) = self.device_errors.get(url) {
+                compute.push(server_info_row("Status", error));
+            }
+            compute.extend([
+                server_info_row("Jobs", &server.jobs),
+                server_info_row("Reserved memory", &server.reservations),
+                server_info_row("Workers", &server.workers),
+            ]);
+            sections.push(group("Compute", compute).1);
+            sections.push(
+                group(
+                    "Features",
+                    vec![server_info_row("Available", &server.features)],
+                )
+                .1,
+            );
         }
-        compute.extend([
-            row("Jobs", server.map_or("—", |server| server.jobs.as_str())),
-            row(
-                "Reserved memory",
-                server.map_or("—", |server| server.reservations.as_str()),
+        sections.insert(
+            0,
+            server_connection(
+                connection,
+                !checking,
+                json!({"action":"server_check","url":url}),
             ),
-            row(
-                "Workers",
-                server.map_or("—", |server| server.workers.as_str()),
-            ),
-        ]);
-        let (label, mut selected) = group("Selected Server", selected);
-        selected["header_action"] = json!({"widget":"button","label":text("Check Connection"),
-            "enabled":!checking,"command":{"action":"server_check","url":url}});
-        [
-            group("Inference Servers", vec![endpoints]),
-            (label, selected),
-            group("Compute", compute),
-            group(
-                "Features",
-                vec![row(
-                    "Available",
-                    server.map_or("—", |server| server.features.as_str()),
-                )],
-            ),
-        ]
+        );
+        sections
     }
 
     fn request_server(&mut self, url: String, device: Option<String>) {
@@ -439,9 +462,7 @@ impl PreferencesUi {
                         if !select_compute_server(store, url) {
                             return Err("Server selection is no longer available".into());
                         }
-                        if !self.requests.contains_key(url) {
-                            self.request_server(url.to_owned(), None);
-                        }
+                        self.check_server(url);
                     }
                     "server_check" | "server_device" => {
                         if self.requests.contains_key(url) {
@@ -456,8 +477,7 @@ impl PreferencesUi {
                                 .get(url)
                                 .and_then(|result| result.as_ref().ok())
                                 .is_some_and(|status| {
-                                    status.selected_device.is_some()
-                                        && status.devices.iter().any(|item| item.id == device)
+                                    status.devices.iter().any(|item| item.id == device)
                                 });
                             if !available {
                                 return Err("Compute device is no longer available".into());

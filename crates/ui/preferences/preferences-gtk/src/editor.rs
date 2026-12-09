@@ -6,7 +6,7 @@ use shrimply_components_gtk::tr;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 pub(crate) fn show(bridge: &Rc<Bridge>, model: &Value) {
-    let Some(parent) = bridge.dialog() else {
+    let Some(parent) = bridge.active_dialog() else {
         return;
     };
     if model["shortcut"] == true {
@@ -285,7 +285,7 @@ fn show_shortcut(bridge: &Rc<Bridge>, parent: &adw::Dialog, model: &Value) {
             _ => return,
         };
         if let Err(error) = bridge.apply(&command)
-            && let Some(parent) = bridge.dialog()
+            && let Some(parent) = bridge.active_dialog()
         {
             // AlertDialog closes after a response, so return to a fresh recorder.
             let model = model.clone();

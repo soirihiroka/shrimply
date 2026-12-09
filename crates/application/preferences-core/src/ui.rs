@@ -89,13 +89,7 @@ impl PreferencePage {
             Self::Cache => &[],
             Self::Trust => &["Trusted sources"],
             Self::Integrations => &["Command Line", "Blender"],
-            Self::Servers => &[
-                "Project Servers",
-                "Inference Servers",
-                "Selected Server",
-                "Compute",
-                "Features",
-            ],
+            Self::Servers => &["Project Servers", "Inference Servers"],
         }
     }
 }

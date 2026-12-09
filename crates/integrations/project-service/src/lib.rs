@@ -14,7 +14,7 @@ pub use shrimply_project_protocol::{
     LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
     MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest, version_name,
 };
-pub use shrimply_rpc::project::{RevisionInfo, RevisionList};
+pub use shrimply_rpc::project::{RevisionInfo, RevisionList, StorageInfoReply};
 pub use shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan};
 pub use workspace::{ProjectLink, SharedWorkspace, project_argument};
 

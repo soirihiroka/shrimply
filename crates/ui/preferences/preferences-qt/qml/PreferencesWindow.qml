@@ -283,57 +283,70 @@ DesktopWindow {
                     }
                     Repeater {
                         model: root.page?.controls || []
-                        ColumnLayout {
-                            id: section
-                            required property var modelData
+                        SettingsSection {
                             width: pageContent.innerWidth
-                            visible: !!modelData.header_action || (modelData.controls || []).length > 0
-                            spacing: 6
-
-                            RowLayout {
-                                id: heading
-                                readonly property var action: section.modelData.header_action
-                                Layout.fillWidth: true
-                                Layout.bottomMargin: 2
-                                visible: title.text.length > 0 || !!action
-                                Label {
-                                    id: title
-                                    Layout.fillWidth: true
-                                    text: root.wide && section.modelData.label === root.page?.label
-                                        ? "" : section.modelData.label || ""
-                                    font.weight: Font.DemiBold
-                                    textFormat: Text.PlainText
-                                    wrapMode: Text.WordWrap
-                                }
-                                Button {
-                                    visible: !!heading.action
-                                    enabled: heading.action?.enabled !== false
-                                    text: heading.action?.label || ""
-                                    onClicked: root.activateSetting(heading.action)
-                                }
-                            }
-                            Control {
-                                Layout.fillWidth: true
-                                visible: rows.count > 0
-                                background: Rectangle {
-                                    color: root.palette.base
-                                    border.color: root.palette.mid
-                                    radius: 8
-                                }
-                                contentItem: ColumnLayout {
-                                    spacing: 0
-                                    Repeater {
-                                        id: rows
-                                        model: section.modelData.controls || []
-                                        SettingRow {}
-                                    }
-                                }
-                            }
+                            suppressTitle: root.wide && modelData.label === root.page?.label
                         }
                     }
                 }
             }
         }
+    }
+
+    component SettingsSection: ColumnLayout {
+        id: section
+        required property var modelData
+        property bool suppressTitle: false
+        visible: !!modelData.header_action || (modelData.controls || []).length > 0
+        spacing: 6
+
+        RowLayout {
+            id: heading
+            readonly property var action: section.modelData.header_action
+            Layout.fillWidth: true
+            Layout.bottomMargin: 2
+            visible: title.text.length > 0 || !!action
+            Label {
+                id: title
+                Layout.fillWidth: true
+                text: section.suppressTitle ? "" : section.modelData.label || ""
+                font.weight: Font.DemiBold
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+            SettingsActionButton {
+                settingsAction: heading.action
+            }
+        }
+        Control {
+            Layout.fillWidth: true
+            visible: rows.count > 0
+            background: Rectangle {
+                color: root.palette.base
+                border.color: root.palette.mid
+                radius: 8
+            }
+            contentItem: ColumnLayout {
+                spacing: 0
+                Repeater {
+                    id: rows
+                    model: section.modelData.controls || []
+                    SettingRow {}
+                }
+            }
+        }
+    }
+
+    component SettingsActionButton: Button {
+        required property var settingsAction
+        visible: !!settingsAction
+        enabled: settingsAction?.enabled !== false
+        text: settingsAction?.label || ""
+        icon.source: settingsAction?.icon ? "qrc:/shrimply/icons/" + settingsAction.icon + ".svg" : ""
+        display: settingsAction?.icon ? AbstractButton.IconOnly : AbstractButton.TextOnly
+        ToolTip.visible: !!settingsAction?.icon && hovered
+        ToolTip.text: text
+        onClicked: root.activateSetting(settingsAction)
     }
 
     component SettingRow: Control {
@@ -495,15 +508,9 @@ DesktopWindow {
             }
             Repeater {
                 model: row.modelData.actions || []
-                Button {
+                SettingsActionButton {
                     required property var modelData
-                    text: modelData.label
-                    enabled: modelData.enabled !== false
-                    icon.source: modelData.icon ? "qrc:/shrimply/icons/" + modelData.icon + ".svg" : ""
-                    display: modelData.icon ? AbstractButton.IconOnly : AbstractButton.TextOnly
-                    ToolTip.visible: !!modelData.icon && hovered
-                    ToolTip.text: text
-                    onClicked: root.activateSetting(modelData)
+                    settingsAction: modelData
                 }
             }
             BusyIndicator { visible: row.kind === "loading"; running: visible }
@@ -590,6 +597,45 @@ DesktopWindow {
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: recorder.submit(Object.assign({}, recorder.settings.command, {chord: recorder.recorded.chord}))
             }
+        }
+    }
+
+    Dialog {
+        id: serverConfig
+        readonly property var configuration: root.document.server_config
+        title: configuration?.title || ""
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(root.width - 32, 560)
+        height: Math.min(root.height - 32, 580)
+
+        contentItem: ScrollView {
+            id: configScroll
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                width: configScroll.availableWidth
+                spacing: 16
+                Repeater {
+                    model: serverConfig.configuration?.controls || []
+                    SettingsSection { width: configScroll.availableWidth }
+                }
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: serverConfig.configuration?.close_label || ""
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onClosed: if (configuration)
+            root.send(configuration.close_command)
+        onConfigurationChanged: {
+            if (configuration && !visible)
+                open()
+            else if (!configuration && visible)
+                close()
         }
     }
 

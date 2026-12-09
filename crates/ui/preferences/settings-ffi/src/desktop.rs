@@ -150,13 +150,15 @@ impl Settings {
                 |path| path.display().to_string(),
             );
             let ready = self.blender.is_none();
+            let (label, action) = if binary.is_some() {
+                ("Clear", "desktop_blender_clear")
+            } else {
+                ("Choose…", "desktop_blender_pick")
+            };
             let mut controls = vec![action_row(
                 &text("Blender Binary"),
                 &subtitle,
-                &[
-                    json!({"label":text("Clear"),"icon":"edit-clear-symbolic","enabled":binary.is_some() && ready,"command":{"action":"desktop_blender_clear"}}),
-                    json!({"label":text("Choose…"),"enabled":ready,"command":{"action":"desktop_blender_pick"}}),
-                ],
+                &[json!({"label":text(label),"enabled":ready,"command":{"action":action}})],
             )];
             if !ready {
                 controls.push(json!({"widget":"loading","label":text("Checking Blender…")}));
