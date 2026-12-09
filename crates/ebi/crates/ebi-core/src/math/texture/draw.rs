@@ -66,29 +66,21 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                         ..
                     }
                 );
-                points = points
-                    .checked_add(outline.len())
-                    .ok_or("Texture.draw path work overflow")?;
+                outline.len()
             }
             Geometry::Code { document, .. } => {
                 family = true;
-                points = points
-                    .checked_add(
-                        document
-                            .text
-                            .len()
-                            .saturating_mul(CODE_PATH_POINTS_PER_BYTE),
-                    )
-                    .ok_or("Texture.draw code work overflow")?;
+                document
+                    .text
+                    .len()
+                    .saturating_mul(CODE_PATH_POINTS_PER_BYTE)
             }
             Geometry::Media { asset, .. }
                 if let crate::media::Source::Icon(icon) = asset.source() =>
             {
                 let (path_points, layers) = icon.drawing_cost();
-                points = points
-                    .checked_add(path_points)
-                    .ok_or("Texture.draw path work overflow")?;
                 icon_layers = layers + 1;
+                path_points
             }
             Geometry::Media { asset, .. } => {
                 if asset.kind == crate::media::Kind::Svg {

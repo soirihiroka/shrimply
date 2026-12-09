@@ -42,7 +42,7 @@ jobs:
     name: ${{ matrix.platform }}
     concurrency:
       group: ci-checks-${{ github.ref }}-${{ matrix.platform }}
-      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -172,14 +172,14 @@ jobs:
             fi
           done
           cat > path.ebi <<'EBI'
-          sig sweep: Angle = 30deg
+          mut sweep: Angle = 30deg
           Path(start=[-52pt, -24pt], segments=[
               {to=[0pt, -24pt]},
               {center=[0pt, 0pt], sweep=sweep},
               {to=[24pt, 32pt]},
-          ], width=6pt, cap="round", fill="blue2")
+          ], width=6pt, cap="round", fill=Color("blue2"))
           Path(position=[95pt, 0pt], start=[24pt, 0pt],
-              segments=[{center=[0pt, 0pt], sweep=360deg}], closed=true, fill="purple3")
+              segments=[{center=[0pt, 0pt], sweep=360deg}], closed=true, fill=Color("purple3"))
           animate(sweep, to=120deg, duration=1s, ease="linear")
           EBI
           ebi check "$PWD/path.ebi" --json | rg -F '"ok":true'
