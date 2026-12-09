@@ -24,7 +24,7 @@ pub enum RenderEvent {
 
 pub type RenderObserver = Arc<dyn Fn(RenderEvent) + Send + Sync>;
 
-/// Distinguish new decoded content from repeated surface redraws. Submission
+/// Distinguish new preview content from repeated surface redraws. Submission
 /// intervals must be checked against native display presentation timestamps.
 #[derive(Default)]
 pub struct SourceFrameTracker {

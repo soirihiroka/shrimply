@@ -365,6 +365,11 @@ impl Scene {
                         use shrimply_visual_core::ebi::VideoBackend;
                         VideoBackend::videotoolbox().unwrap_or(VideoBackend::Software)
                     });
+                    #[cfg(target_os = "android")]
+                    self.ebi_video_backend.get_or_insert_with(|| {
+                        use shrimply_visual_core::ebi::VideoBackend;
+                        crate::decode::android_decoder_backend().unwrap_or(VideoBackend::Software)
+                    });
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.ebi.entry(item.id)
                     {

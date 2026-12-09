@@ -184,10 +184,10 @@ pub struct DecoderOptions<'a> {
     pub prefer_hardware: bool,
 }
 
-impl<'a> DecoderOptions<'a> {
+impl DecoderOptions<'_> {
     pub fn open(
         self,
-        device: impl FnOnce() -> Result<Option<&'a HardwareDevice>, String>,
+        device: impl FnOnce() -> Result<Option<HardwareDevice>, String>,
     ) -> Result<VideoDecoder, String> {
         let Self {
             parameters,

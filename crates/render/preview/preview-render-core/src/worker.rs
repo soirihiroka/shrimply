@@ -756,12 +756,20 @@ pub fn run_gpu_worker<C, F>(
             Ok(Some(output)) => {
                 if current.accuracy.continuous_playback()
                     && !matches!(&output, PreviewSubmission::Frame(frame) if frame.loading())
-                    && let Some(observer) = &channels.playback_observer
                 {
-                    observer(PlaybackRenderEvent::Submitted {
-                        request_id: current.id,
-                        position: current.position,
-                    });
+                    if let Some(observer) = &channels.playback_observer {
+                        observer(PlaybackRenderEvent::Submitted {
+                            request_id: current.id,
+                            position: current.position,
+                        });
+                    }
+                    if !current.accuracy.content_accurate() {
+                        // The next clock step will sample the newest decoded sources.
+                        // A source wake after this submission must not spend another
+                        // display interval compositing the same playback position.
+                        request = None;
+                        last_request = None;
+                    }
                 }
                 pending.push_back(PendingSubmission {
                     output,
