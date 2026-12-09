@@ -930,6 +930,17 @@ float4 normal_rgba_texel(uint *rgba, BufferIndex pitch, int2 size, int2 texel) {
   return float4(c.r, c.g, c.b, c.a);
 }
 
+// The four Catmull–Rom taps sum to one in each direction.
+float4 catmull_rom_weights(float t) {
+  float tt = t * t;
+  float ttt = tt * t;
+  return float4(
+      tt - 0.5f * (t + ttt),
+      1.0f + 1.5f * ttt - 2.5f * tt,
+      0.5f * t + 2.0f * tt - 1.5f * ttt,
+      0.5f * (ttt - tt));
+}
+
 float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   uint *rgba = (uint *)p.rgba;
   BufferIndex pitch = buffer_pitch(p.rgba_pitch) / 4u;
@@ -949,25 +960,20 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
     float4 d = normal_rgba_texel(rgba, pitch, size, base + int2(1, 1));
     return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
   }
-  float4 wx;
-  float4 wy;
-  [unroll]
-  for (int tap = 0; tap < 4; ++tap) {
-    wx[tap] = filter_weight(fraction.x + 1.0f - float(tap), VideoSampleMethod::Bicubic);
-    wy[tap] = filter_weight(fraction.y + 1.0f - float(tap), VideoSampleMethod::Bicubic);
-  }
+  float4 wx = catmull_rom_weights(fraction.x);
+  float4 wy = catmull_rom_weights(fraction.y);
   float4 value = float4(0.0f);
-  float total = 0.0f;
   [unroll]
   for (int row = 0; row < 4; ++row) {
+    float4 horizontal = float4(0.0f);
     [unroll]
     for (int column = 0; column < 4; ++column) {
-      float weight = wx[column] * wy[row];
-      value += normal_rgba_texel(rgba, pitch, size, base + int2(column - 1, row - 1)) * weight;
-      total += weight;
+      horizontal += normal_rgba_texel(rgba, pitch, size,
+          base + int2(column - 1, row - 1)) * wx[column];
     }
+    value += horizontal * wy[row];
   }
-  return value / total;
+  return value;
 }
 
 [shader("compute")][numthreads(16, 8, 1)]
