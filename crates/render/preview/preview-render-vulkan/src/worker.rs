@@ -59,18 +59,24 @@ impl PendingGpuFrame for PreviewFrame {
         self.rendered.accuracy.settled(self.rendered.loading)
     }
 
-    fn into_frame(self) -> (Frame, FrameAudioAnalysis) {
-        let rendered = self.rendered;
+    fn can_present_queued(&self) -> bool {
+        // Android enqueues the preview texture copy on this native Vulkan
+        // queue, then WGPU samples behind its exported ready fence.
+        cfg!(target_os = "android")
+    }
+
+    fn frame(&self) -> (Frame, FrameAudioAnalysis) {
+        let rendered = &self.rendered;
         (
             Frame {
-                rendered: rendered.buffer,
-                scope: rendered.scope,
+                rendered: rendered.buffer.clone(),
+                scope: rendered.scope.clone(),
                 width: rendered.width,
                 height: rendered.height,
-                ebi_sources: rendered.ebi_sources,
+                ebi_sources: rendered.ebi_sources.clone(),
                 contains_live_input: rendered.contains_live_input,
             },
-            rendered.audio_analysis,
+            rendered.audio_analysis.clone(),
         )
     }
 }

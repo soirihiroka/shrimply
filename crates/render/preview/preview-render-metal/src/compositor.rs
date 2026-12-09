@@ -65,20 +65,20 @@ impl Pending {
         self.accuracy.settled(self.loading)
     }
 
-    pub(super) fn into_frame(
-        self,
+    pub(super) fn frame(
+        &self,
     ) -> (
         super::Frame,
         shrimply_preview_render_core::FrameAudioAnalysis,
     ) {
         (
             super::Frame {
-                buffer: self.buffer,
-                texture: self.texture.expect("Metal preview frame texture"),
+                buffer: self.buffer.clone(),
+                texture: self.texture.clone().expect("Metal preview frame texture"),
                 size: (self.width, self.height),
                 contains_live_input: self.contains_live_input,
             },
-            self.audio_analysis,
+            self.audio_analysis.clone(),
         )
     }
 }

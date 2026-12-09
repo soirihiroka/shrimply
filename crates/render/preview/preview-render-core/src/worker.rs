@@ -396,7 +396,13 @@ pub trait PendingGpuFrame {
     fn completed(&self) -> Result<bool, String>;
     fn loading(&self) -> bool;
     fn settled(&self) -> bool;
-    fn into_frame(self) -> (Self::Frame, FrameAudioAnalysis);
+    fn frame(&self) -> (Self::Frame, FrameAudioAnalysis);
+
+    /// True when all display consumers order their GPU reads after this
+    /// frame's writes without a host fence wait.
+    fn can_present_queued(&self) -> bool {
+        false
+    }
 }
 
 pub enum PreviewSubmission<P> {
@@ -467,6 +473,7 @@ struct PendingSubmission<P> {
     size: CanvasSize,
     exclusion: Option<Uuid>,
     submitted: Instant,
+    published: bool,
 }
 
 /// Shared non-blocking GPU preview worker loop used by Vulkan and Metal backends.
@@ -583,37 +590,59 @@ pub fn run_gpu_worker<C, F>(
         if let Err(error) = compositor.poll_deferred() {
             let _ = channels.event_tx.try_send(VideoEvent::Error(error));
         }
-        while let Some(submission) = pending.front() {
-            if let PreviewSubmission::Frame(frame) = &submission.output {
-                match frame.completed() {
-                    Ok(false) => break,
-                    Err(error) => {
-                        let _ = channels.event_tx.try_send(VideoEvent::Error(error));
-                        pending.pop_front();
-                        continue;
-                    }
-                    Ok(true) => {}
-                }
-                shrimply_profiling::record(
-                    "GPU compositor / GPU completion and polling",
-                    submission.submitted.elapsed(),
-                );
-            }
-            let submission = pending
-                .pop_front()
-                .expect("polled preview submission disappeared");
+        while let Some(submission) = pending.front_mut() {
             let current = submission.request;
-            if channels.cancel_generation.load(Ordering::Acquire) == current.generation
-                && submission.exclusion == exclusion
-            {
+            let live =
+                current.accuracy.continuous_playback() && !current.accuracy.content_accurate();
+            let current_generation = channels.cancel_generation.load(Ordering::Acquire)
+                == current.generation
+                && submission.exclusion == exclusion;
+            let (complete, can_publish, loading) = match &submission.output {
+                PreviewSubmission::Frame(frame) => {
+                    let complete = match frame.completed() {
+                        Ok(complete) => complete,
+                        Err(error) => {
+                            let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                            pending.pop_front();
+                            continue;
+                        }
+                    };
+                    if complete {
+                        shrimply_profiling::record(
+                            "GPU compositor / GPU completion and polling",
+                            submission.submitted.elapsed(),
+                        );
+                        if current_generation {
+                            shrimply_profiling::increment("GPU compositor / GPU frames completed");
+                        }
+                    }
+                    let loading = frame.loading();
+                    (
+                        complete,
+                        complete || (live && !loading && frame.can_present_queued()),
+                        loading,
+                    )
+                }
+                PreviewSubmission::Clear(_) => (true, true, false),
+            };
+            if current_generation {
                 let elapsed = current.started.elapsed();
-                let (event, loading) = match submission.output {
-                    PreviewSubmission::Frame(frame) => {
-                        shrimply_profiling::increment("GPU compositor / GPU frames completed");
-                        let loading = frame.loading();
-                        let settled = frame.settled();
-                        let (frame, audio_analysis) = frame.into_frame();
-                        (
+                if complete
+                    && current.accuracy.continuous_playback()
+                    && let Some(observer) = &channels.playback_observer
+                {
+                    observer(PlaybackRenderEvent::Completed {
+                        request_id: current.id,
+                        position: current.position,
+                        elapsed,
+                        project_fps: project.fps,
+                    });
+                }
+                if can_publish && !submission.published {
+                    let event = match &submission.output {
+                        PreviewSubmission::Frame(frame) => {
+                            let settled = frame.settled();
+                            let (frame, audio_analysis) = frame.frame();
                             VideoEvent::Frame {
                                 frame: F::from(frame),
                                 audio_analysis,
@@ -625,47 +654,44 @@ pub fn run_gpu_worker<C, F>(
                                 loading,
                                 render_elapsed: elapsed,
                                 render_generation: current.generation,
-                            },
-                            loading,
-                        )
-                    }
-                    PreviewSubmission::Clear(audio_analysis) => (
-                        VideoEvent::Clear {
+                            }
+                        }
+                        PreviewSubmission::Clear(audio_analysis) => VideoEvent::Clear {
                             size: submission.size,
-                            audio_analysis,
+                            audio_analysis: audio_analysis.clone(),
                             position: current.position,
                             revision: submission.revision,
                             excluded_item_id: exclusion,
                             render_elapsed: elapsed,
                             render_generation: current.generation,
                         },
-                        false,
-                    ),
-                };
-                if current.accuracy.continuous_playback()
-                    && let Some(observer) = &channels.playback_observer
-                {
-                    observer(PlaybackRenderEvent::Completed {
-                        request_id: current.id,
-                        position: current.position,
-                        elapsed,
-                        project_fps: project.fps,
-                    });
-                }
-                if current.accuracy.continuous_playback() && !current.accuracy.content_accurate() {
-                    if channels.event_tx.replace_preview(event) {
-                        shrimply_profiling::increment("Preview / Superseded playback frames");
+                    };
+                    if !complete {
+                        shrimply_profiling::increment(
+                            "Preview / Frames handed off before GPU completion",
+                        );
                     }
-                } else {
-                    let _ = channels.event_tx.send(event);
+                    if live {
+                        if channels.event_tx.replace_preview(event) {
+                            shrimply_profiling::increment("Preview / Superseded playback frames");
+                        }
+                    } else {
+                        let _ = channels.event_tx.send(event);
+                    }
+                    submission.published = true;
                 }
-                if !loading
+                if complete
+                    && !loading
                     && request.is_some_and(|request| request.id == current.id)
                     && !compositor.needs_update()
                 {
                     request = None;
                 }
             }
+            if !complete {
+                break;
+            }
+            pending.pop_front();
         }
         let Some(current) = request else {
             continue;
@@ -716,6 +742,7 @@ pub fn run_gpu_worker<C, F>(
                     size: project.canvas_size,
                     exclusion,
                     submitted: Instant::now(),
+                    published: false,
                 });
             }
             Ok(None) => {
@@ -735,15 +762,19 @@ pub fn run_gpu_worker<C, F>(
 mod cancellation_tests {
     use super::*;
     use shrimply_video_decoder::DecodeControl;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-    struct TestFrame(Time, usize);
+    struct TestFrame(Time, usize, Arc<AtomicBool>);
 
     impl PendingGpuFrame for TestFrame {
         type Frame = (Time, usize);
 
         fn completed(&self) -> Result<bool, String> {
-            Ok(true)
+            Ok(self.2.load(Ordering::Acquire))
+        }
+
+        fn can_present_queued(&self) -> bool {
+            true
         }
 
         fn loading(&self) -> bool {
@@ -754,7 +785,7 @@ mod cancellation_tests {
             !self.loading()
         }
 
-        fn into_frame(self) -> (Self::Frame, FrameAudioAnalysis) {
+        fn frame(&self) -> (Self::Frame, FrameAudioAnalysis) {
             ((self.0, self.1), FrameAudioAnalysis::silent(0))
         }
     }
@@ -762,6 +793,7 @@ mod cancellation_tests {
     struct TestCompositor {
         scene: crate::Scene,
         source: Arc<AtomicUsize>,
+        gpu_ready: Arc<AtomicBool>,
         last_attempt: Option<(Time, usize)>,
         configured: Sender<usize>,
     }
@@ -804,8 +836,11 @@ mod cancellation_tests {
         ) -> Result<Option<PreviewSubmission<Self::Pending>>, String> {
             let source = self.source.load(Ordering::Acquire);
             let key = (position, source);
-            Ok((self.last_attempt.replace(key) != Some(key))
-                .then_some(PreviewSubmission::Frame(TestFrame(position, source))))
+            Ok(
+                (self.last_attempt.replace(key) != Some(key)).then_some(PreviewSubmission::Frame(
+                    TestFrame(position, source, self.gpu_ready.clone()),
+                )),
+            )
         }
     }
 
@@ -815,15 +850,18 @@ mod cancellation_tests {
         channels.live_inputs = false;
         let source_wake = channels.source_waker.clone();
         let source = Arc::new(AtomicUsize::new(1));
+        let gpu_ready = Arc::new(AtomicBool::new(true));
         let (configured, acknowledged) = mpsc::channel();
         let config = RenderResourceConfig::default();
         let worker = std::thread::spawn({
             let source = source.clone();
+            let gpu_ready = gpu_ready.clone();
             move || {
                 run_gpu_worker(
                     TestCompositor {
                         scene: crate::Scene::default(),
                         source,
+                        gpu_ready,
                         last_attempt: None,
                         configured,
                     },
@@ -874,6 +912,26 @@ mod cancellation_tests {
         source.store(3, Ordering::Release);
         render(cut, playback);
         assert_eq!(next_frame(), (cut, 3));
+
+        let later = cut.saturating_add(Time::from_fraction(1, 60));
+        gpu_ready.store(false, Ordering::Release);
+        render(later, playback);
+        assert_eq!(next_frame(), (later, 3));
+
+        let precise = later.saturating_add(Time::from_fraction(1, 60));
+        render(precise, CompositeAccuracy::FULLY_ACCURATE);
+        commands
+            .send(VideoCommand::ConfigureResources(config))
+            .expect("worker barrier");
+        acknowledged
+            .recv_timeout(timeout)
+            .expect("precise request received");
+        assert!(matches!(
+            events.recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        gpu_ready.store(true, Ordering::Release);
+        assert_eq!(next_frame(), (precise, 3));
 
         commands.send(VideoCommand::Stop).expect("worker stop");
         worker.join().expect("worker shutdown");

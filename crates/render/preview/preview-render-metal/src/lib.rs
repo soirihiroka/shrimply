@@ -172,8 +172,8 @@ impl PendingGpuFrame for compositor::Pending {
         compositor::Pending::settled(self)
     }
 
-    fn into_frame(self) -> (Frame, FrameAudioAnalysis) {
-        compositor::Pending::into_frame(self)
+    fn frame(&self) -> (Frame, FrameAudioAnalysis) {
+        compositor::Pending::frame(self)
     }
 }
 
