@@ -75,6 +75,7 @@ pub enum CanvasExtent {
     LocalRaster,
 }
 
+pub type CanvasRecording = (Canvas, Region);
 pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
 
 impl GeneratedFrame {
@@ -114,7 +115,7 @@ impl GeneratedFrame {
     pub fn record_local_canvas(
         &self,
         transform: panko::Mat3,
-    ) -> Result<Option<(Canvas, Region)>, String> {
+    ) -> Result<Option<CanvasRecording>, String> {
         let Source::Canvas(visual) = &self.visual else {
             return Ok(None);
         };
@@ -141,7 +142,7 @@ impl GeneratedFrame {
         Ok(Some((canvas, region)))
     }
 
-    pub fn record_canvas(&self, extent: CanvasExtent) -> Result<Option<(Canvas, Region)>, String> {
+    pub fn record_canvas(&self, extent: CanvasExtent) -> Result<Option<CanvasRecording>, String> {
         let Source::Canvas(visual) = &self.visual else {
             return Ok(None);
         };

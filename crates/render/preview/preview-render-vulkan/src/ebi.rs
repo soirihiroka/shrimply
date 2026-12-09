@@ -1,6 +1,8 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
 use super::{Buffer, Renderer, Scene, Submission};
 use shrimply_render_core::math::Mat3;
+#[cfg(target_os = "android")]
+use shrimply_visual_core::generated::CanvasRecording;
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
 use shrimply_visual_core::generated::{CanvasCache, CanvasExtent, GeneratedFrame, Region};
@@ -138,7 +140,7 @@ fn render_native(
     native: &mut Renderer,
     frame: &GeneratedFrame,
     extent: CanvasExtent,
-    recording: Option<(ika::gpu::canvas::Canvas, Region)>,
+    recording: Option<CanvasRecording>,
 ) -> Result<(Buffer, Region, Submission), String> {
     // Viewport canvases can render into the shared attachment directly. The
     // native import already packs a buffer and can straighten alpha in that pass.
