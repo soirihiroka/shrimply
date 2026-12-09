@@ -71,6 +71,9 @@ float load_chroma(Nv12LayerParams p, int x, int y, uint component) {
                                        BufferIndex(sx) * 2u + component)) /
          255.0f;
 }
+Color load_rgba_texel(uint *rgba, BufferIndex index) {
+  return color_premultiply(color_from_rgba(rgba[index]));
+}
 Color load_rgba(Nv12LayerParams p, int x, int y) {
   uint sx, sy;
   if (!address_index(x, p.source_width, p.crop[3], p.crop[1], layer_address_mode(p),
@@ -78,8 +81,7 @@ Color load_rgba(Nv12LayerParams p, int x, int y) {
       !address_index(y, p.source_height, p.crop[0], p.crop[2], layer_address_mode(p),
                      sy))
     return color(0.0f, 0.0f, 0.0f, 0.0f);
-  return color_premultiply(color_from_rgba(
-      ((uint *)p.rgba)[BufferIndex(sy) * (buffer_pitch(p.rgba_pitch) / 4u) + sx]));
+  return load_rgba_texel((uint *)p.rgba, BufferIndex(sy) * (buffer_pitch(p.rgba_pitch) / 4u) + sx);
 }
 float filter_weight(float value, VideoSampleMethod method) {
   float x = abs(value);
@@ -925,7 +927,7 @@ uint composite_pixel(Nv12LayerParams *layers, BufferIndex layer_count,
 float4 normal_rgba_texel(uint *rgba, BufferIndex pitch, int2 size, int2 texel) {
   if (any(texel < int2(0)) || any(texel >= size))
     return float4(0.0f);
-  Color c = color_premultiply(color_from_rgba(rgba[BufferIndex(texel.y) * pitch + uint(texel.x)]));
+  Color c = load_rgba_texel(rgba, BufferIndex(texel.y) * pitch + uint(texel.x));
   return float4(c.r, c.g, c.b, c.a);
 }
 
@@ -955,14 +957,25 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
     wx[tap] = filter_weight(fraction.x + 1.0f - float(tap), VideoSampleMethod::Bicubic);
     wy[tap] = filter_weight(fraction.y + 1.0f - float(tap), VideoSampleMethod::Bicubic);
   }
+  // Bounds are separable. Clamp packed addresses once per axis and preserve
+  // the transparent-edge taps by masking their contribution.
+  const int4 offsets = int4(-1, 0, 1, 2);
+  int4 x = base.x + offsets;
+  int4 y = base.y + offsets;
+  bool4 valid_x = uint4(x) < uint(size.x);
+  bool4 valid_y = uint4(y) < uint(size.y);
+  uint4 columns = uint4(clamp(x, 0, size.x - 1));
+  uint4 rows = uint4(clamp(y, 0, size.y - 1));
   float4 value = float4(0.0f);
   float total = 0.0f;
   [unroll]
   for (int row = 0; row < 4; ++row) {
+    BufferIndex start = BufferIndex(rows[row]) * pitch;
     [unroll]
     for (int column = 0; column < 4; ++column) {
       float weight = wx[column] * wy[row];
-      value += normal_rgba_texel(rgba, pitch, size, base + int2(column - 1, row - 1)) * weight;
+      Color c = load_rgba_texel(rgba, start + columns[column]);
+      value += float4(c.r, c.g, c.b, c.a) * (valid_x[column] && valid_y[row] ? weight : 0.0f);
       total += weight;
     }
   }
