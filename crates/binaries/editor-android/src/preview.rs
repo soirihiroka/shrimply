@@ -93,6 +93,7 @@ impl Frame {
 
 #[derive(Default)]
 pub(crate) struct Preview {
+    background: surface::BackgroundCache,
     native: Option<ika_video_render::Renderer>,
     slots: [Option<HardwareInput>; 2],
     active_slot: usize,
@@ -147,7 +148,8 @@ impl Preview {
         let logical_rect = logical(rect);
         let logical_clip = logical(clip);
         let base = surface::overlay_canvas(pixels, density);
-        surface::draw_background(
+        self.background.draw(
+            gpu,
             &base,
             surface::BackgroundAppearance {
                 content_rect: logical_rect,
@@ -156,7 +158,7 @@ impl Preview {
                 shadow_size: frame.shadow,
                 pixel_scale: density,
             },
-        );
+        )?;
         if let Some(video) = frame.video.as_ref()
             && let Some(slot) = self.slots[self.active_slot].as_ref()
         {

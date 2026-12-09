@@ -6,6 +6,7 @@ use std::{
 };
 
 use ika::draw::Corners;
+use ika::gpu::{canvas::ImageSampling, scene::GpuRenderer, wgpu};
 use panko::{Affine2, Vec2};
 use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput};
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
@@ -58,6 +59,72 @@ pub fn draw_background(target: &PreviewCanvas, appearance: BackgroundAppearance)
             pixel_scale: appearance.pixel_scale,
         },
     );
+}
+
+/// GPU snapshot of a stable preview checkerboard and shadow. Moving the
+/// viewport draws directly until it holds still, then reuses the same texture.
+#[derive(Default)]
+pub struct BackgroundCache(Option<BackgroundLayer>);
+
+struct BackgroundLayer {
+    device: wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: [u32; 2],
+    appearance: BackgroundAppearance,
+    view: Option<wgpu::TextureView>,
+}
+
+impl BackgroundCache {
+    pub fn draw(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        canvas: &PreviewCanvas,
+        appearance: BackgroundAppearance,
+    ) -> Result<(), String> {
+        let size = canvas.size();
+        let format = renderer.format();
+        let device = renderer.device();
+        if self.0.as_ref().is_none_or(|layer| {
+            layer.size != size
+                || layer.appearance != appearance
+                || layer.format != format
+                || layer.device != *device
+        }) {
+            self.0 = Some(BackgroundLayer {
+                device: device.clone(),
+                format,
+                size,
+                appearance,
+                view: None,
+            });
+            draw_background(canvas, appearance);
+            return Ok(());
+        }
+        let layer = self.0.as_mut().expect("matching preview background");
+        if layer.view.is_none() {
+            let texture = ika::gpu::texture_2d(
+                device,
+                "Ika preview background",
+                size,
+                format,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let view = texture.create_view(&Default::default());
+            let background = overlay_canvas(size, appearance.pixel_scale);
+            draw_background(&background, appearance);
+            background.render(renderer, &view, Color::TRANSPARENT)?;
+            layer.view = Some(view);
+        }
+        let [width, height] = size.map(|extent| extent as f32 / appearance.pixel_scale);
+        canvas.image_view_premultiplied(
+            ika::draw::rect([0., 0., width, height]),
+            layer.view.as_ref().expect("rendered preview background"),
+            1.,
+            ImageSampling::Nearest,
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
