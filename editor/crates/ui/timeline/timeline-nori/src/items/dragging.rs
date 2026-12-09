@@ -686,3 +686,83 @@ pub fn move_audio_items(
     }
     Some(())
 }
+
+#[cfg(test)]
+mod timeline_ghost_smoke {
+    use super::*;
+
+    #[test]
+    fn root_new_track_preview_matches_release() {
+        let track = |start, end| CommentTrack {
+            items: vec![CommentItem::new(
+                Time::from_seconds(start),
+                Time::from_seconds(end),
+                String::new(),
+            )],
+            ..Default::default()
+        };
+        let mut project = Project {
+            comment_tracks: vec![track(0, 1), track(1, 3), track(1, 3)],
+            ..Default::default()
+        };
+        let grabbed = ItemKey {
+            kind: TrackKind::Comment,
+            track_index: 0,
+            item_index: 0,
+        };
+        let moved_id = project.comment_tracks[0].items[0].id;
+        let neighbor = project.comment_tracks[2].id;
+        let view = TimelineViewState::default();
+        let press_x = view.timeline_x() + 5.0;
+        let point = panko::DVec2::new(press_x + 60.0, row_y(1) + 10.0);
+        let mut group = dragged_group_for_hit(
+            &project,
+            &[],
+            grabbed,
+            view,
+            press_x,
+            DragCollisionMode::NewTrack,
+        )
+        .unwrap();
+        for _ in 0..4 {
+            update_dragged_group(
+                &mut group,
+                &project,
+                view,
+                point.x,
+                point.y,
+                &SnapRepo::default(),
+            );
+            assert!(group.valid_drop);
+            assert_eq!(&group.new_tracks, &[(TrackKind::Comment, 2)]);
+            assert_eq!(target_track_index(&group, &group.items[0]), Some(2));
+            assert_eq!(
+                projected_row_for_virtual_track(
+                    &project,
+                    &group.new_tracks,
+                    (TrackKind::Comment, 2)
+                ),
+                Some(1),
+            );
+            assert_eq!(
+                projected_row_for_track(&project, TrackKind::Comment, 1, &group.new_tracks),
+                Some(2),
+            );
+        }
+        let alternate_route = crate::drop_area::root_item_drop(
+            crate::drop_area::DragDropContext {
+                project: &project,
+                view,
+                position: point,
+                collision_mode: DragCollisionMode::NewTrack,
+            },
+            &group,
+        );
+        assert!(alternate_route.is_none());
+        let moved = move_dragged_group(&mut project, &group).unwrap();
+        assert_eq!(moved[0].track_index, 2);
+        assert_eq!(project.comment_tracks[2].items[0].id, moved_id);
+        assert_eq!(project.comment_tracks[3].id, neighbor);
+        assert_eq!(row_for_track(&project, TrackKind::Comment, 2), Some(1));
+    }
+}
