@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::glib;
 use shrimply_components_gtk::ui::CategoryDialog;
-use shrimply_inspector_core::{InspectorController, InspectorTarget};
+use shrimply_inspector_core::InspectorController;
 use shrimply_inspector_ffi::{InspectorCategory, property_navigation, property_section};
 use shrimply_settings_ffi::category_search;
 
@@ -25,7 +25,7 @@ pub(super) fn show(anchor: &gtk::Widget, source: &InspectorContext) {
         ),
         ..source.with_listener_scope()
     };
-    if !available(&context) {
+    if !context.list_target.available(&context.project.borrow()) {
         return;
     }
     let mut model = document(&context);
@@ -89,7 +89,7 @@ pub(super) fn show(anchor: &gtk::Widget, source: &InspectorContext) {
         let next_revision = player_state::snapshot(&context.player_state).revision;
         if context.inspector_core.poll_metadata() || revision != next_revision {
             revision = next_revision;
-            if !available(&context) {
+            if !context.list_target.available(&context.project.borrow()) {
                 dialog.close();
                 return glib::ControlFlow::Break;
             }
@@ -111,15 +111,6 @@ pub(super) fn show(anchor: &gtk::Widget, source: &InspectorContext) {
         glib::ControlFlow::Continue
     });
     dialog.present(Some(anchor));
-}
-
-fn available(context: &InspectorContext) -> bool {
-    let project = context.project.borrow();
-    match &context.list_target {
-        InspectorTarget::Item(item) => project.item(item).is_some(),
-        InspectorTarget::Track(track) => project.track(track).is_some(),
-        _ => false,
-    }
 }
 
 fn document(context: &InspectorContext) -> Vec<InspectorCategory> {

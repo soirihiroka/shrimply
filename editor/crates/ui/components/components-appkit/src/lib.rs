@@ -30,7 +30,7 @@ pub use controls::{
     show_searchable_menu_at, show_searchable_popover_at, sized_symbol, split_button, switch_row,
     symbol, table_cell,
 };
-pub use effect::{EffectRole, EffectView, scroll_edge_fade};
+pub use effect::{EffectRole, EffectView};
 pub use font_picker::{FontPicker, FontPickerBuilder, FontPickerItem};
 pub use frame_graph::{FrameGraph, SharedFrameGraphState};
 pub use host::ViewHost;

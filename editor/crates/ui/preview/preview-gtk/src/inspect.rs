@@ -45,17 +45,37 @@ pub fn inspect_video(
         Mode::Inspect,
     );
     let video = surface.widget();
-    video.set_height_request(1);
     video.set_vexpand(false);
-    video.connect_resize(move |video, width, _| {
+    let ratio = move || {
         let size = project.borrow().canvas_size;
-        let height = (i64::from(width) * i64::from(size.height) / i64::from(size.width.max(1)))
-            .clamp(1, i64::from(i32::MAX)) as i32;
-        if video.height_request() != height {
-            video.set_height_request(height);
-        }
+        size.width.max(1) as f32 / size.height.max(1) as f32
+    };
+    let frame = gtk::AspectFrame::builder()
+        .obey_child(false)
+        .ratio(ratio())
+        .yalign(0.0)
+        .child(video)
+        .build();
+    let weak = frame.downgrade();
+    let alive = weak.clone();
+    player_state::connect_while_alive_named(
+        &player,
+        "inspector video aspect",
+        move || alive.upgrade().is_some(),
+        move |event| {
+            if matches!(event, player_state::PlayerEvent::Project(change) if change.video)
+                && let Some(frame) = weak.upgrade()
+            {
+                frame.set_ratio(ratio());
+            }
+        },
+    );
+    video.connect_resize(move |video, width, height| {
         let scale = video.scale_factor() as u32;
-        media.set_preview_extent(Some([width.max(1) as u32 * scale, height as u32 * scale]));
+        media.set_preview_extent(Some([
+            width.max(1) as u32 * scale,
+            height.max(1) as u32 * scale,
+        ]));
     });
     playback_shortcuts::attach(video, Some(preferences), move |command| {
         shrimply_editor_state::shortcuts::playback(&player, command)
@@ -70,7 +90,7 @@ pub fn inspect_video(
         .css_classes(["error"])
         .visible(false)
         .build();
-    let root = gtk::Overlay::builder().child(video).build();
+    let root = gtk::Overlay::builder().child(&frame).build();
     root.add_overlay(&spinner);
     root.add_overlay(&error);
     let surface = surface.weak();
@@ -111,16 +131,20 @@ impl ClipTransport {
         let scale = transport::seek_scale();
         scale.set_tooltip_i18n("Playback");
         let seek = PlaybarSeek::attach(&scale, player, Some(range.clone()));
-        let elapsed = gtk::Label::builder().css_classes(["numeric"]).build();
-        let duration = gtk::Label::builder().css_classes(["numeric"]).build();
+        let elapsed = gtk::Label::builder().css_classes(["monospace"]).build();
+        let duration = gtk::Label::builder().css_classes(["monospace"]).build();
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         end.append(&duration);
         end.append(info);
-        let times = gtk::CenterBox::builder()
+        let readout = gtk::CenterBox::builder()
             .start_widget(&elapsed)
-            .center_widget(&play)
             .end_widget(&end)
             .build();
+        play.set_halign(gtk::Align::Center);
+        play.set_valign(gtk::Align::Center);
+        let times = gtk::Overlay::builder().child(&readout).build();
+        times.add_overlay(&play);
+        times.set_measure_overlay(&play, true);
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.set_margin_start(8);
         widget.set_margin_end(8);

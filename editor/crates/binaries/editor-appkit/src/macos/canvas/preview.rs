@@ -13,6 +13,7 @@ pub struct State {
     startup: shrimply_preview_render_metal::Startup,
     presented_revision: Option<u64>,
     pub surface: Surface,
+    pub scope_highlight: Option<[[f32; 2]; 4]>,
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
@@ -57,6 +58,7 @@ impl State {
             startup: startup.expect("Metal preview worker spawned"),
             presented_revision: None,
             surface: Surface::new(&session.selection_state),
+            scope_highlight: None,
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
@@ -105,11 +107,7 @@ impl State {
     pub fn sync_guides(&mut self, visible: bool) {
         self.guides_visible = visible;
         if let Some(button) = &self.guide_button {
-            super::super::layout::set_toggle_selected(
-                button,
-                visible,
-                super::super::layout::ToggleStyle::Solid,
-            );
+            super::super::layout::set_toggle_selected(button, visible);
         }
     }
 }
@@ -129,6 +127,15 @@ impl CanvasView {
         match &*self.ivars().content.borrow() {
             Content::Preview(preview) => preview.presenter.ebi_sources().cloned(),
             _ => None,
+        }
+    }
+
+    pub(in crate::macos) fn set_scope_highlight(&self, next: Option<[[f32; 2]; 4]>) {
+        if let Content::Preview(preview) = &mut *self.ivars().content.borrow_mut()
+            && preview.scope_highlight != next
+        {
+            preview.scope_highlight = next;
+            self.ivars().surface_dirty.set(true);
         }
     }
 
@@ -248,18 +255,13 @@ impl CanvasView {
                 super::super::layout::set_toggle_selected(
                     button,
                     self.ivars().session.performance_inspector_active(),
-                    super::super::layout::ToggleStyle::Solid,
                 );
             }
             if update.toolbar_changed {
                 preview.sync_loading(media.toolbar());
                 let text = media.text_selection_toolbar();
                 preview.text_selection.setHidden(!text.available);
-                crate::macos::layout::set_toggle_selected(
-                    &preview.text_selection,
-                    text.enabled,
-                    crate::macos::layout::ToggleStyle::Solid,
-                );
+                crate::macos::layout::set_toggle_selected(&preview.text_selection, text.enabled);
                 preview
                     .text_indicator
                     .set_tint(preview.text_selection.contentTintColor().as_deref());

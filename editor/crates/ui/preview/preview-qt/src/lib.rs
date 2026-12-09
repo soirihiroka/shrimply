@@ -639,6 +639,17 @@ pub extern "C" fn shrimply_qt_select_scope(tag: i32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_scope_hover(offset: f32, height: f32, inside: bool) -> bool {
+    SURFACES.with_borrow_mut(|surfaces| {
+        surfaces.as_mut().is_some_and(|surfaces| {
+            surfaces
+                .preview
+                .scope_hover(inside.then_some(offset), height)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn shrimply_qt_scope_input(
     offset: f32,
     height: f32,

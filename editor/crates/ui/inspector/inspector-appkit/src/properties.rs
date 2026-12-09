@@ -46,7 +46,7 @@ impl Properties {
         target: InspectorTarget,
         mtm: MainThreadMarker,
     ) -> Option<Self> {
-        if !available(&project.borrow(), &target) {
+        if !target.available(&project.borrow()) {
             return None;
         }
         let host = ViewHost::new(mtm);
@@ -85,27 +85,38 @@ impl Properties {
         self.host.view()
     }
 
-    pub fn navigation(&self) -> Value {
+    pub fn refresh(&self) -> bool {
+        if !self.context.target.available(&self.project.borrow()) {
+            return false;
+        }
+        if editing::active(self.view()) {
+            return true;
+        }
         let revision = player_state::snapshot(&self.player).revision;
-        if !editing::active(self.view())
-            && (self.context.controller.poll_metadata()
-                || self.revision.get() != revision
-                || self.context.dirty.replace(false))
-            && available(&self.project.borrow(), &self.context.target)
+        let dirty = self.context.dirty.replace(false);
+        if self.context.controller.poll_metadata()
+            || self.revision.replace(revision) != revision
+            || dirty
         {
-            self.revision.set(revision);
             let next = shrimply_inspector_ffi::properties(
                 &self.context.controller,
                 self.context.target.clone(),
                 info::format_date,
             );
             let mut model = self.model.borrow_mut();
-            for previous in &mut *model {
-                if let Some(updated) = next.iter().find(|category| category.key == previous.key) {
-                    previous.clone_from(updated);
-                }
+            if !next
+                .iter()
+                .map(|page| page.key)
+                .eq(model.iter().map(|page| page.key))
+            {
+                return false;
             }
+            *model = next;
         }
+        true
+    }
+
+    pub fn navigation(&self) -> Value {
         property_navigation(&self.model.borrow(), &self.context.target)
     }
 
@@ -179,12 +190,4 @@ fn find_label(view: &NSView, label: &str) -> Option<Retained<NSView>> {
     view.subviews()
         .iter()
         .find_map(|child| find_label(&child, label))
-}
-
-fn available(project: &Project, target: &InspectorTarget) -> bool {
-    match target {
-        InspectorTarget::Item(item) => project.item(item).is_some(),
-        InspectorTarget::Track(track) => project.track(track).is_some(),
-        _ => false,
-    }
 }

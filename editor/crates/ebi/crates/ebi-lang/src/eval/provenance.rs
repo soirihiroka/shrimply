@@ -19,6 +19,7 @@ impl Runtime<'_, '_> {
                 } else {
                     Arc::new(crate::ElementSource {
                         creation: source.creation.clone(),
+                        utilities: source.utilities.clone(),
                         call_sites: self.source_calls.clone(),
                     })
                 };
@@ -59,6 +60,47 @@ impl Runtime<'_, '_> {
         }
     }
 
+    pub(super) fn record_element_utilities(
+        &mut self,
+        value: &Value,
+        attributes: &[crate::ast::BareAttribute],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Value::Element(element) = value else {
+            return Ok(());
+        };
+        if attributes.is_empty() {
+            return Ok(());
+        }
+        let Some(source) = self.element_sources.get_mut(&element.id).filter(|source| {
+            source.creation.span == span
+                && source.creation.source.as_ref() == self.module
+                && source.utilities.is_none()
+        }) else {
+            return Ok(());
+        };
+        let utilities = attributes
+            .iter()
+            .map(|attribute| attribute.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let len = utilities.len()
+            + if Arc::strong_count(source) > 1 {
+                source.retained_bytes()
+            } else {
+                0
+            };
+        Arc::make_mut(source).utilities = Some(utilities.into());
+        self.retained_bytes = self.retained_bytes.checked_sub(len).ok_or_else(|| {
+            self.error(
+                "S303",
+                "element utilities exceed the preparation byte budget",
+                span,
+            )
+        })?;
+        Ok(())
+    }
+
     pub(super) fn record_element_source(
         &mut self,
         value: &Value,
@@ -72,6 +114,7 @@ impl Runtime<'_, '_> {
         }
         let source = Arc::new(crate::ElementSource {
             creation: self.source_location(span),
+            utilities: None,
             call_sites: self.source_calls.clone(),
         });
         let mut bytes = source.retained_bytes();

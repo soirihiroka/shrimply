@@ -44,6 +44,7 @@ public func layoutSettings(
     let bounds = window.contentView!.bounds
     let content = SettingsContent(frame: bounds)
     content.search = search
+    let sidebar = SearchPane(scroll: navigation, search: search)
     let footer = NSView()
     let footerLine = NSBox()
     footerLine.boxType = .separator
@@ -52,7 +53,7 @@ public func layoutSettings(
     actions.alignment = .centerY
     actions.spacing = 8
 
-    for view in [search, navigation, form, footer] {
+    for view in [sidebar, form, footer] {
         view.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(view)
     }
@@ -76,14 +77,11 @@ public func layoutSettings(
         // AppKit fits a sheet to its content when attaching it to the parent window.
         content.widthAnchor.constraint(equalToConstant: bounds.width),
         content.heightAnchor.constraint(equalToConstant: bounds.height),
-        search.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-        search.leadingAnchor.constraint(equalTo: navigation.leadingAnchor, constant: 12),
-        search.trailingAnchor.constraint(equalTo: navigation.trailingAnchor, constant: -12),
-        navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-        navigation.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: SettingsContent.sidebarFraction),
-        navigation.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
-        navigation.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
-        form.leadingAnchor.constraint(equalTo: navigation.trailingAnchor),
+        sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        sidebar.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: SettingsContent.sidebarFraction),
+        sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+        sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        form.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
         form.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         form.topAnchor.constraint(equalTo: content.topAnchor),
         form.bottomAnchor.constraint(equalTo: footer.topAnchor),
@@ -210,6 +208,33 @@ public func makeListControls(
         return button
     }
     return Unmanaged.passRetained(buttons as NSArray).toOpaque()
+}
+
+@MainActor
+@_cdecl("shrimply_settings_list_row")
+public func makeSettingsListRow(
+    _ labelsPointer: UnsafeRawPointer, _ buttonPointer: UnsafeRawPointer, _ trailing: Bool
+) -> UnsafeMutableRawPointer {
+    let labels = Unmanaged<NSView>.fromOpaque(labelsPointer).takeUnretainedValue()
+    let button = Unmanaged<NSButton>.fromOpaque(buttonPointer).takeUnretainedValue()
+    button.setContentHuggingPriority(.required, for: .horizontal)
+    button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let row = NSView()
+    for view in [labels, button] {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(view)
+    }
+    let first: NSView = trailing ? labels : button
+    let last: NSView = trailing ? button : labels
+    NSLayoutConstraint.activate([
+        first.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+        last.leadingAnchor.constraint(equalTo: first.trailingAnchor, constant: 6),
+        last.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        labels.topAnchor.constraint(equalTo: row.topAnchor),
+        labels.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+        button.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+    ])
+    return Unmanaged.passRetained(row).toOpaque()
 }
 
 @MainActor

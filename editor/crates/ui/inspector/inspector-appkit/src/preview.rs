@@ -7,7 +7,7 @@ use ika::{
     draw::{Corners, rect},
     gpu::{canvas::ImageSampling, wgpu::TextureView},
 };
-use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{
     NSColor, NSColorSpace, NSEvent, NSFont, NSLayoutConstraint, NSSlider, NSTextField, NSView,
 };
@@ -116,6 +116,7 @@ pub(super) struct Playback {
     redraw: bool,
     previous: Option<Preview>,
     position: Option<Time>,
+    palette: Option<[Color; 2]>,
 }
 
 struct Transport {
@@ -205,14 +206,10 @@ impl Playback {
                     let player = player.clone();
                     let range = range.clone();
                     move || {
-                        let snap = player_state::snapshot(&player);
-                        if !snap.playing
-                            && let Some([start, end]) = range.get()
-                            && (snap.position < start || snap.position >= end)
-                        {
-                            player_state::seek_time(&player, start);
-                        }
-                        player_state::toggle_playing(&player);
+                        shrimply_preview_render_core::playback::toggle_in_range(
+                            &player,
+                            range.get(),
+                        );
                     }
                 },
                 mtm,
@@ -295,6 +292,7 @@ impl Playback {
             redraw: true,
             previous: None,
             position: None,
+            palette: None,
         }
     }
 
@@ -465,6 +463,13 @@ impl Playback {
             layer.setDrawableSize(drawable);
             self.redraw = true;
         }
+        if matches!(model, Preview::Waveform { .. }) {
+            let palette = [
+                native_color(&NSColor::controlAccentColor(), 1.0),
+                native_color(&NSColor::labelColor(), 0.5),
+            ];
+            self.redraw |= self.palette.replace(palette) != Some(palette);
+        }
         if !self.redraw {
             return Ok(());
         }
@@ -505,8 +510,7 @@ impl Playback {
                 time_ratio_f64(position.saturating_sub(*start), end.saturating_sub(*start));
             let playhead = progress * size.width;
             let mid = size.height / 2.0;
-            let accent = native_color(&NSColor::controlAccentColor(), 1.0);
-            let muted = native_color(&NSColor::labelColor(), 0.5);
+            let [accent, muted] = self.palette.expect("waveform colors");
             for (x, peak) in waveform_bars(bars, size.width) {
                 let radius = ((mid - 3.0) * peak).max(1.0);
                 canvas.rect(

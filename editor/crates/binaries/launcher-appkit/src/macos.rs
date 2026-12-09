@@ -7,13 +7,13 @@ use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBezelStyle,
-    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSFont,
-    NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel,
-    NSScrollView, NSScrollerStyle, NSSearchField, NSSplitViewController, NSSplitViewItem,
-    NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource,
-    NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWorkspace,
+    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSFont, NSImage, NSImageView,
+    NSLineBreakMode, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSOpenSavePanelDelegate,
+    NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel, NSScrollView,
+    NSSearchField, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSView, NSViewController, NSWindow,
+    NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSData, NSIndexSet, NSNotification, NSObject, NSObjectProtocol,
@@ -31,7 +31,6 @@ const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(560.0, 420.0);
 const SIDEBAR_WIDTH: f64 = 212.0;
 const CONTENT_MARGIN: f64 = 12.0;
 const TITLEBAR_HEIGHT: f64 = 52.0;
-const SEARCH_HEIGHT: f64 = 32.0;
 const MENU_SIZE: f64 = 32.0;
 const SIDEBAR_ICON_SIZE: f64 = 56.0;
 
@@ -61,26 +60,7 @@ define_class!(
                 .downcast::<NSApplication>()
                 .expect("application notification object must be NSApplication");
 
-            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
-            let app_item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mtm),
-                    ns_string!(""),
-                    None,
-                    ns_string!(""),
-                )
-            };
-            let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
-            unsafe {
-                app_menu.addItemWithTitle_action_keyEquivalent(
-                    ns_string!("Quit Shrimply"),
-                    Some(sel!(terminate:)),
-                    ns_string!("q"),
-                );
-            }
-            app_item.setSubmenu(Some(&app_menu));
-            menu.addItem(&app_item);
-            app.setMainMenu(Some(&menu));
+            chrome::install_launcher_main_menu(self);
 
             let window = chrome::window(WindowRole::Launcher, "Shrimply", WINDOW_SIZE, MINIMUM_WINDOW_SIZE, mtm);
             chrome::install_toolbar(&window, WindowRole::Launcher, None);
@@ -182,9 +162,9 @@ define_class!(
 
             let requested_dialog = launcher::requested_project_dialog();
             let mut initial_button = None;
-            for (index, (command, symbol, title, selector, key)) in [
-                (Action::NewProject, "list-add-symbolic", "Create Project", sel!(createProject:), ns_string!("n")),
-                (Action::OpenProject, "folder-open-symbolic", "Open Project", sel!(openProject:), ns_string!("o")),
+            for (index, (command, symbol, title, selector)) in [
+                (Action::NewProject, "list-add-symbolic", "Create Project", sel!(createProject:)),
+                (Action::OpenProject, "folder-open-symbolic", "Open Project", sel!(openProject:)),
             ].into_iter().enumerate() {
                 let icon = bundled_symbol(symbol, title);
                 let button = unsafe {
@@ -193,8 +173,6 @@ define_class!(
                 let title = NSString::from_str(title);
                 button.setToolTip(Some(&title));
                 button.setAccessibilityLabel(Some(&title));
-                button.setKeyEquivalent(key);
-                button.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
                 button.setBezelStyle(NSBezelStyle::Push);
                 button.setControlSize(NSControlSize::Regular);
                 button.setFrame(NSRect::new(NSPoint::new(
@@ -208,30 +186,15 @@ define_class!(
                 }
             }
 
-            let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::new(
-                NSPoint::new(x, WINDOW_SIZE.height - TITLEBAR_HEIGHT - SEARCH_HEIGHT),
-                NSSize::new(width, SEARCH_HEIGHT),
-            ));
+            let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);
             search.setPlaceholderString(Some(ns_string!("Search Projects")));
-            search.setContinuous(true);
-            search.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin
-                | NSAutoresizingMaskOptions::ViewWidthSizable);
+            search.setSendsSearchStringImmediately(true);
             unsafe {
                 search.setTarget(Some(self));
                 search.setAction(Some(sel!(searchChanged:)));
             }
-            content.addSubview(&search);
-
-            let frame = NSRect::new(NSPoint::ZERO, NSSize::new(
-                content_width, WINDOW_SIZE.height - TITLEBAR_HEIGHT - SEARCH_HEIGHT - CONTENT_MARGIN,
-            ));
-            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
-            scroll.setDrawsBackground(false);
-            scroll.setHasVerticalScroller(true);
-            scroll.setScrollerStyle(NSScrollerStyle::Legacy);
-            scroll.setAutohidesScrollers(true);
-            scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable
-                | NSAutoresizingMaskOptions::ViewWidthSizable);
+            let size = NSSize::new(content_width, WINDOW_SIZE.height - TITLEBAR_HEIGHT);
+            let scroll = chrome::launcher_project_scroll(self, size);
             let list_size = scroll.contentSize();
             let table = NSTableView::initWithFrame(NSTableView::alloc(mtm),
                 NSRect::new(NSPoint::new(0.0, 0.0), list_size));
@@ -251,7 +214,11 @@ define_class!(
                 table.setDelegate(Some(ProtocolObject::from_ref(self)));
             }
             scroll.setDocumentView(Some(&table));
-            content.addSubview(&scroll);
+            let projects = chrome::launcher_search_pane(&scroll, &search);
+            projects.setFrame(NSRect::new(NSPoint::ZERO, size));
+            projects.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable
+                | NSAutoresizingMaskOptions::ViewWidthSizable);
+            content.addSubview(&projects);
             self.ivars().projects.set(table).expect("project list must only be created once");
 
             let sidebar_controller = NSViewController::new(mtm);
@@ -457,7 +424,7 @@ define_class!(
         }
 
         #[unsafe(method(createProject:))]
-        fn create_project(&self, _sender: &NSButton) {
+        fn create_project(&self, _sender: &NSObject) {
             let window = self.ivars().window.get().expect("launcher window must exist");
             let Some(request) = create_project::show(window) else {
                 return;
@@ -517,6 +484,11 @@ define_class!(
                 });
         }
 
+        #[unsafe(method(showLauncherAbout:))]
+        fn show_launcher_about(&self, _sender: &NSObject) {
+            shrimply_editor_appkit::show_about(self.mtm());
+        }
+
         #[unsafe(method(showProjectInfo:))]
         fn show_project_info(&self, sender: &NSMenuItem) {
             if let Some(project) = self.menu_project(sender) {
@@ -566,7 +538,7 @@ define_class!(
         }
 
         #[unsafe(method(openProject:))]
-        fn open_project(&self, _sender: &NSButton) {
+        fn open_project(&self, _sender: &NSObject) {
             let panel = NSOpenPanel::openPanel(self.mtm());
             unsafe { panel.setDelegate(Some(ProtocolObject::from_ref(self))) };
             panel.setTitle(Some(ns_string!("Open Project")));
@@ -591,6 +563,11 @@ define_class!(
                 .map(|path| PathBuf::from(path.to_string()))
                 .expect("the selected project must be a file path");
             self.open_in_editor(&path);
+        }
+
+        #[unsafe(method(refreshLauncherProjects:))]
+        fn refresh_launcher_projects(&self, _sender: &NSObject) {
+            self.reload_projects();
         }
     }
 );

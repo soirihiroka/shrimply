@@ -1,19 +1,18 @@
-use super::layout::{BUTTON_SIZE, TOOLBAR_WIDTH, button};
+use super::layout::{TOOL_RAIL, append_rail_slot, rail_toggle, tool_rail};
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSBox, NSBoxType, NSLayoutConstraint, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSStackView, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect};
-use shrimply_components_appkit::{EffectRole, EffectView, column_stack, row_stack};
+use objc2_foundation::{MainThreadMarker, NSRect};
+use shrimply_components_appkit::row_stack;
 use shrimply_timeline_nori::{TimelineTool, scene};
 
 // Match the GTK timeline's tool rail, track labels, ruler, and audio-meter widths.
 const AUDIO_METER_WIDTH: f64 = shrimply_components_nori::audio_meter::DEFAULT_WIDTH as f64;
 const DIVIDER_WIDTH: f64 = 1.0;
-const TOOL_GAP: f64 = 4.0;
-const TOOL_GROUP_WIDTH: f64 = BUTTON_SIZE + TOOL_GAP * 2.0;
+const TOOLBAR_WIDTH: f64 = TOOL_RAIL.width as f64;
 
 pub(super) struct Chrome {
     tools: Retained<NSView>,
@@ -93,14 +92,7 @@ pub fn build(
         imports.clone(),
         mtm,
     );
-    let tools = column_stack(TOOL_GAP, mtm);
-    tools.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
-    tools.setEdgeInsets(NSEdgeInsets {
-        top: TOOL_GAP,
-        left: TOOL_GAP,
-        bottom: TOOL_GAP,
-        right: TOOL_GAP,
-    });
+    let tools = tool_rail(mtm);
     tools
         .widthAnchor()
         .constraintEqualToConstant(TOOLBAR_WIDTH)
@@ -113,7 +105,7 @@ pub fn build(
             divider.setBoxType(NSBoxType::Separator);
             divider
                 .widthAnchor()
-                .constraintEqualToConstant(BUTTON_SIZE)
+                .constraintEqualToConstant(f64::from(TOOL_RAIL.slot_size))
                 .setActive(true);
             divider
                 .heightAnchor()
@@ -121,58 +113,17 @@ pub fn build(
                 .setActive(true);
             tools.addArrangedSubview(&divider);
         }
-        let buttons = column_stack(TOOL_GAP, mtm);
-        buttons.setEdgeInsets(NSEdgeInsets {
-            top: TOOL_GAP,
-            left: TOOL_GAP,
-            bottom: TOOL_GAP,
-            right: TOOL_GAP,
-        });
         for &tool in group {
             let description = tool.description();
-            let button = button(description.icon, description.label, mtm);
-            button.setEnabled(true);
-            button.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
+            let button = rail_toggle(Some(description.icon), description.label, mtm);
             button.setTag(tool as isize);
             unsafe {
                 button.setTarget(Some(&*tracks));
                 button.setAction(Some(sel!(changeTimelineTool:)));
             }
             tracks.register_tool(tool, button.clone());
-            buttons.addArrangedSubview(&button);
+            append_rail_slot(&tools, &button);
         }
-        let effect = EffectView::new(NSRect::ZERO, EffectRole::Controls, mtm);
-        effect.set_corner_radius(TOOL_GROUP_WIDTH / 2.0);
-        let glass = effect.view();
-        buttons.setTranslatesAutoresizingMaskIntoConstraints(false);
-        effect.set_content_view(Some(&buttons));
-        for constraint in [
-            buttons
-                .leadingAnchor()
-                .constraintEqualToAnchor(&glass.leadingAnchor()),
-            buttons
-                .trailingAnchor()
-                .constraintEqualToAnchor(&glass.trailingAnchor()),
-            buttons
-                .topAnchor()
-                .constraintEqualToAnchor(&glass.topAnchor()),
-            buttons
-                .bottomAnchor()
-                .constraintEqualToAnchor(&glass.bottomAnchor()),
-        ] {
-            constraint.setActive(true);
-        }
-        glass
-            .widthAnchor()
-            .constraintEqualToConstant(TOOL_GROUP_WIDTH)
-            .setActive(true);
-        glass
-            .heightAnchor()
-            .constraintEqualToConstant(
-                group.len() as f64 * BUTTON_SIZE + (group.len() + 1) as f64 * TOOL_GAP,
-            )
-            .setActive(true);
-        tools.addArrangedSubview(glass);
     }
 
     let meter = super::canvas::new(

@@ -72,6 +72,7 @@ struct VideoSurfaceState {
     renderer: Option<VideoRenderer>,
     frame: Option<PresentedFrame<CompositedVideoFrame>>,
     scope_area: glib::WeakRef<gtk::GLArea>,
+    scope_pane: std::rc::Weak<RefCell<shrimply_preview_runtime::scopes::Pane>>,
     surface: Surface,
     media: PreviewMedia,
     guides_visible: bool,
@@ -188,6 +189,7 @@ impl PreviewController {
             renderer: None,
             frame: None,
             scope_area: glib::WeakRef::new(),
+            scope_pane: Default::default(),
             surface: Surface::new(&selection_state),
             media,
             guides_visible: !inspecting && preference.preview_guides_visible,
@@ -600,6 +602,21 @@ fn attach_render(
         };
         let ebi_inspector = state.ebi_inspector.clone();
         let inspecting = state.inspecting;
+        let highlight = state
+            .scope_area
+            .upgrade()
+            .filter(|area| area.is_mapped())
+            .and_then(|area| {
+                let pane = state.scope_pane.upgrade()?;
+                pane.borrow().highlight(
+                    state
+                        .frame
+                        .as_ref()
+                        .and_then(PresentedFrame::image)
+                        .map(|frame| frame.ebi_sources.as_ref()),
+                    area.height() as f32,
+                )
+            });
         let VideoSurfaceState {
             renderer,
             frame,
@@ -623,6 +640,12 @@ fn attach_render(
                         caption_split_hover,
                         |canvas| {
                             ebi_inspector.draw(canvas, ebi_sources.as_deref());
+                            shrimply_preview_runtime::scopes::draw_highlight(
+                                canvas,
+                                highlight,
+                                layout.viewport.canvas_to_screen,
+                                layout.clip_rect,
+                            );
                         },
                     )
                 {

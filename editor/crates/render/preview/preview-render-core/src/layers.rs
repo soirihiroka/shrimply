@@ -419,15 +419,25 @@ impl Scene {
                         shrimply_visual_core::ebi::Status::Failed(frame)
                         | shrimply_visual_core::ebi::Status::Ready(frame) => frame,
                     };
-                    if self.scope_target.as_deref() == Some(&address)
-                        && self.ebi_sources.get(&address).is_some()
-                    {
-                        self.ebi_sources
-                            .set_element_tree(address.clone(), frame.element_tree());
-                    }
                     let width = frame.width;
                     let height = frame.height;
                     let matrix = transform.matrix();
+                    if self.scope_target.as_deref() == Some(&address)
+                        && self.ebi_sources.get(&address).is_some()
+                        && opacity > 0.0
+                    {
+                        use shrimply_visual_core::ebi::inspection::ElementTree;
+                        let transform = transitions
+                            .iter()
+                            .fold(matrix, |matrix, stage| stage.transform * matrix);
+                        self.ebi_sources.set_element_tree(
+                            address.clone(),
+                            ElementTree {
+                                elements: frame.element_tree(),
+                                transform,
+                            },
+                        );
+                    }
                     let operations = (!capture_host && matrix != panko::Mat3::IDENTITY)
                         .then(|| Operation::Transform(matrix).into())
                         .into_iter()

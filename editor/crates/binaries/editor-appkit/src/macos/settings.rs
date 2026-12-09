@@ -73,6 +73,11 @@ unsafe extern "C" {
     );
     fn shrimply_settings_editor_status(host: *const c_void, pending: bool, message: *const c_void);
     fn shrimply_settings_editor_discovery(host: *const c_void, document: *const c_void);
+    fn shrimply_settings_list_row(
+        labels: *const NSView,
+        button: *const NSButton,
+        trailing: bool,
+    ) -> *mut NSView;
 }
 
 struct Layout {
@@ -246,23 +251,11 @@ define_class!(
                     button.setAccessibilityLabel(Some(&NSString::from_str(&row.label)));
                     button.setEnabled(row.enabled);
                     button.setState(if row.selected { NSControlStateValueOn } else { NSControlStateValueOff });
-                    button.setContentHuggingPriority_forOrientation(
-                        objc2_app_kit::NSLayoutPriorityRequired,
-                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-                    );
-                    button.setContentCompressionResistancePriority_forOrientation(
-                        objc2_app_kit::NSLayoutPriorityRequired,
-                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-                    );
-                    let line = row_stack(6.0, mtm);
-                    let views: [&NSView; 2] = if mode == NSButtonType::Radio {
-                        [&stack, &button]
-                    } else {
-                        [&button, &stack]
-                    };
-                    for view in views {
-                        line.addArrangedSubview(view);
-                    }
+                    let line = unsafe {
+                        Retained::from_raw(shrimply_settings_list_row(
+                            &**stack, &*button, mode == NSButtonType::Radio,
+                        ))
+                    }.expect("native settings list row");
                     table_cell(&line, &label, 5.0, mtm)
                 } else {
                     table_cell(&stack, &label, 5.0, mtm)
@@ -732,6 +725,15 @@ impl SettingsWindow {
     }
 
     fn refresh(&self) {
+        if let Some(InspectorSettings::Properties(properties)) = &self.ivars().inspector
+            && !properties.refresh()
+        {
+            let window = &self.ivars().layout.get().expect("settings layout").window;
+            if let Some(parent) = window.sheetParent() {
+                parent.endSheet(window);
+            }
+            return;
+        }
         let document = self.snapshot();
         self.render(&document);
         if let Some(inspector) = &self.ivars().inspector {

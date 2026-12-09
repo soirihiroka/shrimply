@@ -9,13 +9,14 @@ use shrimply_components_gtk::{tr, ui::I18nWidgetExt};
 use shrimply_inspector_core::preview::{
     Preview, capture_target, media_kind, playback_range, waveform_bars,
 };
-use shrimply_preview_gtk::{ClipTransport, Fraction, inspect_video};
+use shrimply_preview_gtk::{ClipTransport, inspect_video};
 use shrimply_project_document::project::{ItemKind, Time};
 
 use crate::{InspectorContext, player_state, properties};
 
 pub(super) struct Page {
     pub root: gtk::Box,
+    audio_frame: Option<gtk::Overlay>,
     player: Option<ClipTransport>,
     audio: Option<Waveform>,
     status: gtk::Stack,
@@ -53,6 +54,12 @@ impl Page {
             .build();
         status.add_child(&spinner);
         status.add_child(&label);
+        let audio_frame = audio.as_ref().map(|audio| {
+            let frame = gtk::Overlay::builder().child(&audio.widget).build();
+            status.set_valign(gtk::Align::Center);
+            frame.add_overlay(&status);
+            frame
+        });
         if let Some(capture) = capture_target(&context.list_target) {
             // Start the scoped renderer when the Inspect page is first shown.
             let project = context.project.clone();
@@ -71,10 +78,11 @@ impl Page {
             });
             root.append(&body);
         } else {
-            if let Some(audio) = &audio {
-                root.append(&audio.widget);
+            if let Some(frame) = &audio_frame {
+                root.append(frame);
+            } else {
+                root.append(&status);
             }
-            root.append(&status);
             let controller = context.inspector_core.clone();
             let target = context.list_target.clone();
             let refresh = context.refresh.clone();
@@ -95,6 +103,7 @@ impl Page {
         root.append(list);
         Self {
             root,
+            audio_frame,
             player,
             audio,
             status,
@@ -121,16 +130,20 @@ impl Page {
         }
         self.current = Some(model.clone());
         self.status.set_visible(true);
+        if let Some(frame) = &self.audio_frame {
+            frame.set_visible(!matches!(model, Preview::Empty));
+        }
         if let (Some(audio), Preview::Waveform { bars, range, .. }) = (&self.audio, &model) {
             audio.waveform.replace(Some((bars.clone(), *range)));
-            audio.widget.set_visible(true);
+            audio.widget.set_can_target(true);
             audio.widget.queue_draw();
             self.status.set_visible(false);
             return;
         }
         if let Some(audio) = &self.audio {
             audio.waveform.take();
-            audio.widget.set_visible(false);
+            audio.widget.set_can_target(false);
+            audio.widget.queue_draw();
         }
         let text = match model {
             Preview::Loading => {
@@ -157,7 +170,7 @@ impl Waveform {
         let widget = gtk::DrawingArea::builder()
             .content_height(96)
             .hexpand(true)
-            .visible(false)
+            .can_target(false)
             .build();
         widget.set_cursor_from_name(Some("pointer"));
         let waveform: Rc<RefCell<Option<WaveformData>>> = Rc::default();
@@ -176,8 +189,7 @@ impl Waveform {
                 .clamp(*start, *end);
             let progress = position.saturating_sub(*start);
             let duration = end.saturating_sub(*start);
-            let playhead =
-                width * (progress.as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0);
+            let playhead = width * panko_core::time_ratio_f64(progress, duration);
             let fg = widget.color();
             let accent = adw::StyleManager::for_display(&widget.display()).accent_color_rgba();
             cr.set_line_width(2.0);
@@ -235,7 +247,7 @@ impl Waveform {
                 };
                 let width = gesture.widget().map_or(1, |widget| widget.width().max(1));
                 let offset = x.round().clamp(0.0, f64::from(width)) as u32;
-                let fraction = Fraction::new(u64::from(offset), width as u64);
+                let fraction = panko_core::fraction_new(i64::from(offset), i64::from(width));
                 player_state::seek_time(
                     &player,
                     start.saturating_add(end.saturating_sub(start).scaled(fraction)),

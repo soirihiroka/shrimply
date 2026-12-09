@@ -71,6 +71,8 @@ pub fn is_source_extension(extension: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ElementSource {
     pub creation: SourceLocation,
+    /// Authored markup shorthand, retained separately from evaluated geometry.
+    pub utilities: Option<Arc<str>>,
     /// Outer caller first, immediate caller last. Generated children share this metadata.
     pub call_sites: imbl::Vector<SourceLocation>,
 }
@@ -80,6 +82,7 @@ impl ElementSource {
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.creation.source.len()
+            + self.utilities.as_deref().map_or(0, str::len)
             + self.call_sites.len() * std::mem::size_of::<SourceLocation>()
             + self
                 .call_sites

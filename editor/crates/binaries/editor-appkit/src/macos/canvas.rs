@@ -644,7 +644,7 @@ impl CanvasView {
                 PaintTool::OnionNext => state.onion_next,
                 PaintTool::Smaller | PaintTool::Larger | PaintTool::Palette => false,
             });
-            super::layout::set_toggle_selected(button, selected, super::layout::ToggleStyle::Solid);
+            super::layout::set_toggle_selected(button, selected);
         }
     }
 
@@ -666,11 +666,7 @@ impl CanvasView {
             shrimply_timeline_nori::TimelineTools::new(self.ivars().session.preferences.clone())
                 .state();
         for (tool, button) in tools.iter() {
-            super::layout::set_toggle_selected(
-                button,
-                tool.active(state),
-                super::layout::ToggleStyle::Grouped,
-            );
+            super::layout::set_toggle_selected(button, tool.active(state));
         }
     }
     fn update_pointer(&self, point: panko::Vec2) {
@@ -1113,6 +1109,7 @@ impl CanvasView {
                                 &project,
                             )
                             .filter(|address| project.caption_item(address).is_some());
+                        let highlight = preview.scope_highlight;
                         preview.surface.draw_overlay(
                             &canvas,
                             &project,
@@ -1125,7 +1122,14 @@ impl CanvasView {
                                 preview.caption_bottom_inset,
                             ),
                             focused_caption.as_ref().zip(preview.caption_split_hover),
-                            |_| {},
+                            |canvas| {
+                                shrimply_preview_render_core::scopes::draw_highlight(
+                                    canvas,
+                                    highlight,
+                                    layout.viewport.canvas_to_screen,
+                                    layout.clip_rect,
+                                );
+                            },
                         )?;
                     }
                 }

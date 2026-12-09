@@ -42,14 +42,10 @@ pub(crate) fn play_button(
     );
     let player = player.clone();
     button.connect_clicked(move |_| {
-        let snapshot = player_state::snapshot(&player);
-        if !snapshot.playing
-            && let Some([start, end]) = range.as_ref().and_then(|range| range.get())
-            && (snapshot.position < start || snapshot.position >= end)
-        {
-            player_state::seek_time(&player, start);
-        }
-        player_state::toggle_playing(&player);
+        shrimply_preview_render_core::playback::toggle_in_range(
+            &player,
+            range.as_ref().and_then(|range| range.get()),
+        );
     });
     button
 }

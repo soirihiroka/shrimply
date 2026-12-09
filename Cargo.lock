@@ -8744,6 +8744,7 @@ dependencies = [
  "nori",
  "pango",
  "panko",
+ "panko-core",
  "serde_json",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
