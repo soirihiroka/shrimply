@@ -577,6 +577,39 @@ pub extern "C" fn shrimply_qt_render_preview(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_scope_hidden() {
+    SURFACES.with_borrow(|surfaces| {
+        if let Some(surfaces) = surfaces {
+            surfaces.preview.scope_visible(false);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_render_scope(
+    width: u32,
+    height: u32,
+    parade: bool,
+    force: bool,
+) -> bool {
+    use shrimply_preview_runtime::renderer::WaveformMode;
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return missing("scopes");
+        };
+        let mode = if parade {
+            WaveformMode::Parade
+        } else {
+            WaveformMode::Waveform
+        };
+        render(
+            surfaces.preview.render_scope([width, height], mode, force),
+            "scopes",
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn shrimply_qt_render_audio_meter(
     width: u32,
     height: u32,

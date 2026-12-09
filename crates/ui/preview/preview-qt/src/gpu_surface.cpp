@@ -75,6 +75,9 @@ extern "C" bool shrimply_qt_render_preview(std::uint32_t width, std::uint32_t he
                                             float scale, float red, float green,
                                             float blue, float alpha, bool dark,
                                             bool fullscreen);
+extern "C" bool shrimply_qt_render_scope(std::uint32_t width, std::uint32_t height,
+                                         bool parade, bool force);
+extern "C" void shrimply_qt_scope_hidden();
 extern "C" bool shrimply_qt_render_audio_meter(std::uint32_t width, std::uint32_t height,
                                                 float scale, bool dark);
 struct ShrimplyTouchPoint {
@@ -462,6 +465,32 @@ private:
     bool fullscreen_ = false;
 };
 
+class ScopeRenderer final : public QQuickFramebufferObject::Renderer {
+public:
+    QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
+        redraw_ = true;
+        return make_fbo(size);
+    }
+
+    void synchronize(QQuickFramebufferObject *item) override {
+        parade_ = static_cast<shrimply::ScopeSurface *>(item)->parade();
+    }
+
+    void render() override {
+        const QSize size = framebufferObject()->size();
+        if (!shrimply_qt_render_scope(size.width(), size.height(), parade_, redraw_)) {
+            qFatal("Shrimply could not draw the color scopes");
+        }
+        redraw_ = false;
+        QQuickOpenGLUtils::resetOpenGLState();
+        update();
+    }
+
+private:
+    bool parade_ = false;
+    bool redraw_ = true;
+};
+
 class AudioMeterRenderer final : public QQuickFramebufferObject::Renderer {
 public:
     QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
@@ -593,6 +622,7 @@ QString fixed_font_family() {
 void register_gpu_surfaces() {
     qmlRegisterType<TimelineSurface>("dev.shrimply.editor", 1, 0, "TimelineSurface");
     qmlRegisterType<PreviewSurface>("dev.shrimply.editor", 1, 0, "PreviewSurface");
+    qmlRegisterType<ScopeSurface>("dev.shrimply.editor", 1, 0, "ScopeSurface");
     qmlRegisterType<AudioMeterSurface>("dev.shrimply.editor", 1, 0, "AudioMeterSurface");
 }
 
@@ -1315,6 +1345,21 @@ void PreviewSurface::mouseUngrabEvent() {
     setKeepMouseGrab(false);
     update_preview_cursor(this);
     update();
+}
+
+ScopeSurface::ScopeSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
+    setMirrorVertically(true);
+    connect(this, &QQuickItem::visibleChanged, this, [this] {
+        if (isVisible()) {
+            update();
+        } else {
+            shrimply_qt_scope_hidden();
+        }
+    });
+}
+
+QQuickFramebufferObject::Renderer *ScopeSurface::createRenderer() const {
+    return new ScopeRenderer();
 }
 
 AudioMeterSurface::AudioMeterSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {

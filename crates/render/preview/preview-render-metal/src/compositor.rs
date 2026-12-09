@@ -2,12 +2,16 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FramePlan, Scene, Source, capture::RgbaFrame, worker::PreviewSubmission,
+    CompositeAccuracy, FramePlan, Scene, ScopeSource, Source, capture::RgbaFrame,
+    worker::PreviewSubmission,
 };
-use shrimply_project_document::project::{CanvasSize, Project};
+use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 const FRAME_POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -16,6 +20,11 @@ type ExternalMaskBuffers = Vec<(
     shrimply_visual_core::raster_modifiers::ExternalDependency,
     shrimply_render_metal::Buffer,
 )>;
+type RasterLayer = (
+    shrimply_render_core::Nv12LayerParams,
+    shrimply_render_metal::Buffer,
+);
+type ScopeTexture = (Arc<ItemAddress>, Retained<ProtocolObject<dyn MTLTexture>>);
 
 /// Accurate frame capture with cooperative cancellation between GPU polls.
 pub fn render_png_cancelable(
@@ -40,6 +49,7 @@ pub(super) struct Pending {
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     buffer: shrimply_render_metal::Buffer,
     texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    scope: Option<ScopeTexture>,
     width: u32,
     height: u32,
     revision: u64,
@@ -75,6 +85,7 @@ impl Pending {
             super::Frame {
                 buffer: self.buffer,
                 texture: self.texture.expect("Metal preview frame texture"),
+                scope: self.scope,
                 size: (self.width, self.height),
                 contains_live_input: self.contains_live_input,
             },
@@ -405,6 +416,7 @@ impl Compositor {
                 &external_masks,
                 &mut effect_submissions,
                 &mut used_manim,
+                None,
             )?
             else {
                 self.deferred_submissions.append(&mut effect_submissions);
@@ -420,12 +432,14 @@ impl Compositor {
             effect_submissions.push(submission);
             external_masks.push((external.dependency.clone(), buffer));
         }
+        let mut scope = None;
         let rendered = self.render_layers(
             &plan.layers,
             (plan.width, plan.height),
             &external_masks,
             &mut effect_submissions,
             &mut used_manim,
+            display.then_some(&mut scope),
         )?;
         self.layered_sources
             .retain(|key, _| self.used_layered_sources.contains(key));
@@ -451,9 +465,26 @@ impl Compositor {
         };
         let texture = if display {
             let (texture, presentation) =
-                compute.presentation_texture(&buffer, (plan.width, plan.height))?;
+                compute.presentation_texture(&buffer, (plan.width, plan.height), true)?;
             effect_submissions.push(presentation);
             Some(texture)
+        } else {
+            None
+        };
+        let scope = if let Some((parameters, source)) = scope
+            && let Some(target) = self.scene.scope_target.clone()
+        {
+            let size = (parameters.source_width, parameters.source_height);
+            let view = if size == (plan.width, plan.height)
+                && std::ptr::eq(source.metal(), buffer.metal())
+            {
+                texture.clone().expect("display texture for selected clip")
+            } else {
+                let (view, submission) = compute.presentation_texture(&source, size, false)?;
+                effect_submissions.push(submission);
+                view
+            };
+            Some((target, view))
         } else {
             None
         };
@@ -466,6 +497,7 @@ impl Compositor {
             audio_analysis: plan.audio_analysis,
             buffer,
             texture,
+            scope,
             width: plan.width,
             height: plan.height,
             revision: self.revision,
@@ -490,15 +522,8 @@ impl Compositor {
         external_masks: &ExternalMaskBuffers,
         effect_submissions: &mut Vec<shrimply_render_metal::Submission>,
         used_manim: &mut HashSet<uuid::Uuid>,
-    ) -> Result<
-        Option<
-            Vec<(
-                shrimply_render_core::Nv12LayerParams,
-                shrimply_render_metal::Buffer,
-            )>,
-        >,
-        String,
-    > {
+        mut scope: Option<&mut Option<RasterLayer>>,
+    ) -> Result<Option<Vec<RasterLayer>>, String> {
         let mut layers = Vec::with_capacity(source_layers.len());
         for layer in source_layers {
             if let Source::RasterMorph(morph) = &layer.source {
@@ -512,6 +537,11 @@ impl Compositor {
                 else {
                     return Ok(None);
                 };
+                if let Some(scope) = scope.as_deref_mut()
+                    && let Some(index) = morph.scope_endpoint_index()
+                {
+                    *scope = Some(rendered[index].clone());
+                }
                 layers.append(&mut rendered);
                 continue;
             }
@@ -539,6 +569,7 @@ impl Compositor {
                         external_masks,
                         effect_submissions,
                         used_manim,
+                        scope.as_deref_mut(),
                     )?
                     else {
                         return Ok(None);
@@ -728,24 +759,46 @@ impl Compositor {
                     parameters.rgba_pitch = packed_pitch;
                 }
             }
-            if generated_region.is_some() {
-                layers.push((parameters, buffer));
-                continue;
+            let rendered = if generated_region.is_some() {
+                (parameters, buffer)
+            } else {
+                let renderer = self.compute.as_mut().expect("initialized Metal compositor");
+                super::effects::apply_layer(
+                    renderer,
+                    layer,
+                    (parameters, buffer),
+                    super::effects::LayerResources {
+                        sources: &mut self.sources,
+                        external_masks,
+                        canvas_size: size,
+                        sam2_target: self.sam2_analysis_target.as_ref(),
+                        sam2_proxy: &mut self.sam2_proxy_buffer,
+                    },
+                    effect_submissions,
+                )?
+            };
+            if let Some(scope) = scope.as_deref_mut() {
+                match &layer.scope_source {
+                    Some(ScopeSource::Current) => *scope = Some(rendered.clone()),
+                    Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {
+                        if self
+                            .render_layers(
+                                std::slice::from_ref(endpoint.as_ref()),
+                                size,
+                                external_masks,
+                                effect_submissions,
+                                used_manim,
+                                Some(scope),
+                            )?
+                            .is_none()
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    None => {}
+                }
             }
-            let renderer = self.compute.as_mut().expect("initialized Metal compositor");
-            layers.push(super::effects::apply_layer(
-                renderer,
-                layer,
-                (parameters, buffer),
-                super::effects::LayerResources {
-                    sources: &mut self.sources,
-                    external_masks,
-                    canvas_size: size,
-                    sam2_target: self.sam2_analysis_target.as_ref(),
-                    sam2_proxy: &mut self.sam2_proxy_buffer,
-                },
-                effect_submissions,
-            )?);
+            layers.push(rendered);
         }
         Ok(Some(layers))
     }
@@ -938,6 +991,7 @@ impl Compositor {
             external_masks,
             submissions,
             used_manim,
+            None,
         )?
         else {
             return Err("Nested raster Morph endpoints are unsupported".into());

@@ -300,13 +300,17 @@ internal fun NativeSurface(timeline: TimelineSession, modifier: Modifier, role: 
 
 @Composable
 internal fun NativePreview(timeline: TimelineSession, modifier: Modifier) {
+    NativeVideoSurface(timeline, 1, modifier.previewInput(timeline))
+}
+
+@Composable
+internal fun NativeVideoSurface(timeline: TimelineSession, role: Int, modifier: Modifier) {
     val density by rememberUpdatedState(LocalDensity.current.density)
-    val role = 1
-    key(timeline.identity) {
+    key(timeline.identity, role) {
         // SurfaceFlinger can present the video independently of Compose UI redraws.
-        AndroidExternalSurface(modifier = modifier.previewInput(timeline).clipToBounds()) {
+        AndroidExternalSurface(modifier = modifier.clipToBounds()) {
             onSurface { surface, width, height ->
-                timeline.surface(role, surface, width, height, density)
+                timeline.surface(role, surface, width, height, density, true)
                 surface.onChanged { w, h -> timeline.resize(role, w, h) }
                 surface.onDestroyed { timeline.surface(role, null, 0, 0, density, false) }
             }

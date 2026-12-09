@@ -12,6 +12,7 @@ mod menu_sheet;
 mod menus;
 mod project_chrome;
 mod save;
+mod scopes;
 pub mod settings;
 mod shortcuts;
 mod timeline;
@@ -372,8 +373,11 @@ define_class!(
                 layout.play.setToolTip(Some(&NSString::from_str(label)));
                 layout.play.setImage(Some(&layout::symbol(icon, label)));
             }
-            for canvas in &layout.canvases {
-                if let Err(error) = canvas.render() {
+            let rendered = layout.canvases.iter().map(|canvas| canvas.render()).chain(
+                std::iter::once_with(|| layout.scopes.render(&layout.canvases[0])),
+            );
+            for result in rendered {
+                if let Err(error) = result {
                     player_state::set_playing(&session.player_state, false);
                     if self.ivars().last_error.borrow().as_ref() != Some(&error) {
                         self.ivars().last_error.replace(Some(error.clone()));
@@ -433,6 +437,27 @@ define_class!(
         #[unsafe(method(toggleInspector:))]
         fn toggle_inspector(&self, _sender: &NSObject) {
             self.update_editor_layout(|layout| layout.inspector_visible = !layout.inspector_visible);
+        }
+
+        #[unsafe(method(toggleScopes:))]
+        fn toggle_scopes(&self, _sender: &NSObject) {
+            if let Some(layout) = self.ivars().layout.get() {
+                layout.scopes.toggle();
+            }
+        }
+
+        #[unsafe(method(selectScopeMode:))]
+        fn select_scope_mode(&self, item: &objc2_app_kit::NSMenuItem) {
+            if let Some(layout) = self.ivars().layout.get() {
+                layout.scopes.select_mode(item);
+            }
+        }
+
+        #[unsafe(method(openScopeMenu:))]
+        fn open_scope_menu(&self, press: &objc2_app_kit::NSPressGestureRecognizer) {
+            if let Some(layout) = self.ivars().layout.get() {
+                layout.scopes.open_menu(press);
+            }
         }
 
         #[unsafe(method(editProjectTitle:))]
@@ -694,6 +719,7 @@ impl Editor {
             layout.root_split.restore();
         }
         let timeline_active = !fullscreen && desired.timeline_visible;
+        layout.scopes.set_fullscreen(fullscreen);
         for canvas in &layout.canvases {
             canvas.set_preview_fullscreen(fullscreen);
             if !timeline_active {

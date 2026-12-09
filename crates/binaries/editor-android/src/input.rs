@@ -90,6 +90,8 @@ pub struct Queue {
     pub viewport: Viewport,
     pub graph_viewports: std::collections::BTreeMap<usize, Viewport>,
     pub preview_viewport: Viewport,
+    pub scope_viewport: Viewport,
+    pub scope_surface_changed: bool,
 }
 impl Queue {
     pub fn push(&mut self, input: Input) {

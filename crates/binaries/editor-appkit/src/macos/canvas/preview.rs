@@ -123,6 +123,27 @@ impl Drop for State {
 }
 
 impl CanvasView {
+    pub(in crate::macos) fn scope_texture(
+        &self,
+        visible: bool,
+    ) -> Option<Retained<ProtocolObject<dyn objc2_metal::MTLTexture>>> {
+        let content = self.ivars().content.borrow();
+        let Content::Preview(preview) = &*content else {
+            return None;
+        };
+        preview
+            .media
+            .sync_scope_selection(visible.then_some(&self.ivars().session.selection_state));
+        if !visible {
+            return None;
+        }
+        match preview.media.scope_target() {
+            Some(target) => preview.presenter.scope_texture(&target),
+            None => preview.presenter.texture(),
+        }
+        .cloned()
+    }
+
     pub(in crate::macos) fn preview_media(
         &self,
     ) -> Option<PreviewMedia<shrimply_preview_render_metal::Frame>> {

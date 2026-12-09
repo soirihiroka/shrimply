@@ -27,6 +27,21 @@ use shrimply_project_evaluation::{
 };
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 
+/// Match the focused visual clip, falling back to the first selected visual clip.
+pub fn scope_clip(
+    project: &Project,
+    selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
+) -> Option<ItemAddress> {
+    use shrimply_timeline_edit::selection_state;
+    selection_state::focused_video_address(selection, project)
+        .filter(|address| project.video_item(address).is_some())
+        .or_else(|| {
+            selection_state::selected_item_addresses(selection, project)
+                .into_iter()
+                .find(|address| project.video_item(address).is_some())
+        })
+}
+
 pub struct Layer {
     pub scope_source: Option<ScopeSource>,
     pub parameters: Nv12LayerParams,
@@ -103,6 +118,14 @@ pub struct RasterMorph {
     pub incoming: Box<Layer>,
     pub progress: f32,
     pub cacheable: bool,
+}
+
+impl RasterMorph {
+    pub fn scope_endpoint_index(&self) -> Option<usize> {
+        [&self.outgoing, &self.incoming]
+            .into_iter()
+            .position(|layer| layer.scope_source.is_some())
+    }
 }
 
 pub struct ManimFrame {

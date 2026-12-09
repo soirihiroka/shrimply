@@ -30,6 +30,8 @@ DesktopWindow {
     readonly property bool inspectorVisible: backend.inspectorVisible
     readonly property bool timelineVisible: backend.timelineVisible
     property bool fullscreenPreview: false
+    property bool scopesVisible: false
+    property bool rgbParade: false
     property int visibilityBeforeFullscreen: Window.Windowed
     property string destinationTitle
     property string destinationName
@@ -275,7 +277,42 @@ DesktopWindow {
         }
     }
 
+    component PaneButton: ToolButton {
+        display: AbstractButton.IconOnly
+        ToolTip.visible: hovered
+        ToolTip.text: text
+    }
+
+    Action {
+        id: inspectorAction
+        text: backend.translate("Toggle Inspector")
+        icon.source: "qrc:/shrimply/icons/sidebar-show-symbolic.svg"
+        checkable: true
+        checked: window.inspectorVisible
+        onTriggered: backend.toggleInspector()
+    }
+    Action {
+        id: timelineAction
+        text: backend.translate("Toggle Timeline")
+        icon.source: "qrc:/shrimply/icons/bottom-sheet-symbolic.svg"
+        checkable: true
+        checked: window.timelineVisible
+        onTriggered: backend.toggleTimeline()
+    }
+    Action {
+        id: scopesAction
+        text: backend.translate("Toggle Scopes")
+        icon.source: "qrc:/shrimply/icons/sidebar-show-right-symbolic.svg"
+        checkable: true
+        checked: window.scopesVisible
+        enabled: backend.ready
+        onTriggered: window.scopesVisible = checked
+    }
+
     headerControls: [
+        PaneButton { action: inspectorAction },
+        PaneButton { action: timelineAction },
+        PaneButton { action: scopesAction },
         MenuBar {
             background: null
             topPadding: 0
@@ -302,28 +339,11 @@ DesktopWindow {
             }
 
             AdaptiveMenu {
-                id: viewMenu
                 title: backend.translate("View")
                 pointerPopupType: Popup.Native
-                onAboutToShow: {
-                    inspectorMenuItem.checked = window.inspectorVisible
-                    timelineMenuItem.checked = window.timelineVisible
-                }
-
-                MenuItem {
-                    id: inspectorMenuItem
-                    text: backend.translate("Inspector")
-                    checkable: true
-                    checked: window.inspectorVisible
-                    onClicked: backend.toggleInspector()
-                }
-                MenuItem {
-                    id: timelineMenuItem
-                    text: backend.translate("Timeline")
-                    checkable: true
-                    checked: window.timelineVisible
-                    onClicked: backend.toggleTimeline()
-                }
+                MenuItem { action: inspectorAction; text: backend.translate("Inspector") }
+                MenuItem { action: timelineAction; text: backend.translate("Timeline") }
+                MenuItem { action: scopesAction; text: backend.translate("Scopes") }
                 Action {
                     text: backend.translate("Fullscreen Preview")
                     checkable: true
@@ -603,10 +623,16 @@ DesktopWindow {
                     SplitView.minimumWidth: backend.previewMinimumWidth()
                     spacing: 0
 
-                    RowLayout {
+                    SplitView {
+                        id: scopeSplit
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        spacing: 0
+                        orientation: Qt.Horizontal
+
+                        RowLayout {
+                            SplitView.fillWidth: true
+                            SplitView.minimumWidth: Math.min(180, scopeSplit.width / 2)
+                            spacing: 0
 
                         ToolBar {
                             id: previewToolbar
@@ -876,6 +902,51 @@ DesktopWindow {
                                             previewContextMenu.show(true)
                                         }
                                     }
+                                }
+                            }
+                        }
+                        }
+
+                        Rectangle {
+                            id: scopePane
+                            visible: window.scopesVisible && !window.fullscreenPreview && backend.ready
+                            SplitView.preferredWidth: 320
+                            SplitView.minimumWidth: Math.min(80, scopeSplit.width / 4)
+                            color: window.palette.base
+
+                            ScopeSurface {
+                                anchors.fill: parent
+                                parade: window.rgbParade
+                            }
+
+                            function openMenu(point, touch) {
+                                scopeMenuAnchor.x = point.x
+                                scopeMenuAnchor.y = point.y
+                                scopeMenu.present(scopeMenuAnchor, backend.previewContextBottomSheet(touch))
+                            }
+
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: function(point) { scopePane.openMenu(point.position, false) }
+                            }
+                            TapHandler {
+                                onLongPressed: scopePane.openMenu(point.position, point.device.type !== PointerDevice.Mouse)
+                            }
+                            Item { id: scopeMenuAnchor; width: 1; height: 1; visible: false }
+                            AdaptiveMenu {
+                                id: scopeMenu
+                                pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
+                                MenuItem {
+                                    text: backend.translate("Waveform")
+                                    checkable: true
+                                    checked: !window.rgbParade
+                                    onTriggered: window.rgbParade = false
+                                }
+                                MenuItem {
+                                    text: backend.translate("RGB Parade")
+                                    checkable: true
+                                    checked: window.rgbParade
+                                    onTriggered: window.rgbParade = true
                                 }
                             }
                         }

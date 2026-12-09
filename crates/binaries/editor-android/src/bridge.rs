@@ -87,11 +87,16 @@ enum ProjectCommand {
 struct Frame {
     size: (u32, u32),
     palette: Option<crate::runtime::palette::NativePalette>,
-    drawing: Option<ika::gpu::canvas::Canvas>,
-    preview: Option<crate::preview::Frame>,
+    content: FrameContent,
     density: f32,
     input_at: Option<Instant>,
     record_ns: u128,
+}
+
+enum FrameContent {
+    Canvas(Option<ika::gpu::canvas::Canvas>),
+    Preview(crate::preview::Frame),
+    Scopes(crate::preview::ScopeFrame),
 }
 #[derive(Default)]
 struct RenderSlot {
@@ -218,6 +223,7 @@ fn run_project(
     let mut benchmark_frames = 0;
     let mut input_at = None;
     let mut last_preview = None;
+    let mut last_scope = None;
     let mut last_update = Instant::now();
     loop {
         let benchmark_running =
@@ -303,6 +309,7 @@ fn run_project(
                     let result = runtime.request_with_source(&request, source);
                     if request["op"] == "native_palette" && result.is_ok() {
                         last_preview = None;
+                        last_scope = None;
                     }
                     let mutating = !matches!(
                         request["op"].as_str(),
@@ -312,6 +319,7 @@ fn run_project(
                                 | "preferences_schema"
                                 | "shortcut_settings"
                                 | "preview_copy_text"
+                                | "preview_scope_mode"
                                 | "performance"
                                 | "performance_copy"
                                 | "export_schema"
@@ -377,6 +385,8 @@ fn run_project(
             next_viewport,
             next_graph_viewports,
             next_preview_viewport,
+            scope_viewport,
+            scope_surface_changed,
             at,
             overflow,
             timeline_surface_changed,
@@ -391,6 +401,8 @@ fn run_project(
                 pending.viewport,
                 pending.graph_viewports.clone(),
                 pending.preview_viewport,
+                pending.scope_viewport,
+                std::mem::take(&mut pending.scope_surface_changed),
                 pending.at.take(),
                 std::mem::take(&mut pending.overflow),
                 std::mem::take(&mut pending.timeline_surface_changed),
@@ -416,18 +428,21 @@ fn run_project(
             last_preview = None;
             changed = true;
         }
+        if scope_surface_changed {
+            last_scope = None;
+        }
         let reset = generation != runtime.generation;
         generation = runtime.generation;
         if reset {
             runtime.preview_frame = None;
+            last_scope = None;
             publish_frame(
                 &targets,
                 0,
                 Frame {
                     size: (0, 0),
                     palette: runtime.native_palette,
-                    drawing: None,
-                    preview: None,
+                    content: FrameContent::Canvas(None),
                     density: 1.0,
                     input_at: None,
                     record_ns: 0,
@@ -745,8 +760,7 @@ fn run_project(
                         Frame {
                             size: (viewport.width, viewport.height),
                             palette: runtime.native_palette,
-                            drawing: Some(canvas),
-                            preview: None,
+                            content: FrameContent::Canvas(Some(canvas)),
                             density: viewport.density,
                             input_at: at.or(input_at.take()),
                             record_ns: record_start.elapsed().as_nanos(),
@@ -856,8 +870,7 @@ fn run_project(
                         Frame {
                             size: (graph_viewport.width, graph_viewport.height),
                             palette: runtime.native_palette,
-                            drawing: Some(canvas),
-                            preview: None,
+                            content: FrameContent::Canvas(Some(canvas)),
                             density: graph_viewport.density,
                             input_at: at,
                             record_ns: record_start.elapsed().as_nanos(),
@@ -869,6 +882,11 @@ fn run_project(
         }
         let mut preview_dirty =
             reset || changed || mutating_request || preview_surface_changed || preview_input;
+        let scopes_visible =
+            runtime.foreground && preview_viewport.visible && scope_viewport.visible;
+        if let Some(media) = &runtime.media {
+            media.sync_scope_selection(scopes_visible.then_some(&runtime.backend.selection));
+        }
         changed |= readonly_request_changed;
         if let Some(update) = runtime.poll_preview_media() {
             changed |= update.toolbar_changed;
@@ -906,14 +924,37 @@ fn run_project(
                     Frame {
                         size: (preview_viewport.width, preview_viewport.height),
                         palette: runtime.native_palette,
-                        drawing: None,
-                        preview: Some(preview),
+                        content: FrameContent::Preview(preview),
                         density: preview_viewport.density,
                         input_at: None,
                         record_ns: 0,
                     },
                 );
             }
+        }
+        if scopes_visible {
+            let frame = crate::preview::ScopeFrame::new(&runtime, runtime.scope_mode);
+            let size = (scope_viewport.width, scope_viewport.height);
+            if !last_scope
+                .as_ref()
+                .is_some_and(|(last_size, last)| *last_size == size && *last == frame)
+            {
+                last_scope = Some((size, frame.clone()));
+                publish_frame(
+                    &targets,
+                    crate::preview::SCOPE_SURFACE,
+                    Frame {
+                        size,
+                        palette: runtime.native_palette,
+                        content: FrameContent::Scopes(frame),
+                        density: scope_viewport.density,
+                        input_at: None,
+                        record_ns: 0,
+                    },
+                );
+            }
+        } else {
+            last_scope = None;
         }
         if at.is_some() && timeline_dirty {
             input_at = input_at.or(at);
@@ -937,6 +978,11 @@ fn sync_viewport(
         density,
         visible: visible && width > 0 && height > 0,
     };
+    if role == crate::preview::SCOPE_SURFACE {
+        pending.scope_surface_changed |= pending.scope_viewport != next || remove_graph;
+        pending.scope_viewport = next;
+        return;
+    }
     let changed = if remove_graph && role >= 2 {
         pending.graph_viewports.remove(&role).is_some()
     } else {
@@ -1097,8 +1143,9 @@ impl RenderState {
             self.current_palette = Some(palette);
         }
         let pixels = [self.width, self.height];
-        let valid = if let Some(preview) = &frame.preview {
-            self.preview
+        let valid = match &frame.content {
+            FrameContent::Preview(preview) => self
+                .preview
                 .draw(
                     presenter,
                     gpu,
@@ -1107,31 +1154,30 @@ impl RenderState {
                     self.density,
                     frame.size == (self.width, self.height) && frame.density == self.density,
                 )
-                .expect("present Android preview")
-        } else {
-            let clear = shrimply_cross_ui_theme::current().view_bg;
-            if let Some(drawing) = frame
-                .drawing
-                .as_ref()
-                .filter(|drawing| drawing.size() == pixels)
-            {
-                presenter
-                    .present(gpu, drawing, clear)
-                    .expect("present Android editor UI")
-            } else {
-                let empty = ika::gpu::canvas::Canvas::new(pixels);
-                presenter
-                    .present(gpu, &empty, clear)
-                    .expect("clear Android editor UI")
+                .expect("present Android preview"),
+            FrameContent::Scopes(frame) => self
+                .preview
+                .draw_scope(presenter, gpu, pixels, frame)
+                .expect("present Android color scopes"),
+            FrameContent::Canvas(drawing) => {
+                let clear = shrimply_cross_ui_theme::current().view_bg;
+                if let Some(drawing) = drawing.as_ref().filter(|drawing| drawing.size() == pixels) {
+                    presenter
+                        .present(gpu, drawing, clear)
+                        .expect("present Android editor UI")
+                } else {
+                    let empty = ika::gpu::canvas::Canvas::new(pixels);
+                    presenter
+                        .present(gpu, &empty, clear)
+                        .expect("clear Android editor UI")
+                }
             }
         };
         if valid {
-            self.source_frames.submitted(
-                frame
-                    .preview
-                    .as_ref()
-                    .and_then(crate::preview::Frame::video_address),
-            );
+            self.source_frames.submitted(match &frame.content {
+                FrameContent::Preview(preview) => preview.video_address(),
+                _ => None,
+            });
         }
         valid
     }

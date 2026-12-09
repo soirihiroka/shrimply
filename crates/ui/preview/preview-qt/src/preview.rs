@@ -239,6 +239,33 @@ impl ToolkitPreview {
         self.renderer = None;
     }
 
+    pub(crate) fn scope_visible(&self, visible: bool) {
+        self.media
+            .sync_scope_selection(visible.then_some(&self.selection_state));
+    }
+
+    pub(crate) fn render_scope(
+        &mut self,
+        size: [u32; 2],
+        mode: shrimply_preview_runtime::renderer::WaveformMode,
+        force: bool,
+    ) -> Result<(), String> {
+        self.scope_visible(true);
+        if self.renderer.is_none() {
+            self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
+        }
+        self.renderer
+            .as_mut()
+            .expect("initialized Qt preview renderer")
+            .render_scope(
+                size,
+                self.frame.as_ref(),
+                self.media.scope_target().as_deref(),
+                mode,
+                force,
+            )
+    }
+
     pub fn toolbar(&self) -> toolbar::Presentation {
         self.media.toolbar()
     }

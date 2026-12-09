@@ -155,6 +155,22 @@ private:
     QPointF last_click_position_;
 };
 
+class ScopeSurface : public QQuickFramebufferObject {
+    Q_OBJECT
+    Q_PROPERTY(bool parade MEMBER parade_ NOTIFY modeChanged)
+
+public:
+    explicit ScopeSurface(QQuickItem *parent = nullptr);
+    Renderer *createRenderer() const override;
+    bool parade() const { return parade_; }
+
+signals:
+    void modeChanged();
+
+private:
+    bool parade_ = false;
+};
+
 class AudioMeterSurface : public QQuickFramebufferObject {
     Q_OBJECT
 

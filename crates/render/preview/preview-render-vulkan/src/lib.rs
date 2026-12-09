@@ -383,14 +383,10 @@ impl Compositor {
         for layer in layers {
             if let Source::RasterMorph(morph) = &layer.source {
                 let layers = self.raster_morph(morph, size, external_masks, submissions)?;
-                if let Some(scope) = scope.as_deref_mut() {
-                    for (endpoint, layer) in
-                        [&morph.outgoing, &morph.incoming].into_iter().zip(&layers)
-                    {
-                        if endpoint.scope_source.is_some() {
-                            *scope = Some(scope_image(layer));
-                        }
-                    }
+                if let Some(scope) = scope.as_deref_mut()
+                    && let Some(index) = morph.scope_endpoint_index()
+                {
+                    *scope = Some(scope_image(&layers[index]));
                 }
                 result.extend(layers);
                 continue;

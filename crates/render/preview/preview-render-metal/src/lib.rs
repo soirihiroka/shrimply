@@ -24,7 +24,7 @@ use shrimply_preview_render_core::{
     capture::{PresentedFrame, RgbaFrame},
     worker::*,
 };
-use shrimply_project_document::project::{CanvasSize, Project};
+use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
     thread,
@@ -69,6 +69,7 @@ impl ExportRenderer {
 pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
     pub(crate) texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    scope: Option<(Arc<ItemAddress>, Retained<ProtocolObject<dyn MTLTexture>>)>,
     pub size: (u32, u32),
     contains_live_input: bool,
 }
@@ -127,6 +128,14 @@ impl Presenter {
             .as_ref()
             .and_then(PresentedFrame::image)
             .map(|frame| &frame.texture)
+    }
+
+    pub fn scope_texture(
+        &self,
+        target: &ItemAddress,
+    ) -> Option<&Retained<ProtocolObject<dyn MTLTexture>>> {
+        let (item, texture) = self.frame.as_ref()?.image()?.scope.as_ref()?;
+        (item.as_ref() == target).then_some(texture)
     }
 }
 

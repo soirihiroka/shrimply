@@ -83,6 +83,7 @@ struct State<F> {
     pipeline: RefCell<pipeline::Pipeline>,
     stopped: Cell<bool>,
     visible: Cell<bool>,
+    scope_target: RefCell<Option<Arc<ItemAddress>>>,
     preferences: preferences_store::SharedPreferences,
     text_selection_enabled: Cell<bool>,
     text_toolbar: Cell<toolbar::TextSelection>,
@@ -196,6 +197,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 pipeline: RefCell::new(pipeline::Pipeline::default()),
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
+                scope_target: RefCell::default(),
                 preferences: preferences.clone(),
                 text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
                 text_toolbar: Cell::new(toolbar::TextSelection::default()),
@@ -317,12 +319,28 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         }
     }
 
-    pub fn set_scope_target(&self, target: Option<Arc<ItemAddress>>) {
-        let selected = target.is_some();
-        send(&self.inner.video_tx, VideoCommand::SetScopeTarget(target));
-        if selected {
+    pub fn sync_scope_selection(
+        &self,
+        selection: Option<&shrimply_timeline_edit::selection_state::SharedSelectionState>,
+    ) {
+        let target = selection
+            .and_then(|selection| crate::scope_clip(&self.inner.project.borrow(), selection));
+        let mut current = self.inner.scope_target.borrow_mut();
+        if current.as_deref() == target.as_ref() {
+            return;
+        }
+        *current = target.map(Arc::new);
+        send(
+            &self.inner.video_tx,
+            VideoCommand::SetScopeTarget(current.clone()),
+        );
+        if current.is_some() {
             self.request_current_frame();
         }
+    }
+
+    pub fn scope_target(&self) -> Option<Arc<ItemAddress>> {
+        self.inner.scope_target.borrow().clone()
     }
 
     /// Apply a preview interaction response and dispatch any ready live base
