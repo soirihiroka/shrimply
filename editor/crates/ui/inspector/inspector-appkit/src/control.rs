@@ -2,9 +2,9 @@ use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSControlSize, NSLineBreakMode,
-    NSStackView, NSView, NSWorkspace,
+    NSStackView, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSString};
 use panko::Color;
 use panko_core::{Fraction, fraction_new};
 use shrimply_components_appkit::{
@@ -227,7 +227,9 @@ fn editor_view(
         ControlKind::Vector2 | ControlKind::LayeredVector2 => vector2(control, context, mtm),
         ControlKind::Vector3 | ControlKind::LayeredVector3 => vector3(control, context, mtm),
         ControlKind::LayeredDrawing | ControlKind::ReadOnly => read_only(control, mtm),
-        ControlKind::FileLocation => file_location(control, mtm),
+        ControlKind::FileLocation => {
+            super::info::group([(control.label.as_str(), control.value.as_str(), true)])
+        }
         ControlKind::InfoHeading | ControlKind::InfoArtwork | ControlKind::InfoLoading => {
             super::info::view(control, mtm)
         }
@@ -641,27 +643,7 @@ fn vector3(
 }
 
 fn read_only(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {
-    let value = if control.value.is_empty() {
-        control.components.join(", ")
-    } else {
-        control.value.clone()
-    };
-    let field = ReadOnlyField::new(&value, false, mtm);
-    labelled(control, field.view().as_super().into(), mtm)
-}
-
-fn file_location(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {
-    let path = control.value.clone();
-    let field = ReadOnlyField::with_action(
-        &control.value,
-        "Reveal in Finder",
-        move || {
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-            NSWorkspace::sharedWorkspace()
-                .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
-        },
-        mtm,
-    );
+    let field = ReadOnlyField::new(&super::info::value(control), false, mtm);
     labelled(control, field.view().as_super().into(), mtm)
 }
 

@@ -10,11 +10,20 @@ use shrimply_components_appkit::{
     ReadOnlyField, Spinner, column_append_intrinsic, control_row, row_stack,
 };
 use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorSection};
+use std::borrow::Cow;
 
 use crate::control;
 
 unsafe extern "C" {
     fn shrimply_info_group(rows: *const NSArray<NSArray<NSString>>) -> *mut NSView;
+}
+
+pub(super) fn value(control: &InspectorControl) -> Cow<'_, str> {
+    if control.value.is_empty() {
+        Cow::Owned(control.components.join(", "))
+    } else {
+        Cow::Borrowed(&control.value)
+    }
 }
 
 pub(super) fn group<'a>(
@@ -58,14 +67,9 @@ pub(super) fn append(
             let entries: Vec<_> = controls
                 .iter()
                 .map(|control| {
-                    let value = if control.value.is_empty() {
-                        control.components.join(", ")
-                    } else {
-                        control.value.clone()
-                    };
                     (
                         control.label.as_str(),
-                        value,
+                        value(control),
                         control.kind == ControlKind::FileLocation,
                     )
                 })
@@ -73,7 +77,7 @@ pub(super) fn append(
             let group = group(
                 entries
                     .iter()
-                    .map(|(label, value, file)| (*label, value.as_str(), *file)),
+                    .map(|(label, value, file)| (*label, value.as_ref(), *file)),
             );
             column_append_intrinsic(column, &group);
         } else {
