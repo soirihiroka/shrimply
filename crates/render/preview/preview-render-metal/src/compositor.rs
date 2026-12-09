@@ -399,6 +399,41 @@ impl Compositor {
         if self.compute.is_none() {
             self.compute = Some(shrimply_render_metal::Renderer::new()?);
         }
+        let batched = display
+            && plan.accuracy.continuous_playback()
+            && plan.external_layers.is_empty()
+            && plan
+                .layers
+                .iter()
+                .any(|layer| matches!(layer.source, Source::Video(_)))
+            && plan.layers.iter().all(|layer| {
+                !layer.has_effects()
+                    && layer.morph_scene.is_none()
+                    && matches!(layer.source, Source::Video(_) | Source::Image(_))
+                    && shrimply_render_core::normal_rgba_layer(&layer.parameters)
+            });
+        if batched {
+            self.compute
+                .as_mut()
+                .expect("initialized Metal compositor")
+                .begin_preview_encoding()?;
+        }
+        let result = self.encode_plan(request_id, plan, display);
+        if batched {
+            self.compute
+                .as_mut()
+                .expect("initialized Metal compositor")
+                .finish_preview_encoding();
+        }
+        result
+    }
+
+    fn encode_plan(
+        &mut self,
+        request_id: u64,
+        plan: FramePlan,
+        display: bool,
+    ) -> Result<Option<Pending>, String> {
         let mut effect_submissions = Vec::new();
         self.sources.begin_frame();
         let mut used_manim = HashSet::new();

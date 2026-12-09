@@ -9,13 +9,13 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBarrierScope, MTLBinding, MTLBindingType, MTLBlitCommandEncoder, MTLBuffer,
     MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLLibrary,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLFence, MTLLibrary,
     MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPipelineOption, MTLPixelFormat,
     MTLResource, MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage,
 };
 use shrimply_render_core::{Nv12LayerParams, Region};
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 const MESH_FLOW_THREAD_WIDTH: usize = 16;
 const MESH_FLOW_THREAD_HEIGHT: usize = 16;
@@ -159,14 +159,15 @@ impl Renderer {
             .device
             .newTextureWithDescriptor(&descriptor)
             .ok_or("Could not allocate the presentation texture")?;
-        let command = self
-            .context
-            .queue
-            .commandBuffer()
-            .ok_or("Could not create the presentation command")?;
+        let command = self.recording_command()?;
         let blit = command
             .blitCommandEncoder()
             .ok_or("Could not create the presentation blit encoder")?;
+        if let Some(frame) = &self.preview_encoding
+            && frame.encoded.get()
+        {
+            blit.waitForFence(&frame.fence);
+        }
         // The command retains the texture and Submission retains the source
         // buffer. The texture is immutable once this submission completes.
         unsafe {
@@ -185,14 +186,25 @@ impl Renderer {
         if texture.mipmapLevelCount() > 1 {
             blit.generateMipmapsForTexture(&texture);
         }
+        if let Some(frame) = &self.preview_encoding {
+            blit.updateFence(&frame.fence);
+            frame.encoded.set(true);
+        }
         blit.endEncoding();
-        command.commit();
+        self.commit_standalone(&command);
         Ok((texture, Submission::new(command, vec![buffer.clone()])))
     }
 }
 
+struct PreviewEncoding {
+    command: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    fence: Retained<ProtocolObject<dyn MTLFence>>,
+    encoded: Cell<bool>,
+}
+
 /// Metal resource management and dispatch for the shared Slang rendering modules.
 pub struct Renderer {
+    preview_encoding: Option<PreviewEncoding>,
     compositor: Option<webgpu::Compositor>,
     video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
     context: shrimply_gpu_metal::Context,
@@ -289,11 +301,7 @@ impl Renderer {
 
     /// Compile the common playback kernels on the renderer's owning worker.
     pub fn warmup(&mut self) -> Result<(), String> {
-        for kernel in [
-            "video_texture_to_rgba",
-            "composite_normal_rgba",
-            "composite_nv12_layers",
-        ] {
+        for kernel in ["video_texture_to_rgba", "composite_normal_rgba"] {
             self.kernel(kernel)?;
         }
         Ok(())
@@ -350,6 +358,7 @@ impl Renderer {
 
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            preview_encoding: None,
             compositor: None,
             video_cache: None,
             context: shrimply_gpu_metal::Context::new()?,
@@ -357,6 +366,45 @@ impl Renderer {
             kernels: HashMap::new(),
             direct_kernels: HashMap::new(),
         })
+    }
+
+    /// Record simple preview conversions, composition, and presentation on one command buffer.
+    pub fn begin_preview_encoding(&mut self) -> Result<(), String> {
+        assert!(
+            self.preview_encoding.is_none(),
+            "nested Metal preview encoding"
+        );
+        self.preview_encoding = Some(PreviewEncoding {
+            command: self.recording_command()?,
+            fence: self
+                .device()
+                .newFence()
+                .ok_or("Could not allocate a Metal preview fence")?,
+            encoded: Cell::default(),
+        });
+        Ok(())
+    }
+
+    pub fn finish_preview_encoding(&mut self) {
+        let frame = self
+            .preview_encoding
+            .take()
+            .expect("Metal preview encoding");
+        frame.command.commit();
+    }
+
+    fn recording_command(&self) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, String> {
+        self.preview_encoding
+            .as_ref()
+            .map(|frame| frame.command.clone())
+            .or_else(|| self.context.queue.commandBuffer())
+            .ok_or_else(|| "Could not create a Metal command buffer".to_owned())
+    }
+
+    fn commit_standalone(&self, command: &ProtocolObject<dyn MTLCommandBuffer>) {
+        if self.preview_encoding.is_none() {
+            command.commit();
+        }
     }
 
     pub fn device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
@@ -622,26 +670,34 @@ impl Renderer {
             return Err("Metal dispatch dimensions must be nonzero".into());
         }
         let argument_buffer = self.upload(&arguments.bytes)?;
-        let command = self
-            .context
-            .queue
-            .commandBuffer()
-            .ok_or("Could not create Metal compute command")?;
+        self.kernel(arguments.layout.name)?;
+        let command = self.recording_command()?;
+        let kernel = &self.kernels[arguments.layout.name];
+        let bindings = textures
+            .iter()
+            .map(|(name, texture)| {
+                let (_, index) = kernel
+                    .textures
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .ok_or_else(|| format!("Metal shader has no {name} texture binding"))?;
+                Ok::<_, String>((*texture, *index))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let encoder = command
             .computeCommandEncoder()
             .ok_or("Could not create Metal compute encoder")?;
-        let kernel = self.kernel(arguments.layout.name)?;
+        if let Some(frame) = &self.preview_encoding
+            && frame.encoded.get()
+        {
+            encoder.waitForFence(&frame.fence);
+        }
         encoder.setComputePipelineState(&kernel.pipeline);
         unsafe {
             encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
         }
-        for (name, texture) in textures {
-            let (_, index) = kernel
-                .textures
-                .iter()
-                .find(|(field, _)| field == name)
-                .ok_or_else(|| format!("Metal shader has no {name} texture binding"))?;
-            unsafe { encoder.setTexture_atIndex(Some(texture), *index) };
+        for (texture, index) in bindings {
+            unsafe { encoder.setTexture_atIndex(Some(texture), index) };
         }
         let mut resources = resources;
         resources.push(argument_buffer);
@@ -663,8 +719,12 @@ impl Renderer {
                 depth: z,
             },
         );
+        if let Some(frame) = &self.preview_encoding {
+            encoder.updateFence(&frame.fence);
+            frame.encoded.set(true);
+        }
         encoder.endEncoding();
-        command.commit();
+        self.commit_standalone(&command);
         Ok(Submission::new(command, resources))
     }
 
@@ -692,7 +752,9 @@ impl Renderer {
         height: u32,
         background: u32,
     ) -> Result<Frame, String> {
-        if let Some(frame) = self.composite_aligned(layers, [width, height], background)? {
+        if self.preview_encoding.is_none()
+            && let Some(frame) = self.composite_aligned(layers, [width, height], background)?
+        {
             return Ok(frame);
         }
         self.composite_buffers_with_transforms(layers, width, height, background, &[])
