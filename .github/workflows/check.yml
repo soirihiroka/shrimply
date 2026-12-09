@@ -51,7 +51,7 @@ jobs:
             runner: macos-26
             command: |
               make check
-              make test 'DEV_BUILD_ENV=$(APPKIT_BUILD_ENV)' "ARGS=-p shrimply-audio-engine -p shrimply-preview-render-core --lib playback"
+              make test 'DEV_BUILD_ENV=$(APPKIT_BUILD_ENV)' "ARGS=-p shrimply-audio-engine -p shrimply-preview-render-core -p ika-video --lib playback"
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
