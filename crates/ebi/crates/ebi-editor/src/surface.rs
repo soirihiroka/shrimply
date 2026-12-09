@@ -11,18 +11,6 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub enum PixelOrder {
-    Rgba,
-    Bgra,
-}
-
-pub struct BitmapStyle<'a> {
-    pub dark: bool,
-    pub order: PixelOrder,
-    pub inline: Option<&'a str>,
-}
-
-#[derive(Clone, Copy)]
 pub struct Gutter {
     pub line_numbers: bool,
     pub fold_controls: bool,
@@ -42,8 +30,9 @@ impl InlineSnapshot {
         let after = &editor.source()[caret..];
         (editor.focused()
             && !editor.find_visible()
-            && editor.buffer.text.selection().is_empty()
-            && editor.buffer.composition.is_none()
+            && editor.selection_utf16().is_empty()
+            && editor.composition_utf16().is_none()
+            && editor.source().len() <= 16 * 1024
             && (after.is_empty() || after.starts_with(['\r', '\n'])))
         .then(|| Self {
             revision: editor.revision(),

@@ -1,17 +1,139 @@
+use ika::gpu::{canvas::Canvas, scene::GpuRenderer, wgpu};
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
     jni_sig, jni_str,
-    objects::{JByteBuffer, JObject, JString},
-    sys::{jboolean, jfloat, jint, jlong},
+    objects::{JObject, JString},
+    strings::JNIString,
+    sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject},
 };
+use ndk::native_window::NativeWindow;
+use panko::Color;
 use serde_json::json;
-use shrimply_code_editor_ffi::{Command, Editor, KeyInput, PixelOrder, Pointer};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Pointer};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+struct CodeEditor {
+    editor: Editor,
+    surface: Option<CodeSurface>,
+}
+
+struct CodeSurface {
+    state: Arc<Mutex<SurfaceState>>,
+    worker: Option<(mpsc::SyncSender<()>, JoinHandle<()>)>,
+}
+
+#[derive(Default)]
+enum SurfaceUpdate {
+    #[default]
+    Idle,
+    Hidden,
+    Frame(Canvas),
+}
+
+#[derive(Default)]
+struct SurfaceState {
+    update: SurfaceUpdate,
+    pending: bool,
+    error: Option<String>,
+}
+
+impl CodeSurface {
+    fn new(window: NativeWindow) -> Self {
+        let state = Arc::new(Mutex::new(SurfaceState::default()));
+        let shared = state.clone();
+        let (wake, updates) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("shrimply-expression".into())
+            .spawn(move || {
+                let render = || -> Result<(), String> {
+                    let context = super::shared_wgpu()?;
+                    let mut presenter =
+                        super::create_presenter(context, &window, wgpu::PresentMode::Mailbox)?;
+                    let mut gpu = GpuRenderer::new(
+                        context.device.clone(),
+                        context.queue.clone(),
+                        presenter.format(),
+                    );
+                    let mut pending = None;
+                    loop {
+                        if pending.is_none() {
+                            if updates.recv().is_err() {
+                                break;
+                            }
+                        } else if updates
+                            .recv_timeout(Duration::from_nanos(super::FRAME_BUDGET_NS as u64))
+                            == Err(mpsc::RecvTimeoutError::Disconnected)
+                        {
+                            break;
+                        }
+                        match std::mem::take(&mut shared.lock().expect("expression canvas").update)
+                        {
+                            SurfaceUpdate::Idle => (),
+                            SurfaceUpdate::Hidden => pending = None,
+                            SurfaceUpdate::Frame(canvas) => pending = Some(canvas),
+                        }
+                        if let Some(canvas) = pending.as_ref()
+                            && presenter.present(&mut gpu, canvas, Color::TRANSPARENT)?
+                        {
+                            pending = None;
+                            let mut state = shared.lock().expect("expression canvas");
+                            if matches!(state.update, SurfaceUpdate::Idle) {
+                                state.pending = false;
+                            }
+                        }
+                    }
+                    Ok(())
+                };
+                if let Err(error) = render() {
+                    tracing::error!(%error, "Could not present Android expression editor");
+                    shared.lock().expect("expression canvas").error = Some(error);
+                }
+            })
+            .expect("start Android expression surface worker");
+        Self {
+            state,
+            worker: Some((wake, worker)),
+        }
+    }
+
+    fn submit(&self, update: SurfaceUpdate) -> Result<(), String> {
+        {
+            let mut state = self.state.lock().expect("expression canvas");
+            state.pending = matches!(update, SurfaceUpdate::Frame(_));
+            state.update = update;
+        }
+        let (wake, _) = self.worker.as_ref().expect("expression surface worker");
+        // The canvas slot always holds the latest recording. An existing wake
+        // carries it when the worker has yet to consume the notification.
+        match wake.try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(())) => {
+                Err("Android expression surface stopped rendering".into())
+            }
+        }
+    }
+
+    fn stop(&mut self) -> Option<JoinHandle<()>> {
+        let (wake, worker) = self.worker.take()?;
+        self.state.lock().expect("expression canvas").update = SurfaceUpdate::Hidden;
+        drop(wake);
+        Some(worker)
+    }
+}
+
+impl Drop for CodeSurface {
+    fn drop(&mut self) {
+        drop(self.stop());
+    }
+}
 
 thread_local! {
-    static EDITORS: RefCell<(jlong, HashMap<jlong, Editor>)> = RefCell::default();
+    static EDITORS: RefCell<(jlong, HashMap<jlong, CodeEditor>)> = RefCell::default();
 }
 
 #[unsafe(no_mangle)]
@@ -30,7 +152,13 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_create<'a>(
             .collect();
         Ok(EDITORS.with_borrow_mut(|(id, editors)| {
             *id += 1;
-            editors.insert(*id, Editor::new(source, names));
+            editors.insert(
+                *id,
+                CodeEditor {
+                    editor: Editor::new(source, names),
+                    surface: None,
+                },
+            );
             *id
         }))
     })
@@ -58,7 +186,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_copyToClipboard<'a
 ) {
     raw.with_env(|env| -> jni::errors::Result<()> {
         EDITORS.with_borrow_mut(|(_, editors)| {
-            if let Some(editor) = editors.get_mut(&id) {
+            if let Some(CodeEditor { editor, .. }) = editors.get_mut(&id) {
                 editor.write_clipboard(cut, |text| -> jni::errors::Result<()> {
                     let label = env.new_string("Source")?;
                     let text = env.new_string(text)?;
@@ -83,47 +211,106 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_copyToClipboard<'a
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
-    mut raw: EnvUnowned<'a>,
-    _: JObject<'a>,
+pub unsafe extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_attachSurface(
+    env: *mut JNIEnv,
+    _: jobject,
     id: jlong,
-    pixels: JByteBuffer<'a>,
+    surface: jobject,
+) {
+    EDITORS.with_borrow_mut(|(_, editors)| {
+        if let Some(editor) = editors.get_mut(&id) {
+            assert!(editor.surface.is_none());
+            let window = unsafe { NativeWindow::from_surface(env.cast(), surface.cast()) }
+                .expect("retain Android expression window");
+            editor.surface = Some(CodeSurface::new(window));
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_hideSurface(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    id: jlong,
+) {
+    EDITORS.with_borrow(|(_, editors)| {
+        if let Some(surface) = editors.get(&id).and_then(|editor| editor.surface.as_ref()) {
+            let _ = surface.submit(SurfaceUpdate::Hidden);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_detachSurface(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    id: jlong,
+) -> jlong {
+    EDITORS.with_borrow_mut(|(_, editors)| {
+        editors
+            .get_mut(&id)
+            .and_then(|editor| editor.surface.take())
+            .and_then(|mut surface| surface.stop())
+            .map_or(0, |worker| Box::into_raw(Box::new(worker)) as jlong)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_retireSurface(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    handle: jlong,
+) {
+    if handle != 0 {
+        // Android's retirement executor consumes each detached worker once.
+        let worker = unsafe { *Box::from_raw(handle as *mut JoinHandle<()>) };
+        worker
+            .join()
+            .expect("stop Android expression surface worker");
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw(
+    mut raw: EnvUnowned<'_>,
+    _: JObject<'_>,
+    id: jlong,
     width: jint,
     height: jint,
-    stride: jint,
     scale: jfloat,
     dark: jboolean,
     animate: jboolean,
 ) -> jboolean {
-    raw.with_env(|env| -> jni::errors::Result<jboolean> {
-        let address = env.get_direct_buffer_address(&pixels)?;
-        let length = env.get_direct_buffer_capacity(&pixels)?;
-        if width > 0 && height > 0 && stride > 0 && scale > 0.0 {
-            // The calling view allocated this direct buffer and neither reads nor writes it
-            // before this synchronous draw returns.
-            let pixels = unsafe { std::slice::from_raw_parts_mut(address, length) };
-            return Ok(EDITORS.with_borrow_mut(|(_, editors)| {
-                let Some(editor) = editors.get_mut(&id) else {
-                    return false;
-                };
-                editor.set_scroll_animations(animate);
-                let pending = editor.tick().1;
-                if let Err(error) = editor.draw_bitmap(
-                    pixels,
-                    (width, height),
-                    stride as usize,
-                    scale,
-                    dark,
-                    PixelOrder::Rgba,
-                ) {
-                    tracing::error!(%error, "Could not render expression editor");
-                }
-                pending
-            }));
+    if width <= 0 || height <= 0 || !scale.is_finite() || scale <= 0.0 {
+        return false;
+    }
+    let result = EDITORS.with_borrow_mut(|(_, editors)| -> Result<bool, String> {
+        let Some(CodeEditor {
+            editor,
+            surface: Some(surface),
+        }) = editors.get_mut(&id)
+        else {
+            return Ok(false);
+        };
+        editor.set_scroll_animations(animate);
+        let canvas = editor.prepare_canvas([width as u32, height as u32], scale, dark);
+        editor.draw(&canvas)?;
+        surface.submit(SurfaceUpdate::Frame(canvas))?;
+        Ok(true)
+    });
+    match result {
+        Ok(pending) => pending,
+        Err(error) => {
+            raw.with_env(|env| {
+                env.throw_new(
+                    jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(error),
+                )
+            })
+            .resolve::<ThrowRuntimeExAndDefault>();
+            false
         }
-        Ok(false)
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -143,7 +330,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
         let (first, second, flags) = (number("first"), number("second"), number("flags"));
         let text = input["text"].as_str().unwrap_or_default();
         let reply = EDITORS.with_borrow_mut(|(_, editors)| {
-            let Some(editor) = editors.get_mut(&id) else {
+            let Some(CodeEditor { editor, surface }) = editors.get_mut(&id) else {
                 return json!(null);
             };
             let range = || first.max(0) as usize..second.max(0) as usize;
@@ -155,7 +342,13 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "frame" => {
                     let selection = editor.selection_utf16();
                     let (redraw, pending) = editor.tick();
-                    return json!({"redraw": redraw, "pending": pending, "selection": selection != editor.selection_utf16()});
+                    let surface = surface.as_ref().map(|surface| surface.state.lock().expect("expression canvas"));
+                    return json!({
+                        "redraw": redraw,
+                        "pending": pending || surface.as_ref().is_some_and(|state| state.pending),
+                        "selection": selection != editor.selection_utf16(),
+                        "surface_error": surface.as_ref().and_then(|state| state.error.as_deref()),
+                    });
                 }
                 "type" => editor.type_text(text),
                 "insert" => editor.insert(text),

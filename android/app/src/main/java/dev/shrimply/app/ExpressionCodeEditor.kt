@@ -3,9 +3,8 @@ package dev.shrimply.app
 import android.animation.ValueAnimator
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.text.Selection
 import android.text.SpannableStringBuilder
@@ -16,6 +15,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.PointerIcon
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
@@ -26,15 +27,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
-import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 internal object NativeCodeEditor {
     external fun create(source: String, names: String): Long
     external fun close(id: Long)
     external fun copyToClipboard(id: Long, clipboard: ClipboardManager, cut: Boolean)
     external fun event(id: Long, json: String): String
-    external fun draw(id: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, scale: Float, dark: Boolean, animate: Boolean): Boolean
+    external fun attachSurface(id: Long, surface: Surface)
+    external fun hideSurface(id: Long)
+    external fun detachSurface(id: Long): Long
+    external fun retireSurface(handle: Long)
+    external fun draw(id: Long, width: Int, height: Int, scale: Float, dark: Boolean, animate: Boolean): Boolean
 }
+
+private val expressionSurfaceRetirement = Executors.newSingleThreadExecutor()
 
 @Composable
 internal fun ExpressionCodeEditor(
@@ -62,7 +69,8 @@ internal fun ExpressionCodeEditor(
     )
 }
 
-private class CodeEditorView(context: Context, source: String, names: String) : View(context) {
+private class CodeEditorView(context: Context, source: String, names: String) :
+    TextureView(context), TextureView.SurfaceTextureListener {
     private val density = resources.displayMetrics.density
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -87,41 +95,49 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private var caret = 0
     private var markedStart = -1
     private var markedEnd = -1
-    private var bitmap: Bitmap? = null
-    private var pixels: ByteBuffer? = null
+    private var nativeSurface: Surface? = null
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var visible = false
+    private var released = false
+    private var dirty = true
     private var framePosted = false
     private val frame: Runnable = Runnable {
         framePosted = false
-        if (id != 0L && isShown) {
+        if (!released && visible && nativeSurface != null) {
             val state = JSONObject(NativeCodeEditor.event(id, "{\"op\":\"frame\"}"))
+            check(state.isNull("surface_error")) { state.getString("surface_error") }
             if (state.optBoolean("selection")) event("query")
-            if (state.optBoolean("redraw")) invalidate()
-            else if (state.optBoolean("pending")) scheduleFrame()
+            if (dirty || state.optBoolean("redraw")) {
+                dirty = false
+                if (NativeCodeEditor.draw(id, surfaceWidth, surfaceHeight, density, dark, ValueAnimator.areAnimatorsEnabled())) {
+                    scheduleFrame()
+                }
+            }
+            if (state.optBoolean("pending")) scheduleFrame()
         }
     }
     var edited: (String) -> Unit = {}
     var committed: () -> Unit = {}
     var dark = false
         set(value) {
-            if (field != value) { field = value; invalidate() }
+            if (field != value) { field = value; redraw() }
         }
 
     init {
         isFocusableInTouchMode = true
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        surfaceTextureListener = this
     }
 
     fun release() {
-        removeCallbacks(frame)
         textActions?.finish()
         clearFocus()
-        if (id == 0L) return
-        NativeCodeEditor.close(id)
-        id = 0L
-        bitmap?.recycle()
-        bitmap = null
-        pixels = null
+        released = true
+        removeCallbacks(frame)
+        framePosted = false
+        if (nativeSurface == null) closeEditor()
     }
 
     override fun onDetachedFromWindow() {
@@ -131,10 +147,15 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     private fun scheduleFrame() {
-        if (!framePosted) {
+        if (!released && visible && nativeSurface != null && !framePosted) {
             framePosted = true
             postOnAnimation(frame)
         }
+    }
+
+    private fun redraw() {
+        dirty = true
+        scheduleFrame()
     }
 
     fun synchronize(source: String, names: String) {
@@ -149,7 +170,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     private fun event(op: String, first: Int = 0, second: Int = 0, flags: Int = 0, value: String = "", pointer: JSONObject? = null, key: JSONObject? = null): Boolean {
-        if (id == 0L) return false
+        if (released || id == 0L) return false
         val input = JSONObject().put("op", op).put("first", first).put("second", second)
             .put("flags", flags).put("text", value)
         if (pointer != null) input.put("pointer", pointer)
@@ -172,7 +193,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
             tooltipText = null
             edited(result.getString("source"))
         }
-        invalidate()
+        redraw()
         return result.getBoolean("handled")
     }
 
@@ -185,22 +206,54 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (id == 0L || width < 1 || height < 1) return
-        if (bitmap?.width != width || bitmap?.height != height) {
-            bitmap?.recycle()
-            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            pixels = ByteBuffer.allocateDirect(checkNotNull(bitmap).rowBytes * height)
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        if (isVisible) {
+            redraw()
+        } else {
+            removeCallbacks(frame)
+            framePosted = false
+            if (nativeSurface != null) NativeCodeEditor.hideSurface(id)
         }
-        val image = checkNotNull(bitmap)
-        val buffer = checkNotNull(pixels)
-        if (NativeCodeEditor.draw(id, buffer, width, height, image.rowBytes, density, dark, ValueAnimator.areAnimatorsEnabled())) {
-            scheduleFrame()
+    }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        if (released) return
+        val surface = Surface(texture)
+        nativeSurface = surface
+        NativeCodeEditor.attachSurface(id, surface)
+        onSurfaceTextureSizeChanged(texture, width, height)
+    }
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+        redraw()
+    }
+
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        val surface = nativeSurface ?: return true
+        val worker = NativeCodeEditor.detachSurface(id)
+        nativeSurface = null
+        if (released) closeEditor()
+        // TextureView hands us the consumer. Keep both ends alive while the
+        // worker releases its native swapchain, off the UI thread.
+        expressionSurfaceRetirement.execute {
+            NativeCodeEditor.retireSurface(worker)
+            surface.release()
+            texture.release()
         }
-        buffer.rewind()
-        image.copyPixelsFromBuffer(buffer)
-        canvas.drawBitmap(image, 0f, 0f, null)
+        return false
+    }
+
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+
+    private fun closeEditor() {
+        if (id == 0L) return
+        surfaceTextureListener = null
+        NativeCodeEditor.close(id)
+        id = 0L
     }
 
     private fun pointer(event: MotionEvent): JSONObject = JSONObject()
@@ -215,7 +268,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         .put("meta", event.metaState and KeyEvent.META_META_ON != 0)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return false
+        if (released || !isEnabled) return false
         val pointer = pointer(event)
         val touch = pointer.getBoolean("touch")
         if (touch) longPress.onTouchEvent(event)
@@ -254,14 +307,14 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         else super.onResolvePointerIcon(event, pointerIndex)
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (id == 0L) return super.onHoverEvent(event)
+        if (released || id == 0L) return super.onHoverEvent(event)
         val input = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             JSONObject().put("op", "hover_leave")
         } else {
             JSONObject().put("op", "hover").put("pointer", pointer(event))
         }
         val reply = JSONObject(NativeCodeEditor.event(id, input.toString()))
-        if (reply.optBoolean("redraw")) invalidate()
+        if (reply.optBoolean("redraw")) redraw()
         val text = reply.opt("text") as? String
         if (text != tooltipText) {
             tooltipText = null
@@ -368,6 +421,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     private fun copy(cut: Boolean): Boolean {
+        if (released) return false
         NativeCodeEditor.copyToClipboard(id, clipboard, cut)
         return event("query")
     }
@@ -378,10 +432,10 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         return true
     }
 
-    override fun onCheckIsTextEditor() = isEnabled
+    override fun onCheckIsTextEditor() = !released && isEnabled
 
     override fun onCreateInputConnection(info: EditorInfo): BaseInputConnection? {
-        if (!isEnabled) return null
+        if (!onCheckIsTextEditor()) return null
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         info.initialSelStart = anchor
