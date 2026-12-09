@@ -3,10 +3,41 @@ use objc2_app_kit::{
     NSFont, NSImage, NSImageScaling, NSImageView, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSTextField, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString,
+};
 use shrimply_components_appkit::{ReadOnlyField, Spinner, control_row, row_stack};
 use shrimply_inspector_core::{ControlKind, InspectorControl};
 use shrimply_inspector_ffi::{InspectorCategory, InspectorListItem};
+
+unsafe extern "C" {
+    fn shrimply_project_info(rows: *const NSArray<NSArray<NSString>>) -> *mut NSView;
+}
+
+fn details(category: &InspectorCategory) -> impl Iterator<Item = &InspectorControl> {
+    category
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            InspectorListItem::Flat(section) => Some(section),
+            InspectorListItem::Item(_) => None,
+        })
+        .flat_map(|section| &section.controls)
+        .filter(|control| control.visible && control.kind == ControlKind::ReadOnly)
+}
+
+pub(super) fn project_view(category: &InspectorCategory) -> Retained<NSView> {
+    let rows = details(category)
+        .map(|control| {
+            NSArray::from_retained_slice(&[
+                NSString::from_str(&shrimply_i18n::text(&control.label)),
+                NSString::from_str(&control.value),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let rows = NSArray::from_retained_slice(&rows);
+    unsafe { Retained::from_raw(shrimply_project_info(&*rows)) }.expect("create project Info form")
+}
 
 pub(super) fn format_date(seconds: i64) -> Option<String> {
     objc2::rc::autoreleasepool(|_| {
@@ -22,15 +53,7 @@ pub(super) fn format_date(seconds: i64) -> Option<String> {
 }
 
 pub(super) fn label_width(category: &InspectorCategory, mtm: MainThreadMarker) -> f64 {
-    category
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            InspectorListItem::Flat(section) => Some(section),
-            InspectorListItem::Item(_) => None,
-        })
-        .flat_map(|section| &section.controls)
-        .filter(|control| control.visible && control.kind == ControlKind::ReadOnly)
+    details(category)
         .map(|control| {
             NSTextField::labelWithString(&NSString::from_str(&control.label), mtm)
                 .intrinsicContentSize()

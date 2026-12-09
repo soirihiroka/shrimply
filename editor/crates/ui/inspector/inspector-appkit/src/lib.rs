@@ -640,6 +640,10 @@ impl State {
             if self.project_dialog && index != selected {
                 continue;
             }
+            if self.project_dialog && category.key == shrimply_inspector_core::project::INFO_PAGE.0 {
+                self.visible_scroll.replace(None);
+                return info::project_view(category);
+            }
             let scroll = if category.key == shrimply_inspector_core::preview::CATEGORY {
                 let mut mounted = self.preview.borrow_mut();
                 let playback = mounted.get_or_insert_with(|| {

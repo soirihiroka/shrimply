@@ -225,12 +225,17 @@ impl Pane {
                 _ => true,
             };
             self.tree.source = source;
-            let previous = self.tree.elements.as_deref().unwrap_or_default();
-            let next = elements.as_deref().unwrap_or_default();
-            let rebuild = previous.len() != next.len()
-                || previous.iter().zip(next).any(|(old, new)| {
-                    old.id != new.id || old.depth != new.depth || old.kind != new.kind
-                });
+            let rebuild = match (&self.tree.elements, &elements) {
+                (Some(previous), Some(next)) => {
+                    !Arc::ptr_eq(previous, next)
+                        && (previous.len() != next.len()
+                            || previous.iter().zip(next.iter()).any(|(old, new)| {
+                                old.id != new.id || old.depth != new.depth || old.kind != new.kind
+                            }))
+                }
+                (None, None) => false,
+                _ => true,
+            };
             self.tree.elements = elements;
             if rebuild {
                 self.tree.rebuild();
