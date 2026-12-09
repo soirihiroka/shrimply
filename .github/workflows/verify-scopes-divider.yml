@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   divider:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
