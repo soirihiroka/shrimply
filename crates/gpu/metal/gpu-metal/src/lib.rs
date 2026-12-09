@@ -26,20 +26,6 @@ impl Buffer {
             std::slice::from_raw_parts(self.0.contents().as_ptr().cast(), self.0.length()).to_vec()
         }
     }
-
-    pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() > self.0.length() {
-            return Err("Metal buffer write exceeds its allocation".into());
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                self.0.contents().as_ptr().cast::<u8>(),
-                bytes.len(),
-            );
-        }
-        Ok(())
-    }
 }
 
 pub struct Submission {
