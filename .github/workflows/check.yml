@@ -135,6 +135,19 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Measure Ika text and texture pixels
+        if: matrix.platform == 'linux'
+        env:
+          IKA_TEXT_PROBE_PPM: ${{ runner.temp }}/ika-text.ppm
+        run: nix develop .#gtk --accept-flake-config --command make test "ARGS=-p shrimply-components-nori --test glyph_render -- --nocapture"
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.platform == 'linux'
+        with:
+          name: ika-text-gpu-sample
+          path: ${{ runner.temp }}/ika-text.ppm
+          if-no-files-found: ignore
+
       - name: Check
         run: ${{ matrix.command }}
 

@@ -37,7 +37,7 @@ android {
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "dev.shrimply.app"
+        applicationId = "dev.shrimply.ikatextprobe"
         minSdk = 33
         targetSdk = 37
         versionCode = 3
