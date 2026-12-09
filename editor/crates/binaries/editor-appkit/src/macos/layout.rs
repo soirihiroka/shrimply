@@ -486,11 +486,10 @@ pub fn build(editor: &Editor) -> Layout {
     ] {
         constraint.setActive(true);
     }
-    viewer.setTranslatesAutoresizingMaskIntoConstraints(false);
     let scopes = super::scopes::Scopes::new(editor, &viewer);
-    let viewer_split = scopes.split.view();
+    let viewer_split = &scopes.split;
     viewer_split.setTranslatesAutoresizingMaskIntoConstraints(false);
-    preview_host.addSubview(&viewer_split);
+    preview_host.addSubview(viewer_split);
     for constraint in [
         viewer_split
             .leadingAnchor()

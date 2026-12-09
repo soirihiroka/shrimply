@@ -11,17 +11,21 @@ use std::cell::Cell;
 pub(super) const PANEL_ANIMATION_SECONDS: f64 =
     shrimply_components_core::layout::PANEL_ANIMATION_DURATION_MS as f64 / 1000.0;
 
+pub(super) fn animate_panel(animate: impl Fn(), completion: Option<&block2::DynBlock<dyn Fn()>>) {
+    let changes = block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
+        unsafe { context.as_ref() }.setDuration(PANEL_ANIMATION_SECONDS);
+        unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
+        animate();
+    });
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, completion);
+}
+
 pub(super) fn animate_collapse(
     item: &NSSplitViewItem,
     collapsed: bool,
     completion: Option<&block2::DynBlock<dyn Fn()>>,
 ) {
-    let changes = block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
-        unsafe { context.as_ref() }.setDuration(PANEL_ANIMATION_SECONDS);
-        unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
-        item.animator().setCollapsed(collapsed);
-    });
-    NSAnimationContext::runAnimationGroup_completionHandler(&changes, completion);
+    animate_panel(move || item.animator().setCollapsed(collapsed), completion);
 }
 
 #[derive(Clone, Copy)]

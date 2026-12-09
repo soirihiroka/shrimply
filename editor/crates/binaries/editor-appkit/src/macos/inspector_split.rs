@@ -1,14 +1,14 @@
 use super::{
     Editor, layout,
-    layout_split::{Dimension, LayoutSplit, PANEL_ANIMATION_SECONDS},
+    layout_split::{Dimension, LayoutSplit, animate_panel},
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSShadow, NSSplitView,
-    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
+    NSAnimatablePropertyContainer, NSColor, NSShadow, NSSplitView, NSSplitViewDelegate,
+    NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use shrimply_editor_state::preferences::{self, SharedPreferences};
@@ -294,14 +294,12 @@ impl InspectorSplit {
 
         let anim_inspector = self.inspector.clone();
         let anim_preview = state.preview.clone();
-        let changes = RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
-            unsafe { context.as_ref() }.setDuration(PANEL_ANIMATION_SECONDS);
-            unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
+        let changes = move || {
             anim_inspector.animator().setFrame(target_inspector);
             if !overlay {
                 anim_preview.animator().setFrame(target_preview);
             }
-        });
+        };
         let done_host = self.host.clone();
         let done_inspector = self.inspector.clone();
         let completion = RcBlock::new(move || {
@@ -313,11 +311,11 @@ impl InspectorSplit {
             }
             done_host.update();
         });
-        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion));
+        animate_panel(changes, Some(&completion));
     }
 }
 
-fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
+pub(super) fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
     let pane = NSView::new(mtm);
     content.setTranslatesAutoresizingMaskIntoConstraints(false);
     pane.addSubview(content);
