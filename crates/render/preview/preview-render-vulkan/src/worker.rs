@@ -4,7 +4,7 @@ use shrimply_preview_render_core::{
     CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
 use shrimply_project_document::project::{ItemAddress, Project, Time};
-use std::sync::{Arc, mpsc::Receiver};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Frame {
@@ -140,7 +140,7 @@ pub fn spawn_worker(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     spawn(project, config, observer, wake, true)
 }
 
@@ -148,7 +148,7 @@ pub fn spawn_snapshot_worker(
     project: Project,
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     spawn(project, config, observer, None, false)
 }
 
@@ -158,7 +158,7 @@ fn spawn(
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
     live_inputs: bool,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     let (sender, events, mut channels) = channels(observer, wake);
     channels.live_inputs = live_inputs;
     std::thread::spawn(move || worker::<Frame>(project, config, channels));

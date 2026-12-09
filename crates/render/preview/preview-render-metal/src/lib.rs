@@ -26,7 +26,7 @@ use shrimply_preview_render_core::{
 };
 use shrimply_project_document::project::{CanvasSize, Project};
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     thread,
 };
 
@@ -231,7 +231,11 @@ pub fn spawn_worker(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>, Startup) {
+) -> (
+    VideoCommandSender,
+    EventReceiver<VideoEvent<Frame>>,
+    Startup,
+) {
     let (sender, events, channels) = channels(observer, wake);
     let startup = Startup::default();
     let warmup = startup.warmup.clone();

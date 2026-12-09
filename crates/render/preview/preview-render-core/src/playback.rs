@@ -4,7 +4,8 @@ pub mod toolbar;
 use crate::{
     CompositeAccuracy, ProjectInvalidation,
     worker::{
-        PlaybackRenderObserver, RenderResourceConfig, VideoCommand, VideoCommandSender, VideoEvent,
+        EventReceiver, PlaybackRenderObserver, RenderResourceConfig, VideoCommand,
+        VideoCommandSender, VideoEvent,
     },
 };
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
@@ -73,7 +74,7 @@ pub struct PreviewMedia<F> {
 
 struct State<F> {
     video_tx: VideoCommandSender,
-    video_rx: RefCell<Receiver<VideoEvent<F>>>,
+    video_rx: RefCell<EventReceiver<VideoEvent<F>>>,
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     displayed_position: Cell<Option<Time>>,
@@ -169,7 +170,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             Project,
             RenderResourceConfig,
             Option<PlaybackRenderObserver>,
-        ) -> (VideoCommandSender, Receiver<VideoEvent<F>>),
+        ) -> (VideoCommandSender, EventReceiver<VideoEvent<F>>),
     ) -> Self {
         let initial_project = project.borrow().clone();
         let preference = preferences_store::snapshot(&preferences);
