@@ -1,6 +1,7 @@
 //! Reflected host inputs and layer selection for the native compositor.
 
-use crate::{ColorGradingGamut, ColorGradingTransfer, Region, VideoSampleMethod};
+use crate::{ColorGradingGamut, ColorGradingTransfer, VideoSampleMethod};
+pub use crate::{Region, RetainedLayers};
 use panko::{LayerBlendMode, Mat3, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
@@ -30,14 +31,26 @@ pub fn place_canvas_region(p: &mut Nv12LayerParams, region: Region) {
 
 /// The composited rectangle of a normal one-texel-per-pixel layer.
 pub fn aligned_rgba_region(p: &Nv12LayerParams, target: [u32; 2]) -> Option<Region> {
-    if !normal_rgba_layer(p) {
+    if p.kind == LayerKind::RgbaSampled || !normal_rgba_layer(p) {
         return None;
     }
     Region::from_inverse_translation(p.inverse, [p.source_width, p.source_height], target)
 }
 
 pub fn normal_rgba_layer(p: &Nv12LayerParams) -> bool {
-    matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
-        && normal_texel_layer(p)
+    matches!(
+        p.kind,
+        LayerKind::Rgba | LayerKind::RgbaOpaque | LayerKind::RgbaSampled
+    ) && normal_texel_layer(p)
         && p.sample_method.samples_texel_centers_exactly()
+}
+
+impl LayerKind {
+    pub fn rgba_pixel_bytes(self) -> usize {
+        if self == Self::RgbaSampled {
+            size_of::<[f32; 4]>()
+        } else {
+            size_of::<u32>()
+        }
+    }
 }

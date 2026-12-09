@@ -443,6 +443,13 @@ impl Compositor {
         {
             layers.swap_remove(0).1
         } else {
+            self.sources.resample_images(
+                compute,
+                &plan.layers,
+                &mut layers,
+                [plan.width, plan.height],
+                &mut effect_submissions,
+            )?;
             let (buffer, submission) = compute
                 .composite_buffers(&layers, plan.width, plan.height, background)?
                 .into_parts();

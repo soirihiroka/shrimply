@@ -298,6 +298,7 @@ enum LayerKind : EnumStorage {
   Nv12,
   Rgba,
   RgbaOpaque,
+  RgbaSampled,
 };
 
 struct Nv12LayerParams {

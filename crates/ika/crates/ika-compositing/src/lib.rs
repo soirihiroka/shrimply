@@ -72,6 +72,45 @@ impl Region {
         })
     }
 
+    /// The canvas pixels potentially covered by an affine texture.
+    #[cfg(feature = "native")]
+    pub fn from_inverse_affine(
+        inverse: panko::Mat3,
+        source: [u32; 2],
+        target: [u32; 2],
+    ) -> Option<Self> {
+        use panko::{Mat3, Vec2};
+        let forward = Mat3::from_cols(
+            inverse.x_axis.truncate().extend(0.),
+            inverse.y_axis.truncate().extend(0.),
+            inverse.z_axis.truncate().extend(1.),
+        )
+        .inverse();
+        if !forward.is_finite() {
+            return None;
+        }
+        let [width, height] = source.map(|size| size as f32);
+        let corners = [
+            Vec2::ZERO,
+            Vec2::new(width, 0.),
+            Vec2::new(0., height),
+            Vec2::new(width, height),
+        ]
+        .map(|corner| forward.transform_point2(corner));
+        let limit = Vec2::from_array(target.map(|size| size as f32));
+        let min = corners.into_iter().reduce(Vec2::min)?;
+        let max = corners.into_iter().reduce(Vec2::max)?;
+        // The sampler tests bounds with the original inverse; leave a pixel
+        // around the forward projection for round-off in that inverse.
+        let origin = (min.floor() - Vec2::ONE).max(Vec2::ZERO).min(limit);
+        let end = (max.ceil() + Vec2::ONE).max(origin).min(limit);
+        let region = Self {
+            origin: origin.to_array().map(|coordinate| coordinate as u32),
+            size: (end - origin).to_array().map(|extent| extent as u32),
+        };
+        region.fits(target).then_some(region)
+    }
+
     /// A texture placed by an integer translation, with no resampling.
     pub fn from_inverse_translation(
         inverse: panko::Mat3,
@@ -102,13 +141,19 @@ impl Region {
 /// Retain immutable GPU layers until their byte or layer budget is reached.
 pub struct RetainedLayers<K, T>(Cache<K, T, (T, Region)>);
 
+const RETAINED_LAYER_BYTES: usize = 64 * 1024 * 1024;
+
 impl<K: Eq + std::hash::Hash + Clone, T: Clone> Default for RetainedLayers<K, T> {
     fn default() -> Self {
-        Self(Cache::new(64 * 1024 * 1024, 32))
+        Self(Cache::new(RETAINED_LAYER_BYTES, 32))
     }
 }
 
 impl<K: Eq + std::hash::Hash + Clone, T: Clone> RetainedLayers<K, T> {
+    pub fn can_retain(bytes: usize) -> bool {
+        bytes <= RETAINED_LAYER_BYTES
+    }
+
     pub fn get(&mut self, key: Option<&K>) -> Option<(T, Region)> {
         self.0.get(key?)
     }

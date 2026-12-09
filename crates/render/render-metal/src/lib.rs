@@ -14,7 +14,7 @@ use objc2_metal::{
     MTLResource, MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage,
 };
-use shrimply_render_core::Nv12LayerParams;
+use shrimply_render_core::{LayerKind, Nv12LayerParams};
 use std::collections::HashMap;
 
 const MESH_FLOW_THREAD_WIDTH: usize = 16;
@@ -739,18 +739,20 @@ impl Renderer {
             ) {
                 return Err("Anime4K sampling is not yet connected to Metal".into());
             }
+            let pixel_bytes = params.kind.rgba_pixel_bytes();
             let row_bytes = (params.source_width as usize)
-                .checked_mul(size_of::<u32>())
+                .checked_mul(pixel_bytes)
                 .ok_or("Source row size overflow")?;
             let required = params
                 .rgba_pitch
                 .checked_mul(params.source_height as usize)
                 .ok_or("Source buffer size overflow")?;
-            if params.kind != shrimply_render_core::LayerKind::Rgba
+            if !matches!(params.kind, LayerKind::Rgba | LayerKind::RgbaSampled)
                 || params.source_width == 0
                 || params.source_height == 0
                 || params.rgba_pitch < row_bytes
-                || params.rgba_pitch % size_of::<u32>() != 0
+                || !params.rgba_pitch.is_multiple_of(pixel_bytes)
+                || (params.kind == LayerKind::RgbaSampled && params.rgba_pitch != row_bytes)
                 || required > buffer.metal().length()
                 || params.motion_transform_count > params.motion_sample_count
                 || params
@@ -787,6 +789,10 @@ impl Renderer {
             && parameters
                 .iter()
                 .all(shrimply_render_core::normal_rgba_layer);
+        let sampled = parameters.iter().any(|p| p.kind == LayerKind::RgbaSampled);
+        if sampled && !normal {
+            return Err("Resampled images require normal RGBA composition".into());
+        }
         let transforms_address = if normal || transforms.is_empty() {
             0
         } else {
@@ -803,7 +809,9 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let mut arguments = self.arguments(if normal {
+        let mut arguments = self.arguments(if sampled {
+            "composite_cached_rgba"
+        } else if normal {
             "composite_normal_rgba"
         } else {
             "composite_nv12_layers"

@@ -969,12 +969,26 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   return value / total;
 }
 
+bool inside_rgba(Nv12LayerParams layer, float2 position) {
+  return all(position >= float2(0.0f)) &&
+         all(position < float2(layer.source_width, layer.source_height));
+}
+
 [shader("compute")][numthreads(16, 8, 1)]
-void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
-                           uniform Nv12LayerParams *layers,
-                           uniform BufferIndex layer_count,
-                           uniform uint *output, uniform uint width,
-                           uniform uint height, uniform uint background) {
+void resample_rgba(uint3 id : SV_DispatchThreadID, uniform Nv12LayerParams *layer,
+                   uniform float4 *output, uniform uint origin_x, uniform uint origin_y,
+                   uniform uint width, uniform uint height) {
+  if (id.x >= width || id.y >= height)
+    return;
+  float2 point = float2(id.xy + uint2(origin_x, origin_y)) + 0.5f;
+  float2 position = transform_point2(layer[0].inverse, point);
+  output[id.y * width + id.x] = inside_rgba(layer[0], position)
+      ? normal_rgba_sample(layer[0], position) : float4(0.0f, 0.0f, 0.0f, -1.0f);
+}
+
+void composite_rgba(uint3 id, Nv12LayerParams *layers, BufferIndex layer_count,
+                    uint *output, uint width, uint height, uint background,
+                    bool cached_images) {
   if (id.x >= width || id.y >= height)
     return;
   float2 point = float2(id.xy) + 0.5f;
@@ -982,14 +996,41 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
   for (BufferIndex index = 0; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
     float2 position = transform_point2(layer.inverse, point);
-    if (any(position < float2(0.0f)) ||
-        any(position >= float2(layer.source_width, layer.source_height)))
+    if (!inside_rgba(layer, position))
       continue;
-    Color source = finish_rgba_sample(normal_rgba_sample(layer, position));
+    float4 sample;
+    if (cached_images && layer_kind(layer) == LayerKind::RgbaSampled) {
+      uint2 texel = uint2(position);
+      float4 *samples = (float4 *)layer.rgba;
+      sample = samples[BufferIndex(texel.y) * layer.source_width + texel.x];
+      if (sample.w == -1.0f)
+        continue;
+    } else {
+      sample = normal_rgba_sample(layer, position);
+    }
+    Color source = finish_rgba_sample(sample);
     pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
         LayerBlendMode::Normal, source.a * layer.opacity, true));
   }
   output[id.y * width + id.x] = pixel;
+}
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
+                           uniform Nv12LayerParams *layers,
+                           uniform BufferIndex layer_count,
+                           uniform uint *output, uniform uint width,
+                           uniform uint height, uniform uint background) {
+  composite_rgba(id, layers, layer_count, output, width, height, background, false);
+}
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_cached_rgba(uint3 id : SV_DispatchThreadID,
+                           uniform Nv12LayerParams *layers,
+                           uniform BufferIndex layer_count,
+                           uniform uint *output, uniform uint width,
+                           uniform uint height, uniform uint background) {
+  composite_rgba(id, layers, layer_count, output, width, height, background, true);
 }
 
 #if defined(SHRIMPLY_VULKAN)

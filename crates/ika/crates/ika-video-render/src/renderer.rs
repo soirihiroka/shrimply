@@ -46,7 +46,7 @@ pub use video_surface::decoder_backend;
 
 use ash::vk::{self, Handle};
 use device::Device;
-use shrimply_render_core::Nv12LayerParams;
+use shrimply_render_core::{LayerKind, Nv12LayerParams};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -784,15 +784,17 @@ impl Renderer {
         let mut parameters = Vec::with_capacity(layers.len());
         for (params, buffer) in layers {
             let mut params = *params;
+            let pixel_bytes = params.kind.rgba_pixel_bytes();
+            let row_bytes = params.source_width as usize * pixel_bytes;
             if params.source_width == 0
                 || params.source_height == 0
                 || !matches!(
                     params.kind,
-                    shrimply_render_core::LayerKind::Rgba
-                        | shrimply_render_core::LayerKind::RgbaOpaque
+                    LayerKind::Rgba | LayerKind::RgbaOpaque | LayerKind::RgbaSampled
                 )
-                || params.rgba_pitch < params.source_width as usize * size_of::<u32>()
-                || !params.rgba_pitch.is_multiple_of(size_of::<u32>())
+                || params.rgba_pitch < row_bytes
+                || !params.rgba_pitch.is_multiple_of(pixel_bytes)
+                || (params.kind == LayerKind::RgbaSampled && params.rgba_pitch != row_bytes)
                 || params.motion_transform_count > params.motion_sample_count
                 || params
                     .motion_transform_offset
@@ -837,6 +839,10 @@ impl Renderer {
             && parameters
                 .iter()
                 .all(shrimply_render_core::normal_rgba_layer);
+        let sampled = parameters.iter().any(|p| p.kind == LayerKind::RgbaSampled);
+        if sampled && !normal {
+            return Err("Resampled images require normal RGBA composition".into());
+        }
         if aligned {
             shrimply_profiling::increment("Vulkan rendering / Aligned RGBA compositions");
         } else if normal {
@@ -867,7 +873,9 @@ impl Renderer {
             resources.push(buffer);
             address
         };
-        let mut arguments = self.arguments(if normal {
+        let mut arguments = self.arguments(if sampled {
+            "composite_cached_rgba"
+        } else if normal {
             "composite_normal_rgba"
         } else {
             "composite_nv12_layers"
