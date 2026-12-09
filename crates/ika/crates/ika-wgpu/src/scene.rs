@@ -218,7 +218,7 @@ const _: () = {
     assert!(geometry_bindings::IMAGE_SAMPLER_GROUP == geometry_bindings::IMAGE_GROUP);
 };
 
-fn slang_shader(
+pub(super) fn slang_shader(
     device: &wgpu::Device,
     label: &'static str,
     source: &'static str,

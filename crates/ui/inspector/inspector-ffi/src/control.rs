@@ -115,9 +115,9 @@ impl TimelineToggle {
             Self::Automatic => {
                 let selected = control.automatic?;
                 let icon = if selected {
-                    "padlock2-open-symbolic"
+                    "changes-allow-symbolic"
                 } else {
-                    "padlock2-symbolic"
+                    "changes-prevent-symbolic"
                 };
                 ("Auto", icon, selected)
             }

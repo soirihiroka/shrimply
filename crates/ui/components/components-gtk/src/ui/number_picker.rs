@@ -914,7 +914,7 @@ impl Number2PickerBuilder {
         let output_second = second.handle.clone();
 
         let lock = gtk::ToggleButton::new();
-        lock.set_icon_name("padlock2-symbolic");
+        lock.set_icon_name("changes-prevent-symbolic");
         lock.set_tooltip_text(Some(crate::i18n::text("Lock ratio").as_ref()));
         lock.set_valign(gtk::Align::Center);
         lock.set_active(true);
@@ -928,9 +928,9 @@ impl Number2PickerBuilder {
                 let active = button.is_active();
                 locked.set(active);
                 button.set_icon_name(if active {
-                    "padlock2-symbolic"
+                    "changes-prevent-symbolic"
                 } else {
-                    "padlock2-open-symbolic"
+                    "changes-allow-symbolic"
                 });
                 if !active {
                     return;
@@ -1098,7 +1098,7 @@ impl Number3PickerBuilder {
 
         let lock = self.enable_lock.then(|| {
             let button = gtk::ToggleButton::new();
-            button.set_icon_name("padlock2-symbolic");
+            button.set_icon_name("changes-prevent-symbolic");
             button.set_tooltip_text(Some(crate::i18n::text("Lock ratio").as_ref()));
             button.set_valign(gtk::Align::Center);
             button.set_active(true);
@@ -1109,9 +1109,9 @@ impl Number3PickerBuilder {
             button.connect_toggled(move |button| {
                 locked.set(button.is_active());
                 button.set_icon_name(if button.is_active() {
-                    "padlock2-symbolic"
+                    "changes-prevent-symbolic"
                 } else {
-                    "padlock2-open-symbolic"
+                    "changes-allow-symbolic"
                 });
                 if button.is_active() {
                     ratios.set(number3_handle_ratios(&handles.borrow()));

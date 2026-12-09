@@ -1583,7 +1583,7 @@ Item {
                                     checked: propertyGraph.automatic === 1
                                     text: ComponentTranslations.text("Auto")
                                     display: AbstractButton.IconOnly
-                                    icon.source: root.iconUrl(checked ? "padlock2-open-symbolic" : "padlock2-symbolic")
+                                    icon.source: root.iconUrl(checked ? "changes-allow-symbolic" : "changes-prevent-symbolic")
                                     ToolTip.visible: hovered
                                     ToolTip.text: text
                                     onClicked: backend.setControlAuto(controlLoader.categoryIndex,

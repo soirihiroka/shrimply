@@ -169,7 +169,7 @@ ApplicationWindow {
                             digits: 1
                             dragStep: 0.1
                             unitName: "°"
-                            prefixIconSource: "qrc:/shrimply/icons/arrow3-up-symbolic.svg"
+                            prefixIconSource: "qrc:/shrimply/icons/go-up-symbolic.svg"
                             prefixIconRotates: true
                             onEdited: function(value) { rotationRow.editValue(value) }
                         }

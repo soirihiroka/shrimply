@@ -281,15 +281,15 @@ pub enum CategoryIcon {
 impl CategoryIcon {
     pub const fn symbolic_name(self) -> &'static str {
         match self {
-            Self::Project | Self::Track => "sliders-horizontal-symbolic",
+            Self::Project | Self::Track => "sliders-symbolic",
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
-            Self::Visual => "blend-tool-symbolic",
+            Self::Visual => "applications-graphics-symbolic",
             Self::Audio => "audio-volume-high-symbolic",
-            Self::Playback => "playback-speed-symbolic",
+            Self::Playback => "speedometer-symbolic",
             Self::Info => "info-outline-symbolic",
             Self::Performance => "speedometer-symbolic",
-            Self::Transition => "select-symbolic",
+            Self::Transition => "edit-select-symbolic",
         }
     }
 }
@@ -352,7 +352,7 @@ impl InspectorItem {
             .controls
             .extend(mask.section.controls.iter().cloned());
         self.button_toggle = Some(shrimply_inspector_core::item::HeaderButtonToggle {
-            icon: "select-symbolic",
+            icon: "edit-select-symbolic",
             active: mask.active,
             tooltip: "Mask",
             activate: shrimply_inspector_core::document::InspectorToggleAction::AlphaMask(target),

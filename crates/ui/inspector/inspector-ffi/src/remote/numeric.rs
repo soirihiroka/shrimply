@@ -85,7 +85,7 @@ pub(super) fn presentation(control: &InspectorControl, values: &[Fraction], lock
         json!({"axis":axis,"display":number::format_value(&config,*value),"edit_value":value.to_string(),"prefix":control.prefixes.get(axis).map_or("",String::as_str),"suffix":if control.suffix.is_empty() {control.number.unit} else {&control.suffix},
             "icon":control.prefix_icon,"icon_rotation":degrees,"digits":config.digits,"minimum":config.minimum.to_string(),"maximum":config.maximum.to_string(),"drag_step":config.drag_step.to_string(),"keyboard":if control.kind == ControlKind::Fraction {"text"} else {"decimal"}})
     }).collect::<Vec<_>>();
-    json!({"interaction_active":false,"fields":fields,"lock":control.lock.then(||json!({"checked":locked,"label":text("Lock ratio"),"icon":if locked {"padlock2-symbolic"} else {"padlock2-open-symbolic"}}))})
+    json!({"interaction_active":false,"fields":fields,"lock":control.lock.then(||json!({"checked":locked,"label":text("Lock ratio"),"icon":if locked {"changes-prevent-symbolic"} else {"changes-allow-symbolic"}}))})
 }
 
 impl Interaction {
@@ -406,9 +406,9 @@ impl Interaction {
         {
             control["lock"]["checked"] = json!(lock.enabled);
             control["lock"]["icon"] = json!(if lock.enabled {
-                "padlock2-symbolic"
+                "changes-prevent-symbolic"
             } else {
-                "padlock2-open-symbolic"
+                "changes-allow-symbolic"
             });
         }
     }

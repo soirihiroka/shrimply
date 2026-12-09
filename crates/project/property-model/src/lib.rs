@@ -101,25 +101,25 @@ shrimply_timeline_value::timeline_step_type!(
             value: TextHorizontalAlign::Left,
             key: "left",
             label: "Left",
-            icon: Some("text-justify-left-symbolic")
+            icon: Some("text-left-symbolic")
         },
         shrimply_timeline_value::TimelineStepVariant {
             value: TextHorizontalAlign::Center,
             key: "center",
             label: "Center",
-            icon: Some("text-justify-center-symbolic")
+            icon: Some("text-center-symbolic")
         },
         shrimply_timeline_value::TimelineStepVariant {
             value: TextHorizontalAlign::Right,
             key: "right",
             label: "Right",
-            icon: Some("text-justify-right-symbolic")
+            icon: Some("text-right-symbolic")
         },
         shrimply_timeline_value::TimelineStepVariant {
             value: TextHorizontalAlign::Fill,
             key: "fill",
             label: "Fill",
-            icon: Some("text-justify-fill-symbolic")
+            icon: Some("text-fill-symbolic")
         },
     ]
 );

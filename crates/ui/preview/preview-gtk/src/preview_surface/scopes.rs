@@ -1,8 +1,11 @@
 use super::*;
+use gtk::gio;
 use shrimply_components_gtk::tr;
 use shrimply_preview_runtime::renderer::{self, Presenter, WaveformMode};
 
 pub(crate) const DEFAULT_WIDTH: i32 = 320;
+const WAVEFORM: &str = "waveform";
+const PARADE: &str = "parade";
 
 pub(super) fn sync_target(
     state: &mut VideoSurfaceState,
@@ -29,39 +32,11 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         tr!("RGB color scope").as_ref(),
     )]);
 
-    let mode = gtk::DropDown::from_strings(&[tr!("Waveform").as_ref(), tr!("RGB Parade").as_ref()]);
-    mode.set_halign(gtk::Align::End);
-    let plot = area.downgrade();
-    mode.connect_selected_notify(move |_| {
-        if let Some(area) = plot.upgrade() {
-            area.queue_render();
-        }
-    });
-
-    let ticks = gtk::CenterBox::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    let [top, middle, bottom] = ["1023", "512", "0"].map(|level| {
-        let label = gtk::Label::new(Some(level));
-        label.set_halign(gtk::Align::End);
-        label.add_css_class("numeric");
-        label.add_css_class("dim-label");
-        label
-    });
-    ticks.set_start_widget(Some(&top));
-    ticks.set_center_widget(Some(&middle));
-    ticks.set_end_widget(Some(&bottom));
-    let plot_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    plot_row.append(&ticks);
-    plot_row.append(&area);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.set_margin_start(8);
-    content.set_margin_end(8);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
-    content.append(&mode);
-    content.append(&plot_row);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("view");
+    content.append(&area);
     content.set_visible(false);
+    let mode = attach_mode_menu(&content, &area);
 
     let state = preview.state.clone();
     state.borrow().scope_area.set(Some(&area));
@@ -74,12 +49,13 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
             tracing::error!(%error, "Could not initialize scopes surface");
             return glib::Propagation::Stop;
         }
-        let mode = match mode.selected() {
-            1 => WaveformMode::Parade,
-            _ => WaveformMode::Waveform,
-        };
         let scale = area.scale_factor().max(1) as u32;
         let size = [area.width(), area.height()].map(|side| side.max(1) as u32 * scale);
+        let mode = if mode.state().as_ref().and_then(glib::Variant::str) == Some(PARADE) {
+            WaveformMode::Parade
+        } else {
+            WaveformMode::Waveform
+        };
         let VideoSurfaceState {
             renderer,
             frame,
@@ -128,4 +104,44 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     });
 
     content
+}
+
+fn attach_mode_menu(content: &gtk::Box, area: &gtk::GLArea) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new_stateful(
+        "mode",
+        Some(glib::VariantTy::STRING),
+        &WAVEFORM.to_variant(),
+    );
+    let plot = area.downgrade();
+    action.connect_change_state(move |action, value| {
+        if let Some(value) = value {
+            action.set_state(value);
+            if let Some(area) = plot.upgrade() {
+                area.queue_render();
+            }
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&action);
+    content.insert_action_group("scopes", Some(&actions));
+
+    let menu = gio::Menu::new();
+    menu.append(Some(tr!("Waveform").as_ref()), Some("scopes.mode::waveform"));
+    menu.append(Some(tr!("RGB Parade").as_ref()), Some("scopes.mode::parade"));
+    let popup = move |gesture: &gtk::Gesture, x, y| {
+        if let Some(area) = gesture.widget().and_downcast::<gtk::GLArea>() {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            crate::preview_popover(&area, &menu, x, y).popup();
+        }
+    };
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    let right_click = popup.clone();
+    click.connect_pressed(move |gesture, _, x, y| right_click(gesture.upcast_ref(), x, y));
+    area.add_controller(click);
+    let press = gtk::GestureLongPress::new();
+    press.set_button(gdk::BUTTON_PRIMARY);
+    press.connect_pressed(move |gesture, x, y| popup(gesture.upcast_ref(), x, y));
+    area.add_controller(press);
+    action
 }

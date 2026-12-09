@@ -113,10 +113,10 @@ fn main() {
         &repo_root,
         "svg",
         &[
-            (repo_root.join("assets/icons"), true, ""),
             (adwaita_dir.join("symbolic"), false, ""),
             (adwaita_dir.join("scalable"), false, ""),
             (devkit_dir, false, "-symbolic"),
+            (repo_root.join("assets/icons"), true, ""),
         ],
     );
     catalog(

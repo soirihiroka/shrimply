@@ -46,8 +46,8 @@ RowLayout {
         checkable: true
         checked: true
         icon.source: checked
-            ? "qrc:/shrimply/icons/padlock2-symbolic.svg"
-            : "qrc:/shrimply/icons/padlock2-open-symbolic.svg"
+            ? "qrc:/shrimply/icons/changes-prevent-symbolic.svg"
+            : "qrc:/shrimply/icons/changes-allow-symbolic.svg"
         display: AbstractButton.IconOnly
         ToolTip.visible: hovered
         ToolTip.text: ComponentTranslations.text("Lock ratio")

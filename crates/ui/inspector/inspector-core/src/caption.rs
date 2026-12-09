@@ -177,7 +177,7 @@ pub const HORIZONTAL_ALIGNMENTS: &[CaptionChoice<HorizontalAlign>] = &[
         key: "left",
         label: "Left",
         icon: Some(CaptionChoiceIcon {
-            gtk: "text-justify-left-symbolic",
+            gtk: "text-left-symbolic",
             qt: "format-justify-left",
         }),
     },
@@ -186,7 +186,7 @@ pub const HORIZONTAL_ALIGNMENTS: &[CaptionChoice<HorizontalAlign>] = &[
         key: "center",
         label: "Center",
         icon: Some(CaptionChoiceIcon {
-            gtk: "text-justify-center-symbolic",
+            gtk: "text-center-symbolic",
             qt: "format-justify-center",
         }),
     },
@@ -195,7 +195,7 @@ pub const HORIZONTAL_ALIGNMENTS: &[CaptionChoice<HorizontalAlign>] = &[
         key: "right",
         label: "Right",
         icon: Some(CaptionChoiceIcon {
-            gtk: "text-justify-right-symbolic",
+            gtk: "text-right-symbolic",
             qt: "format-justify-right",
         }),
     },

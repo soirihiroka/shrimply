@@ -265,8 +265,8 @@ private fun ColorSwatch(color: JSONObject, metrics: JSONObject, update: (JSONObj
         .clickable { update(JSONObject().put("action", "color").put("color", color.getString("hex"))) }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) { checkerboard(metrics); drawRect(Color(color.getLong("argb").toInt())) }
         if (selected) {
-            Icon(iconVector("check-plain-symbolic"), null, Modifier.size(18.dp), tint = Color.Black)
-            Icon(iconVector("check-plain-symbolic"), null, Modifier.size(16.dp), tint = Color.White)
+            Icon(iconVector("object-select-symbolic"), null, Modifier.size(18.dp), tint = Color.Black)
+            Icon(iconVector("object-select-symbolic"), null, Modifier.size(16.dp), tint = Color.White)
         }
     }
 }

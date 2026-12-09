@@ -27,7 +27,7 @@ to change its settings in the **inspector**.
 ## Media and supported formats
 
 Move the playhead to the desired start time, select the destination track, and
-click <img class="action-icon" src="../../../assets/icons/plus-symbolic.svg" alt="Add"> **Add**
+click <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/value-increase-symbolic.svg" alt="Add"> **Add**
 in that track's controls to choose
 <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/document-open-symbolic.svg" alt="Import"> **Import Media…**
 or **Import Captions…**, or drag files directly onto the timeline. If several

@@ -13,14 +13,12 @@ pub fn draw_track_toggle_icon(
     color: Color,
 ) {
     let icon = match (kind, enabled) {
-        (TrackKind::Video, false) => Icon("eye-not-looking-symbolic"),
-        (TrackKind::Video, true) => Icon("eye-open-negative-filled-symbolic"),
-        (TrackKind::Comment, false) => Icon("eye-not-looking-symbolic"),
-        (TrackKind::Caption, false) => Icon("closed-captioning-off-symbolic"),
+        (TrackKind::Audio, false) => Icon("audio-volume-muted-symbolic"),
+        (_, false) => Icon("view-conceal-symbolic"),
+        (TrackKind::Video, true) => Icon("view-reveal-symbolic"),
         (TrackKind::Comment, true) => Icon("rich-text-symbolic"),
-        (TrackKind::Caption, true) => Icon("closed-captioning-symbolic"),
-        (TrackKind::Audio, false) => Icon("speaker-0-symbolic"),
-        (TrackKind::Audio, true) => Icon("speaker-3-symbolic"),
+        (TrackKind::Caption, true) => Icon("media-view-subtitles-symbolic"),
+        (TrackKind::Audio, true) => Icon("audio-volume-high-symbolic"),
     };
     draw_icon(painter, rect, icon, color);
 }
@@ -59,7 +57,7 @@ pub fn draw_item_lock(painter: &TimelinePainter, bounds: Rect, color: Color) {
         draw_icon(
             painter,
             Rect::from_min_size(vec2(x, bounds.center().y - SIZE / 2.0), vec2(SIZE, SIZE)),
-            Icon("padlock2-symbolic"),
+            Icon("changes-prevent-symbolic"),
             color,
         );
     }

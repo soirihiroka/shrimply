@@ -1112,7 +1112,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                         ProjectTitle(project.getString("name"), enabled, Modifier.weight(1f, fill = false)) { name ->
                             command("rename_project", arrayOf("name" to name, "project_path" to project.getString("path")))
                         }
-                        ActionIcon("sliders-horizontal-symbolic", "Project Settings", enabled, targetSize = titleActionSize) {
+                        ActionIcon("sliders-symbolic", "Project Settings", enabled, targetSize = titleActionSize) {
                             settingsOpen = true
                             settingsRequest()
                         }
@@ -1120,10 +1120,10 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                 },
                 left = { modifier, targetSize -> Row(modifier) {
                     IconToggleButton(checked = inspectorOpen, onCheckedChange = { viewChange(JSONObject().put("inspector_visible", it)) {} }, enabled = enabled, modifier = Modifier.size(targetSize)) {
-                        Icon(iconVector("dock-left-symbolic"), tr("Toggle Inspector"), Modifier.size(16.dp))
+                        Icon(iconVector("sidebar-show-symbolic"), tr("Toggle Inspector"), Modifier.size(16.dp))
                     }
                     IconToggleButton(checked = timelineOpen, onCheckedChange = { viewChange(JSONObject().put("timeline_visible", it)) {} }, enabled = enabled, modifier = Modifier.size(targetSize)) {
-                        Icon(iconVector("dock-bottom-symbolic"), tr("Toggle Timeline"), Modifier.size(16.dp))
+                        Icon(iconVector("bottom-sheet-symbolic"), tr("Toggle Timeline"), Modifier.size(16.dp))
                     }
                 } },
                 right = { modifier, targetSize -> Row(modifier) {

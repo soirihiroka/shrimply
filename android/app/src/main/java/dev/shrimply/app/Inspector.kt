@@ -582,7 +582,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                             Switch(checked = checked, enabled = editable,
                                 onCheckedChange = { send(control.getJSONObject("command")) },
                                 modifier = Modifier.semantics { contentDescription = title },
-                                thumbContent = if (checked) { { Icon(iconVector("check-plain-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
+                                thumbContent = if (checked) { { Icon(iconVector("object-select-symbolic"), null, Modifier.size(SwitchDefaults.IconSize)) } } else null)
                         }
                     }
                 }
@@ -757,7 +757,7 @@ private fun InlineTextInput(label: String, editor: JSONObject, enabled: Boolean,
                 )
                 if (multiline && editing && draft != initial) IconButton(onClick = { commit(); focus.clearFocus() },
                     enabled = enabled, modifier = Modifier.size(40.dp)) {
-                    Icon(iconVector("check-plain-symbolic"), editor.getString("confirm_label"), Modifier.size(16.dp))
+                    Icon(iconVector("object-select-symbolic"), editor.getString("confirm_label"), Modifier.size(16.dp))
                 }
             }
         }

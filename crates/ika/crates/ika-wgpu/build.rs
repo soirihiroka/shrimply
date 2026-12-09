@@ -26,6 +26,7 @@ fn compile() {
         ),
         ("stroke", &["stroke_vertex", "stroke_fragment"][..]),
         ("transparency", &["vertex", "fragment"][..]),
+        ("waveform", &["waveform"][..]),
         ("backdrop_blur", &["vertex", "fragment"][..]),
         ("material_glass", material_entries),
         ("material_hatches", material_entries),
@@ -43,7 +44,7 @@ fn compile() {
         );
         if matches!(
             module,
-            "geometry" | "stroke" | "transparency" | "backdrop_blur" | "material_layer"
+            "geometry" | "stroke" | "transparency" | "waveform" | "backdrop_blur" | "material_layer"
         ) {
             std::fs::write(
                 output.join(format!("{module}_bindings.rs")),

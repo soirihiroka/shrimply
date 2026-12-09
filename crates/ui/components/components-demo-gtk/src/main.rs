@@ -263,7 +263,7 @@ fn build_ui(app: &adw::Application) {
         .drag_step(0.1)
         .digits(1)
         .unit_name("°")
-        .rotating_prefix_icon_name("arrow3-up-symbolic")
+        .rotating_prefix_icon_name("go-up-symbolic")
         .on_change(transform_property::edit_handler(
             rotation_controller.clone(),
             rotation_graph.clone(),

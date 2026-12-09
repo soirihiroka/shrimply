@@ -21,7 +21,7 @@ impl Action {
     pub fn icon(self) -> Option<&'static str> {
         match self {
             Self::Pen => Some("document-edit-symbolic"),
-            Self::Fill => Some("fill-tool-symbolic"),
+            Self::Fill => Some("bucket-fill-symbolic"),
             Self::Eraser => Some("eraser-symbolic"),
             Self::Adjust => Some("function-exponential-symbolic"),
             Self::StrokeTransform => Some("move-tool-symbolic"),

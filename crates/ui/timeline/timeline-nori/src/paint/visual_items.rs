@@ -39,15 +39,15 @@ pub fn draw_video_item(
 
 pub fn video_item_icon(content: &VideoItemContent) -> Icon {
     match content {
-        VideoItemContent::Gif | VideoItemContent::AnimatedImage => Icon("container3-symbolic"),
+        VideoItemContent::Gif | VideoItemContent::AnimatedImage => Icon("layers-symbolic"),
         VideoItemContent::Media | VideoItemContent::Live(_) => Icon("video-camera-symbolic"),
         VideoItemContent::Image => Icon("image-symbolic"),
-        VideoItemContent::Text(_) => Icon("draw-text-symbolic"),
-        VideoItemContent::Shape(_) => Icon("shapes-large-symbolic"),
+        VideoItemContent::Text(_) => Icon("text-large-symbolic"),
+        VideoItemContent::Shape(_) => Icon("draw-square-symbolic"),
         VideoItemContent::Paint(_) => Icon("applications-graphics-symbolic"),
         VideoItemContent::Background(_) => Icon("preferences-desktop-wallpaper-symbolic"),
-        VideoItemContent::Obj(_) => Icon("3d-object-symbolic"),
-        VideoItemContent::Gaussian(_) => Icon("3d-object-symbolic"),
+        VideoItemContent::Obj(_) => Icon("3d-box-symbolic"),
+        VideoItemContent::Gaussian(_) => Icon("3d-box-symbolic"),
         VideoItemContent::Svg => Icon("boxy-svg-symbolic"),
         VideoItemContent::Pdf(_) => Icon("rich-text-symbolic"),
         VideoItemContent::Manim(_) => Icon("manim-symbolic"),

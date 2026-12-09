@@ -2,12 +2,13 @@
 #![recursion_limit = "256"]
 
 pub use wgpu;
-pub mod waveform;
 
 #[cfg(feature = "scene")]
 pub mod canvas;
 #[cfg(feature = "scene")]
 pub mod scene;
+#[cfg(feature = "scene")]
+pub mod waveform;
 
 /// Allocate a single-layer 2D render or sampled texture.
 pub fn texture_2d(

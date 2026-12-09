@@ -69,7 +69,7 @@ pub fn draw_track_label_pane(
                 TrackLabelAction::Toggle => (None, track_enabled(project, key)),
                 TrackLabelAction::Add => (Some("plus-symbolic"), false),
                 TrackLabelAction::AudioRecord => (
-                    Some("mic-1-symbolic"),
+                    Some("audio-input-microphone-symbolic"),
                     track_control_draw.active_audio_recording_key == Some(key),
                 ),
                 TrackLabelAction::VideoRecord => (

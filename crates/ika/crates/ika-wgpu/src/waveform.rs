@@ -2,6 +2,14 @@
 
 use wgpu::{BufferUsages, TextureUsages};
 
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/waveform_bindings.rs"));
+}
+const _: () = assert!(
+    bindings::IMAGE_GROUP == 0 && bindings::PLOT_GROUP == 0 && bindings::PARAMETERS_GROUP == 0
+);
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Mode {
     #[default]
@@ -38,16 +46,17 @@ impl Waveform {
     const LEVELS: u32 = 256;
 
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ika RGB waveform"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/waveform.wgsl").into()),
-        });
+        let shader = crate::scene::slang_shader(
+            device,
+            "Ika RGB waveform",
+            include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl")),
+        );
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ika waveform bindings"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: bindings::IMAGE_BINDING,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -57,7 +66,7 @@ impl Waveform {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: bindings::PLOT_BINDING,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
@@ -67,7 +76,7 @@ impl Waveform {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
+                    binding: bindings::PARAMETERS_BINDING,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -87,13 +96,13 @@ impl Waveform {
             label: Some("Ika waveform density"),
             layout: Some(&pipeline_layout),
             module: &shader,
-            entry_point: Some("waveform"),
+            entry_point: Some(bindings::WAVEFORM_ENTRY),
             compilation_options: Default::default(),
             cache: None,
         });
         let options = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ika waveform options"),
-            size: size_of::<u32>() as u64,
+            size: bindings::PARAMETERS_SIZE as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -140,15 +149,15 @@ impl Waveform {
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: bindings::IMAGE_BINDING,
                     resource: wgpu::BindingResource::TextureView(input.unwrap_or(&self.empty)),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 1,
+                    binding: bindings::PLOT_BINDING,
                     resource: wgpu::BindingResource::TextureView(&self.output),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: bindings::PARAMETERS_BINDING,
                     resource: self.options.as_entire_binding(),
                 },
             ],
@@ -160,21 +169,25 @@ impl Waveform {
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(Self::COLUMNS, 1, 1);
         }
-        queue.write_buffer(&self.options, 0, &flags.to_le_bytes());
+        queue.write_buffer(
+            &self.options,
+            bindings::PARAMETERS_FLAGS_OFFSET as u64,
+            &flags.to_le_bytes(),
+        );
         queue
             .submit([encoder.finish()])
             .ok_or("Compute Ika waveform")?;
         Ok(())
     }
 
+    /// Premultiplied traces and grid, ready to composite over a themed panel.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.output
     }
 
-    #[cfg(feature = "scene")]
     pub fn draw(&self, canvas: &crate::canvas::Canvas) {
         let [width, height] = canvas.size();
-        canvas.image_view(
+        canvas.image_view_premultiplied(
             ika_2d::rect([0.0, 0.0, width as f32, height as f32]),
             self.view(),
             1.0,

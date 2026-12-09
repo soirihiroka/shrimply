@@ -50,7 +50,7 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
         let insertable = insertable && available;
         let (icon, origin) = match project.asset_origin(path) {
             AssetOrigin::Recording => (
-                "mic-1-symbolic",
+                "audio-input-microphone-symbolic",
                 shrimply_i18n::text("Recording").into_owned(),
             ),
             AssetOrigin::Internet { url } => ("cloud-symbolic", url.clone()),
@@ -58,13 +58,13 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
                 match kind {
                     Some(FileKind::Audio) => "sound-symbolic",
                     Some(FileKind::RemuxToMp4 | FileKind::Visual(VisualMediaKind::Video)) => {
-                        "video-clip-symbolic"
+                        "clapper-symbolic"
                     }
                     Some(FileKind::Visual(VisualMediaKind::Ebi | VisualMediaKind::Manim)) => {
                         "code-symbolic"
                     }
                     Some(FileKind::Visual(_)) => "image-symbolic",
-                    Some(FileKind::Vtt) => "closed-captioning-symbolic",
+                    Some(FileKind::Vtt) => "media-view-subtitles-symbolic",
                     None => "text-x-generic-symbolic",
                 },
                 shrimply_i18n::text(if asset.is_some() {
@@ -83,7 +83,7 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
         }
         control.prefix_icon = icon.into();
         if project.text_files.get(path).is_some() {
-            control.media_access = Some(("padlock2-open-symbolic", "Read/write"));
+            control.media_access = Some(("changes-allow-symbolic", "Read/write"));
         }
         control.tooltip = origin;
         controls.push(control);

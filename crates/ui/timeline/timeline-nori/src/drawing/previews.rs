@@ -34,7 +34,7 @@ pub fn draw_import_preview(
                 import::VisualMediaKind::Video => Icon("video-camera-symbolic"),
                 import::VisualMediaKind::Image => Icon("image-symbolic"),
                 import::VisualMediaKind::Gif | import::VisualMediaKind::AnimatedImage => {
-                    Icon("container3-symbolic")
+                    Icon("layers-symbolic")
                 }
                 import::VisualMediaKind::Svg => Icon("boxy-svg-symbolic"),
                 import::VisualMediaKind::Pdf => Icon("rich-text-symbolic"),
@@ -43,7 +43,7 @@ pub fn draw_import_preview(
                 import::VisualMediaKind::Blender => Icon("blender-symbolic"),
                 import::VisualMediaKind::LayeredImage => Icon("image-symbolic"),
                 import::VisualMediaKind::Obj | import::VisualMediaKind::Gaussian => {
-                    Icon("3d-object-symbolic")
+                    Icon("3d-box-symbolic")
                 }
             },
             draw.timeline_x,
@@ -125,7 +125,7 @@ pub fn draw_text_drop_preview(
                 real_start: None,
                 real_end: None,
             },
-            Icon("draw-text-symbolic"),
+            Icon("text-large-symbolic"),
             draw.timeline_x,
             y,
             draw.view,

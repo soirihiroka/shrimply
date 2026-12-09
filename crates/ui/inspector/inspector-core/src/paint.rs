@@ -193,7 +193,7 @@ fn texture_controls(
                 },
                 TEXTURE_ROTATION_COMMIT,
             )
-            .rotating_icon("arrow3-up-symbolic", 0.0),
+            .rotating_icon("go-up-symbolic", 0.0),
         );
     }
 }
@@ -387,7 +387,7 @@ fn stroke_transform_card(
             },
             STROKE_TRANSFORM_COMMIT,
         )
-        .rotating_icon("arrow3-up-symbolic", 0.0),
+        .rotating_icon("go-up-symbolic", 0.0),
     );
     VideoCard::new(
         STROKE_TRANSFORM_CARD.key,

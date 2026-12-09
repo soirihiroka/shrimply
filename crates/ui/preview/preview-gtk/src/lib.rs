@@ -68,7 +68,10 @@ pub fn new(
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
 ) -> (gtk::Widget, gtk::ToggleButton) {
-    let scopes = gtk::ToggleButton::with_label(tr!("Scopes").as_ref());
+    let scopes = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-right-symbolic")
+        .tooltip_text(tr!("Toggle Scopes").as_ref())
+        .build();
     let view = player(
         project,
         player_state,
@@ -713,22 +716,8 @@ fn show_preview_menu(
         dialog.present(Some(area));
         return;
     }
-    let parent = area.parent().expect("preview GLArea must have a parent");
-    let point = area
-        .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
-        .expect("preview coordinates must translate to its parent");
-    let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_has_arrow(false);
-    popover.set_position(gtk::PositionType::Bottom);
-    popover.set_halign(gtk::Align::Start);
+    let popover = preview_popover(area, menu, x, y);
     popover.insert_action_group("preview", Some(actions));
-    popover.set_parent(&parent);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(
-        point.x() as i32,
-        point.y() as i32,
-        1,
-        1,
-    )));
     if actions.has_action("copy-text") {
         let controller = gtk::EventControllerKey::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -751,8 +740,27 @@ fn show_preview_menu(
         });
         popover.add_controller(controller);
     }
-    shrimply_components_gtk::ui::unparent_on_close(&popover);
     popover.popup();
+}
+
+fn preview_popover(area: &gtk::GLArea, menu: &gio::Menu, x: f64, y: f64) -> gtk::PopoverMenu {
+    let parent = area.parent().expect("preview GLArea must have a parent");
+    let point = area
+        .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
+        .expect("preview coordinates must translate to its parent");
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.set_has_arrow(false);
+    popover.set_position(gtk::PositionType::Bottom);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_parent(&parent);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(
+        point.x() as i32,
+        point.y() as i32,
+        1,
+        1,
+    )));
+    shrimply_components_gtk::ui::unparent_on_close(&popover);
+    popover
 }
 
 fn show_preview_error(area: &gtk::GLArea, heading: &str, body: &str) {

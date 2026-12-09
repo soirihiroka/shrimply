@@ -154,7 +154,7 @@ ColumnLayout {
                             onClicked: backend.chooseControlAudio(controlLoader.index)
                         }
                         Button {
-                            icon.source: "qrc:/shrimply/icons/down-symbolic.svg"
+                            icon.source: "qrc:/shrimply/icons/arrow-big-down-symbolic.svg"
                             display: AbstractButton.IconOnly
                             ToolTip.visible: hovered
                             ToolTip.text: backend.label("audio_actions")

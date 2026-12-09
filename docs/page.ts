@@ -30,15 +30,16 @@ async function icon(path: string) {
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
+const iconDevelopmentKit = "../external/icon-development-kit/icons/";
 const [chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
-  icon("../assets/icons/pencil-symbolic.svg"),
+  icon(iconDevelopmentKit + "pencil.svg"),
   icon("../assets/icons/dev.shrimply.Shrimply-symbolic.svg"),
   icon(adwaita + "actions/sidebar-show-symbolic.svg"),
-  icon("../assets/icons/code-symbolic.svg"),
+  icon(iconDevelopmentKit + "code.svg"),
   icon(adwaita + "actions/document-save-symbolic.svg"),
-  icon("../assets/icons/book-symbolic.svg"),
+  icon(iconDevelopmentKit + "book.svg"),
   icon(adwaita + "actions/chat-message-new-symbolic.svg"),
 ]);
 

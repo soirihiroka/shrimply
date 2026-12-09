@@ -214,7 +214,7 @@ DesktopWindow {
                 ToolButton {
                     anchors.left: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    icon.source: "qrc:/shrimply/icons/sliders-horizontal-symbolic.svg"
+                    icon.source: "qrc:/shrimply/icons/sliders-symbolic.svg"
                     display: AbstractButton.IconOnly
                     text: backend.translate("Project Settings")
                     ToolTip.visible: hovered
@@ -816,7 +816,7 @@ DesktopWindow {
                                         onClicked: if (checked && previewLoader.item) previewLoader.item.selectPenTool()
                                     }
                                     PreviewRailButton {
-                                        icon.source: "qrc:/shrimply/icons/fill-tool-symbolic.svg"
+                                        icon.source: "qrc:/shrimply/icons/bucket-fill-symbolic.svg"
                                         text: backend.translate("Fill")
                                         display: AbstractButton.IconOnly
                                         checkable: true
@@ -932,8 +932,8 @@ DesktopWindow {
                                 Layout.row: 0
                                 Layout.column: 3
                                 icon.source: window.fullscreenPreview
-                                    ? "qrc:/shrimply/icons/arrows-pointing-inward-symbolic.svg"
-                                    : "qrc:/shrimply/icons/arrows-pointing-outward-symbolic.svg"
+                                    ? "qrc:/shrimply/icons/view-restore-symbolic.svg"
+                                    : "qrc:/shrimply/icons/view-fullscreen-symbolic.svg"
                                 text: window.fullscreenPreview ? backend.translate("Exit Fullscreen Preview") : backend.translate("Fullscreen Preview")
                                 display: AbstractButton.IconOnly
                                 onClicked: window.setPreviewFullscreen(!window.fullscreenPreview)

@@ -254,7 +254,7 @@ fn build_ui(
     let (header_bar, title) = header_bar(window, &session, history_supported);
     let inspector_toggle = gtk::ToggleButton::builder()
         .active(editor_layout.inspector_visible)
-        .icon_name("dock-left-symbolic")
+        .icon_name("sidebar-show-symbolic")
         .tooltip_text(tr!("Toggle Inspector").as_ref())
         .build();
     let performance =
@@ -300,7 +300,7 @@ fn build_ui(
     layout.set_start_child(Some(&inspector_host));
     let timeline_toggle = gtk::ToggleButton::builder()
         .active(editor_layout.timeline_visible)
-        .icon_name("dock-bottom-symbolic")
+        .icon_name("bottom-sheet-symbolic")
         .tooltip_text(tr!("Toggle Timeline").as_ref())
         .build();
     connect_panel_toggle(
@@ -1076,7 +1076,7 @@ fn header_bar(
     entry.add_controller(keys);
 
     let settings = gtk::Button::builder()
-        .icon_name("sliders-horizontal-symbolic")
+        .icon_name("sliders-symbolic")
         .tooltip_text(tr!("Project Settings").as_ref())
         .css_classes(["flat"])
         .build();
