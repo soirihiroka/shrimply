@@ -1135,6 +1135,14 @@ impl CanvasView {
             })();
             result = record.and_then(|()| {
                 let presented = renderer.present(&canvas, Default::default())?;
+                if presented
+                    && let Content::Preview(preview) = &*self.ivars().content.borrow()
+                    && preview.presenter.texture().is_some()
+                {
+                    super::playback_probe::submitted(
+                        preview.surface.displayed_position(self.preview_clock()),
+                    );
+                }
                 self.ivars().surface_dirty.set(!presented);
                 Ok(())
             });
