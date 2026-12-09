@@ -175,6 +175,11 @@ impl Drop for HardwareImage {
     }
 }
 
+enum ReleaseTo<'a> {
+    WebGpu(&'a SyncSemaphore),
+    Egl(&'a SyncSemaphore),
+}
+
 impl Renderer {
     pub fn import_rgba_hardware(
         &mut self,
@@ -192,7 +197,7 @@ impl Renderer {
             ready.0,
             // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
             None,
-            Some(&done),
+            Some(ReleaseTo::WebGpu(&done)),
         )?;
         let fence = done.export()?;
         submission._native_semaphores.push(done);
@@ -367,29 +372,37 @@ impl Renderer {
             tracing::info!(format = ?description.format, "Use EGL to sample a MediaCodec hardware format not supported by Vulkan");
             self.android_egl = Some(super::android_egl::Converter::new()?);
         }
-        let (rgba, ready) = self.android_egl.as_mut().expect("EGL converter").convert(
+        let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
+        let (slot, rgba, ready) = self.android_egl.as_mut().expect("EGL converter").convert(
             buffer,
             size,
             crop,
             native.ready_fence()?,
         )?;
-        let converted = self
-            .import_hardware_image(
-                &rgba,
-                size,
-                [0, 0, size.0 as i32, size.1 as i32],
-                Some(ready),
-                Some(source.clone()),
-                None,
-            )
-            .map_err(|error| format!("Import EGL conversion output into Vulkan: {error}"));
-        if converted.is_err() {
-            // An unsuccessful Vulkan handoff did not retain the decoder image.
-            self.android_egl.as_ref().expect("EGL converter").finish();
-        } else {
-            shrimply_profiling::increment("Video decode / EGL GPU format conversions");
-        }
-        converted
+        let imported = self.import_hardware_image(
+            &rgba,
+            size,
+            [0, 0, size.0 as i32, size.1 as i32],
+            Some(ready),
+            Some(source.clone()),
+            Some(ReleaseTo::Egl(&done)),
+        );
+        let (output, mut submission) = match imported {
+            Ok(result) => result,
+            Err(error) => {
+                // Vulkan never took ownership, so keep the source until EGL finishes.
+                self.android_egl.as_ref().expect("EGL converter").finish();
+                return Err(format!("Import EGL conversion output into Vulkan: {error}"));
+            }
+        };
+        let returned = done.export()?;
+        submission._native_semaphores.push(done);
+        self.android_egl
+            .as_mut()
+            .expect("EGL converter")
+            .returned(slot, returned.0);
+        shrimply_profiling::increment("Video decode / EGL GPU format conversions");
+        Ok((output, submission))
     }
 
     pub fn import_android_image(
@@ -419,7 +432,7 @@ impl Renderer {
         crop: [i32; 4],
         ready: Option<OwnedFd>,
         source: Option<Arc<dyn std::any::Any + Send + Sync>>,
-        returned_to_webgpu: Option<&SyncSemaphore>,
+        release_to: Option<ReleaseTo<'_>>,
     ) -> Result<(Buffer, Submission), String> {
         let description = buffer.describe();
         let imported = self.hardware_image(buffer)?;
@@ -427,7 +440,7 @@ impl Renderer {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let (producer, producer_layout) = if returned_to_webgpu.is_some() {
+        let (producer, producer_layout) = if matches!(release_to, Some(ReleaseTo::WebGpu(_))) {
             (
                 vk::QUEUE_FAMILY_EXTERNAL,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -482,7 +495,9 @@ impl Renderer {
         let ready =
             unsafe { SyncSemaphore::from_fd(&self.device.instance, &self.device.raw, ready) }?;
         let wait = ready.as_ref().map(|semaphore| (semaphore.raw(), 0));
-        let signal = returned_to_webgpu.map(|semaphore| (semaphore.raw(), 0));
+        let signal = release_to.map(|release| match release {
+            ReleaseTo::WebGpu(semaphore) | ReleaseTo::Egl(semaphore) => (semaphore.raw(), 0),
+        });
         let mut submission = unsafe {
             self.dispatch_bound(
                 arguments,

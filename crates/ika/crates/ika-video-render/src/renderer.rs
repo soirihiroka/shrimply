@@ -1,11 +1,10 @@
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 #[path = "imported_frame.rs"]
 mod imported_frame;
+#[cfg(all(target_os = "android", feature = "android-media"))]
+use crate::android_egl;
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 pub use imported_frame::ImportedFrame;
-#[cfg(all(target_os = "android", feature = "android-media"))]
-#[path = "android_egl.rs"]
-mod android_egl;
 #[cfg(all(target_os = "android", feature = "android-media"))]
 #[path = "android_image.rs"]
 mod android_image;
