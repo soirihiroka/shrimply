@@ -996,10 +996,10 @@ fn create_presenter(
         context
             .instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Ok(rwh::RawDisplayHandle::Android(
+                raw_display_handle: Some(rwh::RawDisplayHandle::Android(
                     rwh::AndroidDisplayHandle::new(),
                 )),
-                raw_window_handle: Ok(rwh::RawWindowHandle::AndroidNdk(handle)),
+                raw_window_handle: rwh::RawWindowHandle::AndroidNdk(handle),
             })
     }
     .map_err(|error| format!("create Android WebGPU surface: {error}"))?;
