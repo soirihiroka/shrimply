@@ -2,7 +2,7 @@
 use crate::{Editor, InlineSnapshot};
 use serde_json::Value;
 use shrimply_components_core::copilot::{
-    Expression,
+    CompletionDocument,
     client::{close_editor, with_client},
 };
 pub use shrimply_project_evaluation::PropertyExpression;
@@ -12,6 +12,8 @@ use std::{
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
+const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
+const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 static NEXT_VIEW: AtomicU64 = AtomicU64::new(0);
 
 struct Preview {
@@ -23,7 +25,7 @@ struct Preview {
 
 pub struct Inline {
     view: u64,
-    context: PropertyExpression,
+    expression: Option<PropertyExpression>,
     generation: u64,
     version: i64,
     observed: Option<InlineSnapshot>,
@@ -34,9 +36,17 @@ pub struct Inline {
 
 impl Inline {
     pub fn new(context: PropertyExpression) -> Self {
+        Self::with_expression(Some(context))
+    }
+
+    pub fn script() -> Self {
+        Self::with_expression(None)
+    }
+
+    fn with_expression(expression: Option<PropertyExpression>) -> Self {
         Self {
             view: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
-            context,
+            expression,
             generation: 0,
             version: 0,
             observed: None,
@@ -44,6 +54,18 @@ impl Inline {
             sent: None,
             preview: None,
         }
+    }
+
+    fn capture(&self, editor: &Editor) -> Option<InlineSnapshot> {
+        let limit = if self.expression.is_some() {
+            MAX_EXPRESSION_BYTES
+        } else {
+            MAX_SCRIPT_BYTES
+        };
+        if editor.source().len() > limit {
+            return None;
+        }
+        InlineSnapshot::capture(editor)
     }
 
     pub fn tick(&mut self, editor: &Editor) -> bool {
@@ -61,7 +83,7 @@ impl Inline {
             self.observed = None;
             return self.dismiss() || redraw;
         }
-        let snapshot = InlineSnapshot::capture(editor);
+        let snapshot = self.capture(editor);
         if self.observed != snapshot {
             let previous = std::mem::replace(&mut self.observed, snapshot);
             redraw |= self.dismiss();
@@ -76,30 +98,32 @@ impl Inline {
             if let Some(snapshot) = snapshot {
                 self.version += 1;
                 let source = editor.source();
-                if let Some(expression) = Expression::new(
-                    self.context.reference(source),
-                    source,
-                    snapshot.caret,
-                    self.version,
-                ) {
+                let prefix = self
+                    .expression
+                    .as_ref()
+                    .map_or_else(String::new, |expression| expression.reference(source));
+                if let Some(document) =
+                    CompletionDocument::new(prefix, source, snapshot.caret, self.version)
+                {
                     self.sent = Some(snapshot);
-                    with_client(|client| client.suggest(self.view, expression, manual));
+                    with_client(|client| client.suggest(self.view, document, manual));
                 }
             }
         }
-        if let Some((expression, result)) = with_client(|client| client.take_completion(self.view))
+        if let Some((document, result)) = with_client(|client| client.take_completion(self.view))
             && let Some(sent) = self.sent.take().filter(|sent| Some(*sent) == snapshot)
         {
             let items = result.as_array().or_else(|| result["items"].as_array());
             if let Some((item, insertion)) = items.into_iter().flatten().find_map(|item| {
-                let insertion = expression.insertion(item)?;
-                self.context
-                    .accepts(&insertion.source)
+                let insertion = document.insertion(item)?;
+                self.expression
+                    .as_ref()
+                    .is_none_or(|expression| expression.accepts(&document.source_with(&insertion)))
                     .then_some((item, insertion))
             }) {
                 self.preview = Some(Preview {
                     snapshot: sent,
-                    text: insertion.text,
+                    text: insertion,
                     item: item.clone(),
                     shown: false,
                 });
@@ -110,16 +134,15 @@ impl Inline {
     }
 
     pub fn can_request(&self, editor: &Editor) -> bool {
-        InlineSnapshot::capture(editor).is_some() && with_client(|client| client.enabled())
+        self.capture(editor).is_some() && with_client(|client| client.enabled())
     }
 
     pub fn request(&mut self, editor: &Editor) -> bool {
         self.tick(editor);
-        if !self.can_request(editor) {
+        if self.observed.is_none() {
             return false;
         }
         self.dismiss();
-        self.observed = InlineSnapshot::capture(editor);
         self.queued = Some((Instant::now(), true));
         self.tick(editor);
         true

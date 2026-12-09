@@ -1,7 +1,7 @@
 use crate::{InspectorContext, player_state};
 use adw::prelude::*;
 use gtk::{glib, pango};
-use shrimply_code_editor_ffi::Editor;
+use shrimply_code_editor_ffi::{Editor, copilot::Inline};
 use shrimply_components_gtk::{tr, ui::code_editor_surface};
 use shrimply_inspector_core::{
     InspectorControl, InspectorTarget,
@@ -93,7 +93,7 @@ pub(super) fn section(
             changed.clone(),
             commit.clone(),
             EDITOR_HEIGHT,
-            property_expression(kind),
+            property_expression(kind).map(Inline::new),
         )
     };
     let view = editor_view();
