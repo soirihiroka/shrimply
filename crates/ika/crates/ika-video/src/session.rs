@@ -51,6 +51,7 @@ pub enum DecodeMode {
     Accurate,
     Continuous,
     ContinuousAccurate,
+    /// The interactive preview can show progress and schedule the unfinished request again.
     ContinuousProgress,
     LocalScrub,
 }

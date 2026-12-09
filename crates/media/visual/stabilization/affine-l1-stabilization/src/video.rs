@@ -87,6 +87,9 @@ impl VideoChunk {
         let decoded = if self.next_frame == self.analysis_start {
             match self.decoder.frame_by_index(self.next_frame, [None, None])? {
                 DecodeOutcome::Frame(frame) => frame,
+                DecodeOutcome::Progress(_) => {
+                    return Err("video stabilization requires an exact starting frame".into());
+                }
                 DecodeOutcome::Superseded(_) => {
                     return Err("video stabilization decode was superseded".into());
                 }
