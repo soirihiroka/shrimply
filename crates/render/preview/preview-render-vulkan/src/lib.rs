@@ -88,7 +88,7 @@ pub struct Compositor {
     #[cfg(target_os = "android")]
     used_live_native: bool,
     layered_sources: layered_image::SourceCache,
-    used_layered_sources: HashSet<(String, usize)>,
+    used_layered_sources: HashSet<String>,
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
@@ -407,7 +407,7 @@ impl Compositor {
             self.live_native = None;
         }
         self.layered_sources
-            .retain(|key, _| self.used_layered_sources.contains(key));
+            .retain(|(source, _), _| self.used_layered_sources.contains(source));
         #[cfg(any(target_os = "linux", windows))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {

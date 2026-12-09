@@ -67,7 +67,9 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
 }
 
 fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
-    let parents: Parents<'_> = document.groups.iter()
+    let parents: Parents<'_> = document
+        .groups
+        .iter()
         .map(|group| (group.id, (group.parent, group.name.as_str())))
         .collect();
     let mut duplicates = HashMap::<String, u32>::new();
@@ -91,15 +93,13 @@ fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
     let groups = document
         .groups
         .iter()
-        .map(|group| {
-            LayerGroup {
-                id: group.id,
-                path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
-                name: group.name.clone(),
-                parent: group.parent,
-                visible: group.visible,
-                opacity: group.opacity,
-            }
+        .map(|group| LayerGroup {
+            id: group.id,
+            path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
+            name: group.name.clone(),
+            parent: group.parent,
+            visible: group.visible,
+            opacity: group.opacity,
         })
         .collect::<Vec<_>>();
     let mut entries = groups
@@ -156,15 +156,13 @@ fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
     let groups = document
         .groups
         .iter()
-        .map(|group| {
-            LayerGroup {
-                id: group.id,
-                path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
-                name: group.name.clone(),
-                parent: group.parent,
-                visible: group.visible,
-                opacity: group.opacity,
-            }
+        .map(|group| LayerGroup {
+            id: group.id,
+            path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
+            name: group.name.clone(),
+            parent: group.parent,
+            visible: group.visible,
+            opacity: group.opacity,
         })
         .collect::<Vec<_>>();
     let entries = document

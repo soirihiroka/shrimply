@@ -12,7 +12,7 @@ pub fn composite(
     renderer: &mut Renderer,
     plan: &Prepared,
     sources: &mut SourceCache,
-    used_sources: &mut HashSet<(String, usize)>,
+    used_sources: &mut HashSet<String>,
     submissions: &mut Vec<Submission>,
     mut render_svg: impl FnMut(
         &mut Renderer,
@@ -41,12 +41,12 @@ pub fn composite(
     let output_count = u64::try_from(pixel_count)
         .map_err(|_| "Layered image pixel count exceeds the shared Slang ABI")?;
 
+    used_sources.insert(plan.source_key.clone());
     let indices = plan.layers.iter().flat_map(|layer| {
         std::iter::once(layer.source).chain(layer.clipping_base.map(|(index, _)| index))
     });
     for index in indices {
         let key = (plan.source_key.clone(), index);
-        used_sources.insert(key.clone());
         if let std::collections::hash_map::Entry::Vacant(entry) = sources.entry(key) {
             let layer = plan
                 .document
