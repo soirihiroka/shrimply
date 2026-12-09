@@ -1,0 +1,27 @@
+name: Verify Inspect native layout
+on:
+  push:
+    branches: [verify/inspect-layout]
+permissions:
+  contents: read
+jobs:
+  layout:
+    runs-on: macos-26-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Measure AppKit layout
+        run: |
+          xcrun swiftc -parse-as-library -target x86_64-apple-macos15.0 \
+            editor/crates/binaries/editor-appkit/src/macos/settings_form.swift \
+            .ci/inspect-layout/InspectLayout.swift -o "$RUNNER_TEMP/inspect-layout"
+          "$RUNNER_TEMP/inspect-layout"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: appkit-inspect-layout
+          path: |
+            ${{ runner.temp }}/inspect-*.png
+            ${{ runner.temp }}/properties.png
