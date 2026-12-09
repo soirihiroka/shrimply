@@ -1,7 +1,7 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::backend::DecoderBackend;
 use crate::math::{frame_time, source_time_to_stream_timestamp};
@@ -12,6 +12,9 @@ use shrimply_asset::AssetSnapshot;
 use shrimply_visual_frame::VideoFrame;
 
 use crate::{LOCAL_FORWARD_DECODE_SECONDS, MAX_NONADVANCING_FRAMES};
+
+const PLAYBACK_DECODE_BUDGET: Duration = Duration::from_millis(8);
+const PLAYBACK_RESTART_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct DecodeControl {
@@ -48,6 +51,8 @@ pub enum DecodeMode {
     Accurate,
     Continuous,
     ContinuousAccurate,
+    /// The interactive preview can show progress and schedule the unfinished request again.
+    ContinuousProgress,
     LocalScrub,
 }
 
@@ -57,11 +62,17 @@ impl DecodeMode {
     }
 
     pub const fn continuous(self) -> bool {
-        matches!(self, Self::Continuous | Self::ContinuousAccurate)
+        matches!(
+            self,
+            Self::Continuous | Self::ContinuousAccurate | Self::ContinuousProgress
+        )
     }
 
     pub const fn allow_reduced_resolution(self) -> bool {
-        matches!(self, Self::BestEffort | Self::Continuous | Self::LocalScrub)
+        matches!(
+            self,
+            Self::BestEffort | Self::Continuous | Self::ContinuousProgress | Self::LocalScrub
+        )
     }
 }
 
@@ -69,6 +80,7 @@ pub type DecodeControls<'a> = [Option<&'a DecodeControl>; 2];
 
 pub enum DecodeOutcome {
     Frame(Option<DecodedVisual>),
+    Progress(DecodedVisual),
     Superseded(Option<DecodedVisual>),
 }
 
@@ -376,6 +388,7 @@ struct FfmpegSession {
     seek_target: Option<Time>,
     seek_first_frame_received: bool,
     indexed_catch_up: bool,
+    last_catch_up: Option<Instant>,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
 }
@@ -584,6 +597,7 @@ impl FfmpegSession {
             seek_target: None,
             seek_first_frame_received: false,
             indexed_catch_up,
+            last_catch_up: None,
             active_request: None,
             nonadvancing_frames: 0,
         })
@@ -886,6 +900,7 @@ impl FfmpegSession {
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
+        let playback_started = (mode == DecodeMode::ContinuousProgress).then(Instant::now);
         if let Some(frame) = cached.as_ref().filter(|frame| frame.0 == position).cloned() {
             shrimply_profiling::increment("Video decoder retained state / Exact hit");
             self.finish_exact(position);
@@ -896,6 +911,7 @@ impl FfmpegSession {
             .as_ref()
             .is_some_and(|request| request.target == position);
         let mut candidate = cached.filter(|frame| frame.0 <= position);
+        let last_visible_time = candidate.as_ref().map(|frame| frame.0);
         if let Some(best_before) = self
             .active_request
             .as_ref()
@@ -946,12 +962,15 @@ impl FfmpegSession {
             let seeked = if must_seek {
                 self.seek(position)?;
                 true
-            } else if mode == DecodeMode::Continuous
-                && self.indexed_catch_up
+            } else if matches!(
+                mode,
+                DecodeMode::Continuous | DecodeMode::ContinuousProgress
+            ) && self.indexed_catch_up
                 && let Some(restart) = self.catch_up_restart_timestamp(position)
             {
                 match self.seek(position) {
                     Ok(()) => {
+                        self.last_catch_up = Some(Instant::now());
                         shrimply_profiling::increment("Video decode / Playback catch-up seeks");
                         true
                     }
@@ -991,6 +1010,21 @@ impl FfmpegSession {
                 NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(candidate)),
             };
             if frame.0 <= position {
+                if playback_started
+                    .is_some_and(|started| started.elapsed() >= PLAYBACK_DECODE_BUDGET)
+                    && frame.0.saturating_add(Time::from_fraction(1, 10)) < position
+                    && last_visible_time.is_none_or(|visible| frame.0 > visible)
+                {
+                    // Publish forward progress while the decoder chases the clock.
+                    // A restarted GOP can initially yield frames we already showed.
+                    self.active_request = None;
+                    self.seek_target = None;
+                    self.seek_started_at = None;
+                    shrimply_profiling::increment(
+                        "Video decode / Playback partial fills published",
+                    );
+                    return Ok(DecodeOutcome::Progress(frame));
+                }
                 candidate = Some(frame.clone());
                 if let Some(request) = self.active_request.as_mut() {
                     request.best_before = Some(frame);
@@ -1008,6 +1042,12 @@ impl FfmpegSession {
     }
 
     fn catch_up_restart_timestamp(&self, position: Time) -> Option<i64> {
+        if self
+            .last_catch_up
+            .is_some_and(|restart| restart.elapsed() < PLAYBACK_RESTART_INTERVAL)
+        {
+            return None;
+        }
         let last = self.last_decoded_position?;
         // Pay for restarting the decoder only when it avoids a meaningful
         // stretch of work. An index entry in the same GOP cannot help.

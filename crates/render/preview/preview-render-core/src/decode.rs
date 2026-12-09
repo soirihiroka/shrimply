@@ -77,6 +77,12 @@ struct CachedFrame {
     content_accurate: bool,
 }
 
+struct PlaybackTarget {
+    time: Time,
+    generation: u64,
+    advancing: bool,
+}
+
 pub struct Decoder {
     session: VideoDecoderSession,
     scaler: Option<RgbFrameConverter>,
@@ -84,6 +90,7 @@ pub struct Decoder {
     cancellation: DecodeControl,
     history: VecDeque<CachedFrame>,
     history_bytes: u64,
+    playback_target: Option<PlaybackTarget>,
 }
 
 impl Decoder {
@@ -117,6 +124,7 @@ impl Decoder {
             cancellation,
             history: VecDeque::new(),
             history_bytes: 0,
+            playback_target: None,
         })
     }
 
@@ -124,6 +132,7 @@ impl Decoder {
         self.current = None;
         self.history.clear();
         self.history_bytes = 0;
+        self.playback_target = None;
     }
 
     pub fn image(
@@ -132,21 +141,40 @@ impl Decoder {
         accuracy: CompositeAccuracy,
         latest: &Arc<AtomicU64>,
         generation: u64,
-    ) -> Result<Option<(Time, DecodedImage)>, String> {
+    ) -> Result<Option<(Time, DecodedImage, bool)>, String> {
         let control = DecodeControl::new(generation, latest.clone());
         if self.cancellation.superseded() || control.superseded() {
+            self.playback_target = None;
             return Err("preview request superseded".into());
+        }
+        let previous_target = self
+            .playback_target
+            .take()
+            .filter(|previous| previous.generation == generation);
+        let advancing = previous_target
+            .as_ref()
+            .is_some_and(|previous| time > previous.time);
+        if accuracy.continuous_playback() && !accuracy.content_accurate() {
+            self.playback_target = Some(PlaybackTarget {
+                time,
+                generation,
+                advancing,
+            });
         }
         if let Some(cached) = self.history.iter().find(|frame| {
             frame.start <= time
                 && time < frame.end
                 && (frame.content_accurate || !accuracy.content_accurate())
         }) {
-            return Ok(Some((cached.start, cached.image.clone())));
+            return Ok(Some((cached.start, cached.image.clone(), false)));
         }
         let mode = if accuracy.continuous_playback() {
             if accuracy.content_accurate() {
                 DecodeMode::ContinuousAccurate
+            } else if advancing && previous_target.is_some_and(|previous| previous.advancing) {
+                // Two advances distinguish forward playback from an isolated
+                // upward wrap in a reversed clip.
+                DecodeMode::ContinuousProgress
             } else {
                 DecodeMode::Continuous
             }
@@ -163,10 +191,14 @@ impl Decoder {
             [Some(&self.cancellation), Some(&control)],
             mode,
         )?;
-        let frame = match outcome {
-            DecodeOutcome::Frame(Some(frame)) => frame,
+        let (frame, progress) = match outcome {
+            DecodeOutcome::Frame(Some(frame)) => (frame, false),
+            DecodeOutcome::Progress(frame) => (frame, true),
             DecodeOutcome::Frame(None) => return Ok(None),
-            DecodeOutcome::Superseded(_) => return Err("preview request superseded".into()),
+            DecodeOutcome::Superseded(_) => {
+                self.playback_target = None;
+                return Err("preview request superseded".into());
+            }
         };
         #[cfg(target_os = "android")]
         if frame.1.native().format() == Pixel::MEDIACODEC {
@@ -232,7 +264,7 @@ impl Decoder {
         }
         let position = frame.0;
         self.current = Some((frame, image.clone()));
-        Ok(Some((position, image)))
+        Ok(Some((position, image, progress)))
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
