@@ -12,5 +12,6 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-metal.workspace = true
 shrimply-asset = { workspace = true }
-shrimply-3dgs-core = { workspace = true, features = ["shaders"] }
+shrimply-3dgs-core.workspace = true
+shrimply-3dgs-shaders.workspace = true
 shrimply-render-metal = { workspace = true }

@@ -144,8 +144,7 @@ impl Renderer {
         let height = height.max(1);
         self.ensure_uploaded(metal, session)?;
         self.ensure_target(metal.device(), width, height)?;
-        let uniforms = params
-            .uniforms(session.cloud(), width, height)
+        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(params, session.cloud(), width, height)
             .map_err(|error| error.to_string())?;
         let uniform_buffer = metal.upload(bytes_of(&uniforms))?;
         let row_bytes = align_up(
@@ -184,7 +183,7 @@ impl Renderer {
         self.encode_compute(
             &command,
             &self.prepare_depth_sort,
-            shrimply_3dgs_core::shader::SortConstants {
+            shrimply_3dgs_shaders::shader::SortConstants {
                 count: uploaded.count,
                 shift: 0,
                 read_scratch: 0,
@@ -196,7 +195,7 @@ impl Renderer {
             &uniform_buffer,
         )?;
         for pass in 0..RADIX_PASSES {
-            let constants = shrimply_3dgs_core::shader::SortConstants {
+            let constants = shrimply_3dgs_shaders::shader::SortConstants {
                 count: uploaded.count,
                 shift: pass * RADIX_BITS,
                 read_scratch: pass & 1,
@@ -263,7 +262,7 @@ impl Renderer {
         &self,
         command: &ProtocolObject<dyn MTLCommandBuffer>,
         pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
-        constants: shrimply_3dgs_core::shader::SortConstants,
+        constants: shrimply_3dgs_shaders::shader::SortConstants,
         group_count: u32,
         threads: [usize; 3],
         uploaded: &UploadedCloud,
@@ -361,7 +360,7 @@ impl Renderer {
             .cloud()
             .gaussians
             .iter()
-            .map(shrimply_3dgs_core::shader::GaussianSource::from_gaussian)
+            .map(shrimply_3dgs_shaders::shader::GaussianSource::from_gaussian)
             .collect::<Vec<_>>();
         let group_count = count.div_ceil(SORT_THREADS as u32);
         let sort_bytes = usize::try_from(count)
@@ -580,7 +579,7 @@ fn bind_compute_resources(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     uploaded: &UploadedCloud,
     uniforms: &shrimply_render_metal::Buffer,
-    constants: &shrimply_3dgs_core::shader::SortConstants,
+    constants: &shrimply_3dgs_shaders::shader::SortConstants,
 ) {
     unsafe {
         for (index, buffer) in compute_buffers(uploaded, uniforms) {
@@ -588,7 +587,7 @@ fn bind_compute_resources(
         }
         encoder.setBytes_length_atIndex(
             NonNull::from(constants).cast(),
-            size_of::<shrimply_3dgs_core::shader::SortConstants>(),
+            size_of::<shrimply_3dgs_shaders::shader::SortConstants>(),
             gaussian_compute::SORT_CONSTANTS_BINDING,
         );
     }

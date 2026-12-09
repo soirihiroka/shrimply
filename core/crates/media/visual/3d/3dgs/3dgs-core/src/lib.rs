@@ -12,15 +12,13 @@ pub use shrimply_transform_3d::{
     COLMAP_TRACKING_MODEL, Camera3D, CameraSource, ColmapCameraModel, ColmapQuality,
     MAX_EXPOSURE_EV, MAX_F_STOP, MIN_EXPOSURE_EV, MIN_F_STOP, Projection,
     ResolvedTransform3D as Transform, RotationOrder, TrackingCameraSource, TrackingSettings,
-    Transform3D, VGGT_SLAM_TRACKING_MODEL, focal_length_mm, rotation_degrees, vertical_fov_degrees,
+    Transform3D, VGGT_SLAM_TRACKING_MODEL, camera_world, focal_length_mm, rotation_degrees, vertical_fov_degrees,
 };
 
 pub type AnimatedVec3 = TimelineValue<Vec3>;
 pub type AnimatedTransform3d = Transform3D<AnimatedVec3, TimelineValue<RotationOrder>>;
 pub type Camera3d = Camera3D<AnimatedVec3, TimelineValue<f32>>;
 pub type CameraProjection = Projection;
-
-pub const DEPTH_OF_FIELD_SAMPLES: u32 = 8;
 
 pub use ply::{Gaussian, GaussianCloud, PlyError, load_gaussian_ply};
 
@@ -29,11 +27,6 @@ pub struct GaussianScene {
     pub model: AnimatedTransform3d,
     pub camera: Camera3d,
 }
-
-#[cfg(feature = "shaders")]
-include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
-#[cfg(feature = "shaders")]
-pub use gaussian as shader;
 
 #[derive(Debug)]
 pub struct Error(String);
@@ -134,22 +127,5 @@ impl RenderParams {
                 canvas_size,
             })?;
         Some(control.keep_camera_outside(self.model.scale.abs().max_element()))
-    }
-}
-
-#[cfg(feature = "shaders")]
-impl shader::GaussianSource {
-    pub fn from_gaussian(gaussian: &Gaussian) -> Self {
-        Self {
-            position_opacity: gaussian.position.extend(gaussian.opacity).to_array(),
-            scale: gaussian.scale.extend(0.0).to_array(),
-            rotation: gaussian.rotation,
-            dc: [
-                gaussian.spherical_harmonics[0],
-                gaussian.spherical_harmonics[1],
-                gaussian.spherical_harmonics[2],
-                0.0,
-            ],
-        }
     }
 }

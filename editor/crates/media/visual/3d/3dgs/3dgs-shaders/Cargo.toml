@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-3dgs-shaders"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko.workspace = true
+shrimply-3dgs-core.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+shrimply-slang-build.workspace = true

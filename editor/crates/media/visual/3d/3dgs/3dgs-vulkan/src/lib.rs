@@ -7,7 +7,8 @@ use ash::vk;
 use rayon::prelude::*;
 use shrimply_asset::AssetSnapshot;
 
-use shrimply_3dgs_core::{RenderParams, RenderSession, shader};
+use shrimply_3dgs_core::{RenderParams, RenderSession};
+use shrimply_3dgs_shaders::shader;
 
 const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const ACCUMULATION_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
@@ -140,8 +141,7 @@ impl Renderer {
         let height = height.max(1);
         self.ensure_uploaded(session)?;
         self.ensure_target(width, height)?;
-        let uniforms = params
-            .uniforms(session.cloud(), width, height)
+        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(params, session.cloud(), width, height)
             .map_err(|error| error.to_string())?;
         self.uniform.write(std::slice::from_ref(&uniforms))?;
         self.update_descriptors();
@@ -158,7 +158,7 @@ impl Renderer {
         } else if params.camera.projection == shrimply_3dgs_core::Projection::Perspective
             && params.camera.focus_distance > 0.0
         {
-            shrimply_3dgs_core::DEPTH_OF_FIELD_SAMPLES
+            shrimply_3dgs_shaders::DEPTH_OF_FIELD_SAMPLES
         } else {
             1
         };

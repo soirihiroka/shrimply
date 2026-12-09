@@ -18,7 +18,7 @@ pub use panko_geometry::{
     regular_polygon_vertices, star_vertices,
 };
 use shrimply_project_types::{AudioClipTransitionCurve, CanvasSize, TransitionSide};
-mod math;
+pub mod math;
 pub use math::*;
 
 pub fn background_noise_epoch(position: Time, interval_seconds: f32) -> u32 {

@@ -1,4 +1,4 @@
-pub use panko_media::*;
+pub use panko_media::math::*;
 
 /// Ordinary image quads; custom addressing, filters and motion keep the general sampler.
 #[cfg(feature = "shaders")]
