@@ -225,7 +225,6 @@ impl ToolkitPreview {
                                 canvas,
                                 highlight,
                                 layout.viewport.canvas_to_screen,
-                                layout.clip_rect,
                             );
                         },
                     );

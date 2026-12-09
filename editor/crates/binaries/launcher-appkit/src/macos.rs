@@ -151,7 +151,6 @@ define_class!(
             sidebar.addSubview(&source_scroll);
 
             let x = CONTENT_MARGIN;
-            let width = content_width - 2.0 * CONTENT_MARGIN;
             let title = NSTextField::labelWithString(ns_string!("Projects"), mtm);
             title.setFont(Some(&NSFont::titleBarFontOfSize(0.0)));
             title.sizeToFit();

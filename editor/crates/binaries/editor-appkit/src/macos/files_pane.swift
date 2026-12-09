@@ -11,11 +11,15 @@ final class SearchPane: NSView {
         if add == nil { search.controlSize = .large }
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
-            glass.cornerRadius = (add?.fittingSize.height ?? search.intrinsicContentSize.height) / 2
             let searchRow = NSStackView(views: [search])
             searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
             search.drawsBackground = false
             glass.contentView = searchRow
+            let height = add?.fittingSize.height ?? search.intrinsicContentSize.height
+            glass.cornerRadius = height / 2
+            if add == nil {
+                glass.heightAnchor.constraint(equalToConstant: height).isActive = true
+            }
             searchControl = glass
             add?.bezelStyle = .glass
             add?.borderShape = .capsule
@@ -41,8 +45,16 @@ final class SearchPane: NSView {
             let split = NSSplitViewController()
             let item = NSSplitViewItem(viewController: list)
             let accessory = NSSplitViewItemAccessoryViewController()
-            accessory.view = toolbar
-            accessory.automaticallyAppliesContentInsets = false
+            let header = NSView(frame: NSRect(origin: .zero, size: toolbar.fittingSize))
+            toolbar.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(toolbar)
+            NSLayoutConstraint.activate([
+                toolbar.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+                toolbar.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+                toolbar.topAnchor.constraint(equalTo: header.topAnchor),
+                toolbar.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            ])
+            accessory.view = header
             if #available(macOS 26.1, *) {
                 accessory.preferredScrollEdgeEffectStyle = .soft
             }
@@ -71,6 +83,7 @@ final class SearchPane: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
+
 }
 
 @MainActor

@@ -3,10 +3,66 @@ use objc2_app_kit::{
     NSFont, NSImage, NSImageScaling, NSImageView, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSTextField, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString};
-use shrimply_components_appkit::{ReadOnlyField, Spinner, control_row, row_stack};
-use shrimply_inspector_core::{ControlKind, InspectorControl};
-use shrimply_inspector_ffi::{InspectorCategory, InspectorListItem};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString,
+};
+use shrimply_components_appkit::{ReadOnlyField, Spinner, column_append_intrinsic, control_row, row_stack};
+use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorSection};
+
+use crate::control;
+
+unsafe extern "C" {
+    fn shrimply_info_group(rows: *const NSArray<NSArray<NSString>>) -> *mut NSView;
+}
+
+pub(super) fn group<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+) -> Retained<NSView> {
+    let reveal = shrimply_i18n::text("Reveal in Finder");
+    let rows = rows
+        .into_iter()
+        .map(|(label, value, file)| {
+            let label = shrimply_i18n::text(label);
+            let mut cells = vec![NSString::from_str(&label), NSString::from_str(value)];
+            if file {
+                cells.push(NSString::from_str(&reveal));
+            }
+            NSArray::from_retained_slice(&cells)
+        })
+        .collect::<Vec<_>>();
+    let rows = NSArray::from_retained_slice(&rows);
+    unsafe { Retained::from_raw(shrimply_info_group(&*rows)) }.expect("create grouped Info rows")
+}
+
+pub(super) fn append(
+    column: &objc2_app_kit::NSStackView,
+    section: &InspectorSection,
+    context: &control::Context,
+    mtm: MainThreadMarker,
+) {
+    let visible: Vec<_> = section.controls.iter().filter(|control| control.visible).collect();
+    let detail = |control: &InspectorControl| {
+        matches!(control.kind, ControlKind::ReadOnly | ControlKind::FileLocation)
+    };
+    for controls in visible.chunk_by(|a, b| detail(a) == detail(b)) {
+        if detail(controls[0]) {
+            let entries: Vec<_> = controls.iter().map(|control| {
+                let value = if control.value.is_empty() {
+                    control.components.join(", ")
+                } else {
+                    control.value.clone()
+                };
+                (control.label.as_str(), value, control.kind == ControlKind::FileLocation)
+            }).collect();
+            let group = group(entries.iter().map(|(label, value, file)| (*label, value.as_str(), *file)));
+            column_append_intrinsic(column, &group);
+        } else {
+            for control in controls {
+                column_append_intrinsic(column, &control::view(control, context, mtm));
+            }
+        }
+    }
+}
 
 pub(super) fn format_date(seconds: i64) -> Option<String> {
     objc2::rc::autoreleasepool(|_| {
@@ -19,24 +75,6 @@ pub(super) fn format_date(seconds: i64) -> Option<String> {
             .to_string(),
         )
     })
-}
-
-pub(super) fn label_width(category: &InspectorCategory, mtm: MainThreadMarker) -> f64 {
-    category
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            InspectorListItem::Flat(section) => Some(section),
-            InspectorListItem::Item(_) => None,
-        })
-        .flat_map(|section| &section.controls)
-        .filter(|control| control.visible && control.kind == ControlKind::ReadOnly)
-        .map(|control| {
-            NSTextField::labelWithString(&NSString::from_str(&control.label), mtm)
-                .intrinsicContentSize()
-                .width
-        })
-        .fold(0.0, f64::max)
 }
 
 pub(super) fn view(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {

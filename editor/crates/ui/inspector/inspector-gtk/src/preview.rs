@@ -31,7 +31,7 @@ impl Page {
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::Start)
             .build();
-        let info = gtk::Button::from_icon_name("dialog-information-symbolic");
+        let info = gtk::Button::from_icon_name("info-outline-symbolic");
         info.add_css_class("flat");
         info.set_tooltip_i18n("Info");
         let properties_context = context.clone();
@@ -60,6 +60,16 @@ impl Page {
             frame.add_overlay(&status);
             frame
         });
+        let scroll_policy = |root: &gtk::Box, policy| {
+            if let Some(viewport) = root
+                .ancestor(gtk::Viewport::static_type())
+                .and_downcast::<gtk::Viewport>()
+            {
+                viewport.set_vscroll_policy(policy);
+            }
+        };
+        root.connect_map(move |root| scroll_policy(root, gtk::ScrollablePolicy::Natural));
+        root.connect_unmap(move |root| scroll_policy(root, gtk::ScrollablePolicy::Minimum));
         if let Some(capture) = capture_target(&context.list_target) {
             // Start the scoped renderer when the Inspect page is first shown.
             let project = context.project.clone();

@@ -427,14 +427,11 @@ impl Scene {
                         && opacity > 0.0
                     {
                         use shrimply_visual_core::ebi::inspection::ElementTree;
-                        let transform = transitions
-                            .iter()
-                            .fold(matrix, |matrix, stage| stage.transform * matrix);
                         self.ebi_sources.set_element_tree(
                             address.clone(),
                             ElementTree {
                                 elements: frame.element_tree(),
-                                transform,
+                                transform: matrix,
                             },
                         );
                     }
@@ -789,6 +786,31 @@ impl Scene {
                 )),
                 morph_scene,
             };
+            if matches!(&layer.source, Source::Group(_))
+                || self.scope_target.as_deref() == Some(&address)
+            {
+                use shrimply_visual_core::raster_modifiers::Operation;
+                let mut visible = opacity > 0.0;
+                let mut transform = layer.transform;
+                for modifier in layer
+                    .effects
+                    .iter()
+                    .filter(|modifier| modifier.alpha_mask.is_none())
+                {
+                    match &modifier.operation {
+                        Operation::Transform(spatial) => transform = spatial.matrix * transform,
+                        Operation::Opacity(opacity) => visible &= *opacity > 0.0,
+                        _ => {}
+                    }
+                }
+                for transition in &layer.transitions {
+                    transform = transition.transform * transform;
+                }
+                self.ebi_sources.transform_elements(
+                    &address,
+                    visible.then_some(layer.output_transform * transform),
+                );
+            }
             if let Some(transition) = clip_transition.filter(|transition| {
                 paired_morph
                     && transition.definition.kind

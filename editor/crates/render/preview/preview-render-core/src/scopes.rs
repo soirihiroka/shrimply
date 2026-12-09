@@ -225,12 +225,17 @@ impl Pane {
                 _ => true,
             };
             self.tree.source = source;
-            let previous = self.tree.elements.as_deref().unwrap_or_default();
-            let next = elements.as_deref().unwrap_or_default();
-            let rebuild = previous.len() != next.len()
-                || previous.iter().zip(next).any(|(old, new)| {
-                    old.id != new.id || old.depth != new.depth || old.kind != new.kind
-                });
+            let rebuild = match (&self.tree.elements, &elements) {
+                (Some(previous), Some(next)) => {
+                    !Arc::ptr_eq(previous, next)
+                        && (previous.len() != next.len()
+                            || previous.iter().zip(next.iter()).any(|(old, new)| {
+                                old.id != new.id || old.depth != new.depth || old.kind != new.kind
+                            }))
+                }
+                (None, None) => false,
+                _ => true,
+            };
             self.tree.elements = elements;
             if rebuild {
                 self.tree.rebuild();
@@ -354,25 +359,17 @@ impl Pane {
     }
 }
 
-pub fn draw_highlight(
-    canvas: &Canvas,
-    quad: Option<[[f32; 2]; 4]>,
-    canvas_to_screen: Mat3,
-    clip: Rect,
-) {
+pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_screen: Mat3) {
     let Some(quad) = quad else { return };
     let points = quad.map(|point| canvas_to_screen.transform_point2(Vec2::from_array(point)));
     if points.iter().any(|point| !point.is_finite()) {
         return;
     }
     let accent = shrimply_preview_provider_nori::selection_color();
-    canvas.save();
-    canvas.clip_rect(ika_rect(clip), ika::draw::Corners::Round(0.0));
     let painter = TimelinePainter::new(canvas);
     let [r, g, b, _] = accent.to_array();
     painter.convex_polygon(&points, Color::new(r, g, b, 0.22), Stroke::none());
     shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
-    canvas.restore();
 }
 
 #[derive(Default)]
@@ -492,7 +489,7 @@ impl Tree {
 
 struct AudioInput {
     id: u64,
-    samples: Vec<[f32; 2]>,
+    samples: Arc<[[f32; 2]]>,
 }
 
 struct AudioWork {

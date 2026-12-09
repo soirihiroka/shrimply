@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use shrimply_project_document::project::{AudioItem, Time};
 
@@ -23,7 +23,7 @@ impl Window {
     }
 }
 
-pub type Samples = Result<Option<Vec<[f32; 2]>>, String>;
+pub type Samples = Result<Option<Arc<[[f32; 2]]>>, String>;
 
 /// Serve the moving window from one decoder and one modifier session per selected clip.
 pub fn render_windows(
@@ -45,6 +45,7 @@ pub fn render_windows(
         Ok::<_, String>(Some((renderer, source)))
     };
     let mut sampler = open();
+    let mut previous: Option<(u64, Arc<[[f32; 2]]>)> = None;
     while let Ok(first) = windows.recv() {
         let window = windows.try_iter().last().unwrap_or(first);
         if cancelled() {
@@ -52,12 +53,29 @@ pub fn render_windows(
         }
         let result = match &mut sampler {
             Ok(Some((renderer, source))) if window.start < window.end => (|| {
-                let samples =
-                    renderer.render(item, window.start, window.end.saturating_sub(window.start))?;
+                let [start, end] = [window.start, window.end]
+                    .map(|time| item.start.saturating_add(time).as_sample_frame(SAMPLE_RATE));
+                let mut samples = previous
+                    .as_ref()
+                    .and_then(|(old_start, old_samples)| {
+                        let offset = usize::try_from(start.checked_sub(*old_start)?).ok()?;
+                        let count = usize::try_from(end - start).ok()?;
+                        let overlap = old_samples.get(offset..)?;
+                        Some(overlap[..overlap.len().min(count)].to_vec())
+                    })
+                    .unwrap_or_default();
+                let next = start + samples.len() as u64;
+                if next < end {
+                    let count = usize::try_from(end - next).map_err(|error| error.to_string())?;
+                    let tail = renderer.render_frames(item, next, count)?;
+                    samples.extend_from_slice(tail.as_chunks().0);
+                }
                 if let Some(source) = source {
                     source.ensure_current()?;
                 }
-                Ok((!samples.is_empty()).then(|| samples.as_chunks().0.to_vec()))
+                let samples: Arc<[[f32; 2]]> = samples.into();
+                previous = Some((start, samples.clone()));
+                Ok((!samples.is_empty()).then_some(samples))
             })(),
             Ok(_) => Ok(None),
             Err(error) => Err(error.clone()),

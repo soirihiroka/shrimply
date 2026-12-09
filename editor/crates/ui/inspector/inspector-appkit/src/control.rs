@@ -115,16 +115,10 @@ pub(super) fn append_section(
     column: &NSStackView,
     section: &InspectorSection,
     context: &Context,
-    info_label_width: Option<f64>,
     mtm: MainThreadMarker,
 ) {
     for control in section.controls.iter().filter(|control| control.visible) {
-        let row = if info_label_width.is_some() && control.kind == ControlKind::ReadOnly {
-            read_only(control, info_label_width, mtm)
-        } else {
-            view(control, context, mtm)
-        };
-        column_append_intrinsic(column, &row);
+        column_append_intrinsic(column, &view(control, context, mtm));
     }
 }
 
@@ -196,7 +190,7 @@ fn editor_view(
                 | ControlKind::VisualCache
         )
     {
-        return read_only(control, None, mtm);
+        return read_only(control, mtm);
     }
     let view: Retained<NSView> = match control.kind {
         ControlKind::Boolean | ControlKind::LayeredBoolean => {
@@ -232,8 +226,7 @@ fn editor_view(
         ControlKind::Color | ControlKind::LayeredColor => color(control, context, mtm),
         ControlKind::Vector2 | ControlKind::LayeredVector2 => vector2(control, context, mtm),
         ControlKind::Vector3 | ControlKind::LayeredVector3 => vector3(control, context, mtm),
-        ControlKind::LayeredDrawing => read_only(control, None, mtm),
-        ControlKind::ReadOnly => read_only(control, None, mtm),
+        ControlKind::LayeredDrawing | ControlKind::ReadOnly => read_only(control, mtm),
         ControlKind::FileLocation => file_location(control, mtm),
         ControlKind::InfoHeading | ControlKind::InfoArtwork | ControlKind::InfoLoading => {
             super::info::view(control, mtm)
@@ -647,19 +640,12 @@ fn vector3(
     labelled(control, builder.build_with_handles(mtm).widget, mtm)
 }
 
-fn read_only(
-    control: &InspectorControl,
-    label_width: Option<f64>,
-    mtm: MainThreadMarker,
-) -> Retained<NSView> {
+fn read_only(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {
     let value = if control.value.is_empty() {
         control.components.join(", ")
     } else {
         control.value.clone()
     };
-    if let Some(width) = label_width.filter(|_| !control.label.is_empty()) {
-        return ReadOnlyField::row(&control.label, &value, width, mtm);
-    }
     let field = ReadOnlyField::new(&value, false, mtm);
     labelled(control, field.view().as_super().into(), mtm)
 }
