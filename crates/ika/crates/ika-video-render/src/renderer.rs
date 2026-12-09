@@ -63,6 +63,7 @@ const MOTION_SAMPLES: u32 = 1 << 30;
 const EXTENDED_BORDER: u32 = 1 << 29;
 const GENERAL_ADDRESS: u32 = 1 << 28;
 const ALIGNED_RGBA: u32 = 1 << 27;
+const OPAQUE_BASE: u32 = 1 << 26;
 // Bound retained allocations across changing canvas sizes and effect graphs.
 const MAX_CACHED_BUFFER_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_BUFFERS: usize = 64;
@@ -280,8 +281,12 @@ impl Renderer {
         Ok(())
     }
     pub fn warmup(&mut self) -> Result<(), String> {
-        let arguments = self.arguments("composite_normal_rgba")?;
-        self.kernel(&arguments, self.pipeline_layout).map(|_| ())
+        let mut arguments = self.arguments("composite_normal_rgba")?;
+        for options in [0, OPAQUE_BASE] {
+            arguments.specialization = options;
+            self.kernel(&arguments, self.pipeline_layout)?;
+        }
+        Ok(())
     }
     fn kernel(
         &mut self,
@@ -878,6 +883,17 @@ impl Renderer {
             .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
         if normal {
+            arguments.specialization = 0;
+            if parameters.first().is_some_and(|base| {
+                base.kind == shrimply_render_core::LayerKind::RgbaOpaque
+                    && base.opacity >= 1.
+                    && shrimply_render_core::aligned_rgba_region(base, [width, height]).is_some_and(
+                        |region| region.origin == [0, 0] && region.size == [width, height],
+                    )
+            }) {
+                arguments.specialization = OPAQUE_BASE;
+                shrimply_profiling::increment("Vulkan rendering / Full opaque backdrops");
+            }
             arguments
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?;
