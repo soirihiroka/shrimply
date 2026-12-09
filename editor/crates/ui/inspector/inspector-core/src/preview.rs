@@ -130,7 +130,6 @@ enum Source {
 
 impl Source {
     fn select(project: &Project, target: &InspectorTarget, position: Time) -> Self {
-        let range = |address| project.projected_item_times(address);
         let address = match target {
             InspectorTarget::Item(address) => address.clone(),
             InspectorTarget::Track(track) => {
@@ -141,7 +140,7 @@ impl Source {
                     .items()
                     .map(|item| track.item(item.id()))
                     .filter_map(|address| {
-                        let times = range(&address)?;
+                        let times = project.projected_item_times(&address)?;
                         Some((address, times))
                     })
                     .min_by_key(|(_, (start, end))| {
@@ -156,7 +155,7 @@ impl Source {
         };
         match project.item(&address) {
             Some(ItemRef::Video(_)) => {
-                let Some((start, end)) = range(&address) else {
+                let Some((start, end)) = project.projected_item_times(&address) else {
                     return Self::Ready(Preview::Empty);
                 };
                 let position = if position >= start && position < end {
