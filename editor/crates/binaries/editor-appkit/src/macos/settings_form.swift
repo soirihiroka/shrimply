@@ -2,46 +2,16 @@ import AppKit
 import SwiftUI
 
 @MainActor
-private final class SettingsSearch: NSStackView {
-    private let field: NSSearchField
-    private let toggle = NSButton()
+private final class SettingsContent: NSView {
+    weak var search: NSSearchField?
 
-    init(_ field: NSSearchField) {
-        self.field = field
-        super.init(frame: .zero)
-        orientation = .horizontal
-        spacing = 6
-        toggle.isBordered = false
-        toggle.target = self
-        toggle.action = #selector(toggleSearch)
-        toggle.keyEquivalent = "f"
-        toggle.keyEquivalentModifierMask = .command
-        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        addArrangedSubview(toggle)
-        addArrangedSubview(field)
-        setExpanded(false)
-        addArrangedSubview(NSView())
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(_:)") }
-
-    @objc private func toggleSearch() {
-        setExpanded(field.isHidden)
-    }
-
-    private func setExpanded(_ expanded: Bool) {
-        let label = field.placeholderString ?? ""
-        toggle.image = NSImage(systemSymbolName: expanded ? "xmark" : "magnifyingglass",
-                               accessibilityDescription: label)
-        toggle.setAccessibilityLabel(label)
-        toggle.toolTip = label
-        field.isHidden = !expanded
-        if expanded {
-            window?.makeFirstResponder(field)
-        } else if !field.stringValue.isEmpty {
-            field.stringValue = ""
-            field.sendAction(field.action, to: field.target)
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers == "f", let search,
+           window?.makeFirstResponder(search) == true {
+            return true
         }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
@@ -55,31 +25,37 @@ public func layoutSettings(
     let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
     let navigation = Unmanaged<NSScrollView>.fromOpaque(navigationPointer).takeUnretainedValue()
     let form = Unmanaged<NSView>.fromOpaque(formPointer).takeUnretainedValue()
-    let search = SettingsSearch(Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue())
+    let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
     let done = Unmanaged<NSButton>.fromOpaque(donePointer).takeUnretainedValue()
+    let reset = resetPointer.map { Unmanaged<NSButton>.fromOpaque($0).takeUnretainedValue() }
     let bounds = window.contentView!.bounds
-    let content = NSView(frame: bounds)
-    let sidebar = NSVisualEffectView()
-    sidebar.material = .sidebar
-    sidebar.blendingMode = .withinWindow
-    sidebar.state = .active
-    let divider = NSBox()
-    divider.boxType = .separator
-    let footer = NSBox()
-    footer.boxType = .separator
-    for view in [sidebar, divider, form, footer, done] {
+    let content = SettingsContent(frame: bounds)
+    content.search = search
+    let footer = NSView()
+    let footerLine = NSBox()
+    footerLine.boxType = .separator
+    let actions = NSStackView(views: [reset, done].compactMap { $0 })
+    actions.orientation = .horizontal
+    actions.alignment = .centerY
+    actions.spacing = 8
+
+    for view in [search, navigation, form, footer] {
         view.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(view)
     }
-    for view in [search, navigation] {
+    for view in [footerLine, actions] {
         view.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.addSubview(view)
+        footer.addSubview(view)
     }
 
-    let margin: CGFloat = 20
+    navigation.borderType = .noBorder
+    reset?.controlSize = .large
     done.controlSize = .large
     done.setButtonType(.momentaryPushIn)
     done.bezelColor = .controlAccentColor
+    if #available(macOS 26.0, *) {
+        done.borderShape = .roundedRectangle
+    }
     window.contentView = content
     window.defaultButtonCell = done.cell as? NSButtonCell
     done.keyEquivalent = "\r"
@@ -87,44 +63,29 @@ public func layoutSettings(
         // AppKit fits a sheet to its content when attaching it to the parent window.
         content.widthAnchor.constraint(equalToConstant: bounds.width),
         content.heightAnchor.constraint(equalToConstant: bounds.height),
-        sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-        sidebar.topAnchor.constraint(equalTo: content.topAnchor),
-        sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        sidebar.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.30),
-        search.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 14),
-        search.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-        search.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
-        navigation.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-        navigation.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+        search.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+        search.leadingAnchor.constraint(equalTo: navigation.leadingAnchor, constant: 12),
+        search.trailingAnchor.constraint(equalTo: navigation.trailingAnchor, constant: -12),
+        navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        navigation.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.30),
         navigation.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
-        navigation.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
-        divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-        divider.topAnchor.constraint(equalTo: content.topAnchor),
-        divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        divider.widthAnchor.constraint(equalToConstant: 1),
-        form.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+        navigation.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+        form.leadingAnchor.constraint(equalTo: navigation.trailingAnchor),
         form.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         form.topAnchor.constraint(equalTo: content.topAnchor),
         form.bottomAnchor.constraint(equalTo: footer.topAnchor),
         footer.leadingAnchor.constraint(equalTo: form.leadingAnchor),
-        footer.trailingAnchor.constraint(equalTo: form.trailingAnchor),
-        footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -64),
-        footer.heightAnchor.constraint(equalToConstant: 1),
-        done.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
-        done.centerYAnchor.constraint(equalTo: footer.bottomAnchor, constant: 32),
+        footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        footer.heightAnchor.constraint(equalToConstant: 64),
+        footerLine.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+        footerLine.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+        footerLine.topAnchor.constraint(equalTo: footer.topAnchor),
+        footerLine.heightAnchor.constraint(equalToConstant: 1),
+        actions.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
+        actions.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
         done.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
     ])
-    if let resetPointer {
-        let reset = Unmanaged<NSButton>.fromOpaque(resetPointer).takeUnretainedValue()
-        reset.translatesAutoresizingMaskIntoConstraints = false
-        reset.controlSize = .large
-        content.addSubview(reset)
-        NSLayoutConstraint.activate([
-            reset.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8),
-            reset.centerYAnchor.constraint(equalTo: done.centerYAnchor),
-        ])
-    }
-
 }
 
 @MainActor
@@ -275,6 +236,7 @@ private struct SettingsForm: View {
                 } else {
                     Form { groups }
                         .formStyle(.grouped)
+                        .scrollContentBackground(.hidden)
                 }
             }
             .onChange(of: scrollRequest, initial: true) {
