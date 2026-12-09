@@ -52,10 +52,11 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
         || !plan.layers.iter().all(|layer| {
             !layer.has_effects()
                 && layer.morph_scene.is_none()
-                && matches!(
-                    layer.source,
-                    crate::Source::Image(_) | crate::Source::Video(_) | crate::Source::Generated(_)
-                )
+                && match &layer.source {
+                    crate::Source::Image(_) | crate::Source::Video(_) => true,
+                    crate::Source::Generated(frame) => frame.canvas_bounds_supported(),
+                    _ => false,
+                }
                 && shrimply_render_core::normal_rgba_layer(&layer.parameters)
         })
     {
