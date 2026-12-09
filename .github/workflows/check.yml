@@ -125,9 +125,15 @@ jobs:
           cat > "$RUNNER_TEMP/launcher-art.swift" <<'SWIFT'
           import AppKit
 
-          let url = URL(fileURLWithPath: "assets/icons/dev.shrimply.Shrimply.svg")
-          let image = NSImage(data: try Data(contentsOf: url))!
+          let directory = URL(fileURLWithPath: "packaging/macos/Shrimply.icon/Assets")
+          let layers = try ["Shrimp.svg", "Eye.svg"].map { name in
+              NSImage(data: try Data(contentsOf: directory.appendingPathComponent(name)))!
+          }
           let size = 56
+          let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+              for layer in layers { layer.draw(in: rect) }
+              return true
+          }
           let bitmap = NSBitmapImageRep(
               bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -137,20 +143,25 @@ jobs:
           NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
           image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
           NSGraphicsContext.restoreGraphicsState()
-          var opaque = 0
+          var orange = 0
+          var dark = 0
           var clear = 0
           for y in 0..<size {
               for x in 0..<size {
-                  let alpha = bitmap.colorAt(x: x, y: y)!.alphaComponent
-                  if alpha > 0.9 { opaque += 1 }
+                  let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                  let alpha = color.alphaComponent
+                  if alpha > 0.9 {
+                      if color.redComponent > 0.8 && color.greenComponent < 0.65 && color.blueComponent < 0.1 { orange += 1 }
+                      if color.redComponent < 0.3 && color.greenComponent < 0.3 && color.blueComponent < 0.3 { dark += 1 }
+                  }
                   if alpha == 0 { clear += 1 }
                   if x == 0 || x == size - 1 || y == 0 || y == size - 1 {
                       precondition(alpha == 0, "Opaque pixel at the edge of the launcher icon")
                   }
               }
           }
-          precondition(opaque > 300 && clear > 900, "Expected visible artwork on a transparent background")
-          print("Rendered \(opaque) opaque and \(clear) transparent pixels in AppKit.")
+          precondition(orange > 300 && dark > 2 && clear > 900, "Expected an orange shrimp and eye on a transparent background")
+          print("Rendered \(orange) orange, \(dark) dark eye, and \(clear) transparent pixels in AppKit.")
           SWIFT
           swift "$RUNNER_TEMP/launcher-art.swift"
 
