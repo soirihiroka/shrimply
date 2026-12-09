@@ -70,3 +70,30 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
         (((w * u64::from(height) / h) as u32).max(1), height)
     }
 }
+
+/// Rasterize a native vector at preview resolution before computing its tight bounds.
+pub fn resize_playback_canvas(
+    layer: &mut crate::Layer,
+    authored: (u32, u32),
+    preview: (u32, u32),
+) -> bool {
+    if layer.scope_source.is_some()
+        || !layer.accepts_bounded_canvas()
+        || layer.render_size != authored
+    {
+        return false;
+    }
+    let crate::Source::Generated(frame) = &mut layer.source else {
+        return false;
+    };
+    if !frame.viewport_raster || (frame.render_size.width, frame.render_size.height) != authored {
+        return false;
+    }
+    frame.render_size.width = preview.0;
+    frame.render_size.height = preview.1;
+    layer.render_size = preview;
+    layer.parameters.source_width = preview.0;
+    layer.parameters.source_height = preview.1;
+    layer.parameters.rgba_pitch = preview.0 as usize * size_of::<u32>();
+    true
+}

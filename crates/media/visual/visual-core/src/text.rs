@@ -1,7 +1,8 @@
 use std::{borrow::Cow, rc::Rc};
 
 use crate::generated::{
-    self, GeneratedTransition, GeneratedVisual, TextMaskOperation, VectorOperation,
+    self, CanvasContentKey, GeneratedTransition, GeneratedVisual, TextMaskOperation,
+    VectorOperation,
 };
 use crate::vector_effects as effects;
 use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
@@ -132,8 +133,6 @@ pub struct PreparedText {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct RasterKey {
     layout: u64,
-    size: [[u32; 2]; 2],
-    transform: [u32; 9],
     geometry: [u32; 10],
     colors: [u32; 4],
 }
@@ -147,30 +146,20 @@ impl GeneratedVisual for PreparedText {
     ) -> Result<Canvas, String> {
         self.record_with_masks(render_size, canvas_size, operations, &[])
     }
+
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        self.raster_key().map(CanvasContentKey::Text)
+    }
 }
 
 impl PreparedText {
-    fn raster_key(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-        masks: &[TextMaskOperation],
-    ) -> Option<RasterKey> {
-        use ika::gpu::canvas::Operation;
-        if self.transition.is_some() || !masks.is_empty() {
+    fn raster_key(&self) -> Option<RasterKey> {
+        if self.transition.is_some() {
             return None;
         }
-        let transform = match operations {
-            [] => panko::Mat3::IDENTITY,
-            [VectorOperation::Canvas(Operation::Transform(matrix))] => *matrix,
-            _ => return None,
-        };
         let draw = &self.draw;
         Some(RasterKey {
             layout: draw.layout.revision,
-            size: [generated::size(render_size), generated::size(canvas_size)],
-            transform: transform.to_cols_array().map(f32::to_bits),
             geometry: [
                 draw.outline_width,
                 draw.shadow_width,
@@ -244,15 +233,11 @@ impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> Genera
         )
     }
 
-    fn text_key(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Option<RasterKey> {
-        self.frame
-            .borrow()
-            .raster_key(render_size, canvas_size, operations, self.masks.as_ref())
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        if !self.masks.as_ref().is_empty() {
+            return None;
+        }
+        self.frame.borrow().cache_key()
     }
 }
 

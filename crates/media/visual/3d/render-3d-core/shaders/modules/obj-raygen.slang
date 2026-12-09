@@ -3,7 +3,7 @@ void raygen_main()
 {
     uint2 pixel = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
-    SamplingBudget budget = sampling_budget(scene);
+    SamplingBudget budget = scene.sampling;
     SampleMoments moments;
     moments.color=float4(0.0);
     moments.background=float4(0.0);

@@ -994,7 +994,7 @@ void obj_compute(uint3 thread_id : SV_DispatchThreadID)
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
 
-    SamplingBudget budget = sampling_budget(scene);
+    SamplingBudget budget = scene.sampling;
     SampleMoments moments;
     moments.color = float4(0.0);
     moments.background = float4(0.0);

@@ -1,7 +1,9 @@
 use super::*;
 use panko_geometry::ComposedTransform2D;
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project, Time, VideoItem};
-use shrimply_visual_core::generated::{GeneratedFrame, GeneratedVisual, VectorOperation};
+use shrimply_visual_core::generated::{
+    CanvasContentKey, GeneratedFrame, GeneratedVisual, VectorOperation,
+};
 use shrimply_visual_modifiers::ModifierEffect;
 
 pub(super) struct PreparedVector {
@@ -51,6 +53,12 @@ struct SvgSource {
 }
 
 impl GeneratedVisual for SvgSource {
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        self.transition
+            .is_none()
+            .then(|| self.svg.cache_key(self.root_size))
+    }
+
     fn record(
         &self,
         render_size: CanvasSize,
@@ -245,6 +253,7 @@ impl Scene {
                 operations,
                 render_size,
                 canvas_size: native,
+                viewport_raster: is_vector && item.render_canvas_size.is_none(),
             },
             is_vector,
             sample_method,

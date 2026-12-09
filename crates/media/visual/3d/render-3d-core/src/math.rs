@@ -159,7 +159,10 @@ pub fn resolve_scene_uniforms(
                         .clamp(shrimply_scene_3d::MIN_F_STOP, shrimply_scene_3d::MAX_F_STOP))
         }
         _ => 0.0,
-    };
+    }
+    .max(0.0);
+    let pbr = pbr_settings(params);
+    let toon = toon_settings(params);
     Ok(SceneUniforms {
         model: model.to_cols_array(),
         model_inverse: model_inverse.to_cols_array(),
@@ -173,7 +176,7 @@ pub fn resolve_scene_uniforms(
             params
                 .focus_distance
                 .clamp(MIN_NEAR_PLANE, MAX_CAMERA_DISTANCE),
-            aperture_radius.max(0.0),
+            aperture_radius,
             match params.camera_projection {
                 SceneProjection::Fisheye => {
                     params
@@ -269,9 +272,80 @@ pub fn resolve_scene_uniforms(
             },
             _padding: [0.0; 2],
         },
-        pbr: pbr_settings(params),
-        toon: toon_settings(params),
+        sampling: sampling_budget(&pbr, toon.anti_aliasing, aperture_radius > 0.0),
+        pbr,
+        toon,
     })
+}
+
+fn sampling_budget(
+    pbr: &crate::obj::PbrSettings,
+    anti_aliasing: crate::obj::AntiAliasing,
+    depth_of_field: bool,
+) -> crate::obj::SamplingBudget {
+    use crate::obj::{AntiAliasing, PathTracingMode, RenderQuality, SamplingBudget};
+
+    const INTERACTIVE_MINIMUM_SAMPLES: u32 = 2;
+    const INTERACTIVE_SAMPLE_DIVISOR: u32 = 8;
+    const INTERACTIVE_RELATIVE_ERROR: f32 = 0.18;
+    const FINAL_RELATIVE_ERROR: f32 = 0.02;
+    const PREVIEW_TRANSPORT_BOUNCES: u32 = 2;
+    const FINAL_TRANSPORT_BOUNCES: u32 = 4;
+
+    let interactive = pbr.render_quality == RenderQuality::Interactive;
+    let adaptive = pbr.path_tracing != PathTracingMode::Off;
+    let requested = pbr.path_tracing as u32;
+    let (minimum_samples, maximum_samples, relative_error) = if !adaptive {
+        (1, 1, 0.0)
+    } else if interactive {
+        (
+            INTERACTIVE_MINIMUM_SAMPLES,
+            requested / INTERACTIVE_SAMPLE_DIVISOR,
+            INTERACTIVE_RELATIVE_ERROR,
+        )
+    } else {
+        (requested, requested * 2, FINAL_RELATIVE_ERROR)
+    };
+    let anti_aliasing_samples = match anti_aliasing {
+        AntiAliasing::None => 1,
+        AntiAliasing::RotatedGrid2x => 2,
+        AntiAliasing::Grid4x => 4,
+        AntiAliasing::Stochastic8x => 8,
+    };
+    let depth_of_field_samples = match (depth_of_field, interactive) {
+        (false, _) => 1,
+        (true, true) => 2,
+        (true, false) => 8,
+    };
+    let ground_light_samples = pbr.light_sampling_quality as u32;
+    let ground_light_samples = if interactive {
+        ground_light_samples.min(INTERACTIVE_MINIMUM_SAMPLES)
+    } else {
+        ground_light_samples
+    };
+    let transmission_samples = if pbr.transmission > 0.0 {
+        ground_light_samples
+    } else {
+        1
+    };
+    let minimum_samples = minimum_samples
+        .max(anti_aliasing_samples)
+        .max(depth_of_field_samples)
+        .max(transmission_samples);
+    SamplingBudget {
+        minimum_samples,
+        maximum_samples: maximum_samples.max(minimum_samples),
+        anti_aliasing_samples,
+        relative_error,
+        adaptive: u32::from(adaptive),
+        ground_light_samples,
+        transport_bounces: if pbr.path_tracing == PathTracingMode::Preview {
+            PREVIEW_TRANSPORT_BOUNCES
+        } else {
+            FINAL_TRANSPORT_BOUNCES
+        },
+        _padding: 0,
+    }
 }
 
 pub(crate) fn pbr_settings(params: &SceneRenderParams) -> crate::obj::PbrSettings {

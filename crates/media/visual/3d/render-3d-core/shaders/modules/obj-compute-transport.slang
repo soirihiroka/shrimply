@@ -87,7 +87,7 @@ void transport_scatter(inout TransportWork state)
     PbrSettings settings = material_pbr(materials[state.surface.material_index]);
     bool path_tracing = scene.pbr.path_tracing != PathTracingMode::Off;
     if ((!path_tracing && settings.transmission <= 0.0)
-        || state.path_bounce >= pbr_transport_bounce_limit(scene.pbr))
+        || state.path_bounce >= scene.sampling.transport_bounces)
     {
     state.result.radiance = state.radiance;
     state.result.background = state.background;

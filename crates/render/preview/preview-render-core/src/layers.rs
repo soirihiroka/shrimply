@@ -433,6 +433,7 @@ impl Scene {
                         operations,
                         render_size: render_canvas,
                         canvas_size: project.canvas_size,
+                        viewport_raster: false,
                     };
                     (Source::Generated(Box::new(generated)), width, height)
                 }
@@ -1031,6 +1032,7 @@ impl Scene {
                 operations: Vec::new(),
                 render_size: project.canvas_size,
                 canvas_size: project.canvas_size,
+                viewport_raster: true,
             })),
             transitions: Vec::new(),
             effects: Vec::new(),

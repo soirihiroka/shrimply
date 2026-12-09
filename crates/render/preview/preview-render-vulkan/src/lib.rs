@@ -280,7 +280,7 @@ impl Compositor {
         result
     }
 
-    pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
+    pub fn render_gpu(&mut self, mut plan: FramePlan, background: u32) -> Result<Rendered, String> {
         let size = (plan.width, plan.height);
         let output =
             shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent);
@@ -297,7 +297,7 @@ impl Compositor {
                 &external_masks,
                 &mut submissions,
                 None,
-                false,
+                None,
             )?;
             let (buffer, submission) = self
                 .renderer
@@ -306,6 +306,14 @@ impl Compositor {
             submissions.push(submission);
             external_masks.push((external.dependency.clone(), buffer));
         }
+        let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
+            plan.layers
+                .iter_mut()
+                .map(|layer| {
+                    shrimply_preview_render_core::math::resize_playback_canvas(layer, size, output)
+                })
+                .collect()
+        });
         let mut scope = None;
         let mut layers = self.layers(
             &plan.layers,
@@ -313,9 +321,9 @@ impl Compositor {
             &external_masks,
             &mut submissions,
             Some(&mut scope),
-            scaled_preview,
+            viewport_canvases.as_deref(),
         )?;
-        if scaled_preview {
+        if let Some(viewport_canvases) = viewport_canvases {
             shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
             let scale = shrimply_render_core::math::Mat3::from_scale(
                 shrimply_render_core::math::Vec2::new(
@@ -323,8 +331,10 @@ impl Compositor {
                     size.1 as f32 / output.1 as f32,
                 ),
             );
-            for (parameters, _) in &mut layers {
-                parameters.inverse *= scale;
+            for ((parameters, _), viewport_canvas) in layers.iter_mut().zip(viewport_canvases) {
+                if !viewport_canvas {
+                    parameters.inverse *= scale;
+                }
             }
         }
         let buffer = if direct {
@@ -417,11 +427,11 @@ impl Compositor {
         external_masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
         mut scope: Option<&mut Option<(Buffer, [u32; 2])>>,
-        viewport_scaled: bool,
+        viewport_canvases: Option<&[bool]>,
     ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
         let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
         let mut result = Vec::with_capacity(layers.len());
-        for layer in layers {
+        for (index, layer) in layers.iter().enumerate() {
             if let Source::RasterMorph(morph) = &layer.source {
                 let layers = self.raster_morph(morph, size, external_masks, submissions)?;
                 if let Some(scope) = scope.as_deref_mut()
@@ -476,7 +486,7 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     // Viewport filtering can sample outside the recorded content region.
-                    let bounded = !viewport_scaled
+                    let bounded = viewport_canvases.is_none_or(|canvases| canvases[index])
                         && frame.canvas_bounds_supported()
                         && layer.accepts_bounded_canvas();
                     let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
@@ -495,7 +505,7 @@ impl Compositor {
                         external_masks,
                         submissions,
                         scope.as_deref_mut(),
-                        false,
+                        None,
                     )?;
                     let (buffer, submission) = self
                         .renderer
@@ -580,7 +590,7 @@ impl Compositor {
                             external_masks,
                             submissions,
                             Some(scope),
-                            false,
+                            None,
                         )?;
                     }
                     None => {}

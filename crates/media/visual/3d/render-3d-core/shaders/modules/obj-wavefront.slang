@@ -147,14 +147,6 @@ void obj_surface_finish_compute(uint3 thread_id : SV_DispatchThreadID)
 void reflect_wavefront(uniform TransportWork work,uniform SampleRayWork sample,uniform PixelAccumulator accumulation) {}
 
 [shader("compute")]
-[numthreads(1,1,1)]
-void obj_sample_budget_compute()
-{
-    software_address.data->pass_count_data[0]=sampling_budget(scene).maximum_samples;
-    software_address.data->pass_count_data[1]=OBJECT_TRANSPORT ? pbr_transport_bounce_limit(scene.pbr)+1u : 1u;
-}
-
-[shader("compute")]
 [numthreads(8,8,1)]
 void obj_sample_init_compute(uint3 thread_id : SV_DispatchThreadID)
 {
@@ -163,7 +155,7 @@ void obj_sample_init_compute(uint3 thread_id : SV_DispatchThreadID)
         || pixel.x>=output_size.width || pixel.y>=output_size.height) return;
     uint index=thread_id.y*software_address.data->wavefront_extent.x+thread_id.x;
     PixelAccumulator value;
-    value.budget=sampling_budget(scene);
+    value.budget=scene.sampling;
     value.moments.color=float4(0.0);value.moments.background=float4(0.0);
     value.moments.squared_error=float4(0.0);value.moments.count=0u;value.done=0u;
     software_address.data->accumulation_data[index]=value;

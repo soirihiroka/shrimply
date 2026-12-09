@@ -84,7 +84,6 @@ struct SoftwareResources
     TransportWork* transport_work_data;
     SampleRayWork* sample_work_data;
     PixelAccumulator* accumulation_data;
-    uint* pass_count_data;
     uint2 wavefront_origin;
     uint2 wavefront_extent;
 };
