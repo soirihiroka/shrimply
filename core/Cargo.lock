@@ -1500,18 +1500,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glow"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
-dependencies = [
- "js-sys",
- "slotmap",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "gltf"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2303,12 +2291,8 @@ dependencies = [
  "ika-video",
  "ika-wgpu",
  "lyon_path",
- "pango",
  "panko",
  "panko-geometry",
- "quick-xml",
- "shrimply-resource-pipeline",
- "svgtypes",
  "usvg",
  "wgpu",
 ]
@@ -2344,8 +2328,8 @@ version = "0.1.0"
 dependencies = [
  "panko",
  "serde",
- "serde_json",
  "shrimply-braw",
+ "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -2426,38 +2410,6 @@ dependencies = [
  "tracing",
  "wasm-bindgen",
  "web-sys",
- "wgpu",
-]
-
-[[package]]
-name = "ika-video-render"
-version = "0.1.0"
-dependencies = [
- "ash",
- "ffmpeg-next",
- "glow",
- "ika-video",
- "ika-wgpu",
- "libc",
- "ndk",
- "panko",
- "panko-geometry",
- "pkg-config",
- "serde_json",
- "shrimply-3dgs-core",
- "shrimply-3dgs-vulkan",
- "shrimply-asset",
- "shrimply-denoise-oidn",
- "shrimply-gpu-vulkan",
- "shrimply-profiling",
- "shrimply-render-3d-core",
- "shrimply-render-core",
- "shrimply-scene-3d",
- "shrimply-slang-build",
- "shrimply-video-decoder",
- "shrimply-visual-frame",
- "tracing",
- "uuid",
  "wgpu",
 ]
 
@@ -3127,15 +3079,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
-name = "matchers"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
-dependencies = [
- "regex-automata",
-]
-
-[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3380,15 +3323,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nu-ansi-term"
-version = "0.50.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3586,22 +3520,8 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
- "dispatch2",
- "objc2",
- "objc2-core-foundation",
- "objc2-foundation",
-]
-
-[[package]]
-name = "objc2-metal-performance-shaders"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46a10f15ff4e2045f947ffca8a17fc351b155c321de16f04278a008a1f446784"
-dependencies = [
- "bitflags 2.13.2",
  "objc2",
  "objc2-foundation",
- "objc2-metal",
 ]
 
 [[package]]
@@ -3778,6 +3698,7 @@ dependencies = [
 name = "panko-media"
 version = "0.1.0"
 dependencies = [
+ "autodiff",
  "hashbrown 0.17.2",
  "libm",
  "num-traits",
@@ -3787,7 +3708,6 @@ dependencies = [
  "panko-interpolation",
  "serde",
  "shrimply-project-types",
- "shrimply-render-core",
 ]
 
 [[package]]
@@ -5215,15 +5135,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sharded-slab"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
-dependencies = [
- "lazy_static",
-]
-
-[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5251,24 +5162,10 @@ dependencies = [
  "panko",
  "rayon",
  "serde",
- "serde_json",
  "shrimply-3d-control-core",
  "shrimply-asset",
  "shrimply-property-model",
- "shrimply-render-core",
- "shrimply-slang-build",
  "shrimply-transform-3d",
-]
-
-[[package]]
-name = "shrimply-3dgs-vulkan"
-version = "0.1.0"
-dependencies = [
- "ash",
- "rayon",
- "shrimply-3dgs-core",
- "shrimply-asset",
- "tracing",
 ]
 
 [[package]]
@@ -5342,50 +5239,6 @@ name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
  "panko",
-]
-
-[[package]]
-name = "shrimply-denoise-metal"
-version = "0.1.0"
-dependencies = [
- "objc2",
- "objc2-metal",
- "objc2-metal-performance-shaders",
-]
-
-[[package]]
-name = "shrimply-denoise-oidn"
-version = "0.1.0"
-dependencies = [
- "libloading 0.9.1",
-]
-
-[[package]]
-name = "shrimply-dependency-queue"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "shrimply-gpu-metal"
-version = "0.1.0"
-dependencies = [
- "objc2",
- "objc2-metal",
- "pollster",
- "wgpu",
-]
-
-[[package]]
-name = "shrimply-gpu-vulkan"
-version = "0.1.0"
-dependencies = [
- "ash",
- "ndk",
- "pollster",
- "tracing",
- "wgpu",
 ]
 
 [[package]]
@@ -5516,15 +5369,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-process-reporting"
-version = "0.1.0"
-dependencies = [
- "libc",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "shrimply-profiling"
 version = "0.1.0"
 dependencies = [
@@ -5608,7 +5452,7 @@ dependencies = [
  "num-traits",
  "panko",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-timeline-value",
  "uuid",
 ]
@@ -5619,35 +5463,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "wgpu",
-]
-
-[[package]]
-name = "shrimply-render-3d-core"
-version = "0.1.0"
-dependencies = [
- "ika",
- "panko",
- "serde",
- "serde_json",
- "shrimply-asset",
- "shrimply-render-core",
- "shrimply-scene-3d",
- "shrimply-slang-build",
- "shrimply-transform-3d",
-]
-
-[[package]]
-name = "shrimply-render-core"
-version = "0.1.0"
-dependencies = [
- "autodiff",
- "ika-compositing",
- "num-traits",
- "panko",
- "panko-geometry",
- "serde",
- "serde_json",
- "shrimply-slang-build",
 ]
 
 [[package]]
@@ -5757,7 +5572,7 @@ dependencies = [
  "panko-geometry",
  "panko-interpolation",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-transform-3d",
  "unicode-segmentation",
  "uuid",
@@ -5807,18 +5622,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-video-decoder"
-version = "0.1.0"
-dependencies = [
- "ika-video",
- "panko-core",
- "shrimply-asset",
- "shrimply-profiling",
- "shrimply-visual-frame",
- "tracing",
-]
-
-[[package]]
 name = "shrimply-video-generation"
 version = "0.1.0"
 dependencies = [
@@ -5846,12 +5649,12 @@ name = "shrimply-visual-modifiers"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
- "ika-compositing",
  "panko",
  "panko-geometry",
  "serde",
  "serde_json",
  "shrimply-preview-provider-nori",
+ "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",
  "strum 0.28.0",
@@ -6238,15 +6041,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "thread_local"
-version = "1.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "tiff"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6623,36 +6417,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
- "valuable",
-]
-
-[[package]]
-name = "tracing-log"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
-dependencies = [
- "log",
- "once_cell",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-subscriber"
-version = "0.3.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
-dependencies = [
- "matchers",
- "nu-ansi-term",
- "once_cell",
- "regex-automata",
- "sharded-slab",
- "smallvec",
- "thread_local",
- "tracing",
- "tracing-core",
- "tracing-log",
 ]
 
 [[package]]
@@ -6795,12 +6559,6 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "valuable"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcpkg"

@@ -4,9 +4,11 @@ Contributions of code, documentation, translations, and other improvements are w
 
 ## Rust workspaces
 
-- `core/crates/` contains shared project models, media code, and rendering libraries. Its workspace is `core/Cargo.toml`.
-- `editor/crates/` contains editor packages and Ebi. The root `Cargo.toml` builds the editors, and Ebi also has its own workspace.
+- `core/crates/` contains the project format, protocol, shared media code, and Panko math. Its workspace is `core/Cargo.toml`.
+- `editor/crates/` contains the editor, Ebi, rendering, and GPU backends. The root `Cargo.toml` builds the editors, and Ebi also has its own workspace.
 - `project-server/crates/` contains the standalone project server. `make project-server-check` uses its workspace and lockfile under `project-server/`.
+
+Keep the editor and server workspace versions in sync for project-server compatibility checks.
 
 ## AI Policy
 

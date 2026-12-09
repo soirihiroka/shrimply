@@ -4,7 +4,7 @@
   lib,
   stdenv,
 }:
-# Mirrors the prebuilt release pinned by core/crates/gpu/slang/slang-build/build.rs,
+# Mirrors the prebuilt release pinned by editor/crates/gpu/slang/slang-build/build.rs,
 # so Nix builds link the same Slang the upstream build scripts download.
 stdenv.mkDerivation (finalAttrs: {
   pname = "slang";

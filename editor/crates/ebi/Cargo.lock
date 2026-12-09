@@ -2569,6 +2569,7 @@ dependencies = [
  "panko",
  "serde",
  "shrimply-braw",
+ "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "wgpu",
@@ -5313,6 +5314,17 @@ dependencies = [
  "panko-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "shrimply-project-types"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "schemars",
+ "serde",
 ]
 
 [[package]]

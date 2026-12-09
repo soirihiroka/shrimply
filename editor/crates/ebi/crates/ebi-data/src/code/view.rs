@@ -1,5 +1,5 @@
 #[cfg(all(test, feature = "native-text"))]
-#[path = "../../../../../../../core/crates/ika/crates/ika-fonts/tests/support/fixture.rs"]
+#[path = "../../../../../../../core/crates/ika-fonts/tests/support/fixture.rs"]
 mod font_fixture;
 mod gutter;
 mod layout;

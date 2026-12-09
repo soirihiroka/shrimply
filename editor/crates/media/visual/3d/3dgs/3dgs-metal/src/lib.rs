@@ -144,8 +144,13 @@ impl Renderer {
         let height = height.max(1);
         self.ensure_uploaded(metal, session)?;
         self.ensure_target(metal.device(), width, height)?;
-        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(params, session.cloud(), width, height)
-            .map_err(|error| error.to_string())?;
+        let uniforms = shrimply_3dgs_shaders::shader::GaussianUniforms::from_render_params(
+            params,
+            session.cloud(),
+            width,
+            height,
+        )
+        .map_err(|error| error.to_string())?;
         let uniform_buffer = metal.upload(bytes_of(&uniforms))?;
         let row_bytes = align_up(
             usize::try_from(width)

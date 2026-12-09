@@ -8,9 +8,9 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-ika = { path = "../../../core/crates/ika" }
+ika = { path = "../ika" }
 nori = { path = "../nori" }
-ika-fonts = { path = "../../../core/crates/ika/crates/ika-fonts" }
+ika-fonts = { path = "../../../core/crates/ika-fonts" }
 shrimply-resource-pipeline = { path = "../../../core/crates/resource-pipeline" }
 shrimply-asset = { path = "../../../core/crates/asset" }
 panko = { path = "../../../core/crates/panko" }

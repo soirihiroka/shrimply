@@ -1,4 +1,4 @@
-#[path = "../../../../../../core/crates/ika/crates/ika-fonts/tests/support/fixture.rs"]
+#[path = "../../../../../../core/crates/ika-fonts/tests/support/fixture.rs"]
 mod font_fixture;
 use ebi_core::{Fraction, Viewport};
 use ebi_lang::{Engine, MemorySources};

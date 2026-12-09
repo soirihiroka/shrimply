@@ -7,8 +7,7 @@ fn main() {
     };
     use std::{fmt::Write, path::PathBuf};
 
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../core/crates/render/render-core/shaders");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../render-core/shaders");
     println!("cargo:rerun-if-changed=../../../../vendor/vision/shaders");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Metal shader output"));
     let compiler = shrimply_slang_build::Compiler::new(&directory, &output);
@@ -16,7 +15,7 @@ fn main() {
     let device = MTLCreateSystemDefaultDevice().expect("Metal compiler device unavailable");
     let mut generated = String::from("static MODULES: &[Module] = &[\n");
     // Compile the shared compositor and Metal video kernels.
-    for module in include_str!("../../../../core/crates/render/render-core/shaders/kernels.txt")
+    for module in include_str!("../render-core/shaders/kernels.txt")
         .lines()
         .chain(["video_metal"])
     {
@@ -149,8 +148,8 @@ fn cached_artifacts(
                 .is_some_and(|extension| extension == "slang")
         }),
     );
-    let slang_build = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../core/crates/gpu/slang/slang-build");
+    let slang_build =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gpu/slang/slang-build");
     inputs.push(slang_build.join("compiler.cpp"));
     inputs.push(slang_build.join("build.rs"));
     inputs.push(slang_build.join("src/slang.rs"));

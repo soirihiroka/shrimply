@@ -5,7 +5,7 @@ edition = "2024"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ika = { workspace = true, features = ["draw", "scene"] }
-ika-image = { path = "../../../../core/crates/ika/crates/ika-image", features = ["codecs"] }
+ika-image = { path = "../../ika/crates/ika-image", features = ["codecs"] }
 shrimply-i18n.workspace = true
 shrimply-trust-core.workspace = true
 shrimply-caption-export-core.workspace = true

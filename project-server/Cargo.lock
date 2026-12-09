@@ -291,20 +291,6 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-dependencies = [
- "bytemuck_derive",
-]
-
-[[package]]
-name = "bytemuck_derive"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "byteorder"
@@ -1368,16 +1354,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ika-compositing"
-version = "0.1.0"
-dependencies = [
- "panko",
- "serde",
- "shrimply-braw",
- "shrimply-resource-pipeline",
-]
-
-[[package]]
 name = "ika-fonts"
 version = "0.1.0"
 dependencies = [
@@ -2098,6 +2074,7 @@ dependencies = [
 name = "panko-media"
 version = "0.1.0"
 dependencies = [
+ "autodiff",
  "hashbrown 0.17.2",
  "libm",
  "num-traits",
@@ -2107,7 +2084,6 @@ dependencies = [
  "panko-interpolation",
  "serde",
  "shrimply-project-types",
- "shrimply-render-core",
 ]
 
 [[package]]
@@ -3172,13 +3148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-braw"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "shrimply-compute-client"
 version = "0.1.0"
 dependencies = [
@@ -3352,20 +3321,9 @@ dependencies = [
  "num-traits",
  "panko",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-timeline-value",
  "uuid",
-]
-
-[[package]]
-name = "shrimply-render-core"
-version = "0.1.0"
-dependencies = [
- "autodiff",
- "ika-compositing",
- "num-traits",
- "panko",
- "panko-geometry",
 ]
 
 [[package]]
@@ -3456,7 +3414,7 @@ dependencies = [
  "panko-geometry",
  "panko-interpolation",
  "serde",
- "shrimply-render-core",
+ "shrimply-project-types",
  "shrimply-transform-3d",
  "unicode-segmentation",
  "uuid",
@@ -3518,11 +3476,11 @@ name = "shrimply-visual-modifiers"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
- "ika-compositing",
  "panko",
  "panko-geometry",
  "serde",
  "serde_json",
+ "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",
  "strum",

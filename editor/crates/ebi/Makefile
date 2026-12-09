@@ -574,7 +574,7 @@ endef
 .PHONY: web web-assets web-bindings web-video web-check
 web: web-bindings web-assets web-video
 web-video:
-	$(MAKE) -C ../../../core/crates/ika/crates/ika-video web OUTPUT="$(abspath $(WEB_OUTPUT)/pkg)"
+	$(MAKE) -C ../ika/crates/ika-video web OUTPUT="$(abspath $(WEB_OUTPUT)/pkg)"
 web-assets:
 	bun build web/playground.ts --target browser --format iife --outdir "$(WEB_OUTPUT)"
 	cp web/index.html web/playground.css web/syntax.css ../../../docs/source/ebi/scenes/hello.ebi "$(WEB_OUTPUT)/"
