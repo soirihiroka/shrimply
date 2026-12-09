@@ -1,34 +1,38 @@
 import AppKit
 
 @MainActor
-private final class FilesPane: NSView {
+final class SearchPane: NSView {
     private var splitController: NSSplitViewController?
 
-    init(scroll: NSScrollView, search: NSSearchField, add: NSButton) {
+    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         super.init(frame: .zero)
-        add.isBordered = true
+        add?.isBordered = true
         let searchControl: NSView
+        if add == nil { search.controlSize = .large }
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
-            glass.cornerRadius = add.fittingSize.height / 2
+            glass.cornerRadius = (add?.fittingSize.height ?? search.intrinsicContentSize.height) / 2
             let searchRow = NSStackView(views: [search])
             searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
             search.drawsBackground = false
             glass.contentView = searchRow
             searchControl = glass
-            add.bezelStyle = .glass
-            add.borderShape = .capsule
+            add?.bezelStyle = .glass
+            add?.borderShape = .capsule
         } else {
             searchControl = search
-            add.bezelStyle = .push
+            add?.bezelStyle = .push
         }
         searchControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let toolbar = NSStackView(views: [searchControl, add])
+        let toolbar = NSStackView(views: [searchControl] + (add.map { [$0] } ?? []))
         toolbar.alignment = .centerY
         toolbar.spacing = 8
-        toolbar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        searchControl.heightAnchor.constraint(equalTo: add.heightAnchor).isActive = true
+        let inset: CGFloat = add == nil ? 12 : 8
+        toolbar.edgeInsets = NSEdgeInsets(top: add == nil ? 14 : 6, left: inset, bottom: 6, right: inset)
+        if let add {
+            searchControl.heightAnchor.constraint(equalTo: add.heightAnchor).isActive = true
+        }
 
         let content: NSView
         if #available(macOS 26.0, *) {
@@ -66,7 +70,7 @@ private final class FilesPane: NSView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError("FilesPane requires AppKit controls") }
+    required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
 }
 
 @MainActor
@@ -77,5 +81,5 @@ public func makeFilesPane(
     let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
     let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
     let add = Unmanaged<NSButton>.fromOpaque(addPointer).takeUnretainedValue()
-    return Unmanaged.passRetained(FilesPane(scroll: scroll, search: search, add: add)).toOpaque()
+    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add)).toOpaque()
 }

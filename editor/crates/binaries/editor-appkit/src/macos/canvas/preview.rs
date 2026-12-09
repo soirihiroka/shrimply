@@ -105,11 +105,7 @@ impl State {
     pub fn sync_guides(&mut self, visible: bool) {
         self.guides_visible = visible;
         if let Some(button) = &self.guide_button {
-            super::super::layout::set_toggle_selected(
-                button,
-                visible,
-                super::super::layout::ToggleStyle::Solid,
-            );
+            super::super::layout::set_toggle_selected(button, visible);
         }
     }
 }
@@ -248,18 +244,13 @@ impl CanvasView {
                 super::super::layout::set_toggle_selected(
                     button,
                     self.ivars().session.performance_inspector_active(),
-                    super::super::layout::ToggleStyle::Solid,
                 );
             }
             if update.toolbar_changed {
                 preview.sync_loading(media.toolbar());
                 let text = media.text_selection_toolbar();
                 preview.text_selection.setHidden(!text.available);
-                crate::macos::layout::set_toggle_selected(
-                    &preview.text_selection,
-                    text.enabled,
-                    crate::macos::layout::ToggleStyle::Solid,
-                );
+                crate::macos::layout::set_toggle_selected(&preview.text_selection, text.enabled);
                 preview
                     .text_indicator
                     .set_tint(preview.text_selection.contentTintColor().as_deref());

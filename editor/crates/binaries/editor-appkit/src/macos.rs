@@ -467,11 +467,11 @@ define_class!(
                 let start = split.convertPoint_toView(position, None);
                 let mut end = start;
                 if stacked {
-                    end.y += 46.0;
+                    end.y -= 46.0;
                 } else {
                     end.x += 46.0;
                 }
-                let target = content.hitTest(content.superview().unwrap().convertPoint_fromView(start, None))
+                let target = content.hitTest(unsafe { content.superview() }.unwrap().convertPoint_fromView(start, None))
                     .expect("active divider is in the window");
                 assert!(std::ptr::eq(&*target, &***split), "editor hit {target:?} instead of the Scopes splitter");
                 let extent = || if stacked { scope.frame().size.height } else { scope.frame().size.width };

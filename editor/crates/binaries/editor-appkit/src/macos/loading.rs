@@ -335,7 +335,11 @@ impl Editor {
         if std::env::var_os("SHRIMPLY_VERIFY_SCOPE_DIVIDER").is_some() {
             unsafe {
                 NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                    0.8, self, sel!(verifyScopeDivider:), None, false,
+                    0.8,
+                    self,
+                    sel!(verifyScopeDivider:),
+                    None,
+                    false,
                 );
             }
         }

@@ -62,11 +62,7 @@ impl SideRail {
         ..Self::GTK
     };
     pub const APPKIT: Self = Self {
-        slot_size: 28,
-        compact_slot_size: 28,
-        padding: 6,
         content_padding: 0,
-        radius: 7,
         ..Self::GTK
     };
     pub const ANDROID: Self = Self {

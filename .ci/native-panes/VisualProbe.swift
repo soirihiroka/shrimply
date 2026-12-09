@@ -34,11 +34,10 @@ struct Main {
             let addressLabel = NSTextField(labelWithString: "https://compute.example")
             let radio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
             radio.state = .on
-            radio.setContentHuggingPriority(.required, for: .horizontal)
-            radio.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let list = NSStackView(views: [addressLabel, radio])
-            list.orientation = .horizontal
-            list.spacing = 6
+            let labels = NSStackView(views: [addressLabel])
+            labels.orientation = .vertical
+            labels.alignment = .leading
+            let list = Unmanaged<NSView>.fromOpaque(makeSettingsListRow(pointer(labels), pointer(radio), true)).takeRetainedValue()
             list.frame = NSRect(x: 16, y: 206, width: 440, height: 24)
             titleLabel.frame = NSRect(x: 16, y: 242, width: 380, height: 24)
             form.addSubview(titleLabel)
@@ -54,8 +53,12 @@ struct Main {
             let sidebar = bitmap.colorAt(x: bitmap.pixelsWide / 6, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
             let body = bitmap.colorAt(x: bitmap.pixelsWide * 3 / 5, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
             precondition(abs(sidebar.redComponent - body.redComponent) >= 0.04, "Sidebar and content are too close: \(sidebar) \(body)")
-            precondition(abs(addressLabel.convert(addressLabel.bounds, to: form).minX - titleLabel.frame.minX) < 1)
-            precondition(radio.convert(radio.bounds, to: form).minX > addressLabel.convert(addressLabel.bounds, to: form).maxX)
+            list.layoutSubtreeIfNeeded()
+            let labelX = addressLabel.convert(addressLabel.bounds, to: form).minX
+            let buttonX = radio.convert(radio.bounds, to: form).minX
+            print("Server row label x \(labelX), plain label x \(titleLabel.frame.minX), radio x \(buttonX)")
+            precondition(abs(labelX - titleLabel.frame.minX) < 1, "Server text moved from its leading alignment")
+            precondition(buttonX > labelX + 300, "Server radio is not at the trailing edge")
             try capture(sheet, "settings-\(name)")
             parent.endSheet(sheet)
             wait()

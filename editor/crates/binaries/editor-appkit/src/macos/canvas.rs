@@ -644,7 +644,7 @@ impl CanvasView {
                 PaintTool::OnionNext => state.onion_next,
                 PaintTool::Smaller | PaintTool::Larger | PaintTool::Palette => false,
             });
-            super::layout::set_toggle_selected(button, selected, super::layout::ToggleStyle::Solid);
+            super::layout::set_toggle_selected(button, selected);
         }
     }
 
@@ -666,11 +666,7 @@ impl CanvasView {
             shrimply_timeline_nori::TimelineTools::new(self.ivars().session.preferences.clone())
                 .state();
         for (tool, button) in tools.iter() {
-            super::layout::set_toggle_selected(
-                button,
-                tool.active(state),
-                super::layout::ToggleStyle::Grouped,
-            );
+            super::layout::set_toggle_selected(button, tool.active(state));
         }
     }
     fn update_pointer(&self, point: panko::Vec2) {
