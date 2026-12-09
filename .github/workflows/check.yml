@@ -135,6 +135,19 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Measure SVG and icon pixels
+        if: matrix.platform == 'linux'
+        env:
+          IKA_SVG_PROBE_PPM: ${{ runner.temp }}/ika-svg.ppm
+        run: nix develop .#gtk --accept-flake-config --command make test "ARGS=-p ika --features icon-draw,svg --test svg_quality -- --nocapture"
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.platform == 'linux'
+        with:
+          name: ika-svg-gpu-sample
+          path: ${{ runner.temp }}/ika-svg.ppm
+          if-no-files-found: ignore
+
       - name: Check
         run: ${{ matrix.command }}
 
