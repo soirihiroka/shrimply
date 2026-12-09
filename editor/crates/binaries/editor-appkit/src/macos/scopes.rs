@@ -1,17 +1,19 @@
-use super::{Editor, canvas, layout, layout_split::animate_collapse};
+use super::{Editor, canvas, inspector_split, layout, layout_split::animate_panel};
 use ika::gpu::{
     canvas::Canvas,
     waveform::{Mode, Options, Waveform},
     wgpu::TextureView,
 };
-use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
-    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
-    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
-    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSView,
+    NSAnimatablePropertyContainer, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSGestureRecognizerState, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
+    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
 };
-use objc2_foundation::{NSInsetRect, NSObjectProtocol, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSInsetRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
+};
 use shrimply_components_core::layout::{SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked};
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
@@ -19,19 +21,32 @@ use std::cell::{Cell, RefCell};
 
 const DIVIDER_GRAB_MARGIN: f64 = 5.0;
 
+#[derive(Default)]
+struct DividerState {
+    animating: Cell<bool>,
+    generation: Cell<u64>,
+}
+
 define_class!(
-    #[unsafe(super(NSSplitViewController))]
+    #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    struct ScopesController;
+    #[ivars = DividerState]
+    struct ScopesDivider;
 
-    unsafe impl NSObjectProtocol for ScopesController {}
+    unsafe impl NSObjectProtocol for ScopesDivider {}
 
-    impl ScopesController {
+    unsafe impl NSSplitViewDelegate for ScopesDivider {
         #[unsafe(method(splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:))]
-        fn divider_rect(&self, split: &NSSplitView, proposed: NSRect, drawn: NSRect, index: isize) -> NSRect {
-            let rect: NSRect = unsafe {
-                msg_send![super(self), splitView: split, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAtIndex: index]
-            };
+        fn divider_rect(
+            &self,
+            split: &NSSplitView,
+            rect: NSRect,
+            _drawn: NSRect,
+            _index: isize,
+        ) -> NSRect {
+            if self.ivars().animating.get() {
+                return NSRect::ZERO;
+            }
             if rect.is_empty() {
                 return rect;
             }
@@ -41,12 +56,43 @@ define_class!(
                 NSInsetRect(rect, 0.0, -DIVIDER_GRAB_MARGIN)
             }
         }
+
+        #[unsafe(method(splitView:constrainSplitPosition:ofSubviewAt:))]
+        fn constrain_position(&self, split: &NSSplitView, position: f64, _index: isize) -> f64 {
+            let total = extent_of(split.bounds().size, !split.isVertical());
+            let available = (total - split.dividerThickness()).max(0.0);
+            available
+                - scope_extent(
+                    split,
+                    (available - position).max(f64::from(SCOPES_MIN_EXTENT)),
+                )
+        }
+
+        #[unsafe(method(splitView:shouldAdjustSizeOfSubview:))]
+        fn resize_preview(&self, split: &NSSplitView, view: &NSView) -> bool {
+            split
+                .arrangedSubviews()
+                .firstObject()
+                .is_some_and(|preview| std::ptr::eq(&*preview, view))
+        }
     }
 );
 
+fn extent_of(size: NSSize, stacked: bool) -> f64 {
+    if stacked { size.height } else { size.width }
+}
+
+fn scope_extent(split: &NSSplitView, preferred: f64) -> f64 {
+    let stacked = !split.isVertical();
+    let total = extent_of(split.bounds().size, stacked);
+    f64::from(scopes_extent(total as f32, stacked, preferred as f32))
+}
+
 pub(super) struct Scopes {
-    pub split: Retained<NSSplitViewController>,
-    item: Retained<NSSplitViewItem>,
+    pub split: Retained<NSSplitView>,
+    divider: Retained<ScopesDivider>,
+    viewer: Retained<NSView>,
+    pane: Retained<NSView>,
     view: Retained<NSView>,
     menu: Retained<NSMenu>,
     shown: Cell<bool>,
@@ -99,27 +145,23 @@ impl Scopes {
         };
         view.addGestureRecognizer(&press);
 
-        let split: Retained<ScopesController> =
-            unsafe { msg_send![ScopesController::alloc(mtm), init] };
-        split.splitView().setVertical(true);
-        split
-            .splitView()
-            .setDividerStyle(NSSplitViewDividerStyle::Thin);
-        let video = layout::split_item(viewer, mtm);
-        let background = layout::filled_pane(&view, &NSColor::blackColor(), mtm);
-        let item = layout::split_item(&background, mtm);
-        item.setCanCollapse(true);
-        item.setHoldingPriority(NSLayoutPriorityDefaultHigh);
-        item.setCollapseBehavior(
-            NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView,
-        );
-        split.addSplitViewItem(&video);
-        split.addSplitViewItem(&item);
-        item.setCollapsed(true);
+        let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), NSRect::ZERO);
+        split.setVertical(true);
+        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        let viewer = inspector_split::pane(viewer, mtm);
+        let pane = layout::filled_pane(&view, &NSColor::blackColor(), mtm).into_super();
+        split.addArrangedSubview(&viewer);
+        split.addArrangedSubview(&pane);
+        pane.setHidden(true);
+        let divider = ScopesDivider::alloc(mtm).set_ivars(DividerState::default());
+        let divider: Retained<ScopesDivider> = unsafe { msg_send![super(divider), init] };
+        split.setDelegate(Some(ProtocolObject::from_ref(&*divider)));
 
         Self {
-            split: split.into_super(),
-            item,
+            split,
+            divider,
+            viewer,
+            pane,
             view,
             menu,
             shown: Cell::new(false),
@@ -134,12 +176,7 @@ impl Scopes {
     pub(super) fn toggle(&self) {
         self.update_orientation();
         self.remember_extent();
-        let shown = if self.fullscreen.get() {
-            !self.shown.get()
-        } else {
-            self.item.isCollapsed()
-        };
-        self.shown.set(shown);
+        self.shown.set(!self.shown.get());
         self.apply_visibility(true);
     }
 
@@ -147,7 +184,6 @@ impl Scopes {
         if self.fullscreen.replace(fullscreen) != fullscreen {
             if fullscreen {
                 self.remember_extent();
-                self.shown.set(!self.item.isCollapsed());
             }
             self.apply_visibility(false);
         }
@@ -155,13 +191,63 @@ impl Scopes {
 
     fn apply_visibility(&self, animate: bool) {
         let shown = self.shown.get() && !self.fullscreen.get();
-        if shown {
-            self.set_preferred_extent();
-        }
-        if animate {
-            animate_collapse(&self.item, !shown, None);
+        let stacked = !self.split.isVertical();
+        let size = self.split.bounds().size;
+        let total = extent_of(size, stacked);
+        let scope = if shown {
+            scope_extent(
+                &self.split,
+                f64::from(self.saved_extent.get()[usize::from(stacked)]),
+            )
         } else {
-            self.item.setCollapsed(!shown);
+            0.0
+        };
+        let position = (total - scope).max(0.0);
+        let viewer_extent = if shown {
+            (position - self.split.dividerThickness()).max(0.0)
+        } else {
+            position
+        };
+        let (viewer, pane) = if stacked {
+            (
+                NSRect::new(NSPoint::ZERO, NSSize::new(size.width, viewer_extent)),
+                NSRect::new(NSPoint::new(0.0, position), NSSize::new(size.width, scope)),
+            )
+        } else {
+            (
+                NSRect::new(NSPoint::ZERO, NSSize::new(viewer_extent, size.height)),
+                NSRect::new(NSPoint::new(position, 0.0), NSSize::new(scope, size.height)),
+            )
+        };
+        let state = self.divider.ivars();
+        let generation = state.generation.get().wrapping_add(1);
+        state.generation.set(generation);
+        state.animating.set(animate);
+        if animate {
+            if shown {
+                self.pane.setHidden(false);
+            }
+            let viewer_view = self.viewer.clone();
+            let scope_view = self.pane.clone();
+            let divider = self.divider.clone();
+            let scope_to_hide = self.pane.clone();
+            let completion = block2::RcBlock::new(move || {
+                if divider.ivars().generation.get() == generation {
+                    scope_to_hide.setHidden(!shown);
+                    divider.ivars().animating.set(false);
+                }
+            });
+            animate_panel(
+                move || {
+                    viewer_view.animator().setFrame(viewer);
+                    scope_view.animator().setFrame(pane);
+                },
+                Some(&completion),
+            );
+        } else {
+            self.pane.setHidden(!shown);
+            self.viewer.setFrame(viewer);
+            self.pane.setFrame(pane);
         }
         if shown && let Some(drawing) = self.drawing.borrow_mut().as_mut() {
             drawing.presented = None;
@@ -169,33 +255,16 @@ impl Scopes {
     }
 
     fn remember_extent(&self) {
-        if !self.item.isCollapsed() {
-            let stacked = !self.split.splitView().isVertical();
-            let size = self.view.bounds().size;
+        if self.shown.get() && !self.pane.isHidden() && !self.divider.ivars().animating.get() {
+            let stacked = !self.split.isVertical();
             let mut saved = self.saved_extent.get();
-            saved[usize::from(stacked)] = if stacked { size.height } else { size.width } as f32;
+            saved[usize::from(stacked)] = extent_of(self.pane.frame().size, stacked) as f32;
             self.saved_extent.set(saved);
         }
     }
 
-    fn set_preferred_extent(&self) -> (f64, f64) {
-        let split = self.split.splitView();
-        let stacked = !split.isVertical();
-        let size = split.bounds().size;
-        let total = if stacked { size.height } else { size.width };
-        let extent = f64::from(scopes_extent(
-            total as f32,
-            stacked,
-            self.saved_extent.get()[usize::from(stacked)],
-        ));
-        if total > 0.0 {
-            self.item.setPreferredThicknessFraction(extent / total);
-        }
-        (total, extent)
-    }
-
     fn update_orientation(&self) {
-        let split = self.split.splitView();
+        let split = &self.split;
         let size = split.bounds().size;
         if self.layout_size.replace(size) == size {
             return;
@@ -206,18 +275,17 @@ impl Scopes {
             self.remember_extent();
             split.setVertical(!stacked);
         }
-        let total = if stacked { size.height } else { size.width };
-        let limit = scopes_extent(total as f32, stacked, f32::MAX);
-        self.item
-            .setMinimumThickness(f64::from(SCOPES_MIN_EXTENT.min(limit)));
-        self.item.setMaximumThickness(f64::from(limit));
-        if changed && !self.item.isCollapsed() {
-            let (total, extent) = self.set_preferred_extent();
-            split.adjustSubviews();
-            split.setPosition_ofDividerAtIndex(
-                (total - extent - split.dividerThickness()).max(0.0),
-                0,
-            );
+        if changed || self.pane.isHidden() || self.divider.ivars().animating.get() {
+            self.apply_visibility(false);
+        } else {
+            let extent = extent_of(self.pane.frame().size, stacked);
+            let clamped = scope_extent(split, extent);
+            if extent != clamped {
+                split.setPosition_ofDividerAtIndex(
+                    (extent_of(size, stacked) - clamped - split.dividerThickness()).max(0.0),
+                    0,
+                );
+            }
         }
     }
 
