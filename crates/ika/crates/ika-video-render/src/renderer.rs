@@ -46,7 +46,7 @@ pub use video_surface::decoder_backend;
 
 use ash::vk::{self, Handle};
 use device::Device;
-use shrimply_render_core::Nv12LayerParams;
+use shrimply_render_core::{Nv12LayerParams, Region};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -762,6 +762,34 @@ impl Renderer {
         background: u32,
         transforms: &[shrimply_render_core::math::Mat3],
     ) -> Result<Frame, String> {
+        self.composite_region_with_transforms(
+            layers,
+            Region::full([width, height]),
+            background,
+            transforms,
+        )
+    }
+
+    pub fn composite_region(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+    ) -> Result<Frame, String> {
+        if !region.fits([u32::MAX; 2]) {
+            return Err("Invalid RGBA composition region".into());
+        }
+        self.composite_region_with_transforms(layers, region, background, &[])
+    }
+
+    fn composite_region_with_transforms(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+        transforms: &[shrimply_render_core::math::Mat3],
+    ) -> Result<Frame, String> {
+        let [width, height] = region.size;
         if transforms.iter().any(|transform| !transform.is_finite()) {
             return Err("Vulkan motion transforms must be finite".into());
         }
@@ -835,9 +863,10 @@ impl Renderer {
             parameters.push(params);
             resources.push(buffer.clone());
         }
-        let aligned = parameters
-            .iter()
-            .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
+        let aligned = region.origin == [0; 2]
+            && parameters
+                .iter()
+                .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
         let normal = !aligned
             && parameters
                 .iter()
@@ -858,6 +887,9 @@ impl Renderer {
         let layers = self.upload(bytes)?;
         let layers_address = layers.address();
         resources.push(layers);
+        if !normal && region.origin != [0; 2] {
+            return Err("Offset composition requires normal RGBA sampling".into());
+        }
         let transforms_address = if normal || aligned || transforms.is_empty() {
             0
         } else {
@@ -884,19 +916,24 @@ impl Renderer {
             .set("background", &background.to_ne_bytes())?;
         if normal {
             arguments.specialization = 0;
-            if parameters.first().is_some_and(|base| {
-                base.kind == shrimply_render_core::LayerKind::RgbaOpaque
-                    && base.opacity >= 1.
-                    && shrimply_render_core::aligned_rgba_region(base, [width, height]).is_some_and(
-                        |region| region.origin == [0, 0] && region.size == [width, height],
-                    )
-            }) {
+            if region.origin == [0; 2]
+                && parameters.first().is_some_and(|base| {
+                    base.kind == shrimply_render_core::LayerKind::RgbaOpaque
+                        && base.opacity >= 1.
+                        && shrimply_render_core::aligned_rgba_region(base, [width, height])
+                            .is_some_and(|region| {
+                                region.origin == [0, 0] && region.size == [width, height]
+                            })
+                })
+            {
                 arguments.specialization = OPAQUE_BASE;
                 shrimply_profiling::increment("Vulkan rendering / Full opaque backdrops");
             }
             arguments
                 .set("width", &width.to_ne_bytes())?
-                .set("height", &height.to_ne_bytes())?;
+                .set("height", &height.to_ne_bytes())?
+                .set("origin_x", &region.origin[0].to_ne_bytes())?
+                .set("origin_y", &region.origin[1].to_ne_bytes())?;
             let submission = unsafe {
                 self.dispatch(arguments, resources, [width as usize, height as usize, 1])
             }?;
