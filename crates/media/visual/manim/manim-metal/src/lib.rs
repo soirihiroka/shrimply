@@ -16,15 +16,14 @@ pub struct Frame {
 
 impl Renderer {
     pub fn new(metal: &MetalRenderer) -> Result<Self, String> {
-        let (device, queue) = webgpu::for_device(metal.device())?;
+        let (device, queue) = webgpu::for_queue(metal.device(), metal.queue())?;
         Ok(Self {
             shared: SharedRenderer::from_device(device, queue),
             targets: HashMap::new(),
         })
     }
 
-    /// Returns GPU storage only. Rendering and texture transfer complete on this
-    /// worker before the consumer reads it or the target is reused.
+    /// The shared Metal queue orders the GPU transfer before composition.
     pub fn render(
         &mut self,
         metal: &MetalRenderer,
@@ -72,18 +71,14 @@ impl Renderer {
         self.shared
             .encode(slot, animation, frame, texture.clone(), &mut encoder)?;
         webgpu::copy_rgba_to_buffer(&self.shared.device, &mut encoder, &texture, &buffer)?;
-        let submission = self
-            .shared
+        self.shared
             .queue
             .submit([encoder.finish()])
             .ok_or("Manim Metal submission failed")?;
         self.shared
             .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            })
-            .map_err(|e| format!("Wait for Manim Metal handoff: {e}"))?;
+            .poll(wgpu::PollType::Poll)
+            .map_err(|e| format!("Poll Manim Metal handoff: {e}"))?;
         Ok(Frame {
             buffer,
             row_bytes: row_bytes as usize,

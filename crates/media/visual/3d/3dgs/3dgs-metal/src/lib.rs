@@ -3,14 +3,14 @@
 use std::{mem::size_of, ptr::NonNull};
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSRange, NSString};
 use objc2_metal::{
-    MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
-    MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState,
-    MTLDevice, MTLFunction, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
+    MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice,
+    MTLDrawPrimitivesIndirectArguments, MTLFunction, MTLLibrary, MTLLoadAction, MTLOrigin,
+    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction,
+    MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
 };
 
 include!(concat!(env!("OUT_DIR"), "/gaussian_metal.rs"));
@@ -24,6 +24,7 @@ const OUTPUT_ROW_ALIGNMENT: usize = 256;
 pub struct Rendered {
     pub buffer: shrimply_render_metal::Buffer,
     pub row_bytes: usize,
+    pub submission: shrimply_render_metal::Submission,
 }
 
 pub struct Renderer {
@@ -162,14 +163,23 @@ impl Renderer {
         let output = metal.allocate(output_size)?;
 
         let uploaded = self.uploaded.as_ref().expect("Gaussian cloud was uploaded");
-        uploaded
-            .draw_indirect
-            .write_bytes(bytes_slice(&[4_u32, 0, 0, 0]))?;
         let command = metal
             .queue()
             .commandBuffer()
             .ok_or("Could not create Gaussian Metal command buffer")?;
         let target = self.target.as_ref().expect("Gaussian target was allocated");
+        let reset = command
+            .blitCommandEncoder()
+            .ok_or("Could not reset Gaussian Metal draw count")?;
+        reset.fillBuffer_range_value(
+            uploaded.draw_indirect.metal(),
+            NSRange::new(
+                std::mem::offset_of!(MTLDrawPrimitivesIndirectArguments, instanceCount),
+                size_of::<u32>(),
+            ),
+            0,
+        );
+        reset.endEncoding();
 
         self.encode_compute(
             &command,
@@ -225,7 +235,7 @@ impl Renderer {
         self.encode_resolve(&command, uploaded, &uniform_buffer, target, width, height)?;
         let blit = command
             .blitCommandEncoder()
-            .ok_or("Could not create Gaussian Metal readback encoder")?;
+            .ok_or("Could not create Gaussian Metal transfer encoder")?;
         unsafe {
             blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                 &target.color,
@@ -241,16 +251,10 @@ impl Renderer {
         }
         blit.endEncoding();
         command.commit();
-        command.waitUntilCompleted();
-        if command.status() == MTLCommandBufferStatus::Error {
-            return Err(command.error().map_or_else(
-                || "Gaussian Metal command failed".to_string(),
-                |error| format!("Gaussian Metal command failed: {error}"),
-            ));
-        }
         Ok(Rendered {
             buffer: output,
             row_bytes,
+            submission: shrimply_render_metal::Submission::new(command, Vec::new()),
         })
     }
 

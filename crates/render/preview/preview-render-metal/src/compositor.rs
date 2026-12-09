@@ -672,6 +672,7 @@ impl Compositor {
                             plan.height,
                             &plan.params,
                         )?;
+                    effect_submissions.push(rendered.submission);
                     (rendered.buffer, Some(rendered.row_bytes))
                 }
                 Source::Obj(plan) => {
@@ -707,6 +708,7 @@ impl Compositor {
                                 }
                             }),
                         )?;
+                    effect_submissions.push(rendered.submission);
                     (rendered.buffer, Some(rendered.row_bytes))
                 }
                 Source::Manim(frame) => {

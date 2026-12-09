@@ -1,15 +1,6 @@
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{MTLCommandQueue, MTLDevice};
 
-pub fn for_device(
-    native: &Retained<ProtocolObject<dyn MTLDevice>>,
-) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    let queue = native
-        .newCommandQueue()
-        .ok_or("create shared Metal queue")?;
-    for_queue(native, &queue)
-}
-
 pub fn for_queue(
     native: &Retained<ProtocolObject<dyn MTLDevice>>,
     queue: &Retained<ProtocolObject<dyn MTLCommandQueue>>,
