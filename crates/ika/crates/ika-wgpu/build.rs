@@ -44,7 +44,12 @@ fn compile() {
         );
         if matches!(
             module,
-            "geometry" | "stroke" | "transparency" | "waveform" | "backdrop_blur" | "material_layer"
+            "geometry"
+                | "stroke"
+                | "transparency"
+                | "waveform"
+                | "backdrop_blur"
+                | "material_layer"
         ) {
             std::fs::write(
                 output.join(format!("{module}_bindings.rs")),

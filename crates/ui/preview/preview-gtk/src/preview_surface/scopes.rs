@@ -126,8 +126,14 @@ fn attach_mode_menu(content: &gtk::Box, area: &gtk::GLArea) -> gio::SimpleAction
     content.insert_action_group("scopes", Some(&actions));
 
     let menu = gio::Menu::new();
-    menu.append(Some(tr!("Waveform").as_ref()), Some("scopes.mode::waveform"));
-    menu.append(Some(tr!("RGB Parade").as_ref()), Some("scopes.mode::parade"));
+    menu.append(
+        Some(tr!("Waveform").as_ref()),
+        Some("scopes.mode::waveform"),
+    );
+    menu.append(
+        Some(tr!("RGB Parade").as_ref()),
+        Some("scopes.mode::parade"),
+    );
     let popup = move |gesture: &gtk::Gesture, x, y| {
         if let Some(area) = gesture.widget().and_downcast::<gtk::GLArea>() {
             gesture.set_state(gtk::EventSequenceState::Claimed);

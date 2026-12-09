@@ -514,7 +514,7 @@ impl Scene {
         self.media_refresh.redraw.get()
             || self.suspended
             || self.viewport.size() != size
-            || self.last_playhead_position != Some(player_state::snapshot(&self.player).position)
+            || self.last_playhead_position != Some(player_state::current_time(&self.player))
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
             || shrimply_editor_state::live_state::is_recording()

@@ -36,7 +36,7 @@ pub fn draw_import_preview(
                 import::VisualMediaKind::Gif | import::VisualMediaKind::AnimatedImage => {
                     Icon("layers-symbolic")
                 }
-                import::VisualMediaKind::Svg => Icon("boxy-svg-symbolic"),
+                import::VisualMediaKind::Svg => Icon("draw-symbolic"),
                 import::VisualMediaKind::Pdf => Icon("rich-text-symbolic"),
                 import::VisualMediaKind::Manim => Icon("manim-symbolic"),
                 import::VisualMediaKind::Ebi => Icon("code-symbolic"),

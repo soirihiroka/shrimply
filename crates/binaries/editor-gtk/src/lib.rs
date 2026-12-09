@@ -183,7 +183,7 @@ fn build_ui(
         audio_levels,
         property_clipboard.clone(),
     );
-    let (video_player, scopes_toggle) = video_player::new(
+    let (video_player, scope_action) = video_player::new(
         project.clone(),
         player_state.clone(),
         playback_performance,
@@ -252,11 +252,28 @@ fn build_ui(
         matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
     });
     let (header_bar, title) = header_bar(window, &session, history_supported);
-    let inspector_toggle = gtk::ToggleButton::builder()
-        .active(editor_layout.inspector_visible)
-        .icon_name("sidebar-show-symbolic")
-        .tooltip_text(tr!("Toggle Inspector").as_ref())
-        .build();
+    let [inspector_toggle, timeline_toggle, scopes_toggle] = [
+        (
+            "sidebar-show-symbolic",
+            tr!("Toggle Inspector"),
+            editor_layout.inspector_visible,
+        ),
+        (
+            "bottom-sheet-symbolic",
+            tr!("Toggle Timeline"),
+            editor_layout.timeline_visible,
+        ),
+        ("sidebar-show-right-symbolic", tr!("Toggle Scopes"), false),
+    ]
+    .map(|(icon, tooltip, active)| {
+        gtk::ToggleButton::builder()
+            .icon_name(icon)
+            .tooltip_text(tooltip.as_ref())
+            .active(active)
+            .build()
+    });
+    window.add_action(&scope_action);
+    scopes_toggle.set_action_name(Some("win.scopes"));
     let performance =
         gtk::gio::SimpleAction::new_stateful("performance", None, &false.to_variant());
     performance.connect_activate({
@@ -298,11 +315,6 @@ fn build_ui(
         &preferences,
     );
     layout.set_start_child(Some(&inspector_host));
-    let timeline_toggle = gtk::ToggleButton::builder()
-        .active(editor_layout.timeline_visible)
-        .icon_name("bottom-sheet-symbolic")
-        .tooltip_text(tr!("Toggle Timeline").as_ref())
-        .build();
     connect_panel_toggle(
         &timeline_toggle,
         &layout,
