@@ -2,15 +2,60 @@ import AppKit
 import SwiftUI
 
 @MainActor
+private final class SettingsSearch: NSStackView {
+    private let field: NSSearchField
+    private let toggle = NSButton()
+
+    init(_ field: NSSearchField) {
+        self.field = field
+        super.init(frame: .zero)
+        orientation = .horizontal
+        spacing = 6
+        toggle.isBordered = false
+        toggle.target = self
+        toggle.action = #selector(toggleSearch)
+        toggle.keyEquivalent = "f"
+        toggle.keyEquivalentModifierMask = .command
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        addArrangedSubview(toggle)
+        addArrangedSubview(field)
+        setExpanded(false)
+        addArrangedSubview(NSView())
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(_:)") }
+
+    @objc private func toggleSearch() {
+        setExpanded(field.isHidden)
+    }
+
+    private func setExpanded(_ expanded: Bool) {
+        let label = field.placeholderString ?? ""
+        toggle.image = NSImage(systemSymbolName: expanded ? "xmark" : "magnifyingglass",
+                               accessibilityDescription: label)
+        toggle.setAccessibilityLabel(label)
+        toggle.toolTip = label
+        field.isHidden = !expanded
+        if expanded {
+            window?.makeFirstResponder(field)
+        } else if !field.stringValue.isEmpty {
+            field.stringValue = ""
+            field.sendAction(field.action, to: field.target)
+        }
+    }
+}
+
+@MainActor
 @_cdecl("shrimply_settings_layout")
 public func layoutSettings(
     _ windowPointer: UnsafeRawPointer, _ navigationPointer: UnsafeRawPointer,
-    _ formPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ donePointer: UnsafeRawPointer
+    _ formPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ donePointer: UnsafeRawPointer,
+    _ resetPointer: UnsafeRawPointer?
 ) {
     let window = Unmanaged<NSWindow>.fromOpaque(windowPointer).takeUnretainedValue()
     let navigation = Unmanaged<NSScrollView>.fromOpaque(navigationPointer).takeUnretainedValue()
     let form = Unmanaged<NSView>.fromOpaque(formPointer).takeUnretainedValue()
-    let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
+    let search = SettingsSearch(Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue())
     let done = Unmanaged<NSButton>.fromOpaque(donePointer).takeUnretainedValue()
     let bounds = window.contentView!.bounds
     let content = NSView(frame: bounds)
@@ -69,6 +114,17 @@ public func layoutSettings(
         done.centerYAnchor.constraint(equalTo: footer.bottomAnchor, constant: 32),
         done.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
     ])
+    if let resetPointer {
+        let reset = Unmanaged<NSButton>.fromOpaque(resetPointer).takeUnretainedValue()
+        reset.translatesAutoresizingMaskIntoConstraints = false
+        reset.controlSize = .large
+        content.addSubview(reset)
+        NSLayoutConstraint.activate([
+            reset.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8),
+            reset.centerYAnchor.constraint(equalTo: done.centerYAnchor),
+        ])
+    }
+
 }
 
 @MainActor
@@ -83,13 +139,14 @@ public func createSettingsForm() -> UnsafeMutableRawPointer {
 @_cdecl("shrimply_settings_form_update")
 public func updateSettingsForm(
     _ host: UnsafeRawPointer, _ page: UnsafeRawPointer, _ sections: UnsafeRawPointer, _ section: Int,
-    _ scrollRequest: UInt64
+    _ row: Int, _ scrollRequest: UInt64
 ) {
     let view = settingsHost(host)
     view.rootView = SettingsForm(
         page: Unmanaged<NSString>.fromOpaque(page).takeUnretainedValue() as String,
         sections: Unmanaged<NSArray>.fromOpaque(sections).takeUnretainedValue() as? [[Any]] ?? [],
         targetSection: section,
+        targetRow: row,
         scrollRequest: scrollRequest,
         editor: view.rootView.editor
     )
@@ -183,9 +240,11 @@ public func makeListControls(
 
 @MainActor
 private struct SettingsForm: View {
+    private struct RowID: Hashable { let section: Int; let row: Int }
     var page = ""
     var sections: [[Any]] = []
     var targetSection = -1
+    var targetRow = -1
     var scrollRequest: UInt64 = 0
     @ObservedObject var editor = SettingsEditor()
 
@@ -220,7 +279,11 @@ private struct SettingsForm: View {
             }
             .onChange(of: scrollRequest, initial: true) {
                 if targetSection >= 0 {
-                    scroll.scrollTo(targetSection, anchor: .top)
+                    if targetRow >= 0 {
+                        scroll.scrollTo(RowID(section: targetSection, row: targetRow), anchor: .center)
+                    } else {
+                        scroll.scrollTo(targetSection, anchor: .top)
+                    }
                 }
             }
         }
@@ -235,7 +298,7 @@ private struct SettingsForm: View {
                     heading(section)
                         .font(.headline)
                     VStack(spacing: 0) {
-                        rows(section)
+                        rows(section, index: index)
                     }
                     .background(.fill.quaternary)
                     .clipShape(.rect(cornerRadius: 12))
@@ -243,7 +306,7 @@ private struct SettingsForm: View {
                 .id(index)
             } else {
                 Section {
-                    rows(section)
+                    rows(section, index: index)
                 } header: {
                     heading(section)
                 }
@@ -268,7 +331,7 @@ private struct SettingsForm: View {
         }
     }
 
-    private func rows(_ section: [Any]) -> some View {
+    private func rows(_ section: [Any], index: Int) -> some View {
         ForEach(section.indices.dropFirst(), id: \.self) { row in
             let parts = section[row] as? [Any] ?? []
             let inset = hasLists && !(parts.first is NSScrollView)
@@ -276,6 +339,7 @@ private struct SettingsForm: View {
                 Divider()
             }
             SettingsRow(parts: parts)
+                .id(RowID(section: index, row: row - 1))
                 .padding(.horizontal, inset ? 10 : 0)
                 .padding(.vertical, inset ? 8 : 0)
         }

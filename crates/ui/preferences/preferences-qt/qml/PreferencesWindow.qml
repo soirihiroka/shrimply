@@ -15,6 +15,11 @@ DesktopWindow {
     property var documentProvider: () => backend.settingsDocument()
     property var commandHandler: command => backend.applySettings(command)
     property var chordRecorder
+    property Component customPage
+    property bool searching: false
+    readonly property string categoryQuery: categorySearch.text
+    readonly property var results: document.search_results
+    readonly property bool showingResults: searching && Array.isArray(results)
     signal settingsClosed()
     property string serialized: ""
     property var document: ({})
@@ -97,6 +102,39 @@ DesktopWindow {
         return true
     }
 
+    function editSearch() {
+        searching = true
+        categorySearch.forceActiveFocus()
+    }
+
+    function closeSearch() {
+        if (categorySearch.text.length) {
+            categorySearch.clear()
+            send(Object.assign({}, document.search.command, {query: ""}))
+        }
+        searching = false
+    }
+
+    function openResult(result) {
+        const index = pages.findIndex(page => page.id === result.category)
+        if (index < 0)
+            return
+        selected = index
+        if (!wide)
+            closeSearch()
+        if (!customPage && result.section !== undefined) {
+            Qt.callLater(() => {
+                const section = sections.itemAt(result.section)
+                const target = result.row == null ? section : section?.rowAt(result.row) || section
+                if (target) {
+                    const flick = scroll.contentItem
+                    const point = target.mapToItem(pageContent, 0, 0)
+                    flick.contentY = flick.originY + Math.min(point.y, Math.max(0, flick.contentHeight - flick.height))
+                }
+            })
+        }
+    }
+
     function activateSetting(action) {
         if (action.editor?.shortcut) {
             recorder.settings = action.editor
@@ -112,6 +150,7 @@ DesktopWindow {
     }
 
     onClosing: {
+        closeSearch()
         if (document.close_command)
             send(document.close_command)
         if (document.pending)
@@ -198,7 +237,12 @@ DesktopWindow {
     Shortcut {
         sequence: StandardKey.Cancel
         enabled: !editor.visible && !recorder.visible && !notice.visible && !copilotLogin.visible
-        onActivated: root.close()
+        onActivated: root.searching ? root.closeSearch() : root.close()
+    }
+    Shortcut {
+        sequence: StandardKey.Find
+        enabled: !!root.document.search && !editor.visible && !recorder.visible && !notice.visible && !copilotLogin.visible
+        onActivated: root.editSearch()
     }
     Timer { interval: 400; repeat: true; running: root.visible || root.finishWhenIdle; onTriggered: root.refresh() }
 
@@ -206,54 +250,110 @@ DesktopWindow {
         anchors.fill: parent
         spacing: 0
 
-        TextField {
-            id: categorySearch
-            visible: !!root.document.search
+        RowLayout {
             Layout.fillWidth: true
-            Layout.margins: visible ? 12 : 0
-            placeholderText: root.document.search?.placeholder || ""
-            Accessible.name: placeholderText
-            onTextEdited: {
-                const results = root.pages.findIndex(page => page.id === root.document.search.results_page)
-                if (text.length && results >= 0)
-                    root.selected = results
-                root.send(Object.assign({}, root.document.search.command, {query: text}))
+            Layout.margins: 8
+
+            ToolButton {
+                text: root.document.search?.placeholder || ""
+                visible: !!text && !root.searching
+                icon.source: "qrc:/shrimply/icons/system-search-symbolic.svg"
+                display: AbstractButton.IconOnly
+                ToolTip.visible: hovered
+                ToolTip.text: text
+                onClicked: root.editSearch()
             }
+            TextField {
+                id: categorySearch
+                visible: root.searching
+                Layout.preferredWidth: 220
+                Layout.fillWidth: !root.wide
+                placeholderText: root.document.search?.placeholder || ""
+                Accessible.name: placeholderText
+                onTextEdited: root.send(Object.assign({}, root.document.search.command, {query: text}))
+                onAccepted: if (root.results?.length) root.openResult(root.results[0])
+            }
+            ToolButton {
+                visible: root.searching
+                text: root.backend.translate("Close")
+                icon.source: "qrc:/shrimply/icons/window-close-symbolic.svg"
+                display: AbstractButton.IconOnly
+                onClicked: root.closeSearch()
+            }
+            Item { Layout.fillWidth: true; visible: root.wide || !root.searching }
+            SettingsActionButton { settingsAction: root.document.header_action }
         }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
-            Pane {
-                visible: root.wide
+            ScrollView {
+                visible: root.wide || root.showingResults
                 Layout.fillHeight: true
-                Layout.preferredWidth: 192
-                padding: 12
-                background: null
+                Layout.fillWidth: !root.wide
+                Layout.preferredWidth: 212
+                padding: 8
+                clip: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                ColumnLayout {
+                Column {
                     width: parent.width
+                    Label {
+                        visible: root.showingResults && root.results?.length === 0
+                        width: parent.width
+                        padding: 8
+                        text: root.document.search?.empty || ""
+                        wrapMode: Text.Wrap
+                    }
                     Repeater {
-                        model: root.pages
+                        model: root.showingResults ? root.results : root.pages
                         ItemDelegate {
                             required property var modelData
                             required property int index
-                            Layout.fillWidth: true
+                            width: parent.width
                             text: modelData.label
                             icon.source: "qrc:/shrimply/icons/" + modelData.icon + ".svg"
-                            icon.color: modelData.color
-                            spacing: 10
-                            leftPadding: 12
-                            highlighted: root.selected === index
-                            onClicked: root.selected = index
+                            icon.color: modelData.color || palette.text
+                            highlighted: !root.showingResults && root.selected === index
+                            Accessible.description: modelData.context || ""
+                            ToolTip.visible: !!modelData.context && hovered
+                            ToolTip.text: modelData.context || ""
+                            onClicked: {
+                                if (root.showingResults)
+                                    root.openResult(modelData)
+                                else
+                                    root.selected = index
+                            }
                         }
                     }
                 }
             }
 
+            ColumnLayout {
+                visible: !!root.customPage && (root.wide || !root.showingResults)
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                AdaptiveComboBox {
+                    visible: !root.wide
+                    Layout.fillWidth: true
+                    model: root.pages.map(page => page.label)
+                    currentIndex: root.selected
+                    onActivated: index => root.selected = index
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    active: root.visible && !!root.customPage
+                    sourceComponent: root.customPage
+                }
+            }
+
             ScrollView {
                 id: scroll
+                visible: !root.customPage && (root.wide || !root.showingResults)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -282,7 +382,8 @@ DesktopWindow {
                         font.weight: Font.DemiBold
                     }
                     Repeater {
-                        model: root.page?.controls || []
+                        id: sections
+                        model: root.customPage ? [] : root.page?.controls || []
                         SettingsSection {
                             width: pageContent.innerWidth
                             suppressTitle: root.wide && modelData.label === root.page?.label
@@ -297,6 +398,7 @@ DesktopWindow {
         id: section
         required property var modelData
         property bool suppressTitle: false
+        function rowAt(index) { return rows.itemAt(index) }
         visible: !!modelData.header_action || (modelData.controls || []).length > 0
         spacing: 6
 

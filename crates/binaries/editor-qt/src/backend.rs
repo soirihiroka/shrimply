@@ -222,6 +222,9 @@ pub mod qobject {
         #[cxx_name = "licenseText"]
         fn license_text(self: Pin<&mut EditorBackend>) -> QString;
         #[qinvokable]
+        #[cxx_name = "projectNavigation"]
+        fn project_navigation(self: &EditorBackend, query: &QString) -> QString;
+        #[qinvokable]
         #[cxx_name = "shortcutDocument"]
         fn shortcut_document(self: &EditorBackend) -> QString;
         #[qinvokable]
@@ -880,6 +883,12 @@ impl qobject::EditorBackend {
 
     pub fn license_text(self: Pin<&mut Self>) -> QString {
         QString::from(include_str!("../../../../LICENSE"))
+    }
+
+    pub fn project_navigation(&self, query: &QString) -> QString {
+        QString::from(
+            shrimply_settings_ffi::project_navigation(&query.to_string(), false).to_string(),
+        )
     }
 
     pub fn shortcut_document(&self) -> QString {

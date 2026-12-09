@@ -459,6 +459,10 @@ impl Runtime {
                 project.borrow_mut().rename(name)?;
                 self.backend.snapshot()
             }
+            "project_settings_navigation" => Ok(shrimply_settings_ffi::project_navigation(
+                request["query"].as_str().unwrap_or_default(),
+                false,
+            )),
             "project_settings_dialog" => self.project_settings_dialog(request),
             "media_bin_search" | "media_bin_select" => self.media_bin_rows(request),
             "media_file_properties" => self.media_file_properties(request),

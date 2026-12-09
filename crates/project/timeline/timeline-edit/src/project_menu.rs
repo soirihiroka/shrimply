@@ -42,7 +42,7 @@ actions! {
     Undo, "undo", "Undo";
     Redo, "redo", "Redo";
     Preferences, "preferences", "Settings";
-    Shortcuts, "show-shortcuts", "Keyboard Shortcuts";
+    Shortcuts, "show-shortcuts", "Shortcuts";
     RestartService, "restart-service", "Restart Local Service";
     About, "about", "About Shrimply";
     Close, "close", "Close";

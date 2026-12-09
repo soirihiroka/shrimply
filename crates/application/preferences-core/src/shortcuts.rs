@@ -135,7 +135,7 @@ commands! {
     Undo Editor "undo" "Undo" ["Primary+Z"] Gtk AppKit Qt Android;
     Redo Editor "redo" "Redo" ["Primary+Shift+Z"] Gtk AppKit Qt Android;
     Preferences Editor "preferences" "Settings" ["Primary+,"] Gtk AppKit Qt;
-    Shortcuts Editor "show-shortcuts" "Keyboard Shortcuts" [] Gtk AppKit Qt;
+    Shortcuts Editor "show-shortcuts" "Shortcuts" [] Gtk AppKit Qt;
     Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] Gtk AppKit Qt;
     Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] Gtk AppKit Qt;
     Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] Gtk AppKit Qt;

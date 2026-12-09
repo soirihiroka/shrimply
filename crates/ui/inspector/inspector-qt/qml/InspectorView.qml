@@ -13,6 +13,13 @@ Item {
     required property Item categoryBarParent
     property bool compactCategories: false
     property bool projectDialog: false
+    property int externalCategory: -1
+
+    function syncCategory() {
+        if (backend.ready && externalCategory >= 0 && backend.activeCategory !== externalCategory)
+            backend.activateCategory(externalCategory)
+    }
+    onExternalCategoryChanged: syncCategory()
     readonly property var mediaBinActions: root.refreshed(backend.mediaBinActions())
     readonly property bool mediaBin: mediaBinActions.length > 0
     readonly property int expressionDiagnosticDebounce:
@@ -48,6 +55,7 @@ Item {
     InspectorBackend {
         id: backend
         projectDialog: root.projectDialog
+        onReadyChanged: root.syncCategory()
         onShowError: function(body) { root.error(body) }
         onShowConfirmation: function(body) { root.confirmation(body) }
         onOpenPath: function(url) { Qt.openUrlExternally(url) }
@@ -253,7 +261,7 @@ Item {
 
     RowLayout {
         parent: root.categoryBarParent
-        visible: backend.ready && !root.mediaBin
+        visible: !!root.categoryBarParent && backend.ready && !root.mediaBin
         spacing: 2
 
         ButtonGroup { id: categories }

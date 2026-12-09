@@ -59,7 +59,7 @@ struct EditorIvars {
     settings: OnceCell<Retained<settings::SettingsWindow>>,
     shortcut_settings: OnceCell<Retained<settings::SettingsWindow>>,
     project_title: OnceCell<project_chrome::Title>,
-    project_settings: RefCell<Option<(Retained<NSWindow>, shrimply_inspector_appkit::Inspector)>>,
+    project_settings: RefCell<Option<Retained<settings::SettingsWindow>>>,
 
     event_monitor: OnceCell<Retained<objc2::runtime::AnyObject>>,
     project_path: std::path::PathBuf,
@@ -301,9 +301,7 @@ define_class!(
                 self.ivars().window.get().expect("window installed").setTitle(&NSString::from_str(&title.text));
                 if let Some(control) = self.ivars().project_title.get() { control.update(&title); }
             }
-            let settings_errors = self.ivars().project_settings.borrow().as_ref()
-                .map(|(_, inspector)| inspector.poll(self.mtm())).unwrap_or_default();
-            for error in settings_errors { self.show_error(&error); }
+
         }
 
         #[unsafe(method(renderFrame:))]
