@@ -626,6 +626,10 @@ pub fn run_gpu_worker<C, F>(
                 let (event, loading) = match submission.output {
                     PreviewSubmission::Frame(frame) => {
                         shrimply_profiling::increment("GPU compositor / GPU frames completed");
+                        shrimply_profiling::record(
+                            shrimply_profiling::PREVIEW_FRAME_RENDER,
+                            render_elapsed,
+                        );
                         let loading = frame.loading();
                         let settled = frame.settled();
                         let (frame, audio_analysis) = frame.into_frame();

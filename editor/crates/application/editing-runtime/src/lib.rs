@@ -284,12 +284,13 @@ fn start_session(
                 let SessionUpdates {
                     version: known_version,
                     presence,
+                    performance,
                     device_inventory,
                     recording_requests,
                 } = *request;
                 let caller = presence.id;
                 let mut peers = actor_peers.borrow_mut();
-                peers.update(presence);
+                peers.update(presence, performance);
                 let mut participants = peers.active();
                 let remote = presence_remote.as_ref().map(|remote| {
                     {
@@ -326,6 +327,7 @@ fn start_session(
             let _ = work.response.send(result);
         }
     });
+    let command_peers = peers.clone();
     let task = context.spawn_local(async move {
         let mut receipts = HashMap::<_, Value>::new();
         let mut receipt_order = VecDeque::new();
@@ -347,6 +349,7 @@ fn start_session(
                                 selection: &selection_state,
                                 preferences: &preferences,
                                 remote: remote_actor.as_ref(),
+                                peers: &command_peers,
                             },
                             call,
                             work.canceled.clone(),
@@ -715,6 +718,7 @@ async fn apply_edit(
         selection,
         preferences,
         remote,
+        ..
     } = context;
     let default_visual_duration = preferences::snapshot(preferences).default_visual_duration;
     if canceled.load(Ordering::Acquire) {

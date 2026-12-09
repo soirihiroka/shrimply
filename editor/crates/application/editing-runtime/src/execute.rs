@@ -8,6 +8,7 @@ pub(super) struct Context<'a> {
     pub selection: &'a SharedSelectionState,
     pub preferences: &'a SharedPreferences,
     pub remote: Option<&'a Rc<RefCell<remote::Session>>>,
+    pub peers: &'a RefCell<peers::Peers>,
 }
 
 pub(super) async fn call(
@@ -21,6 +22,7 @@ pub(super) async fn call(
         selection,
         preferences,
         remote,
+        peers,
     } = context;
     let definition = commands::get(&call.name)?;
     call.arguments = (definition.validate)(call.arguments)?;
@@ -98,6 +100,7 @@ pub(super) async fn call(
         .then(|| content_revision(&project.borrow()))
         .transpose()?;
     let result = match call.name.as_str() {
+        "player_performance" => Ok(peers.borrow_mut().performance()),
         "get_ebi_clip" => {
             super::ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await
         }

@@ -49,7 +49,6 @@ internal fun LiveRows(timeline: TimelineSession, resource: JSONObject, enabled: 
     }
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(resource.getString("label"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             resource.getJSONArray("actions").objects().forEach { action ->
                 IconButton(enabled = enabled, onClick = { scope.launch { request(action.getJSONObject("request")) } }) {
                     Icon(iconVector(action.getString("icon")), action.getString("label"), Modifier.size(16.dp))

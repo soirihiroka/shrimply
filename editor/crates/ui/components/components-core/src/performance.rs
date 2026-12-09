@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use shrimply_profiling::{PREVIEW_FRAME_RENDER, SAMPLE_LIMIT};
+
 pub const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,46 +32,28 @@ impl PerformanceRows {
 
 pub fn rows() -> Vec<PerformanceRow> {
     let mut snapshot = shrimply_profiling::snapshot();
-    snapshot
-        .timings
-        .sort_by_key(|timing| std::cmp::Reverse(timing.average));
+    snapshot.timings.sort_by_key(|timing| {
+        (timing.name != PREVIEW_FRAME_RENDER, std::cmp::Reverse(timing.average))
+    });
     snapshot.counters.sort_by_key(|counter| counter.name);
-    let frame = snapshot
-        .timings
-        .iter()
-        .find(|timing| timing.name == "Video / Render request")
-        .map(|timing| timing.average);
     let mut rows = Vec::with_capacity(snapshot.timings.len() + snapshot.counters.len());
     for timing in snapshot.timings {
-        let percentage = frame
-            .filter(|frame| !frame.is_zero())
-            .map(|frame| {
-                let tenths = timing
-                    .average
-                    .as_nanos()
-                    .saturating_mul(1_000)
-                    .checked_div(frame.as_nanos())
-                    .unwrap_or_default();
-                format!(" · {}.{}% frame", tenths / 10, tenths % 10)
-            })
-            .unwrap_or_default();
         rows.push(PerformanceRow {
-            title: timing.name.to_string(),
+            title: shrimply_i18n::text(timing.name).into_owned(),
             subtitle: shrimply_i18n::text_args(
-                "Last %{last} · Avg %{average} · Min %{minimum} · Max %{maximum} · %{samples} samples%{percentage}",
+                "Avg %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} samples",
                 &[
-                    ("last", duration_label(timing.last)),
                     ("average", duration_label(timing.average)),
-                    ("minimum", duration_label(timing.minimum)),
-                    ("maximum", duration_label(timing.maximum)),
+                    ("p95", duration_label(timing.p95)),
+                    ("p99", duration_label(timing.p99)),
                     ("samples", timing.samples.to_string()),
-                    ("percentage", percentage),
+                    ("window", SAMPLE_LIMIT.to_string()),
                 ],
             ),
         });
     }
     rows.extend(snapshot.counters.into_iter().map(|counter| PerformanceRow {
-        title: counter.name.to_string(),
+        title: shrimply_i18n::text(counter.name).into_owned(),
         subtitle: counter.value.to_string(),
     }));
     rows

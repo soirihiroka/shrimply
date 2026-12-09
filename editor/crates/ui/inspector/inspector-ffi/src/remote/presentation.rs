@@ -259,7 +259,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
 
 fn live_rows() -> Value {
     use shrimply_components_core::performance;
-    json!({"label":text("Live Performance"),"request":{"op":"performance"},"interval_ms":performance::REFRESH_INTERVAL.as_millis(),
+    json!({"request":{"op":"performance"},"interval_ms":performance::REFRESH_INTERVAL.as_millis(),
         "actions":[{"label":text("Clear"),"icon":"edit-clear-symbolic","request":{"op":"performance_clear"}},
             {"label":text("Copy JSON"),"icon":"edit-copy-symbolic","request":{"op":"performance_copy"}}]})
 }
@@ -269,10 +269,10 @@ pub fn performance_request(operation: &str) -> Value {
     if operation == "performance_clear" {
         performance::clear();
     }
-    let mut result = json!({"rows":performance::rows().into_iter().map(|row| json!({"title":text(&row.title),"subtitle":row.subtitle})).collect::<Vec<_>>()});
+    let mut result = json!({"rows":performance::rows().into_iter().map(|row| json!({"title":row.title,"subtitle":row.subtitle})).collect::<Vec<_>>()});
     if operation == "performance_copy" {
         result["clipboard"] = json!(performance::report_json());
-        result["clipboard_label"] = json!(text("Live Performance"));
+        result["clipboard_label"] = json!(text("Performance"));
     }
     result
 }

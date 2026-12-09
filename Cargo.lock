@@ -8210,6 +8210,7 @@ dependencies = [
  "shrimply-path-core",
  "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
+ "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-project-protocol",

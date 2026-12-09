@@ -69,6 +69,13 @@ approved in Shrimply's source trust controls.
 
 ## Benchmark playback
 
+Read the rolling Performance view from the open editor with
+`shrimply player performance --project project.shrimp`. The JSON response has
+one report per attached editor. Each timing includes the average, P95, and P99
+over its latest 120 samples, in nanoseconds. The `timing_columns` array names
+the fields in each row. Open the project in the editor and render preview frames
+to populate `Preview / Frame render`.
+
 ```console
 $ shrimply player benchmark --project project.shrimp --frames 120
 ```

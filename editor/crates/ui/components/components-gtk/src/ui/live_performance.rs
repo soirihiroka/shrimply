@@ -7,14 +7,6 @@ use shrimply_components_core::performance;
 pub fn live_performance() -> gtk::Widget {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    header.append(
-        &gtk::Label::builder()
-            .label(crate::tr!("Live Performance").as_ref())
-            .hexpand(true)
-            .xalign(0.0)
-            .css_classes(["heading"])
-            .build(),
-    );
     let clear = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
         .tooltip_text(crate::tr!("Clear").as_ref())

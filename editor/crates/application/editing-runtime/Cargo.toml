@@ -19,6 +19,7 @@ shrimply-asset.workspace = true
 shrimply-path-core.workspace = true
 panko-core.workspace = true
 shrimply-manim-bridge.workspace = true
+shrimply-profiling.workspace = true
 shrimply-project-service.workspace = true
 shrimply-project-protocol.workspace = true
 shrimply-project-types.workspace = true

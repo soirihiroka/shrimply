@@ -195,6 +195,8 @@ pub struct SessionUpdates {
     pub version: Option<SessionVersion>,
     pub presence: Presence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_inventory: Option<shrimply_project_protocol::MeshHostDevices>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recording_requests: Vec<shrimply_project_protocol::LiveRecordingRequest>,

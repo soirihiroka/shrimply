@@ -23,11 +23,6 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        Label {
-            text: ComponentTranslations.text("Live Performance")
-            font.bold: true
-            Layout.fillWidth: true
-        }
         ToolButton {
             icon.source: "qrc:/shrimply/icons/edit-clear-symbolic.svg"
             icon.color: palette.buttonText

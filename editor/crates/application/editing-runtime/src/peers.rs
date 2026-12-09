@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{Value, json};
 use shrimply_editing_api::protocol::{Presence, ScopeRef};
 use uuid::Uuid;
 
@@ -67,19 +68,57 @@ pub(super) fn capture(
 }
 
 #[derive(Default)]
-pub(super) struct Peers(BTreeMap<Uuid, (Instant, Presence)>);
+pub(super) struct Peers(BTreeMap<Uuid, Peer>);
+
+struct Peer {
+    observed: Instant,
+    presence: Presence,
+    performance: Option<Value>,
+}
 
 impl Peers {
-    pub(super) fn update(&mut self, presence: Presence) {
-        self.0.insert(presence.id, (Instant::now(), presence));
+    pub(super) fn update(&mut self, presence: Presence, mut performance: Option<Value>) {
+        let observed = Instant::now();
+        if performance.is_none()
+            && let Some(peer) = self.0.get_mut(&presence.id)
+            && observed.duration_since(peer.observed) < PEER_TTL
+        {
+            performance = peer.performance.take();
+        }
+        self.0.insert(
+            presence.id,
+            Peer {
+                observed,
+                presence,
+                performance,
+            },
+        );
     }
 
     pub(super) fn active(&mut self) -> Vec<Presence> {
-        let now = Instant::now();
-        self.0.retain(|_, (observed, _)| now - *observed < PEER_TTL);
+        self.expire();
         self.0
             .values()
-            .map(|(_, presence)| presence.clone())
+            .map(|peer| peer.presence.clone())
             .collect()
+    }
+
+    pub(super) fn performance(&mut self) -> Value {
+        self.expire();
+        let editors: Vec<_> = self
+            .0
+            .iter()
+            .filter_map(|(id, peer)| {
+                let report = peer.performance.as_ref()?;
+                Some(json!({"editor_id": id, "report": report}))
+            })
+            .collect();
+        json!({"editors": editors})
+    }
+
+    fn expire(&mut self) {
+        let now = Instant::now();
+        self.0
+            .retain(|_, peer| now.duration_since(peer.observed) < PEER_TTL);
     }
 }

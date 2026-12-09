@@ -399,7 +399,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         dry_run,
         if_revision,
     };
-    let bridge = if closing {
+    let bridge = if closing || definition.name == "player_performance" {
         Bridge::connect(&path).map_err(|error| error.to_string())?
     } else {
         open_bridge(&path, force_version)?

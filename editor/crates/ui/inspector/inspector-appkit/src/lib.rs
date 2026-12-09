@@ -736,7 +736,7 @@ impl State {
                 );
                 scroll = ScrollingColumn::new(&page, mtm);
             }
-            if self.project_dialog {
+            if self.project_dialog || document.target == InspectorTarget::Performance {
                 scroll.view().setDrawsBackground(false);
                 let view = scroll.view().as_super().into();
                 self.visible_scroll.replace(Some(scroll));

@@ -562,6 +562,13 @@ pub static COMMANDS: &[Command] = &[
         true
     ),
     command!(
+        "player_performance",
+        "player performance",
+        "Read rolling timing statistics from editors attached to an active project",
+        GetEditorStateRequest,
+        true
+    ),
+    command!(
         "player_benchmark",
         "player benchmark",
         "Measure playback performance and GPU frame completion on a saved project",

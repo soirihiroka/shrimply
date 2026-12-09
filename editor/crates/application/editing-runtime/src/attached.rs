@@ -29,6 +29,7 @@ pub use version::{MatchVersion, VersionMismatch, VersionPrompt};
 
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(2);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
+const PERFORMANCE_INTERVAL: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -396,15 +397,26 @@ impl Editor {
         });
         let target = target.to_path_buf();
         let name = super::peers::local_name();
-        let (send, requests) = async_channel::bounded(1);
+        let (send, requests) = async_channel::bounded::<SessionUpdates>(1);
         let (responses, receive) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            while let Ok(update) = requests.recv_blocking() {
+            let mut next_performance = Instant::now();
+            while let Ok(mut update) = requests.recv_blocking() {
                 let started = Instant::now();
+                let send_performance = started >= next_performance;
+                if send_performance {
+                    update.performance = Some(
+                        serde_json::to_value(shrimply_profiling::report())
+                            .expect("performance report is serializable"),
+                    );
+                }
                 let result = request(&target, BridgeCommand::SessionUpdates(Box::new(update)))
                     .and_then(|value| {
                         serde_json::from_value(value).map_err(|error| error.to_string())
                     });
+                if send_performance && result.is_ok() {
+                    next_performance = started + PERFORMANCE_INTERVAL;
+                }
                 if responses.send_blocking((started, result)).is_err() {
                     break;
                 }
@@ -557,6 +569,7 @@ impl Editor {
         match self.send.try_send(SessionUpdates {
             version: self.version.get(),
             presence,
+            performance: None,
             device_inventory,
             recording_requests,
         }) {

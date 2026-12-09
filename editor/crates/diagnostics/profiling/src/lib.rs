@@ -8,7 +8,8 @@ use serde::Serialize;
 mod render;
 pub use render::{RenderEvent, RenderObserver, SourceFrameTracker};
 
-const SAMPLE_LIMIT: usize = 120;
+pub const SAMPLE_LIMIT: usize = 120;
+pub const PREVIEW_FRAME_RENDER: &str = "Preview / Frame render";
 
 #[derive(Clone, Debug)]
 pub struct TimingSnapshot {
@@ -18,6 +19,8 @@ pub struct TimingSnapshot {
     pub average: Duration,
     pub minimum: Duration,
     pub maximum: Duration,
+    pub p95: Duration,
+    pub p99: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -97,21 +100,28 @@ pub fn snapshot() -> BenchmarkSnapshot {
                     total.saturating_add(sample.as_nanos())
                 });
                 let average_ns = total_ns / samples.len() as u128;
+                let mut values: Vec<_> = samples.iter().copied().collect();
+                let rank = |percentile| {
+                    panko_core::nearest_rank_index(samples.len(), percentile)
+                        .expect("samples are not empty")
+                };
+                let (below_p99, p99, _) = values.select_nth_unstable(rank(99));
+                let p99 = *p99;
+                let p95_index = rank(95);
+                let p95 = if p95_index < below_p99.len() {
+                    *below_p99.select_nth_unstable(p95_index).1
+                } else {
+                    p99
+                };
                 Some(TimingSnapshot {
                     name,
                     samples: samples.len(),
                     last,
                     average: Duration::from_nanos(average_ns.min(u128::from(u64::MAX)) as u64),
-                    minimum: samples
-                        .iter()
-                        .min()
-                        .copied()
-                        .expect("samples are not empty"),
-                    maximum: samples
-                        .iter()
-                        .max()
-                        .copied()
-                        .expect("samples are not empty"),
+                    minimum: *samples.iter().min().expect("samples are not empty"),
+                    maximum: *samples.iter().max().expect("samples are not empty"),
+                    p95,
+                    p99,
                 })
             })
             .collect(),
@@ -130,16 +140,22 @@ pub fn clear() {
 }
 
 pub fn report_json() -> String {
+    serde_json::to_string(&report()).expect("benchmark report is serializable")
+}
+
+pub fn report() -> impl Serialize {
     #[derive(Serialize)]
     struct Report {
-        timing_columns: [&'static str; 5],
-        timings_ns: BTreeMap<&'static str, [u128; 5]>,
+        window_samples: usize,
+        timing_columns: [&'static str; 7],
+        timings_ns: BTreeMap<&'static str, [u128; 7]>,
         counters: BTreeMap<&'static str, u64>,
     }
 
     let snapshot = snapshot();
-    serde_json::to_string(&Report {
-        timing_columns: ["samples", "last", "average", "minimum", "maximum"],
+    Report {
+        window_samples: SAMPLE_LIMIT,
+        timing_columns: ["samples", "last", "average", "minimum", "maximum", "p95", "p99"],
         timings_ns: snapshot
             .timings
             .into_iter()
@@ -152,6 +168,8 @@ pub fn report_json() -> String {
                         timing.average.as_nanos(),
                         timing.minimum.as_nanos(),
                         timing.maximum.as_nanos(),
+                        timing.p95.as_nanos(),
+                        timing.p99.as_nanos(),
                     ],
                 )
             })
@@ -161,8 +179,7 @@ pub fn report_json() -> String {
             .into_iter()
             .map(|counter| (counter.name, counter.value))
             .collect(),
-    })
-    .expect("benchmark report is serializable")
+    }
 }
 
 impl Drop for Measurement {

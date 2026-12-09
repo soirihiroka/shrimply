@@ -1784,10 +1784,6 @@ pub fn choice_menu(
 pub fn live_performance(mtm: MainThreadMarker) -> Retained<NSView> {
     let root = column_stack(6.0, mtm);
     let header = row_stack(4.0, mtm);
-    header.addArrangedSubview(&NSTextField::labelWithString(
-        &NSString::from_str("Live Performance"),
-        mtm,
-    ));
     let rows = column_stack(4.0, mtm);
     let performance = Rc::new(RefCell::new(
         shrimply_components_core::performance::PerformanceRows::default(),
@@ -1872,7 +1868,8 @@ fn refresh_performance(
             &item,
             &NSTextField::labelWithString(&NSString::from_str(&entry.title), mtm),
         );
-        let subtitle = NSTextField::labelWithString(&NSString::from_str(&entry.subtitle), mtm);
+        let subtitle =
+            NSTextField::wrappingLabelWithString(&NSString::from_str(&entry.subtitle), mtm);
         subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
         subtitle.setFont(Some(&NSFont::systemFontOfSize(
             NSFont::smallSystemFontSize(),
