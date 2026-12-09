@@ -180,12 +180,11 @@ pub fn worker<F: From<Frame> + Send + 'static>(
     let _ = compositor.renderer.warmup();
     use shrimply_project_document::project::VideoItemContent;
     if project.video_items().any(|item| {
-        item.enabled
-            && (item.supports_vector_transitions()
-                || matches!(
-                    item.content,
-                    VideoItemContent::Paint(_) | VideoItemContent::Ebi(_)
-                ))
+        item.supports_vector_transitions()
+            || matches!(
+                item.content,
+                VideoItemContent::Paint(_) | VideoItemContent::Ebi(_)
+            )
     }) && compositor.warm_generated_output().is_err()
     {
         shrimply_profiling::increment("Vulkan compositor / Generated preview warmup failed");
