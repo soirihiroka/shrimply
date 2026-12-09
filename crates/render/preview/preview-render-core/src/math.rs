@@ -54,7 +54,7 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
                 && layer.morph_scene.is_none()
                 && matches!(
                     layer.source,
-                    crate::Source::Image(_) | crate::Source::Video(_)
+                    crate::Source::Image(_) | crate::Source::Video(_) | crate::Source::Generated(_)
                 )
                 && shrimply_render_core::normal_rgba_layer(&layer.parameters)
         })

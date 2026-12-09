@@ -320,8 +320,13 @@ impl Compositor {
                     size.1 as f32 / output.1 as f32,
                 ),
             );
-            for (parameters, _) in &mut layers {
+            for (layer, (parameters, _)) in plan.layers.iter().zip(&mut layers) {
                 parameters.inverse *= scale;
+                // Bounded generated rasters use nearest sampling at authored
+                // size. Restore their filter when scaling to the viewport.
+                if matches!(layer.source, Source::Generated(_)) {
+                    parameters.sample_method = layer.parameters.sample_method;
+                }
             }
         }
         let buffer = if direct {
