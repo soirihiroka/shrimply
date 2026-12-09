@@ -36,6 +36,16 @@ pub fn initialize(directories: &[PathBuf], cache: &Path) -> Result<(), String> {
                 xml.push_str(&xml_path(directory)?);
                 xml.push_str("</dir>");
             }
+            #[cfg(target_os = "android")]
+            {
+                let family = xml_text(&android_sans_family()?);
+                for generic in ["sans-serif", "system-ui"] {
+                    xml.push_str(&format!(
+                        "<alias binding=\"strong\"><family>{generic}</family><prefer>\
+                         <family>{family}</family></prefer></alias>"
+                    ));
+                }
+            }
             xml.push_str("<cachedir>");
             xml.push_str(&xml_path(cache)?);
             xml.push_str("</cachedir></fontconfig>");
@@ -68,12 +78,70 @@ pub fn initialize(directories: &[PathBuf], cache: &Path) -> Result<(), String> {
 }
 
 fn xml_path(path: &Path) -> Result<String, String> {
-    Ok(path
-        .to_str()
-        .ok_or("Font resource path is not UTF-8")?
-        .replace('&', "&amp;")
+    Ok(xml_text(
+        path.to_str().ok_or("Font resource path is not UTF-8")?,
+    ))
+}
+
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace('\'', "&apos;"))
+        .replace('\'', "&apos;")
+}
+
+#[cfg(target_os = "android")]
+fn android_sans_family() -> Result<String, String> {
+    use std::ffi::CStr;
+
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn AFontMatcher_create() -> *mut c_void;
+        fn AFontMatcher_destroy(matcher: *mut c_void);
+        fn AFontMatcher_match(
+            matcher: *const c_void,
+            family: *const c_char,
+            text: *const u16,
+            length: u32,
+            run_length: *mut u32,
+        ) -> *mut c_void;
+        fn AFont_getFontFilePath(font: *const c_void) -> *const c_char;
+        fn AFont_getCollectionIndex(font: *const c_void) -> usize;
+        fn AFont_close(font: *mut c_void);
+    }
+
+    // Ask Android which face it uses for a basic Latin glyph in the default family.
+    let (path, index) = unsafe {
+        let matcher = AFontMatcher_create();
+        if matcher.is_null() {
+            return Err("Create Android font matcher".into());
+        }
+        let font = AFontMatcher_match(
+            matcher,
+            c"sans-serif".as_ptr(),
+            &u16::from(b'A'),
+            1,
+            std::ptr::null_mut(),
+        );
+        AFontMatcher_destroy(matcher);
+        if font.is_null() {
+            return Err("Match Android system sans-serif".into());
+        }
+        let path = CStr::from_ptr(AFont_getFontFilePath(font)).to_owned();
+        let index = AFont_getCollectionIndex(font);
+        AFont_close(font);
+        (path, index)
+    };
+    let path = path.to_str().map_err(|error| error.to_string())?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("Read Android font {path}: {error}"))?;
+    let index = u32::try_from(index).map_err(|error| error.to_string())?;
+    let face = ttf_parser::Face::parse(&bytes, index)
+        .map_err(|error| format!("Read Android font face {path}: {error}"))?;
+    face.names()
+        .into_iter()
+        .filter(|name| name.name_id == ttf_parser::name_id::FAMILY)
+        .find_map(|name| name.to_string())
+        .ok_or_else(|| format!("Android font {path} has no family name"))
 }
