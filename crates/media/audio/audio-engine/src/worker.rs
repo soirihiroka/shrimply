@@ -187,8 +187,8 @@ fn fill_preview(state: &mut WorkerState, shared: &OutputState, frame: u64) -> Re
 fn fill_play(
     state: &mut WorkerState,
     shared: &OutputState,
-    next_output_frame: u64,
-    next_timeline_frame: u64,
+    mut next_output_frame: u64,
+    mut next_timeline_frame: u64,
     command_rx: &Receiver<AudioCommand>,
 ) -> Result<ControlFlow<(), FillMode>, String> {
     let transport = state.transport.as_ref().expect("active audio playback");
@@ -201,6 +201,21 @@ fn fill_play(
     let playback_end = transport.end_frame;
     let fill_until = cursor.saturating_add(lookahead_frames).min(playback_end);
     let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
+    let chunk_frames = frames_for_ms(state.sample_rate, CHUNK_MS);
+    if cursor.saturating_sub(next_output_frame) >= chunk_frames as u64 {
+        // Re-anchor from the transport origin after an underrun. The next
+        // resampler window starts at the position the device now needs.
+        let offset = cursor.saturating_sub(transport.start_frame) as usize;
+        next_timeline_frame = transport
+            .start_frame
+            .saturating_add(scaled_frame_count(offset, state.playback_speed) as u64);
+        next_output_frame = cursor;
+        state.tempo = None;
+        state.mode = FillMode::Play {
+            next_output_frame,
+            next_timeline_frame,
+        };
+    }
     if next_output_frame >= fill_until || next_timeline_frame >= duration_frames {
         match command_rx.recv_timeout(Duration::from_millis(IDLE_WAIT_MS)) {
             Ok(command) => {
@@ -214,8 +229,7 @@ fn fill_play(
         return Ok(ControlFlow::Continue(state.mode));
     }
 
-    let frames = frames_for_ms(state.sample_rate, CHUNK_MS)
-        .min(fill_until.saturating_sub(next_output_frame) as usize);
+    let frames = chunk_frames.min(fill_until.saturating_sub(next_output_frame) as usize);
     let timeline_frames = scaled_frame_count(frames, state.playback_speed)
         .min(duration_frames.saturating_sub(next_timeline_frame) as usize);
     let next_timeline = next_timeline_frame.saturating_add(timeline_frames as u64);

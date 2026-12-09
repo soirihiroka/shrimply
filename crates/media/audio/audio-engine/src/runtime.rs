@@ -9,7 +9,7 @@ use panko_core::{Fraction, Time, time_from_sample_frame};
 use shrimply_project_document::project::{Project, unscaled_time_delta};
 
 use super::SharedAudioLevels;
-use super::output::{self, OutputState, PlaybackWindow};
+use super::output::{self, OutputState, PlaybackWindow, TransportKind};
 use super::worker::{self, AudioCommand};
 
 pub(super) struct AudioRuntime {
@@ -104,9 +104,11 @@ impl AudioRuntime {
             self.output.stop_transport();
             return;
         }
-        let transport = self
-            .output
-            .begin_transport(frame, frame.saturating_add(output_frames));
+        let transport = self.output.begin_transport(
+            TransportKind::Playback,
+            frame,
+            frame.saturating_add(output_frames),
+        );
         self.send(AudioCommand::PlayFrom {
             frame,
             speed,

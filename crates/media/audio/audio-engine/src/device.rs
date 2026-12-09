@@ -6,7 +6,7 @@ use panko_core::Fraction;
 
 use shrimply_project_document::project::{Project, Time};
 
-use super::{CHANNELS, runtime::AudioRuntime, worker::AudioCommand};
+use super::{CHANNELS, output::TransportKind, runtime::AudioRuntime, worker::AudioCommand};
 
 /// Initialize the application resources used by CPAL's native AAudio host.
 ///
@@ -148,7 +148,9 @@ impl AudioPlayer {
             runtime.output.stop_transport();
             return;
         }
-        let transport = runtime.output.begin_transport(frame, end_frame);
+        let transport = runtime
+            .output
+            .begin_transport(TransportKind::Audition, frame, end_frame);
         runtime.send(AudioCommand::Preview { frame, transport });
         runtime.start_output();
     }

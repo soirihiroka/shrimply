@@ -38,10 +38,18 @@ pub(super) struct OutputState {
     pub(super) recoverable_error_log: Arc<Mutex<Option<Instant>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransportKind {
+    Playback,
+    Audition,
+}
+
 /// Each playback or audition owns its output cursor. A callback from a
 /// previous window can only advance or stop that window's transport.
 pub(super) struct Transport {
+    kind: TransportKind,
     pub(super) active: AtomicBool,
+    pub(super) start_frame: u64,
     pub(super) cursor_frame: AtomicU64,
     pub(super) end_frame: u64,
 }
@@ -57,13 +65,20 @@ impl OutputState {
         failure.clone()
     }
 
-    pub(super) fn begin_transport(&self, start_frame: u64, end_frame: u64) -> Arc<Transport> {
+    pub(super) fn begin_transport(
+        &self,
+        kind: TransportKind,
+        start_frame: u64,
+        end_frame: u64,
+    ) -> Arc<Transport> {
         let mut failure = self.failure.lock().expect("audio failure lock poisoned");
         if failure.as_ref().is_some_and(|failure| failure.render_error) {
             *failure = None;
         }
         let transport = Arc::new(Transport {
+            kind,
             active: AtomicBool::new(true),
+            start_frame,
             cursor_frame: AtomicU64::new(start_frame),
             end_frame,
         });
@@ -233,13 +248,27 @@ pub(super) fn build_stream(
 
 fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: impl Fn(f32) -> T) {
     let window = playback_window(output_state);
-    let transport = window.transport.as_deref();
+    let current = output_state
+        .transport
+        .try_lock()
+        .ok()
+        .and_then(|transport| transport.clone());
+    let transport = current.as_ref().or(window.transport.as_ref());
+    let samples = transport.map(|transport| {
+        let match_window = window
+            .transport
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(owner, transport));
+        (transport.as_ref(), match_window.then_some(window.as_ref()))
+    });
     let mut cursor = transport.map_or(0, |transport| {
         transport.cursor_frame.load(Ordering::Acquire)
     });
     let mut peaks = [0.; CHANNELS];
     for frame in output.chunks_mut(output_state.output_channels) {
-        let (left, right) = next_frame(&window, &mut cursor);
+        let (left, right) = samples.map_or((0., 0.), |(transport, window)| {
+            next_frame(transport, window, &mut cursor)
+        });
         write_frame(frame, left, right, &convert);
         for (peak, sample) in peaks.iter_mut().zip([left, right]) {
             let sample = sample.abs();
@@ -264,26 +293,32 @@ fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
     }
 }
 
-fn next_frame(window: &PlaybackWindow, cursor: &mut u64) -> (f32, f32) {
-    if let Some(transport) = &window.transport
-        && transport.active.load(Ordering::Acquire)
-        && *cursor < transport.end_frame
-        && let Some(samples) = window.sample_at(*cursor)
-    {
-        *cursor += 1;
-        samples
-    } else {
-        (0.0, 0.0)
+fn next_frame(
+    transport: &Transport,
+    window: Option<&PlaybackWindow>,
+    cursor: &mut u64,
+) -> (f32, f32) {
+    if !transport.active.load(Ordering::Acquire) || *cursor >= transport.end_frame {
+        return (0., 0.);
     }
+    let samples = window.and_then(|window| window.sample_at(*cursor));
+    // Native playback follows the device clock through an underrun. Auditions
+    // wait for their first samples so a slow seek cannot consume the preview.
+    if samples.is_some() || transport.kind == TransportKind::Playback {
+        *cursor += 1;
+    }
+    samples.unwrap_or((0., 0.))
 }
 
 fn write_frame<T: Copy>(frame: &mut [T], left: f32, right: f32, convert: impl Fn(f32) -> T) {
-    for (index, sample) in frame.iter_mut().enumerate() {
-        *sample = match index {
-            0 => convert(left),
-            1 => convert(right),
-            _ => convert((left + right) * 0.5),
-        };
+    match frame {
+        [] => {}
+        [mono] => *mono = convert((left + right) * 0.5),
+        [output_left, output_right, rest @ ..] => {
+            *output_left = convert(left);
+            *output_right = convert(right);
+            rest.fill(convert(0.));
+        }
     }
 }
 
@@ -368,39 +403,45 @@ mod tests {
                 failure: Arc::default(),
                 recoverable_error_log: Arc::default(),
             };
-            let old = state.begin_transport(0, 3);
+            let old = state.begin_transport(TransportKind::Playback, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
             fail_output("worker error before the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_some());
             assert!(state.observe_failure(false).is_none());
-            let active = state.begin_transport(0, end);
+            let active = state.begin_transport(TransportKind::Playback, end);
             fail_output("worker error after the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_none());
             let mut cursor = 0;
-            assert_eq!(next_frame(&window, &mut cursor), (0.0, 0.0));
+            assert_eq!(next_frame(&old, Some(&window), &mut cursor), (0.0, 0.0));
             assert_eq!(cursor, 0);
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
 
+            let mut underrun = [f32::NAN; CHANNELS];
+            write_output(&mut underrun, &state, |sample| sample);
+            assert_eq!(underrun, [0., 0.]);
+            assert_eq!(active.cursor_frame.load(Ordering::Acquire), 1);
+
             window.store_chunk(&active, 0, vec![0.5; end as usize * CHANNELS], 0, 12);
             *state.window.write().unwrap() = Arc::new(window);
-            let mut hardware = vec![f32::NAN; (end as usize + 1) * CHANNELS];
+            let audio_samples = (end as usize - 1) * CHANNELS;
+            let mut hardware = vec![f32::NAN; audio_samples + CHANNELS];
             write_output(&mut hardware, &state, |sample| sample);
-            assert_eq!(hardware[end as usize * CHANNELS..], [0.0, 0.0]);
+            assert_eq!(hardware[audio_samples..], [0.0, 0.0]);
             assert!(
-                hardware[..end as usize * CHANNELS]
+                hardware[..audio_samples]
                     .iter()
                     .all(|sample| *sample == 0.5)
             );
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), end);
             assert!(!active.active.load(Ordering::Acquire));
 
-            let failing = state.begin_transport(0, 3);
+            let failing = state.begin_transport(TransportKind::Playback, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             assert_eq!(state.observe_failure(true).unwrap().message, "mix error");
             assert!(state.observe_failure(true).is_none());
 
-            let failing = state.begin_transport(0, 3);
+            let failing = state.begin_transport(TransportKind::Playback, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             fail_output("device disconnected".into(), &state, None);
             let failure = state.observe_failure(false).unwrap();
@@ -409,5 +450,26 @@ mod tests {
             assert_eq!(failure.message, "device disconnected");
             assert!(state.observe_failure(true).is_some());
         }
+    }
+
+    #[test]
+    fn playback_audition_waits_for_audio_and_routes_stereo_to_the_device() {
+        let audition = Transport {
+            kind: TransportKind::Audition,
+            active: AtomicBool::new(true),
+            start_frame: 10,
+            cursor_frame: AtomicU64::new(10),
+            end_frame: 12,
+        };
+        let mut cursor = 10;
+        assert_eq!(next_frame(&audition, None, &mut cursor), (0., 0.));
+        assert_eq!(cursor, 10);
+
+        let mut mono = [0.];
+        write_frame(&mut mono, 0.25, 0.75, |sample| sample);
+        assert_eq!(mono, [0.5]);
+        let mut surround = [f32::NAN; 6];
+        write_frame(&mut surround, 0.25, 0.75, |sample| sample);
+        assert_eq!(surround, [0.25, 0.75, 0., 0., 0., 0.]);
     }
 }
