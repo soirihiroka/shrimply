@@ -552,9 +552,7 @@ fn color(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) -
     let components = color_components(control);
     let editing = control.clone();
     let context = context.clone();
-    let title = tooltip(control)
-        .filter(|title| !title.is_empty())
-        .unwrap_or(&control.label);
+    let title = tooltip(control).unwrap_or(&control.label);
     let picker = ColorPicker::builder(Color::from(components))
         .title(&shrimply_i18n::text(title))
         .with_alpha(control.with_alpha)

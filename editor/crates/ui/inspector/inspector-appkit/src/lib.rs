@@ -435,6 +435,7 @@ impl State {
                 padded.setTemplate(true);
                 button.setImage(Some(&padded));
                 button.setImagePosition(NSCellImagePosition::ImageLeading);
+                button.setImageHugsTitle(true);
             }
             button.setUsesSingleLineMode(true);
             button.setContentHuggingPriority_forOrientation(

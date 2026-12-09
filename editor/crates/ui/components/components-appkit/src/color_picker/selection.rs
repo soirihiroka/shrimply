@@ -3,9 +3,10 @@ use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSColor, NSCompositingOperation, NSEvent, NSGradient,
-    NSGradientDrawingOptions, NSGraphicsContext, NSImage, NSRectFill, NSRectFillUsingOperation,
-    NSView,
+    NSAccessibility, NSBezierPath, NSColor, NSCompositingOperation, NSDownArrowFunctionKey,
+    NSEvent, NSGradient, NSGradientDrawingOptions, NSGraphicsContext, NSImage,
+    NSLeftArrowFunctionKey, NSRectFill, NSRectFillUsingOperation, NSRightArrowFunctionKey,
+    NSUpArrowFunctionKey, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -18,7 +19,7 @@ use shrimply_components_core::color::picker::{
 use shrimply_components_core::math::{ColorSelection, color_selection, color_selection_key};
 use std::rc::Rc;
 
-struct SelectionIvars {
+pub(super) struct SelectionIvars {
     control: ColorSelection,
     draft: Rc<Draft>,
 }
@@ -51,11 +52,11 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let key = match event.charactersIgnoringModifiers().map(|s| s.to_string()).as_deref() {
-                Some("\u{f702}") => "left",
-                Some("\u{f703}") => "right",
-                Some("\u{f700}") => "up",
-                Some("\u{f701}") => "down",
+            let key = match event.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next()).map(u32::from) {
+                Some(NSLeftArrowFunctionKey) => "left",
+                Some(NSRightArrowFunctionKey) => "right",
+                Some(NSUpArrowFunctionKey) => "up",
+                Some(NSDownArrowFunctionKey) => "down",
                 _ => {
                     unsafe { let _: () = msg_send![super(self), keyDown: event]; }
                     return;
@@ -69,6 +70,12 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) { self.draw(); }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) { NSRectFill(self.bounds()); }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect { self.bounds() }
     }
 );
 
@@ -125,14 +132,15 @@ impl SelectionView {
     fn point(&self, event: &NSEvent) {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         let track = self.track();
-        let x = ((point.x - track.origin.x) / track.size.width) as f32;
-        let y = ((point.y - track.origin.y) / track.size.height) as f32;
         let SelectionIvars { control, draft } = self.ivars();
-        let position = if matches!(control, ColorSelection::Hue) {
-            [y, 0.0]
-        } else {
-            [x, y]
+        let x = point.x - track.origin.x;
+        let y = point.y - track.origin.y;
+        let position = match control {
+            ColorSelection::Plane => [x / (track.size.width - 1.0), y / (track.size.height - 1.0)],
+            ColorSelection::Hue => [y / track.size.height, 0.0],
+            ColorSelection::Alpha => [x / track.size.width, 0.0],
         };
+        let position = position.map(|axis| axis as f32);
         draft.update(color_selection(draft.value.get(), *control, position));
     }
 
@@ -181,12 +189,7 @@ impl SelectionView {
             NSSize::new(radius * 2.0, radius * 2.0),
         );
         let marker = NSBezierPath::bezierPathWithOvalInRect(bounds);
-        NSColor::blackColor().setStroke();
-        marker.setLineWidth(3.0);
-        marker.stroke();
-        NSColor::whiteColor().setStroke();
-        marker.setLineWidth(1.5);
-        marker.stroke();
+        stroke_selection(&marker);
     }
 }
 
@@ -212,17 +215,21 @@ pub(super) fn swatch_image(
                 ),
                 radius,
             );
-            NSColor::blackColor().setStroke();
-            mark.setLineWidth(3.0);
-            mark.stroke();
-            NSColor::whiteColor().setStroke();
-            mark.setLineWidth(1.5);
-            mark.stroke();
+            stroke_selection(&mark);
         }
         NSGraphicsContext::restoreGraphicsState_class();
         true
     });
     NSImage::imageWithSize_flipped_drawingHandler(size, true, &draw)
+}
+
+fn stroke_selection(path: &NSBezierPath) {
+    NSColor::blackColor().setStroke();
+    path.setLineWidth(3.0);
+    path.stroke();
+    NSColor::whiteColor().setStroke();
+    path.setLineWidth(1.5);
+    path.stroke();
 }
 
 fn capsule(rect: NSRect, radius: f64) -> Retained<NSBezierPath> {

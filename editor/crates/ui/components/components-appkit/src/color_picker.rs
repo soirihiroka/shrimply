@@ -50,6 +50,16 @@ define_class!(
     pub struct ColorPicker;
 
     unsafe impl NSObjectProtocol for ColorPicker {}
+
+    impl ColorPicker {
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidMoveToWindow]; }
+            if self.window().is_none() {
+                self.cancel();
+            }
+        }
+    }
 );
 
 impl ColorPicker {
@@ -101,7 +111,9 @@ impl ColorPicker {
 
 impl ColorPickerBuilder {
     pub fn title(mut self, title: &str) -> Self {
-        self.title = title.to_owned();
+        if !title.is_empty() {
+            self.title = title.to_owned();
+        }
         self
     }
 
