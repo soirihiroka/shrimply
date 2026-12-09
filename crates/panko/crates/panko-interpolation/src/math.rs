@@ -26,22 +26,28 @@ const JUMP_BREAKS: [f64; 1] = [1.0];
 const SPRING_FREQUENCY: f64 = 12.0;
 const SPRING_SETTLE_START: f64 = 0.8;
 const ANDROID_BOUNCE_STRETCH: f64 = 1.1226;
-const ANDROID_BOUNCE_BREAKS: [f64; 3] = [
+const ANDROID_BOUNCE_BREAKS: [f64; 4] = [
     0.3535 / ANDROID_BOUNCE_STRETCH,
     0.7408 / ANDROID_BOUNCE_STRETCH,
     0.9644 / ANDROID_BOUNCE_STRETCH,
+    1.0,
 ];
 const EMPHASIZED_JOIN: f64 = 0.166666;
+const EMPHASIZED_COMPLEMENT_JOIN: f64 = 0.1667;
+const ZOOM_FOCAL_LENGTH: f64 = 0.35;
 
 pub(crate) fn value(interpolation: Interpolation, progress: f64) -> f64 {
     use Interpolation::*;
     let x = progress.clamp(0.0, 1.0);
     match interpolation {
         Linear => x,
-        FastOutSlowIn | FastOutLinearIn | LinearOutSlowIn | Emphasized | EmphasizedAccelerate
-        | EmphasizedDecelerate | Standard | StandardAccelerate | StandardDecelerate => {
-            path_segment(interpolation, x).value(x)
-        }
+        Instant => 1.0,
+        Accelerate075 => x.powf(1.5),
+        Decelerate17 => 1.0 - (1.0 - x).powf(3.4),
+        Decelerate3 => 1.0 - (1.0 - x).powi(6),
+        ZoomOut => zoom_out(x),
+        ZoomIn => 1.0 - zoom_out(1.0 - x).powi(6),
+        TouchResponseAccelDeaccel => value(SineInOut, value(TouchResponse, x)),
         Bounce if x == 1.0 => 1.0,
         Bounce => {
             let (offset, height) = android_bounce_segment(x);
@@ -106,7 +112,9 @@ pub(crate) fn value(interpolation: Interpolation, progress: f64) -> f64 {
             }
         }
         BackIn | Anticipate => back(x, back_tension(interpolation)),
-        BackOut | Overshoot => 1.0 - back(1.0 - x, back_tension(interpolation)),
+        BackOut | Overshoot | Overshoot075 | Overshoot12 | Overshoot17 => {
+            1.0 - back(1.0 - x, back_tension(interpolation))
+        }
         BackInOut | AnticipateOvershoot => {
             let tension = back_tension(interpolation);
             if x < 0.5 {
@@ -152,6 +160,7 @@ pub(crate) fn value(interpolation: Interpolation, progress: f64) -> f64 {
         }
         Spring => spring(x, 1.0),
         Jump => (x >= 1.0) as u8 as f64,
+        path => path_segment(path, x).value(x),
     }
 }
 
@@ -163,9 +172,14 @@ pub(crate) fn derivative(interpolation: Interpolation, progress: f64) -> Option<
     }
     match interpolation {
         Linear => Some(1.0),
-        FastOutSlowIn | FastOutLinearIn | LinearOutSlowIn | Emphasized | EmphasizedAccelerate
-        | EmphasizedDecelerate | Standard | StandardAccelerate | StandardDecelerate => {
-            path_segment(interpolation, x).derivative(x)
+        Instant => Some(0.0),
+        Accelerate075 => Some(1.5 * x.sqrt()),
+        Decelerate17 => Some(3.4 * (1.0 - x).powf(2.4)),
+        Decelerate3 => Some(6.0 * (1.0 - x).powi(5)),
+        ZoomOut => Some(zoom_out_slope(x)),
+        ZoomIn => Some(6.0 * zoom_out(1.0 - x).powi(5) * zoom_out_slope(1.0 - x)),
+        TouchResponseAccelDeaccel => {
+            Some(derivative(SineInOut, value(TouchResponse, x))? * derivative(TouchResponse, x)?)
         }
         Bounce => Some(16.0 * ANDROID_BOUNCE_STRETCH * android_bounce_segment(x).0),
         Cycle => Some(TAU * (TAU * x).cos()),
@@ -204,7 +218,9 @@ pub(crate) fn derivative(interpolation: Interpolation, progress: f64) -> Option<
         CircInOut if x < 0.5 => Some(2.0 * x / (1.0 - 4.0 * x * x).sqrt()),
         CircInOut => Some(2.0 * (1.0 - x) / (1.0 - (-2.0 * x + 2.0).powi(2)).sqrt()),
         BackIn | Anticipate => Some(back_slope(x, back_tension(interpolation))),
-        BackOut | Overshoot => Some(back_slope(1.0 - x, back_tension(interpolation))),
+        BackOut | Overshoot | Overshoot075 | Overshoot12 | Overshoot17 => {
+            Some(back_slope(1.0 - x, back_tension(interpolation)))
+        }
         BackInOut | AnticipateOvershoot => Some(back_slope(
             2.0 * x.min(1.0 - x),
             back_tension(interpolation),
@@ -248,13 +264,15 @@ pub(crate) fn derivative(interpolation: Interpolation, progress: f64) -> Option<
             )
         }
         Jump => Some(0.0),
+        path => path_segment(path, x).derivative(x),
     }
 }
 
 pub(crate) fn derivative_breakpoints(interpolation: Interpolation) -> &'static [f64] {
     match interpolation {
         Interpolation::Bounce => &ANDROID_BOUNCE_BREAKS,
-        Interpolation::Emphasized => &[EMPHASIZED_JOIN],
+        Interpolation::Emphasized | Interpolation::ExaggeratedEase => &[EMPHASIZED_JOIN],
+        Interpolation::EmphasizedComplement => &[EMPHASIZED_COMPLEMENT_JOIN],
         Interpolation::StandardDecelerate => &[0.0],
         Interpolation::BounceIn => &BOUNCE_IN_BREAKS,
         Interpolation::BounceOut => &BOUNCE_OUT_BREAKS,
@@ -341,6 +359,9 @@ fn back_tension(interpolation: Interpolation) -> f64 {
     match interpolation {
         Interpolation::Anticipate | Interpolation::Overshoot => 2.0,
         Interpolation::AnticipateOvershoot => 3.0,
+        Interpolation::Overshoot075 => 0.75,
+        Interpolation::Overshoot12 => 1.2,
+        Interpolation::Overshoot17 => 1.7,
         Interpolation::BackInOut => BACK_IN_OUT,
         _ => BACK,
     }
@@ -354,6 +375,14 @@ fn back_slope(x: f64, tension: f64) -> f64 {
     x * (3.0 * (tension + 1.0) * x - 2.0 * tension)
 }
 
+fn zoom_out(x: f64) -> f64 {
+    (1.0 + ZOOM_FOCAL_LENGTH) * x / (ZOOM_FOCAL_LENGTH + x)
+}
+
+fn zoom_out_slope(x: f64) -> f64 {
+    (1.0 + ZOOM_FOCAL_LENGTH) * ZOOM_FOCAL_LENGTH / (ZOOM_FOCAL_LENGTH + x).powi(2)
+}
+
 fn android_bounce_segment(x: f64) -> (f64, f64) {
     let index = ANDROID_BOUNCE_BREAKS.partition_point(|&end| end <= x);
     let (center, height) = [(0.0, 0.0), (0.54719, 0.7), (0.8526, 0.9), (1.0435, 0.95)][index];
@@ -362,7 +391,7 @@ fn android_bounce_segment(x: f64) -> (f64, f64) {
 
 fn path_segment(interpolation: Interpolation, x: f64) -> Bezier {
     use Interpolation::*;
-    // Control points from Android's framework interpolator resources.
+    // Android framework, SystemUI, and WindowManager Shell interpolator presets.
     let controls = match interpolation {
         FastOutSlowIn => [0.4, 0.0, 0.2, 1.0],
         FastOutLinearIn => [0.4, 0.0, 1.0, 1.0],
@@ -372,21 +401,43 @@ fn path_segment(interpolation: Interpolation, x: f64) -> Bezier {
         Standard => [0.2, 0.0, 0.0, 1.0],
         StandardAccelerate => [0.3, 0.0, 1.0, 1.0],
         StandardDecelerate => [0.0, 0.0, 0.0, 1.0],
-        Emphasized => {
-            let (start, end, controls) = if x < EMPHASIZED_JOIN {
-                (
-                    [0.0, 0.0],
+        FastOutSlowInReverse => [0.8, 0.0, 0.6, 1.0],
+        SlowOutLinearIn => [0.8, 0.0, 1.0, 1.0],
+        AggressiveEaseInOut => [0.6, 0.0, 0.4, 1.0],
+        AlphaOut => [0.0, 0.0, 0.8, 1.0],
+        Custom4040 => [0.4, 0.0, 0.6, 1.0],
+        IconOvershot => [0.4, 0.0, 0.2, 1.4],
+        IconOvershotLess => [0.4, 0.0, 0.2, 1.1],
+        PanelCloseAccelerated => [0.3, 0.0, 0.5, 1.0],
+        TouchResponse => [0.3, 0.0, 0.1, 1.0],
+        TouchResponseReverse => [0.9, 0.0, 0.7, 1.0],
+        BackGesture => [0.1, 0.1, 0.0, 1.0],
+        SlowdownInterpolator => [0.5, 1.0, 0.5, 1.0],
+        DimInterpolator => [0.23, 0.87, 0.52, -0.11],
+        FastDimInterpolator => [0.23, 0.87, 0.83, 0.83],
+        Emphasized | ExaggeratedEase | EmphasizedComplement => {
+            let (join, first, second) = match interpolation {
+                Emphasized => (
                     [EMPHASIZED_JOIN, 0.4],
                     [0.05, 0.0, 0.133333, 0.06],
-                )
-            } else {
-                (
-                    [EMPHASIZED_JOIN, 0.4],
-                    [1.0, 1.0],
                     [0.208333, 0.82, 0.25, 1.0],
-                )
+                ),
+                ExaggeratedEase => (
+                    [EMPHASIZED_JOIN, 0.4],
+                    [0.05, 0.0, 0.133333, 0.08],
+                    [0.225, 0.94, 0.5, 1.0],
+                ),
+                _ => (
+                    [EMPHASIZED_COMPLEMENT_JOIN, 0.66],
+                    [0.1217, 0.0462, 0.15, 0.4686],
+                    [0.1834, 0.8878, EMPHASIZED_COMPLEMENT_JOIN, 1.0],
+                ),
             };
-            return Bezier::new(start, end, controls);
+            return if x < join[0] {
+                Bezier::new([0.0, 0.0], join, first)
+            } else {
+                Bezier::new(join, [1.0, 1.0], second)
+            };
         }
         _ => unreachable!("interpolation has no Bézier path"),
     };
@@ -438,7 +489,7 @@ impl Bezier {
                 let dx = self.x[index] - self.x[start];
                 let dy = self.y[index] - self.y[start];
                 if dx != 0.0 || dy != 0.0 {
-                    return (dx != 0.0).then(|| dy / dx);
+                    return (dx != 0.0).then_some(dy / dx);
                 }
             }
         }

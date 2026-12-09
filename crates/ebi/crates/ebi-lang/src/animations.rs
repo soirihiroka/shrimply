@@ -138,8 +138,19 @@ pub(crate) fn definitions() -> &'static [Definition] {
             if let Some(to) = to {
                 parameters.push(p("to", to, true));
             }
+            let number = Type::Numeric(Unit::Number);
+            let named_easing = ebi_core::easing_type();
             let ease = if kind == Kind::Ripple {
-                let number = Type::Numeric(Unit::Number);
+                Type::union([named_easing, Type::Curve(Box::new(number.clone()))])
+                    .expect("named easing or scalar curve")
+            } else {
+                named_easing
+            };
+            parameters.extend([
+                p("duration", crate::animation_plan::duration_type(), false),
+                p("ease", ease, false),
+            ]);
+            if kind == Kind::Ripple {
                 parameters.extend([
                     p("tint", Type::Color, false),
                     p(
@@ -147,25 +158,16 @@ pub(crate) fn definitions() -> &'static [Definition] {
                         Type::List(Box::new(number.clone()), ListLength::Exact(2)),
                         false,
                     ),
-                    p("grain", number.clone(), false),
+                    p("grain", number, false),
                 ]);
-                Type::union([ebi_core::easing_type(), Type::Curve(Box::new(number))])
-                    .expect("named easing or scalar curve")
-            } else {
-                ebi_core::easing_type()
-            };
-            parameters.extend([
-                p("duration", crate::animation_plan::duration_type(), false),
-                p("ease", ease, false),
-            ]);
-            if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
+            } else if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
                 parameters.extend([
                     p("origin", Type::Numeric(Unit::Percent), false),
                     p("offset", Type::Numeric(Unit::Length), false),
                 ]);
             }
             let easing = match kind {
-                Kind::Ripple => Easing::FastOutSlowIn,
+                Kind::Ripple => Easing::Linear,
                 Kind::FadeIn
                 | Kind::FadeOut
                 | Kind::FillTo

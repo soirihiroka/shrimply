@@ -37,11 +37,15 @@ const RIPPLE_PRESS_MS: u64 = 450;
 const RIPPLE_RELEASE_MS: u64 = 375;
 pub const RIPPLE_DURATION_MS: u64 = RIPPLE_PRESS_MS + RIPPLE_RELEASE_MS;
 
-pub(crate) fn ripple_progress(p: Fraction) -> Result<Fraction, String> {
+pub(crate) fn ripple_phase(p: Fraction) -> Result<Fraction, String> {
     let half = Fraction::new(1u64, 2u64);
     let press_end = Fraction::new(RIPPLE_PRESS_MS, RIPPLE_DURATION_MS);
     if p < press_end {
-        let press = crate::Easing::FastOutSlowIn.apply(progress(p, 0.into(), press_end)?)?;
+        let press = panko_interpolation::Interpolation::FastOutSlowIn.fraction_value(progress(
+            p,
+            0.into(),
+            press_end,
+        )?)?;
         visual_product(half, press)
     } else {
         visual_lerp(half, 1.into(), progress(p, press_end, 1.into())?)

@@ -34,7 +34,7 @@ impl Ripple {
 
     fn fields(&self) -> OrdMap<String, Value> {
         [
-            ("tint".into(), Value::Color(self.tint.clone())),
+            ("tint".to_owned(), Value::Color(self.tint.clone())),
             (
                 "origin".into(),
                 Value::List(List::typed(
@@ -110,22 +110,22 @@ fn normalized(value: &Value, field: &str) -> Result<Fraction, String> {
 
 pub(crate) fn sample(track: &Track, time: Fraction) -> Result<Value, String> {
     let local_time = track.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
-    if local_time >= track.end {
+    if local_time < track.start || local_time >= track.end {
         return Ok(Value::None);
     }
     let Value::Record(mut fields) = track.from.clone() else {
         return Err("missing ripple settings for the active track".into());
     };
-    let progress = track.progress(time)?;
+    let (start, end) = track.interpolation.unwrap_or((track.start, track.end));
+    let progress = math::progress(local_time, start, end)?;
     let phase = match fields.remove("ease") {
         Some(Value::Curve(curve)) => curve.at(progress)?.number()?.value,
         Some(_) => track.easing.apply(progress)?,
-        None => math::ripple_progress(progress)?,
+        None => math::ripple_phase(progress)?,
     };
     if phase <= 0.into() || phase >= 1.into() {
         return Ok(Value::None);
     }
-    let (start, _) = track.interpolation.unwrap_or((track.start, track.end));
     let elapsed = math::arithmetic("-", local_time, start)?;
     fields.insert("phase".into(), Value::Fraction(phase));
     fields.insert("elapsed".into(), Value::Fraction(elapsed));
