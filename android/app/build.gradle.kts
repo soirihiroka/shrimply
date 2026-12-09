@@ -46,6 +46,8 @@ android {
     buildFeatures { compose = true }
     buildTypes {
         release {
+            applicationIdSuffix = ".perf"
+            isDebuggable = true
             isMinifyEnabled = false
             if (providers.gradleProperty("devSigning").orNull == "true") {
                 signingConfig = signingConfigs.getByName("debug")
