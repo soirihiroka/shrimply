@@ -24,6 +24,7 @@ include!(concat!(env!("OUT_DIR"), "/obj_metal.rs"));
 pub struct Rendered {
     pub buffer: shrimply_render_metal::Buffer,
     pub row_bytes: usize,
+    pub submission: shrimply_render_metal::Submission,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +62,7 @@ pub struct Renderer {
     environment_sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
     fallback_environment: Retained<ProtocolObject<dyn MTLTexture>>,
     denoiser: shrimply_denoise_metal::Denoiser,
+    denoiser_submission: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     environment: Option<UploadedEnvironment>,
     uploaded: Option<UploadedGeometry>,
 }
@@ -127,6 +129,7 @@ impl Renderer {
             environment_sampler,
             fallback_environment,
             denoiser,
+            denoiser_submission: None,
             environment: None,
             uploaded: None,
         })
@@ -157,6 +160,12 @@ impl Renderer {
                 "Metal SVGF denoising does not support stochastic depth of field; disable denoising or set focus distance to 0"
                     .to_string(),
             );
+        }
+        if denoising && let Some(previous) = self.denoiser_submission.take() {
+            let submission = shrimply_render_metal::Submission::new(previous, Vec::new());
+            if !submission.completed()? {
+                submission.wait()?;
+            }
         }
         self.ensure_geometry(metal, &plan.session)?;
         self.ensure_environment(metal, plan)?;
@@ -607,16 +616,13 @@ impl Renderer {
             composite_encoder.endEncoding();
         }
         command.commit();
-        command.waitUntilCompleted();
-        if command.status() == MTLCommandBufferStatus::Error {
-            return Err(command.error().map_or_else(
-                || "OBJ Metal command failed".to_string(),
-                |error| format!("OBJ Metal command failed: {error}"),
-            ));
+        if denoising {
+            self.denoiser_submission = Some(command.clone());
         }
         Ok(Rendered {
             buffer: output,
             row_bytes,
+            submission: shrimply_render_metal::Submission::new(command, Vec::new()),
         })
     }
 
