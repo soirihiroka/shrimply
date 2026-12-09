@@ -126,7 +126,9 @@ impl ScopeLayout {
             glib::idle_add_local_once(move || {
                 layout.split.set_resize_start_child(true);
                 layout.split.set_resize_end_child(false);
-                layout.sync(false);
+                if layout.animation.state() != adw::AnimationState::Playing {
+                    layout.sync(false);
+                }
             });
             glib::ControlFlow::Break
         });
