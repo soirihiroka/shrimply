@@ -72,7 +72,14 @@ impl Compositor {
         masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
     ) -> Result<(Nv12LayerParams, Buffer), String> {
-        let rendered = self.layers(std::slice::from_ref(layer), size, masks, submissions, None)?;
+        let rendered = self.layers(
+            std::slice::from_ref(layer),
+            size,
+            masks,
+            submissions,
+            None,
+            false,
+        )?;
         if rendered.len() != 1 {
             return Err("Morph endpoint did not produce one raster layer".into());
         }
