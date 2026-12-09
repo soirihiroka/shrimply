@@ -566,7 +566,7 @@ impl State {
         glass.set_corner_radius(12.0);
         toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
         glass.set_content_view(Some(&toolbar));
-        let glass = Retained::from(glass.view());
+        let glass = glass.view();
         let pane = inset(
             scroll.view(),
             NSEdgeInsets {
@@ -578,7 +578,7 @@ impl State {
             mtm,
         );
         glass.setTranslatesAutoresizingMaskIntoConstraints(false);
-        pane.addSubview(&glass);
+        pane.addSubview(glass);
         for constraint in [
             toolbar
                 .leadingAnchor()
