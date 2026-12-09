@@ -81,6 +81,7 @@ struct Storage {
     pixels: PixelData,
     profile: RgbProfile,
     srgb: OnceLock<Result<Arc<[u8]>, String>>,
+    opaque: OnceLock<bool>,
 }
 
 /// Immutable decoded pixels retain source precision and the input RGB profile.
@@ -106,6 +107,7 @@ impl Raster {
             pixels,
             profile,
             srgb: OnceLock::new(),
+            opaque: OnceLock::new(),
         })))
     }
 
@@ -143,6 +145,14 @@ impl Raster {
             PixelData::Rgba16(pixels) => f32::from(pixels[channel]) / 65535.,
             PixelData::Rgba32F(pixels) => pixels[channel],
         }
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        *self.0.opaque.get_or_init(|| match &self.0.pixels {
+            PixelData::Rgba8(pixels) => pixels.as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX),
+            PixelData::Rgba16(pixels) => pixels.as_chunks::<4>().0.iter().all(|p| p[3] == u16::MAX),
+            PixelData::Rgba32F(pixels) => pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 1.),
+        })
     }
 
     /// Tightly packed straight-alpha sRGB pixels for presentation and export.
@@ -315,6 +325,20 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_raster_check_preserves_transparency() {
+        let opaque = Raster::from_rgba8([1, 1], [7, 8, 9, 255]).unwrap();
+        let translucent = Raster::from_rgba8([1, 1], [7, 8, 9, 254]).unwrap();
+        let hdr = Raster::new(
+            [1, 1],
+            PixelData::Rgba32F([2., 1., 0., 1.].into()),
+            RgbProfile::LinearSrgb,
+        )
+        .unwrap();
+        assert!(opaque.is_opaque() && hdr.is_opaque());
+        assert!(!translucent.is_opaque());
+    }
 
     #[test]
     fn linear_and_encoded_outputs_preserve_alpha_and_hdr() {
