@@ -14,6 +14,7 @@ pub struct State {
     presented_revision: Option<u64>,
     pub surface: Surface,
     pub guides_visible: bool,
+    scopes_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
     text_selection: Retained<objc2_app_kit::NSButton>,
