@@ -6,12 +6,13 @@ use std::sync::{
 
 use shrimply_audio_engine::waveform;
 use shrimply_editor_state::{player_state, preferences};
-use shrimply_preview_render_core::{CaptureTarget, capture::RgbaFrame};
+use shrimply_preview_render_core::CaptureTarget;
 use shrimply_project_document::project::{AudioItem, ItemRef, Project, Time, history_revision};
 
 use crate::{InspectorController, InspectorTarget, info::metadata::Thumbnail};
 
 pub const CATEGORY: &str = "preview";
+const THUMBNAIL_MAX_EDGE: u32 = 480;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Preview {
@@ -78,10 +79,6 @@ impl InspectorController {
         } else if state.target.as_ref() == Some(target) {
             *state = State::default();
         }
-        drop(state);
-        if visible {
-            self.inspector_preview(target);
-        }
     }
 
     pub fn inspector_preview(&self, target: &InspectorTarget) -> Preview {
@@ -143,7 +140,10 @@ impl Source {
                 let Some((address, _)) = items
                     .items()
                     .map(|item| track.item(item.id()))
-                    .filter_map(|address| Some((address.clone(), range(&address)?)))
+                    .filter_map(|address| {
+                        let times = range(&address)?;
+                        Some((address, times))
+                    })
                     .min_by_key(|(_, (start, end))| {
                         (!(position >= *start && position < *end), *start)
                     })
@@ -172,7 +172,7 @@ impl Source {
             }
             Some(ItemRef::Audio(item)) if waveform::supports(item) => Self::Audio(
                 Box::new(item.clone()),
-                waveform::chunks_per_second(project.frame_rate),
+                waveform::chunks_per_second(project.fps),
             ),
             Some(ItemRef::Caption(item)) if !item.text.is_empty() => {
                 Self::Ready(Preview::Text(item.text.clone()))
@@ -192,59 +192,51 @@ impl Source {
         match self {
             Self::Ready(_) => unreachable!("ready inspector preview"),
             Self::Visual(project, position, target) => {
-                let frame =
-                    render_visual(&project, position, target, maximum_decoders, &cancelled)?;
+                #[cfg(target_os = "macos")]
+                let frame = shrimply_preview_render_metal::render_target_rgba(
+                    &project,
+                    position,
+                    Some(target),
+                    maximum_decoders,
+                    &cancelled,
+                )?;
+                #[cfg(not(target_os = "macos"))]
+                let frame = {
+                    let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
+                    compositor.set_decoder_limit(maximum_decoders);
+                    compositor.render_rgba(&project, position, Some(target), &cancelled)?
+                };
                 let size = [frame.width as u32, frame.height as u32];
                 let raster = ika::image::Raster::from_rgba8(size, frame.pixels)?;
-                let size = panko_geometry::fit_pixel_dimensions(size, 480);
+                let size = panko_geometry::fit_pixel_dimensions(size, THUMBNAIL_MAX_EDGE);
                 let pixels = raster.resize_linear(size)?.rgba8()?;
                 Thumbnail::new(size[0], size[1], &pixels)
             }
             Self::Audio(item, density) => {
                 let peaks =
                     waveform::load(&item, density, move || cancelled.load(Ordering::Acquire))?;
-                waveform_thumbnail(peaks)
+                const SIZE: [usize; 2] = [320, 96];
+                let pixels = math::waveform_rgba(peaks, SIZE);
+                Thumbnail::new(SIZE[0] as u32, SIZE[1] as u32, &pixels)
             }
         }
     }
 }
 
-fn render_visual(
-    project: &Project,
-    position: Time,
-    target: CaptureTarget,
-    maximum_decoders: usize,
-    cancelled: &AtomicBool,
-) -> Result<RgbaFrame, String> {
-    #[cfg(target_os = "macos")]
-    return shrimply_preview_render_metal::render_target_rgba(
-        project,
-        position,
-        Some(target),
-        maximum_decoders,
-        cancelled,
-    );
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
-        compositor.set_decoder_limit(maximum_decoders);
-        compositor.render_rgba(project, position, Some(target), cancelled)
-    }
-}
-
-fn waveform_thumbnail(peaks: Vec<u8>) -> Result<Arc<Thumbnail>, String> {
-    const WIDTH: usize = 320;
-    const HEIGHT: usize = 96;
-    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
-    let waveform = waveform::Waveform::new(peaks);
-    let step = waveform.peaks.len() as f64 / WIDTH as f64;
-    for column in 0..WIDTH {
-        let peak = waveform.range(column as f64 * step, (column + 1) as f64 * step);
-        let radius = (peak * (HEIGHT / 2 - 1) as f64 / f64::from(u8::MAX)).round() as usize;
-        for row in HEIGHT / 2 - radius..=HEIGHT / 2 + radius {
-            let index = (row * WIDTH + column) * 4;
-            pixels[index..index + 4].copy_from_slice(&[53, 132, 228, 255]);
+mod math {
+    pub(super) fn waveform_rgba(peaks: Vec<u8>, [width, height]: [usize; 2]) -> Vec<u8> {
+        const ACCENT_BLUE: [u8; 4] = [53, 132, 228, 255];
+        let mut pixels = vec![0; width * height * 4];
+        let waveform = super::waveform::Waveform::new(peaks);
+        let step = waveform.peaks.len() as f64 / width as f64;
+        for column in 0..width {
+            let peak = waveform.range(column as f64 * step, (column + 1) as f64 * step);
+            let radius = (peak * (height / 2 - 1) as f64 / f64::from(u8::MAX)).round() as usize;
+            for row in height / 2 - radius..=height / 2 + radius {
+                let index = (row * width + column) * 4;
+                pixels[index..index + 4].copy_from_slice(&ACCENT_BLUE);
+            }
         }
+        pixels
     }
-    Thumbnail::new(WIDTH as u32, HEIGHT as u32, &pixels)
 }

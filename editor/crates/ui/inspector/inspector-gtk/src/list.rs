@@ -199,7 +199,7 @@ impl DocumentView {
                     let preview = preview
                         .as_ref()
                         .map(|_| super::preview::Page::new(list, context));
-                    let widget = preview
+                    let widget: &gtk::Widget = preview
                         .as_ref()
                         .map_or_else(|| list.upcast_ref(), |page| page.root.upcast_ref());
                     self.stack.add_named(widget, Some(tab.key));
