@@ -93,30 +93,35 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_draw<'a>(
     stride: jint,
     scale: jfloat,
     dark: jboolean,
-) {
-    raw.with_env(|env| -> jni::errors::Result<()> {
+    animate: jboolean,
+) -> jboolean {
+    raw.with_env(|env| -> jni::errors::Result<jboolean> {
         let address = env.get_direct_buffer_address(&pixels)?;
         let length = env.get_direct_buffer_capacity(&pixels)?;
         if width > 0 && height > 0 && stride > 0 && scale > 0.0 {
             // The calling view allocated this direct buffer and neither reads nor writes it
             // before this synchronous draw returns.
             let pixels = unsafe { std::slice::from_raw_parts_mut(address, length) };
-            EDITORS.with_borrow_mut(|(_, editors)| {
-                if let Some(editor) = editors.get_mut(&id)
-                    && let Err(error) = editor.draw_bitmap(
-                        pixels,
-                        (width, height),
-                        stride as usize,
-                        scale,
-                        dark,
-                        PixelOrder::Rgba,
-                    )
-                {
+            return Ok(EDITORS.with_borrow_mut(|(_, editors)| {
+                let Some(editor) = editors.get_mut(&id) else {
+                    return false;
+                };
+                editor.set_scroll_animations(animate);
+                let pending = editor.tick().1;
+                if let Err(error) = editor.draw_bitmap(
+                    pixels,
+                    (width, height),
+                    stride as usize,
+                    scale,
+                    dark,
+                    PixelOrder::Rgba,
+                ) {
                     tracing::error!(%error, "Could not render expression editor");
                 }
-            });
+                pending
+            }));
         }
-        Ok(())
+        Ok(false)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -147,6 +152,11 @@ pub extern "system" fn Java_dev_shrimply_app_NativeCodeEditor_event<'a>(
                 "sync" => editor.synchronize(text.to_owned()),
                 "names" => editor.set_names(text.split_whitespace().map(str::to_owned).collect()),
                 "focus" => editor.focus(first != 0),
+                "frame" => {
+                    let selection = editor.selection_utf16();
+                    let (redraw, pending) = editor.tick();
+                    return json!({"redraw": redraw, "pending": pending, "selection": selection != editor.selection_utf16()});
+                }
                 "type" => editor.type_text(text),
                 "insert" => editor.insert(text),
                 "paste" => editor.paste_clipboard(text),

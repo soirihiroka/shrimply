@@ -6,7 +6,15 @@ use ebi_lang::{
     parser::Recovery,
 };
 use serde::Serialize;
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
+
+#[derive(Clone, Copy, Serialize)]
+pub struct GutterLine {
+    #[serde(skip)]
+    pub display_byte: usize,
+    pub number: usize,
+    pub folded: Option<bool>,
+}
 
 #[derive(Serialize)]
 pub struct ScopeGuide {
@@ -95,10 +103,7 @@ impl EditorBuffer {
             else {
                 return false;
             };
-            if region.contains(&caret) {
-                self.set_caret(region.start, false);
-            }
-            self.folds.push(region);
+            self.apply_fold(region, true);
         } else {
             let Some(region) = self
                 .folds
@@ -109,12 +114,102 @@ impl EditorBuffer {
             else {
                 return false;
             };
+            self.apply_fold(region, false);
+        }
+        true
+    }
+
+    fn apply_fold(&mut self, region: Range<usize>, collapse: bool) {
+        if collapse {
+            if region.contains(&self.text.caret) {
+                self.set_caret(region.start, false);
+            }
+            self.folds.push(region);
+        } else {
             self.folds.retain(|fold| *fold != region);
         }
         self.completion = None;
         self.display = None;
         self.revision += 1;
+    }
+
+    pub fn toggle_fold_at_line(&mut self, number: usize) -> bool {
+        let Some(index) = number.checked_sub(1) else {
+            return false;
+        };
+        let Some((end, _)) = self.source().match_indices('\n').nth(index) else {
+            return false;
+        };
+        self.context();
+        let collapsed = self
+            .folds
+            .iter()
+            .filter(|region| region.start == end)
+            .max_by_key(|region| region.end);
+        let region = collapsed.or_else(|| {
+            self.context
+                .as_ref()?
+                .fold_regions
+                .iter()
+                .filter(|region| {
+                    region.start == end && !self.folds.iter().any(|fold| fold.contains(&end))
+                })
+                .max_by_key(|region| region.end)
+        });
+        let Some(region) = region.cloned() else {
+            return false;
+        };
+        self.apply_fold(region, collapsed.is_none());
         true
+    }
+
+    pub fn gutter_lines(&mut self) -> &[GutterLine] {
+        self.display();
+        self.context();
+        let display = self.display.as_ref().expect("editor display");
+        display.gutter.get_or_init(|| {
+            let foldable: HashSet<_> = self
+                .context
+                .as_ref()
+                .expect("editor context")
+                .fold_regions
+                .iter()
+                .map(|region| region.start)
+                .collect();
+            let folded: HashSet<_> = self.folds.iter().map(|region| region.start).collect();
+            let mut source_lines = self.text.source.split('\n').enumerate().peekable();
+            let mut source_start = 0;
+            let mut source_byte = 0;
+            let mut display_unit = 0;
+            let mut display_byte = 0;
+            display
+                .text
+                .split('\n')
+                .map(|line| {
+                    let offset = display.source_offset(display_unit);
+                    while let Some((_, text)) = source_lines.peek() {
+                        let next = source_start + text.encode_utf16().count() + 1;
+                        if next > offset {
+                            break;
+                        }
+                        source_start = next;
+                        source_byte += text.len() + 1;
+                        source_lines.next();
+                    }
+                    let &(index, text) =
+                        source_lines.peek().expect("display line has a source line");
+                    let end = source_byte + text.len();
+                    let entry = GutterLine {
+                        display_byte,
+                        number: index + 1,
+                        folded: foldable.contains(&end).then(|| folded.contains(&end)),
+                    };
+                    display_unit += line.encode_utf16().count() + 1;
+                    display_byte += line.len() + 1;
+                    entry
+                })
+                .collect()
+        })
     }
 
     pub(super) fn restore_folds(&mut self, mut folds: Vec<Range<usize>>) {

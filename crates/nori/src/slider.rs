@@ -2,7 +2,7 @@ use web_time::Instant;
 
 use super::{
     Rect, Vec2,
-    scrollbar::{self, Axis, ScrollAnimation, Scrollbar, ScrollbarState},
+    scrollbar::{self, Axis, ScrollAnimation, Scrollbar, ScrollbarState, Transition},
 };
 
 const SURFACE_SCROLL_FACTOR: f64 = 2.5;
@@ -41,27 +41,14 @@ pub struct Event {
 
 #[derive(Clone, Copy, Default)]
 pub struct Lifecycle {
-    resize: ResizeState,
+    resize: Transition,
     scroll: ScrollState,
     drag: Option<DragState>,
 }
 
 #[derive(Clone, Copy, Default)]
-struct ResizeState {
-    expansion: f32,
-    animation: Option<ResizeAnimation>,
-}
-
-#[derive(Clone, Copy, Default)]
 struct ScrollState {
     animation: Option<ValueAnimation>,
-}
-
-#[derive(Clone, Copy)]
-struct ResizeAnimation {
-    source: f32,
-    target: f32,
-    started_at: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -229,11 +216,11 @@ impl Lifecycle {
     }
 
     pub fn animating(&self) -> bool {
-        self.drag.is_some() || resize_animating(self.resize) || scroll_animating(self.scroll)
+        self.drag.is_some() || self.visual_animating()
     }
 
     pub fn visual_animating(&self) -> bool {
-        resize_animating(self.resize) || scroll_animating(self.scroll)
+        self.resize.pending() || scroll_animating(self.scroll)
     }
 }
 
@@ -253,31 +240,23 @@ pub fn idle_state() -> ScrollbarState {
 }
 
 fn update_resize(
-    state: &mut ResizeState,
+    state: &mut Transition,
     scrollbar: Option<Scrollbar>,
     pointer: Option<Vec2>,
     active: bool,
 ) -> (Option<Scrollbar>, bool) {
-    let target = if active || scrollbar.is_some_and(|scrollbar| hovered(scrollbar, pointer)) {
-        1.0
-    } else {
-        0.0
-    };
-    let animating = update_resize_expansion(state, target);
+    let over = active || scrollbar.is_some_and(|scrollbar| hovered(scrollbar, pointer));
+    let animating = state.resize(Instant::now(), over, true);
     (
         scrollbar.map(|mut scrollbar| {
             scrollbar.state = ScrollbarState {
-                expansion: state.expansion,
+                expansion: state.value,
                 active,
             };
             scrollbar
         }),
         animating,
     )
-}
-
-fn resize_animating(state: ResizeState) -> bool {
-    state.animation.is_some()
 }
 
 fn cancel(state: &mut ScrollState) {
@@ -401,36 +380,6 @@ pub fn drag_target(scrollbar: Scrollbar, source: f64, delta: f64) -> Option<f64>
     }
 
     Some((source + delta * metrics.max_value / max_travel).clamp(0.0, metrics.max_value))
-}
-
-fn update_resize_expansion(state: &mut ResizeState, target: f32) -> bool {
-    let target = target.clamp(0.0, 1.0);
-    if state
-        .animation
-        .is_none_or(|animation| (animation.target - target).abs() > f32::EPSILON)
-    {
-        if (state.expansion - target).abs() <= f32::EPSILON {
-            state.expansion = target;
-            state.animation = None;
-            return false;
-        }
-        state.animation = Some(ResizeAnimation {
-            source: state.expansion,
-            target,
-            started_at: Instant::now(),
-        });
-    }
-
-    let Some(current) = state.animation else {
-        return false;
-    };
-    let (value, active) =
-        scrollbar::animate_expansion(current.source, current.target, current.started_at.elapsed());
-    state.expansion = value;
-    if !active {
-        state.animation = None;
-    }
-    active
 }
 
 fn animation_base_scrollbar(state: &ScrollState, mut scrollbar: Scrollbar) -> Scrollbar {

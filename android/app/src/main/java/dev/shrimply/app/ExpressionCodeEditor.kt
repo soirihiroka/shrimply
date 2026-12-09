@@ -1,5 +1,6 @@
 package dev.shrimply.app
 
+import android.animation.ValueAnimator
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -32,7 +33,7 @@ internal object NativeCodeEditor {
     external fun close(id: Long)
     external fun copyToClipboard(id: Long, clipboard: ClipboardManager, cut: Boolean)
     external fun event(id: Long, json: String): String
-    external fun draw(id: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, scale: Float, dark: Boolean)
+    external fun draw(id: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, scale: Float, dark: Boolean, animate: Boolean): Boolean
 }
 
 @Composable
@@ -88,6 +89,16 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     private var markedEnd = -1
     private var bitmap: Bitmap? = null
     private var pixels: ByteBuffer? = null
+    private var framePosted = false
+    private val frame: Runnable = Runnable {
+        framePosted = false
+        if (id != 0L && isShown) {
+            val state = JSONObject(NativeCodeEditor.event(id, "{\"op\":\"frame\"}"))
+            if (state.optBoolean("selection")) event("query")
+            if (state.optBoolean("redraw")) invalidate()
+            else if (state.optBoolean("pending")) scheduleFrame()
+        }
+    }
     var edited: (String) -> Unit = {}
     var committed: () -> Unit = {}
     var dark = false
@@ -102,6 +113,7 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
     }
 
     fun release() {
+        removeCallbacks(frame)
         textActions?.finish()
         clearFocus()
         if (id == 0L) return
@@ -110,6 +122,19 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         bitmap?.recycle()
         bitmap = null
         pixels = null
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(frame)
+        framePosted = false
+        super.onDetachedFromWindow()
+    }
+
+    private fun scheduleFrame() {
+        if (!framePosted) {
+            framePosted = true
+            postOnAnimation(frame)
+        }
     }
 
     fun synchronize(source: String, names: String) {
@@ -170,7 +195,9 @@ private class CodeEditorView(context: Context, source: String, names: String) : 
         }
         val image = checkNotNull(bitmap)
         val buffer = checkNotNull(pixels)
-        NativeCodeEditor.draw(id, buffer, width, height, image.rowBytes, density, dark)
+        if (NativeCodeEditor.draw(id, buffer, width, height, image.rowBytes, density, dark, ValueAnimator.areAnimatorsEnabled())) {
+            scheduleFrame()
+        }
         buffer.rewind()
         image.copyPixelsFromBuffer(buffer)
         canvas.drawBitmap(image, 0f, 0f, null)

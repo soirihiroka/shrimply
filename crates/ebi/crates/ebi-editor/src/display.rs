@@ -7,12 +7,13 @@ use ebi_lang::{
     },
     editing::{inferred_bindings, recovery_prefix, type_display},
 };
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, ops::Range, sync::OnceLock};
 
 /// Virtual text drawn by editor hosts. Its inlays never enter the source buffer.
 pub struct DisplayText {
     pub text: String,
     pub highlights: Vec<Highlight>,
+    pub(super) gutter: OnceLock<Vec<crate::GutterLine>>,
     edits: Vec<Projection>,
 }
 
@@ -178,6 +179,7 @@ impl EditorBuffer {
             self.display = Some(DisplayText {
                 text: visual,
                 highlights,
+                gutter: OnceLock::new(),
                 edits: projections,
             });
         }
