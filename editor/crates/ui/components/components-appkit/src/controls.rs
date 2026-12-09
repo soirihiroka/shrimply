@@ -7,8 +7,8 @@ use objc2::rc::{Retained, Weak};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton,
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSEvent, NSFont, NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFont,
+    NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSPasteboard, NSPasteboardTypeString,
     NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
     NSSearchField, NSSegmentedControl, NSStackView, NSStackViewDistribution, NSSwitch,

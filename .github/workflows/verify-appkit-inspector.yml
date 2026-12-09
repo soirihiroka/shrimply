@@ -1,0 +1,24 @@
+name: AppKit Inspector verification
+on:
+  push:
+    branches: [verify/appkit-inspector-20261209]
+permissions:
+  contents: write
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      TZ: UTC
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - name: Check
+        run: make check

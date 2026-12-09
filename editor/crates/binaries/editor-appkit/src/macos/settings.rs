@@ -1298,8 +1298,7 @@ impl SettingsWindow {
         if control["color"].is_object() {
             let color = serde_json::from_value(control["color"].clone()).expect("settings color");
             let command = editor["command"].clone();
-            let picker = ColorPicker::new(
-                color,
+            let picker = ColorPicker::builder(color).title(title).build(
                 move |color| {
                     if let Some(settings) = weak.load() {
                         let mut command = command.clone();

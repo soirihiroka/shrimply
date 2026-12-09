@@ -1,5 +1,5 @@
-use objc2_app_kit::{NSColorWell, NSControl, NSTextView, NSView};
-use shrimply_components_appkit::CodeEditorView;
+use objc2_app_kit::{NSControl, NSTextView, NSView};
+use shrimply_components_appkit::{CodeEditorView, ColorPicker};
 
 pub(super) fn active(view: &NSView) -> bool {
     if view.window().is_none() || view.isHiddenOrHasHiddenAncestor() {
@@ -7,8 +7,8 @@ pub(super) fn active(view: &NSView) -> bool {
     }
     if has_text_editor(view)
         || view
-            .downcast_ref::<NSColorWell>()
-            .is_some_and(NSColorWell::isActive)
+            .downcast_ref::<ColorPicker>()
+            .is_some_and(ColorPicker::is_active)
     {
         return true;
     }
@@ -40,19 +40,19 @@ pub(super) fn finish(view: &NSView) {
             "inspector editor refused to finish before removal"
         );
     }
-    if let Some(well) = view.downcast_ref::<NSColorWell>() {
-        well.deactivate();
+    if let Some(picker) = view.downcast_ref::<ColorPicker>() {
+        picker.cancel();
     }
     for child in view.subviews() {
         finish(&child);
     }
 }
 
-pub(super) fn deactivate_color_wells(view: &NSView) {
-    if let Some(well) = view.downcast_ref::<NSColorWell>() {
-        well.deactivate();
+pub(super) fn cancel_color_pickers(view: &NSView) {
+    if let Some(picker) = view.downcast_ref::<ColorPicker>() {
+        picker.cancel();
     }
     for child in view.subviews() {
-        deactivate_color_wells(&child);
+        cancel_color_pickers(&child);
     }
 }

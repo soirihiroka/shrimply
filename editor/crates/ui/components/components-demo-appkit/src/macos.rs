@@ -385,8 +385,7 @@ fn general_page(log: Rc<dyn Fn(String)>, mtm: MainThreadMarker) -> Retained<NSVi
             mtm,
         ),
     );
-    let color = ColorPicker::new(
-        panko::Color::new(0x35, 0x84, 0xe4, 0xcc),
+    let color = ColorPicker::builder(panko::Color::new(0x35, 0x84, 0xe4, 0xcc)).build(
         {
             let log = log.clone();
             move |value| {

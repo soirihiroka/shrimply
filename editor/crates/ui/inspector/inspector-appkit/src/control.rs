@@ -551,19 +551,23 @@ fn string_selector(
 fn color(control: &InspectorControl, context: &Context, mtm: MainThreadMarker) -> Retained<NSView> {
     let components = color_components(control);
     let editing = control.clone();
-    let editing_context = context.clone();
-    let committing = context.clone();
-    let committed_control = control.clone();
-    let picker = ColorPicker::new(
-        Color::new(components[0], components[1], components[2], components[3]),
-        move |color| {
-            if editing_context.set_components(&editing, &color.to_array().map(f64::from)) {
-                committing.commit(&committed_control);
-            }
-        },
-        mtm,
-    );
-    labelled(control, picker.view().as_super().as_super().into(), mtm)
+    let context = context.clone();
+    let title = tooltip(control)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&control.label);
+    let picker = ColorPicker::builder(Color::from(components))
+        .title(&shrimply_i18n::text(title))
+        .with_alpha(control.with_alpha)
+        .build(
+            move |color| {
+                if context.set_components(&editing, &color.to_array().map(f64::from)) {
+                    context.commit(&editing);
+                }
+            },
+            mtm,
+        );
+    picker.setEnabled(control.editable && control.sensitive);
+    labelled(control, picker.view().into(), mtm)
 }
 
 fn vector2(
