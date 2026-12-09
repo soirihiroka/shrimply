@@ -2,7 +2,7 @@ mod create_project;
 
 use block2::StackBlock;
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{ProtocolObject, Sel};
+use objc2::runtime::{Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
@@ -98,10 +98,23 @@ define_class!(
             );
 
             let identity = row_stack(8.0, mtm);
-            let icon_image = NSImage::initWithData(
-                NSImage::alloc(),
-                &NSData::with_bytes(include_bytes!("../../../../assets/icons/dev.shrimply.Shrimply.svg")),
-            ).expect("bundled launcher SVG must decode");
+            let icon_layers = [
+                include_bytes!("../../../../packaging/macos/Shrimply.icon/Assets/Shrimp.svg").as_slice(),
+                include_bytes!("../../../../packaging/macos/Shrimply.icon/Assets/Eye.svg").as_slice(),
+            ].map(|svg| {
+                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg))
+                    .expect("bundled launcher SVG layer must decode")
+            });
+            let icon_image = NSImage::imageWithSize_flipped_drawingHandler(
+                NSSize::new(SIDEBAR_ICON_SIZE, SIDEBAR_ICON_SIZE),
+                false,
+                &StackBlock::new(move |rect: NSRect| {
+                    for layer in &icon_layers {
+                        layer.drawInRect(rect);
+                    }
+                    Bool::YES
+                }),
+            );
             let icon = NSImageView::imageViewWithImage(&icon_image, mtm);
             identity.addArrangedSubview(&icon);
             icon.widthAnchor().constraintEqualToConstant(SIDEBAR_ICON_SIZE).setActive(true);
