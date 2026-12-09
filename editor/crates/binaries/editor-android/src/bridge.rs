@@ -7,7 +7,7 @@ use ika::gpu::{
     scene::{GpuRenderer, SurfacePresenter},
     wgpu,
 };
-use ika_fonts::native::fontconfig::{self, FontResources};
+use ika_fonts::native::fontconfig;
 use jni::sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jlong, jobject};
 use jni::{
     EnvUnowned,
@@ -21,7 +21,6 @@ use serde_json::{Value, json};
 use shrimply_player_core as player;
 use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use std::{
-    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -39,16 +38,8 @@ const PREVIEW_ROLE: usize = 1;
 const MAX_IDLE_GRAPH_SURFACES: usize = 2;
 const FRAME_BUDGET_NS: u128 = 1_000_000_000 / 60;
 const SYNC_RESIZE_TIMEOUT: Duration = Duration::from_millis(8);
-static FONT_RESOURCES: std::sync::OnceLock<(FontResources, PathBuf)> = std::sync::OnceLock::new();
 static APPLICATION: std::sync::OnceLock<jni::refs::Global<JObject<'static>>> =
     std::sync::OnceLock::new();
-
-fn initialize_fonts() {
-    let (resources, cache) = FONT_RESOURCES
-        .get()
-        .expect("Android font resources configured");
-    fontconfig::initialize(resources, cache).expect("initialize shared native font resources");
-}
 
 #[link(name = "log")]
 unsafe extern "C" {
@@ -171,7 +162,6 @@ fn run_project(
     notify_host: impl Fn(TimelineNotification<'_>),
     mirror_listener: crate::project::MirrorListener,
 ) {
-    initialize_fonts();
     let ProjectWorker {
         receive,
         wake,
@@ -1511,16 +1501,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
                 cache_dir.join("vulkan-pipelines.bin"),
             )
             .expect("initialize shared Vulkan pipeline cache");
-            let resources = (
-                serde_json::from_str(&fonts.try_to_string(env)?).expect("Android system fonts"),
-                cache_dir.join("fontconfig"),
-            );
-            if FONT_RESOURCES.set(resources.clone()).is_err()
-                && FONT_RESOURCES.get() != Some(&resources)
-            {
-                panic!("Android font resources changed after initialization");
-            }
-            initialize_fonts();
+            let resources =
+                serde_json::from_str(&fonts.try_to_string(env)?).expect("Android system fonts");
+            fontconfig::initialize(&resources, &cache_dir.join("fontconfig"))
+                .expect("initialize shared native font resources");
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>();
@@ -1539,7 +1523,6 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_throughput<'caller>(
             let path = path.try_to_string(env)?;
             let kind = kind.try_to_string(env)?;
             let result: Result<String, String> = (|| {
-                initialize_fonts();
                 let count = u64::try_from(frames).map_err(|_| "Invalid frame count")?;
                 let project = shrimply_project_document::project::load_project_snapshot(
                     std::path::Path::new(&path),
