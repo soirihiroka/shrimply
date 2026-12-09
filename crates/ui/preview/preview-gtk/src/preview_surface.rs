@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 
 use gtk::prelude::*;
@@ -73,7 +72,6 @@ struct VideoSurfaceState {
     renderer: Option<VideoRenderer>,
     frame: Option<PresentedFrame<CompositedVideoFrame>>,
     scope_area: glib::WeakRef<gtk::GLArea>,
-    scope_target: Option<Arc<ItemAddress>>,
     surface: Surface,
     media: PreviewMedia,
     guides_visible: bool,
@@ -180,7 +178,6 @@ impl PreviewController {
             renderer: None,
             frame: None,
             scope_area: glib::WeakRef::new(),
-            scope_target: None,
             surface: Surface::new(&selection_state),
             media,
             guides_visible: preference.preview_guides_visible,
@@ -264,14 +261,15 @@ impl PreviewController {
                     glib::idle_add_local_once(move || {
                         surface.borrow().ebi_inspector.dismiss();
                         cancel_provider(&area, &project, &surface, false);
-                        let mut state = surface.borrow_mut();
+                        let state = surface.borrow();
                         if let Some(selection) = scope_selection.upgrade()
                             && state
                                 .scope_area
                                 .upgrade()
                                 .is_some_and(|scope| scope.is_mapped())
                         {
-                            scopes::sync_target(&mut state, &project.borrow(), &selection);
+                            state.media.sync_scope_selection(Some(&selection));
+                            state.queue_scope();
                         }
                         area.queue_render();
                     });

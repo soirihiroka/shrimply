@@ -212,6 +212,7 @@ pub fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
     NSArray::from_slice(&[
         ns_string!("inspector"),
         ns_string!("timeline"),
+        ns_string!("scopes"),
         ns_string!("project-title"),
         unsafe { NSToolbarFlexibleSpaceItemIdentifier },
         ns_string!("export"),
@@ -250,11 +251,20 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
     }
     let (label, symbol, action) = match identifier_name.as_str() {
         "export" => ("Export", "square.and.arrow.up", sel!(exportMedia:)),
-        "inspector" => ("Toggle Inspector", "sidebar.left", sel!(toggleInspector:)),
+        "inspector" => (
+            "Toggle Inspector",
+            "sidebar-show-symbolic",
+            sel!(toggleInspector:),
+        ),
         "timeline" => (
             "Toggle Timeline",
-            "rectangle.bottomthird.inset.filled",
+            "bottom-sheet-symbolic",
             sel!(toggleTimeline:),
+        ),
+        "scopes" => (
+            "Toggle Scopes",
+            "sidebar-show-right-symbolic",
+            sel!(toggleScopes:),
         ),
         _ => return None,
     };

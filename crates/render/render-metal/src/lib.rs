@@ -127,12 +127,13 @@ impl Frame {
 }
 
 impl Renderer {
-    /// Queue a GPU-only copy and mipmap generation for a composite's straight RGBA buffer.
+    /// Queue a GPU-only copy of a straight RGBA buffer and optionally generate mipmaps.
     /// This renderer's queue orders both operations after the frame's compute work.
     pub fn presentation_texture(
         &self,
         buffer: &Buffer,
         size: (u32, u32),
+        mipmapped: bool,
     ) -> Result<(Retained<ProtocolObject<dyn MTLTexture>>, Submission), String> {
         let row_bytes = (size.0 as usize)
             .checked_mul(size_of::<u32>())
@@ -148,7 +149,7 @@ impl Renderer {
                 MTLPixelFormat::RGBA8Unorm,
                 size.0 as usize,
                 size.1 as usize,
-                true,
+                mipmapped,
             )
         };
         descriptor.setStorageMode(MTLStorageMode::Private);

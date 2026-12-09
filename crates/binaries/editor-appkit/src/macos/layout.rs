@@ -35,7 +35,7 @@ pub struct Layout {
     pub root: Retained<NSSplitViewController>,
     pub root_split: Retained<super::layout_split::LayoutSplit>,
     pub inspector_controller: shrimply_inspector_appkit::Inspector,
-    pub canvases: Vec<Retained<canvas::CanvasView>>,
+    pub canvases: [Retained<canvas::CanvasView>; 3],
     pub progress: Retained<NSSlider>,
     pub time: Retained<NSTextField>,
     pub speed: Retained<NSTextField>,
@@ -44,6 +44,7 @@ pub struct Layout {
     pub timeline: Retained<NSSplitViewItem>,
     pub preview_layout: Retained<NSStackView>,
     pub viewer: Retained<NSStackView>,
+    pub scopes: super::scopes::Scopes,
     pub preview_host: Retained<NSView>,
     pub preview_tools: Retained<NSScrollView>,
     pub playbar: Retained<NSView>,
@@ -460,18 +461,21 @@ pub fn build(editor: &Editor) -> Layout {
         constraint.setActive(true);
     }
     viewer.setTranslatesAutoresizingMaskIntoConstraints(false);
-    preview_host.addSubview(&viewer);
+    let scopes = super::scopes::Scopes::new(editor, &viewer);
+    let viewer_split = scopes.split.view();
+    viewer_split.setTranslatesAutoresizingMaskIntoConstraints(false);
+    preview_host.addSubview(&viewer_split);
     for constraint in [
-        viewer
+        viewer_split
             .leadingAnchor()
             .constraintEqualToAnchor(&preview_host.leadingAnchor()),
-        viewer
+        viewer_split
             .trailingAnchor()
             .constraintEqualToAnchor(&preview_host.trailingAnchor()),
-        viewer
+        viewer_split
             .topAnchor()
             .constraintEqualToAnchor(&preview_host.topAnchor()),
-        viewer
+        viewer_split
             .bottomAnchor()
             .constraintEqualToAnchor(&preview_host.bottomAnchor()),
     ] {
@@ -585,7 +589,7 @@ pub fn build(editor: &Editor) -> Layout {
         root,
         root_split,
         inspector_controller,
-        canvases: vec![preview_canvas, timeline_canvas, meter_canvas],
+        canvases: [preview_canvas, timeline_canvas, meter_canvas],
         progress,
         time,
         speed,
@@ -594,6 +598,7 @@ pub fn build(editor: &Editor) -> Layout {
         timeline,
         preview_layout,
         viewer,
+        scopes,
         preview_host,
         preview_tools,
         playbar,

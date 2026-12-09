@@ -626,7 +626,7 @@ impl CodeEditorView {
             .and_then(|inline| inline.ghost(&mut editor));
         if let Err(error) = editor
             .draw_with_inline(&canvas, ghost)
-            .and_then(|()| renderer.present(&canvas))
+            .and_then(|()| renderer.present(&canvas, Default::default()))
         {
             tracing::error!(%error, "Could not render expression editor");
         }

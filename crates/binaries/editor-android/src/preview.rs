@@ -3,8 +3,9 @@ use crate::runtime::Runtime;
 use ika::{
     draw::Corners,
     gpu::{
-        canvas::ImageSampling,
+        canvas::{Canvas, ImageSampling},
         scene::{GpuRenderer, SurfacePresenter},
+        waveform::{Mode, Options, Waveform},
     },
 };
 use shrimply_gpu_vulkan::HardwareInput;
@@ -13,6 +14,8 @@ use shrimply_preview_interaction_nori::{captions, guides, surface};
 use shrimply_preview_provider_nori::{Color, Rect, drawing::path_rect, math};
 use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{CaptionItem, Time};
+
+pub(crate) const SCOPE_SURFACE: usize = i32::MAX as usize;
 
 #[derive(Clone)]
 struct VideoBuffer {
@@ -23,6 +26,31 @@ struct VideoBuffer {
 impl PartialEq for VideoBuffer {
     fn eq(&self, other: &Self) -> bool {
         self.buffer.address() == other.buffer.address() && self.size == other.size
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ScopeFrame {
+    video: Option<VideoBuffer>,
+    mode: Mode,
+}
+
+impl ScopeFrame {
+    pub(crate) fn new(runtime: &Runtime, mode: Mode) -> Self {
+        let target = runtime
+            .media
+            .as_ref()
+            .and_then(|media| media.scope_target());
+        let video = runtime
+            .preview_frame
+            .as_ref()
+            .and_then(PresentedFrame::image)
+            .and_then(|frame| frame.scope_source(target.as_deref()))
+            .map(|(buffer, size)| VideoBuffer {
+                buffer: buffer.clone(),
+                size,
+            });
+        Self { video, mode }
     }
 }
 
@@ -97,9 +125,48 @@ pub(crate) struct Preview {
     slots: [Option<HardwareInput>; 2],
     active_slot: usize,
     uploaded: Option<VideoBuffer>,
+    waveform: Option<Waveform>,
+    plotted: Option<ScopeFrame>,
 }
 
 impl Preview {
+    pub(crate) fn draw_scope(
+        &mut self,
+        presenter: &mut SurfacePresenter,
+        gpu: &mut GpuRenderer,
+        pixels: [u32; 2],
+        frame: &ScopeFrame,
+    ) -> Result<bool, String> {
+        if self.plotted.as_ref() != Some(frame) {
+            if let Some(video) = frame.video.as_ref() {
+                self.upload_video(gpu, video)?;
+            }
+            let waveform = self
+                .waveform
+                .get_or_insert_with(|| Waveform::new(gpu.device()));
+            let input = frame
+                .video
+                .as_ref()
+                .and_then(|_| self.slots[self.active_slot].as_ref().map(|slot| &slot.view));
+            waveform.update(
+                gpu.device(),
+                gpu.queue(),
+                input,
+                Options {
+                    mode: frame.mode,
+                    ..Default::default()
+                },
+            )?;
+            self.plotted = Some(frame.clone());
+        }
+        let canvas = Canvas::new(pixels);
+        self.waveform
+            .as_ref()
+            .expect("initialized Android waveform")
+            .draw(&canvas);
+        presenter.present(gpu, &canvas, shrimply_cross_ui_theme::current().view_bg)
+    }
+
     pub(crate) fn draw(
         &mut self,
         presenter: &mut SurfacePresenter,

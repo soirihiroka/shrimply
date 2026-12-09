@@ -30,6 +30,8 @@ DesktopWindow {
     readonly property bool inspectorVisible: backend.inspectorVisible
     readonly property bool timelineVisible: backend.timelineVisible
     property bool fullscreenPreview: false
+    property bool scopesVisible: false
+    property bool rgbParade: false
     property int visibilityBeforeFullscreen: Window.Windowed
     property string destinationTitle
     property string destinationName
@@ -275,7 +277,42 @@ DesktopWindow {
         }
     }
 
+    component PaneButton: ToolButton {
+        display: AbstractButton.IconOnly
+        ToolTip.visible: hovered
+        ToolTip.text: text
+    }
+
+    Action {
+        id: inspectorAction
+        text: backend.translate("Toggle Inspector")
+        icon.source: "qrc:/shrimply/icons/sidebar-show-symbolic.svg"
+        checkable: true
+        checked: window.inspectorVisible
+        onTriggered: backend.toggleInspector()
+    }
+    Action {
+        id: timelineAction
+        text: backend.translate("Toggle Timeline")
+        icon.source: "qrc:/shrimply/icons/bottom-sheet-symbolic.svg"
+        checkable: true
+        checked: window.timelineVisible
+        onTriggered: backend.toggleTimeline()
+    }
+    Action {
+        id: scopesAction
+        text: backend.translate("Toggle Scopes")
+        icon.source: "qrc:/shrimply/icons/sidebar-show-right-symbolic.svg"
+        checkable: true
+        checked: window.scopesVisible
+        enabled: backend.ready
+        onTriggered: window.scopesVisible = checked
+    }
+
     headerControls: [
+        PaneButton { action: inspectorAction },
+        PaneButton { action: timelineAction },
+        PaneButton { action: scopesAction },
         MenuBar {
             background: null
             topPadding: 0
@@ -302,28 +339,11 @@ DesktopWindow {
             }
 
             AdaptiveMenu {
-                id: viewMenu
                 title: backend.translate("View")
                 pointerPopupType: Popup.Native
-                onAboutToShow: {
-                    inspectorMenuItem.checked = window.inspectorVisible
-                    timelineMenuItem.checked = window.timelineVisible
-                }
-
-                MenuItem {
-                    id: inspectorMenuItem
-                    text: backend.translate("Inspector")
-                    checkable: true
-                    checked: window.inspectorVisible
-                    onClicked: backend.toggleInspector()
-                }
-                MenuItem {
-                    id: timelineMenuItem
-                    text: backend.translate("Timeline")
-                    checkable: true
-                    checked: window.timelineVisible
-                    onClicked: backend.toggleTimeline()
-                }
+                MenuItem { action: inspectorAction; text: backend.translate("Inspector") }
+                MenuItem { action: timelineAction; text: backend.translate("Timeline") }
+                MenuItem { action: scopesAction; text: backend.translate("Scopes") }
                 Action {
                     text: backend.translate("Fullscreen Preview")
                     checkable: true
@@ -603,279 +623,335 @@ DesktopWindow {
                     SplitView.minimumWidth: backend.previewMinimumWidth()
                     spacing: 0
 
-                    RowLayout {
+                    SplitView {
+                        id: scopeSplit
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        spacing: 0
+                        orientation: Qt.Horizontal
 
-                        ToolBar {
-                            id: previewToolbar
-                            readonly property var rail: JSON.parse(backend.previewRail())
-                            visible: !window.fullscreenPreview && backend.previewControlsVisible
+                        RowLayout {
+                            SplitView.fillWidth: true
+                            SplitView.minimumWidth: Math.min(180, scopeSplit.width / 2)
+                            spacing: 0
 
-                            Layout.fillHeight: true
-                            Layout.preferredWidth: rail.width
-                            leftPadding: 0
-                            rightPadding: 0
-                            topPadding: rail.padding
-                            bottomPadding: rail.padding
+                            ToolBar {
+                                id: previewToolbar
+                                readonly property var rail: JSON.parse(backend.previewRail())
+                                visible: !window.fullscreenPreview && backend.previewControlsVisible
 
-                            contentItem: Flickable {
-                                clip: true
-                                contentWidth: width
-                                contentHeight: previewToolColumn.height
-                                flickableDirection: Flickable.VerticalFlick
-                                boundsBehavior: Flickable.StopAtBounds
+                                Layout.fillHeight: true
+                                Layout.preferredWidth: rail.width
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: rail.padding
+                                bottomPadding: rail.padding
 
-                                Column {
-                                    id: previewToolColumn
+                                contentItem: Flickable {
+                                    clip: true
+                                    contentWidth: width
+                                    contentHeight: previewToolColumn.height
+                                    flickableDirection: Flickable.VerticalFlick
+                                    boundsBehavior: Flickable.StopAtBounds
 
-                                    anchors.top: parent.top
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    spacing: previewToolbar.rail.spacing
+                                    Column {
+                                        id: previewToolColumn
 
-                                    component PreviewRailShape: Rectangle {
-                                        implicitWidth: previewToolbar.rail.slot_size
-                                        implicitHeight: implicitWidth
-                                        radius: previewToolbar.rail.radius
-                                    }
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        spacing: previewToolbar.rail.spacing
 
-                                    component PreviewRailText: Label {
-                                        font.family: backend.fixedFontFamily
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-
-                                    component PreviewRailDivider: ToolSeparator {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        orientation: Qt.Horizontal
-                                        width: previewToolbar.rail.slot_size
-                                    }
-
-                                    component PreviewRailReadout: Basic.Control {
-                                        id: readout
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: implicitBackgroundWidth
-                                        height: implicitBackgroundHeight
-                                        padding: previewToolbar.rail.content_padding
-                                        Accessible.role: Accessible.StaticText
-                                        background: PreviewRailShape { color: readout.palette.button }
-                                    }
-
-                                    component PreviewRailButton: Basic.ToolButton {
-                                        id: railButton
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: implicitBackgroundWidth
-                                        height: implicitBackgroundHeight
-                                        padding: previewToolbar.rail.content_padding
-                                        icon.width: previewToolbar.rail.icon_size
-                                        icon.height: previewToolbar.rail.icon_size
-                                        palette.buttonText: checked ? previewToolbar.palette.highlightedText : previewToolbar.palette.buttonText
-                                        icon.color: palette.buttonText
-                                        background: PreviewRailShape {
-                                            color: railButton.checked ? railButton.palette.highlight
-                                                : railButton.down || railButton.hovered ? railButton.palette.midlight : railButton.palette.button
-                                            border.width: railButton.visualFocus ? 1 : 0
-                                            border.color: railButton.checked ? railButton.palette.highlightedText : railButton.palette.highlight
+                                        component PreviewRailShape: Rectangle {
+                                            implicitWidth: previewToolbar.rail.slot_size
+                                            implicitHeight: implicitWidth
+                                            radius: previewToolbar.rail.radius
                                         }
-                                    }
 
-                                    readonly property var slotComponents: ({
-                                        status: statusSlot,
-                                        frame_rate: frameRateSlot,
-                                        speed: speedSlot,
-                                        divider: dividerSlot,
-                                        guides: guidesSlot,
-                                        text_selection: textSelectionSlot
-                                    })
+                                        component PreviewRailText: Label {
+                                            font.family: backend.fixedFontFamily
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
 
-                                    Repeater {
-                                        model: previewToolbar.rail.slots
-                                        delegate: Loader {
-                                            required property string modelData
-                                            active: modelData !== "text_selection"
-                                                || (previewLoader.item?.textSelectionAvailable ?? false)
-                                            visible: active
+                                        component PreviewRailDivider: ToolSeparator {
                                             anchors.horizontalCenter: parent.horizontalCenter
-                                            sourceComponent: {
-                                                const component = previewToolColumn.slotComponents[modelData]
-                                                if (!component)
-                                                    throw new Error("Unknown preview rail slot: " + modelData)
-                                                return component
+                                            orientation: Qt.Horizontal
+                                            width: previewToolbar.rail.slot_size
+                                        }
+
+                                        component PreviewRailReadout: Basic.Control {
+                                            id: readout
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: implicitBackgroundWidth
+                                            height: implicitBackgroundHeight
+                                            padding: previewToolbar.rail.content_padding
+                                            Accessible.role: Accessible.StaticText
+                                            background: PreviewRailShape { color: readout.palette.button }
+                                        }
+
+                                        component PreviewRailButton: Basic.ToolButton {
+                                            id: railButton
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: implicitBackgroundWidth
+                                            height: implicitBackgroundHeight
+                                            padding: previewToolbar.rail.content_padding
+                                            icon.width: previewToolbar.rail.icon_size
+                                            icon.height: previewToolbar.rail.icon_size
+                                            palette.buttonText: checked ? previewToolbar.palette.highlightedText : previewToolbar.palette.buttonText
+                                            icon.color: palette.buttonText
+                                            background: PreviewRailShape {
+                                                color: railButton.checked ? railButton.palette.highlight
+                                                    : railButton.down || railButton.hovered ? railButton.palette.midlight : railButton.palette.button
+                                                border.width: railButton.visualFocus ? 1 : 0
+                                                border.color: railButton.checked ? railButton.palette.highlightedText : railButton.palette.highlight
                                             }
                                         }
-                                    }
 
-                                    Component {
-                                        id: statusSlot
-                                        PreviewRailReadout {
-                                            Accessible.name: backend.previewStatus
-                                            ToolTip.visible: statusHover.hovered
-                                            ToolTip.text: backend.previewStatus
-                                            HoverHandler { id: statusHover }
-                                            contentItem: Item {
+                                        readonly property var slotComponents: ({
+                                            status: statusSlot,
+                                            frame_rate: frameRateSlot,
+                                            speed: speedSlot,
+                                            divider: dividerSlot,
+                                            guides: guidesSlot,
+                                            text_selection: textSelectionSlot
+                                        })
+
+                                        Repeater {
+                                            model: previewToolbar.rail.slots
+                                            delegate: Loader {
+                                                required property string modelData
+                                                active: modelData !== "text_selection"
+                                                    || (previewLoader.item?.textSelectionAvailable ?? false)
+                                                visible: active
+                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                sourceComponent: {
+                                                    const component = previewToolColumn.slotComponents[modelData]
+                                                    if (!component)
+                                                        throw new Error("Unknown preview rail slot: " + modelData)
+                                                    return component
+                                                }
+                                            }
+                                        }
+
+                                        Component {
+                                            id: statusSlot
+                                            PreviewRailReadout {
+                                                Accessible.name: backend.previewStatus
+                                                ToolTip.visible: statusHover.hovered
+                                                ToolTip.text: backend.previewStatus
+                                                HoverHandler { id: statusHover }
+                                                contentItem: Item {
+                                                    ActivityIndicator {
+                                                        anchors.centerIn: parent
+                                                        width: implicitWidth
+                                                        height: implicitHeight
+                                                        iconSize: previewToolbar.rail.icon_size
+                                                        spinnerSize: previewToolbar.rail.spinner_size
+                                                        iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
+                                                        foreground: previewToolbar.palette.buttonText
+                                                        busy: backend.previewLoading
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Component {
+                                            id: frameRateSlot
+                                            PreviewRailButton {
+                                                id: fpsButton
+                                                text: backend.frameRateLabel
+                                                Accessible.name: backend.translate("Performance")
+                                                checkable: true
+                                                Binding on checked { value: backend.performanceInspector }
+                                                onClicked: backend.togglePerformanceInspector()
+                                                ToolTip.visible: fpsHover.hovered
+                                                ToolTip.text: backend.translate("Frame rate")
+                                                HoverHandler { id: fpsHover }
+                                                contentItem: PreviewRailText {
+                                                    text: fpsButton.text
+                                                    font.pixelSize: previewToolbar.rail.fps_font_size
+                                                    fontSizeMode: Text.HorizontalFit
+                                                    minimumPixelSize: 8
+                                                    color: fpsButton.palette.buttonText
+                                                }
+                                            }
+                                        }
+                                        Component {
+                                            id: speedSlot
+                                            PreviewRailReadout {
+                                                Accessible.name: backend.translate("Playback speed") + " " + backend.playbackSpeedLabel
+                                                ToolTip.visible: speedHover.hovered
+                                                ToolTip.text: backend.translate("Playback speed")
+                                                HoverHandler { id: speedHover }
+                                                contentItem: PreviewRailText {
+                                                    text: backend.playbackSpeedLabel
+                                                    color: previewToolbar.palette.buttonText
+                                                }
+                                            }
+                                        }
+                                        Component {
+                                            id: dividerSlot
+                                            PreviewRailDivider {}
+                                        }
+                                        Component {
+                                            id: guidesSlot
+                                            PreviewRailButton {
+                                                icon.source: "qrc:/shrimply/icons/ruler-angled-symbolic.svg"
+                                                text: backend.translate("Guides")
+                                                display: AbstractButton.IconOnly
+                                                checkable: true
+                                                checked: previewLoader.item ? previewLoader.item.guidesVisible : false
+                                                onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
+                                            }
+                                        }
+                                        Component {
+                                            id: textSelectionSlot
+                                            PreviewRailButton {
+                                                id: ocrToggle
+                                                readonly property bool recognizing: previewLoader.item?.recognizingText ?? false
+                                                text: backend.translate(recognizing ? "Recognizing preview text…" : "Text Selection")
+                                                icon.source: "qrc:/shrimply/icons/scanner-symbolic.svg"
+                                                display: AbstractButton.IconOnly
+                                                checkable: true
+                                                Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
+                                                onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
+                                                Binding {
+                                                    target: ocrToggle.contentItem
+                                                    property: "opacity"
+                                                    value: 0
+                                                    when: ocrToggle.recognizing
+                                                }
                                                 ActivityIndicator {
-                                                    anchors.centerIn: parent
+                                                    anchors.centerIn: ocrToggle
                                                     width: implicitWidth
                                                     height: implicitHeight
                                                     iconSize: previewToolbar.rail.icon_size
                                                     spinnerSize: previewToolbar.rail.spinner_size
-                                                    iconSource: "qrc:/shrimply/icons/" + backend.previewReadyIcon() + ".svg"
-                                                    foreground: previewToolbar.palette.buttonText
-                                                    busy: backend.previewLoading
+                                                    foreground: ocrToggle.palette.buttonText
+                                                    busy: ocrToggle.recognizing
+                                                    visible: busy
                                                 }
                                             }
                                         }
-                                    }
-                                    Component {
-                                        id: frameRateSlot
-                                        PreviewRailButton {
-                                            id: fpsButton
-                                            text: backend.frameRateLabel
-                                            Accessible.name: backend.translate("Performance")
-                                            checkable: true
-                                            Binding on checked { value: backend.performanceInspector }
-                                            onClicked: backend.togglePerformanceInspector()
-                                            ToolTip.visible: fpsHover.hovered
-                                            ToolTip.text: backend.translate("Frame rate")
-                                            HoverHandler { id: fpsHover }
-                                            contentItem: PreviewRailText {
-                                                text: fpsButton.text
-                                                font.pixelSize: previewToolbar.rail.fps_font_size
-                                                fontSizeMode: Text.HorizontalFit
-                                                minimumPixelSize: 8
-                                                color: fpsButton.palette.buttonText
-                                            }
-                                        }
-                                    }
-                                    Component {
-                                        id: speedSlot
-                                        PreviewRailReadout {
-                                            Accessible.name: backend.translate("Playback speed") + " " + backend.playbackSpeedLabel
-                                            ToolTip.visible: speedHover.hovered
-                                            ToolTip.text: backend.translate("Playback speed")
-                                            HoverHandler { id: speedHover }
-                                            contentItem: PreviewRailText {
-                                                text: backend.playbackSpeedLabel
-                                                color: previewToolbar.palette.buttonText
-                                            }
-                                        }
-                                    }
-                                    Component {
-                                        id: dividerSlot
                                         PreviewRailDivider {}
-                                    }
-                                    Component {
-                                        id: guidesSlot
                                         PreviewRailButton {
-                                            icon.source: "qrc:/shrimply/icons/ruler-angled-symbolic.svg"
-                                            text: backend.translate("Guides")
+                                            icon.source: "qrc:/shrimply/icons/document-edit-symbolic.svg"
+                                            text: backend.translate("Pen")
                                             display: AbstractButton.IconOnly
                                             checkable: true
-                                            checked: previewLoader.item ? previewLoader.item.guidesVisible : false
-                                            onClicked: if (previewLoader.item) previewLoader.item.guidesVisible = checked
+                                            Binding on checked { value: previewLoader.item ? previewLoader.item.penToolActive : false }
+                                            onClicked: if (checked && previewLoader.item) previewLoader.item.selectPenTool()
                                         }
-                                    }
-                                    Component {
-                                        id: textSelectionSlot
                                         PreviewRailButton {
-                                            id: ocrToggle
-                                            readonly property bool recognizing: previewLoader.item?.recognizingText ?? false
-                                            text: backend.translate(recognizing ? "Recognizing preview text…" : "Text Selection")
-                                            icon.source: "qrc:/shrimply/icons/scanner-symbolic.svg"
+                                            icon.source: "qrc:/shrimply/icons/bucket-fill-symbolic.svg"
+                                            text: backend.translate("Fill")
                                             display: AbstractButton.IconOnly
                                             checkable: true
-                                            Binding on checked { value: previewLoader.item ? previewLoader.item.textSelectionEnabled : false }
-                                            onClicked: if (previewLoader.item) previewLoader.item.textSelectionEnabled = checked
-                                            Binding {
-                                                target: ocrToggle.contentItem
-                                                property: "opacity"
-                                                value: 0
-                                                when: ocrToggle.recognizing
-                                            }
-                                            ActivityIndicator {
-                                                anchors.centerIn: ocrToggle
-                                                width: implicitWidth
-                                                height: implicitHeight
-                                                iconSize: previewToolbar.rail.icon_size
-                                                spinnerSize: previewToolbar.rail.spinner_size
-                                                foreground: ocrToggle.palette.buttonText
-                                                busy: ocrToggle.recognizing
-                                                visible: busy
-                                            }
+                                            Binding on checked { value: previewLoader.item ? previewLoader.item.fillToolActive : false }
+                                            onClicked: if (checked && previewLoader.item) previewLoader.item.selectFillTool()
+                                        }
+                                        PreviewRailButton {
+                                            icon.source: "qrc:/shrimply/icons/move-tool-symbolic.svg"
+                                            text: backend.translate("Transform")
+                                            display: AbstractButton.IconOnly
+                                            checkable: true
+                                            Binding on checked { value: previewLoader.item ? previewLoader.item.transformToolActive : false }
+                                            onClicked: if (checked && previewLoader.item) previewLoader.item.selectTransformTool()
+                                        }
+                                        PreviewRailButton {
+                                            icon.source: "qrc:/shrimply/icons/eraser-symbolic.svg"
+                                            text: backend.translate("Eraser")
+                                            display: AbstractButton.IconOnly
+                                            checkable: true
+                                            Binding on checked { value: previewLoader.item ? previewLoader.item.eraserToolActive : false }
+                                            onClicked: if (previewLoader.item) previewLoader.item.eraserToolActive = checked
                                         }
                                     }
-                                    PreviewRailDivider {}
-                                    PreviewRailButton {
-                                        icon.source: "qrc:/shrimply/icons/document-edit-symbolic.svg"
-                                        text: backend.translate("Pen")
-                                        display: AbstractButton.IconOnly
-                                        checkable: true
-                                        Binding on checked { value: previewLoader.item ? previewLoader.item.penToolActive : false }
-                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectPenTool()
-                                    }
-                                    PreviewRailButton {
-                                        icon.source: "qrc:/shrimply/icons/bucket-fill-symbolic.svg"
-                                        text: backend.translate("Fill")
-                                        display: AbstractButton.IconOnly
-                                        checkable: true
-                                        Binding on checked { value: previewLoader.item ? previewLoader.item.fillToolActive : false }
-                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectFillTool()
-                                    }
-                                    PreviewRailButton {
-                                        icon.source: "qrc:/shrimply/icons/move-tool-symbolic.svg"
-                                        text: backend.translate("Transform")
-                                        display: AbstractButton.IconOnly
-                                        checkable: true
-                                        Binding on checked { value: previewLoader.item ? previewLoader.item.transformToolActive : false }
-                                        onClicked: if (checked && previewLoader.item) previewLoader.item.selectTransformTool()
-                                    }
-                                    PreviewRailButton {
-                                        icon.source: "qrc:/shrimply/icons/eraser-symbolic.svg"
-                                        text: backend.translate("Eraser")
-                                        display: AbstractButton.IconOnly
-                                        checkable: true
-                                        Binding on checked { value: previewLoader.item ? previewLoader.item.eraserToolActive : false }
-                                        onClicked: if (previewLoader.item) previewLoader.item.eraserToolActive = checked
+                                }
+                            }
+
+                            Loader {
+                                id: previewLoader
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                active: backend.ready
+                                sourceComponent: Component {
+                                    PreviewSurface {
+                                        anchors.fill: parent
+                                        fullscreenPreview: window.fullscreenPreview
+                                        scopes: scopeSurface
+                                        Keys.onPressed: function(event) {
+                                            if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
+                                                previewContextAnchor.x = 0
+                                                previewContextAnchor.y = 0
+                                                previewContextMenu.show(false)
+                                                event.accepted = true
+                                            }
+                                        }
+                                        TapHandler {
+                                            acceptedButtons: Qt.RightButton
+                                            onTapped: function(point) {
+                                                previewContextAnchor.x = point.position.x
+                                                previewContextAnchor.y = point.position.y
+                                                previewContextMenu.show(false)
+                                            }
+                                        }
+                                        TapHandler {
+                                            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
+                                            onLongPressed: {
+                                                previewContextAnchor.x = point.position.x
+                                                previewContextAnchor.y = point.position.y
+                                                previewContextMenu.show(true)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        Loader {
-                            id: previewLoader
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            active: backend.ready
-                            sourceComponent: Component {
-                                PreviewSurface {
-                                    anchors.fill: parent
-                                    fullscreenPreview: window.fullscreenPreview
-                                    Keys.onPressed: function(event) {
-                                        if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
-                                            previewContextAnchor.x = 0
-                                            previewContextAnchor.y = 0
-                                            previewContextMenu.show(false)
-                                            event.accepted = true
-                                        }
-                                    }
-                                    TapHandler {
-                                        acceptedButtons: Qt.RightButton
-                                        onTapped: function(point) {
-                                            previewContextAnchor.x = point.position.x
-                                            previewContextAnchor.y = point.position.y
-                                            previewContextMenu.show(false)
-                                        }
-                                    }
-                                    TapHandler {
-                                        acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
-                                        onLongPressed: {
-                                            previewContextAnchor.x = point.position.x
-                                            previewContextAnchor.y = point.position.y
-                                            previewContextMenu.show(true)
-                                        }
-                                    }
+                        Rectangle {
+                            id: scopePane
+                            visible: window.scopesVisible && !window.fullscreenPreview && backend.ready
+                            SplitView.preferredWidth: 320
+                            SplitView.minimumWidth: Math.min(80, scopeSplit.width / 4)
+                            color: window.palette.base
+
+                            ScopeSurface {
+                                id: scopeSurface
+                                anchors.fill: parent
+                                parade: window.rgbParade
+                            }
+
+                            function openMenu(point, touch) {
+                                scopeMenuAnchor.x = point.x
+                                scopeMenuAnchor.y = point.y
+                                scopeMenu.presentForInput(scopeMenuAnchor, touch)
+                            }
+
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: function(point) { scopePane.openMenu(point.position, false) }
+                            }
+                            TapHandler {
+                                onLongPressed: scopePane.openMenu(point.position, point.device.type !== PointerDevice.Mouse)
+                            }
+                            Item { id: scopeMenuAnchor; width: 1; height: 1; visible: false }
+                            ButtonGroup { id: scopeModes }
+                            AdaptiveMenu {
+                                id: scopeMenu
+                                pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
+                                MenuItem {
+                                    text: backend.translate("Waveform")
+                                    checkable: true
+                                    checked: !window.rgbParade
+                                    ButtonGroup.group: scopeModes
+                                    onTriggered: window.rgbParade = false
+                                }
+                                MenuItem {
+                                    text: backend.translate("RGB Parade")
+                                    checkable: true
+                                    checked: window.rgbParade
+                                    ButtonGroup.group: scopeModes
+                                    onTriggered: window.rgbParade = true
                                 }
                             }
                         }
@@ -1093,7 +1169,7 @@ DesktopWindow {
             previewLoader.item.forceActiveFocus()
             labels = textSelection ? [backend.translate("Copy"), backend.translate("Create Selection")] : backend.previewContextLabels()
             updateChecks()
-            present(previewContextAnchor, backend.previewContextBottomSheet(touch))
+            presentForInput(previewContextAnchor, touch)
         }
 
         function updateChecks() {

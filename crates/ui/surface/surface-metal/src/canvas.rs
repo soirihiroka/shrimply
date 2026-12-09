@@ -165,11 +165,14 @@ impl CanvasRenderer {
         })
     }
 
-    pub fn present(&mut self, canvas: &Canvas) -> Result<bool, String> {
+    pub fn present(&mut self, canvas: &Canvas, clear: panko::Color) -> Result<bool, String> {
+        Self::with_gpu(|gpu| self.presenter.present(gpu, canvas, clear))
+    }
+
+    pub fn with_gpu<T>(run: impl FnOnce(&mut GpuRenderer) -> T) -> T {
         GPU.with_borrow_mut(|shared| {
             let gpu = shared.as_mut().expect("registered Ika Metal surface");
-            self.presenter
-                .present(&mut gpu.renderer, canvas, Default::default())
+            run(&mut gpu.renderer)
         })
     }
 }

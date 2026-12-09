@@ -32,9 +32,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -114,7 +111,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     val matchingFiles = mediaBinResult?.optJSONArray("paths")?.stringSet()
     val selectedFiles = mediaBinResult?.optJSONArray("selected_paths")?.stringSet().orEmpty()
     val selectionDrag = mediaBinResult?.optString("selected_drag").orEmpty()
-    val contextMenu = if (bin == null) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Final) {
+    val contextMenu = if (bin == null) Modifier else Modifier.contextClick(PointerEventPass.Final) {
         mediaActionPoint = it
     }
     Column(modifier.clipToBounds()) {
@@ -218,19 +215,6 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
     }
 }
 
-private fun Modifier.mediaBinContextClick(pass: PointerEventPass, scope: Any? = null, open: (Offset) -> Unit): Modifier =
-    pointerInput(pass, scope) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(pass)
-                if (event.type != PointerEventType.Press || !event.buttons.isSecondaryPressed) continue
-                val press = event.changes.firstOrNull { !it.isConsumed } ?: continue
-                press.consume()
-                open(press.position)
-            }
-        }
-    }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions: JSONArray, projectPath: String,
@@ -243,7 +227,7 @@ private fun MediaFileRow(timeline: TimelineSession, control: JSONObject, actions
         DragAndDropTransferData(clipData = ClipData("", arrayOf(projectFileDragMime), ClipData.Item(dragPayload)), localState = dragPayload)
     })
     var menuPoint by remember(timeline.identity, projectPath, path, enabled) { mutableStateOf<Offset?>(null) }
-    val context = if (!enabled || path.isEmpty()) Modifier else Modifier.mediaBinContextClick(PointerEventPass.Initial, projectPath to path) {
+    val context = if (!enabled || path.isEmpty()) Modifier else Modifier.contextClick(PointerEventPass.Initial, projectPath to path) {
         menuPoint = it
     }
     val highlight = if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.small) else Modifier

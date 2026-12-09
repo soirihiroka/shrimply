@@ -74,7 +74,10 @@ extern "C" bool shrimply_qt_render_timeline(std::uint32_t width, std::uint32_t h
 extern "C" bool shrimply_qt_render_preview(std::uint32_t width, std::uint32_t height,
                                             float scale, float red, float green,
                                             float blue, float alpha, bool dark,
-                                            bool fullscreen);
+                                            bool fullscreen, bool scopes_visible);
+extern "C" bool shrimply_qt_render_scope(std::uint32_t width, std::uint32_t height,
+                                         bool parade);
+extern "C" bool shrimply_qt_scope_needs_render();
 extern "C" bool shrimply_qt_render_audio_meter(std::uint32_t width, std::uint32_t height,
                                                 float scale, bool dark);
 struct ShrimplyTouchPoint {
@@ -433,6 +436,8 @@ public:
         scale_ = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0f;
         surface_ = static_cast<shrimply::PreviewSurface *>(item);
         fullscreen_ = surface_->fullscreenPreview();
+        scopes_ = surface_->scopes();
+        scopes_visible_ = scopes_ && scopes_->isVisible();
     }
 
     void render() override {
@@ -443,10 +448,13 @@ public:
                 static_cast<std::uint32_t>(size.width()),
                 static_cast<std::uint32_t>(size.height()), scale_,
                 palette.window_bg.red, palette.window_bg.green, palette.window_bg.blue,
-                palette.window_bg.alpha, dark_palette(), fullscreen_)) {
+                palette.window_bg.alpha, dark_palette(), fullscreen_, scopes_visible_)) {
             qFatal("Shrimply could not draw the preview");
         }
         QQuickOpenGLUtils::resetOpenGLState();
+        if (scopes_ && scopes_visible_ && shrimply_qt_scope_needs_render()) {
+            scopes_->update();
+        }
         const auto text = shrimply_qt_preview_text_state();
         if (surface_ && text != text_state_) {
             text_state_ = text;
@@ -457,9 +465,33 @@ public:
 
 private:
     QPointer<shrimply::PreviewSurface> surface_;
+    QPointer<QQuickItem> scopes_;
     std::uint8_t text_state_ = 0;
     float scale_ = 1.0f;
     bool fullscreen_ = false;
+    bool scopes_visible_ = false;
+};
+
+class ScopeRenderer final : public QQuickFramebufferObject::Renderer {
+public:
+    QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
+        return make_fbo(size);
+    }
+
+    void synchronize(QQuickFramebufferObject *item) override {
+        parade_ = static_cast<shrimply::ScopeSurface *>(item)->parade();
+    }
+
+    void render() override {
+        const QSize size = framebufferObject()->size();
+        if (!shrimply_qt_render_scope(size.width(), size.height(), parade_)) {
+            qFatal("Shrimply could not draw the color scopes");
+        }
+        QQuickOpenGLUtils::resetOpenGLState();
+    }
+
+private:
+    bool parade_ = false;
 };
 
 class AudioMeterRenderer final : public QQuickFramebufferObject::Renderer {
@@ -593,6 +625,7 @@ QString fixed_font_family() {
 void register_gpu_surfaces() {
     qmlRegisterType<TimelineSurface>("dev.shrimply.editor", 1, 0, "TimelineSurface");
     qmlRegisterType<PreviewSurface>("dev.shrimply.editor", 1, 0, "PreviewSurface");
+    qmlRegisterType<ScopeSurface>("dev.shrimply.editor", 1, 0, "ScopeSurface");
     qmlRegisterType<AudioMeterSurface>("dev.shrimply.editor", 1, 0, "AudioMeterSurface");
 }
 
@@ -1315,6 +1348,15 @@ void PreviewSurface::mouseUngrabEvent() {
     setKeepMouseGrab(false);
     update_preview_cursor(this);
     update();
+}
+
+ScopeSurface::ScopeSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
+    setMirrorVertically(true);
+    connect(this, &ScopeSurface::modeChanged, this, [this] { update(); });
+}
+
+QQuickFramebufferObject::Renderer *ScopeSurface::createRenderer() const {
+    return new ScopeRenderer();
 }
 
 AudioMeterSurface::AudioMeterSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
