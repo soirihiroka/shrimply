@@ -8,7 +8,7 @@ use ika_video_render::{opengl::Presenter, preview::Composition};
 #[derive(Default)]
 pub struct CanvasPresenter {
     #[cfg(any(target_os = "linux", windows))]
-    native: Option<(Composition, Presenter)>,
+    native: Option<(Box<Composition>, Presenter)>,
     resources: Option<Resources>,
 }
 
@@ -44,7 +44,7 @@ impl CanvasPresenter {
         use crate::gl_loader;
         if self.native.is_none() {
             let presenter = Presenter::new(gl_loader::context(), gl_loader::proc_address)?;
-            let composition = match Composition::new() {
+            let composition = match Composition::new().map(Box::new) {
                 Ok(composition) => composition,
                 Err(error) => {
                     presenter.destroy();
