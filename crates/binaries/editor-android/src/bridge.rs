@@ -2003,8 +2003,8 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_resize(
         // Animation frames may arrive before a swapchain can resize. Publish
         // the latest size without making Compose wait for GPU presentation.
         latest.lock().expect("Android frame slot poisoned").resize =
-            (coalesce != 0).then_some((width as u32, height as u32));
-        if coalesce != 0 {
+            coalesce.then_some((width as u32, height as u32));
+        if coalesce {
             let _ = target_send.try_send(RenderCommand::Wake);
             return;
         }
