@@ -182,18 +182,48 @@ impl CanvasView {
             Err(error)
         } else if let Some(index) = self.ivars().menu_choice.take() {
             let action = actions[index];
-            let request = {
+            let (request, target) = {
+                use shrimply_inspector_appkit::InspectorTarget;
                 let mut content = self.ivars().content.borrow_mut();
                 let Content::Timeline(scene) = &mut *content else {
                     return;
                 };
-                scene.activate_context_menu_action(action)
+                let request = scene.activate_context_menu_action(action);
+                let target =
+                    if action == shrimply_timeline_nori::ContextMenuAction::InspectProperties {
+                        scene
+                            .context_item()
+                            .cloned()
+                            .map(InspectorTarget::Item)
+                            .or_else(|| scene.context_track().cloned().map(InspectorTarget::Track))
+                    } else {
+                        None
+                    };
+                (request, target)
             };
             request.and_then(|request| {
-                if let Some(request) = request {
-                    self.handle_context_request(request)
-                } else {
+                if let Some(target) = target {
+                    let session = &self.ivars().session;
+                    if let Some(parent) = self.window()
+                        && parent.attachedSheet().is_none()
+                        && let Some(properties) = shrimply_inspector_appkit::Properties::new(
+                            session.project.clone(),
+                            session.player_state.clone(),
+                            session.preferences.clone(),
+                            target,
+                            self.mtm(),
+                        )
+                    {
+                        super::super::settings::SettingsWindow::present_properties(
+                            &parent,
+                            properties,
+                            session.preferences.clone(),
+                            self.mtm(),
+                        );
+                    }
                     Ok(())
+                } else {
+                    request.map_or(Ok(()), |request| self.handle_context_request(request))
                 }
             })
         } else {

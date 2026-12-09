@@ -70,21 +70,19 @@ impl CategoryModel {
                 if let Some(inspection) = inspection {
                     items.push((ItemKey::Inspect, ItemModel::Inspect(inspection.clone())));
                 }
-                if category.icon != CategoryIcon::Preview {
-                    let mut flat = 0;
-                    for item in category.items {
-                        let key = match &item {
-                            InspectorListItem::Item(item) => {
-                                ItemKey::Card(item.presentation.key.clone())
-                            }
-                            InspectorListItem::Flat(_) => {
-                                let key = ItemKey::Flat(flat);
-                                flat += 1;
-                                key
-                            }
-                        };
-                        items.push((key, ItemModel::Item(item)));
-                    }
+                let mut flat = 0;
+                for item in category.items {
+                    let key = match &item {
+                        InspectorListItem::Item(item) => {
+                            ItemKey::Card(item.presentation.key.clone())
+                        }
+                        InspectorListItem::Flat(_) => {
+                            let key = ItemKey::Flat(flat);
+                            flat += 1;
+                            key
+                        }
+                    };
+                    items.push((key, ItemModel::Item(item)));
                 }
                 let preview = (category.icon == CategoryIcon::Preview)
                     .then(|| document.preview.clone().expect("preview category model"));

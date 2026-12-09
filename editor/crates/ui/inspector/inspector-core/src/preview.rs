@@ -7,7 +7,9 @@ use std::sync::{
 use shrimply_audio_engine::waveform;
 use shrimply_editor_state::{player_state, preferences};
 use shrimply_preview_render_core::CaptureTarget;
-use shrimply_project_document::project::{AudioItem, ItemRef, Project, Time, history_revision};
+use shrimply_project_document::project::{
+    AudioItem, ItemAddress, ItemRef, Project, Time, history_revision,
+};
 
 use crate::{InspectorController, InspectorTarget, info::metadata::Thumbnail};
 
@@ -127,11 +129,57 @@ impl InspectorController {
     }
 }
 
+pub fn media_kind(
+    target: &InspectorTarget,
+) -> Option<shrimply_project_document::project::ItemKind> {
+    match target {
+        InspectorTarget::Item(item) => Some(item.kind()),
+        InspectorTarget::Track(track) => Some(track.kind()),
+        _ => None,
+    }
+}
+
+pub fn capture_target(target: &InspectorTarget) -> Option<CaptureTarget> {
+    use shrimply_project_document::project::ItemKind;
+    if media_kind(target) != Some(ItemKind::Video) {
+        return None;
+    }
+    match target {
+        InspectorTarget::Item(item) => Some(CaptureTarget::Item(item.clone())),
+        InspectorTarget::Track(track) => Some(CaptureTarget::Track(track.clone())),
+        _ => None,
+    }
+}
+
+pub fn waveform_bars(bars: &[u8], width: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let columns = ((width / 4.0) as usize).clamp(1, bars.len().max(1));
+    (0..columns).filter_map(move |column| {
+        let start = column * bars.len() / columns;
+        let end = (column + 1) * bars.len() / columns;
+        let peak = bars[start..end].iter().copied().max()?;
+        let x = (column as f64 + 0.5) * width / columns as f64;
+        Some((x, f64::from(peak) / f64::from(u8::MAX)))
+    })
+}
+
 pub fn playback_range(
     project: &Project,
     target: &InspectorTarget,
     position: Time,
 ) -> Option<[Time; 2]> {
+    if let InspectorTarget::Track(track) = target
+        && media_kind(target) == Some(shrimply_project_document::project::ItemKind::Video)
+    {
+        return project
+            .track(track)?
+            .items()
+            .filter_map(|item| project.projected_item_times(&track.item(item.id())))
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| [start, end])
+            .reduce(|[start, end], [next_start, next_end]| {
+                [start.min(next_start), end.max(next_end)]
+            });
+    }
     let address = preview_address(project, target, position)?;
     let (start, end) = project.projected_item_times(&address)?;
     (start < end).then_some([start, end])

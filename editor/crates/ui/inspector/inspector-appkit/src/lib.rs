@@ -13,6 +13,9 @@ mod layered;
 mod layout_debug;
 mod media_drop;
 mod preview;
+mod properties;
+pub use properties::{PresentProperties, Properties};
+pub use shrimply_inspector_core::InspectorTarget;
 mod tag_rows;
 mod tts;
 
@@ -25,7 +28,7 @@ use shrimply_components_appkit::{
     column_stack, inset,
 };
 use shrimply_editor_state::player_state;
-use shrimply_inspector_core::{InspectorController, InspectorSection, InspectorTarget};
+use shrimply_inspector_core::{InspectorController, InspectorSection, preview::Preview};
 use shrimply_inspector_ffi::{
     InspectorDocument, InspectorHost, InspectorItem, InspectorListItem, MediaBinSelection,
 };
@@ -46,7 +49,7 @@ pub struct Inspector {
 pub enum InspectorScope {
     Editor {
         preview_focus: shrimply_editor_state::preview_focus::SharedPreviewFocus,
-        settings_window: preview::SettingsWindow,
+        present_properties: PresentProperties,
     },
     Project,
 }
@@ -60,8 +63,9 @@ struct State {
     player: player_state::SharedPlayerState,
     host: ViewHost,
     project_dialog: bool,
-    settings_window: Option<preview::SettingsWindow>,
-    info_sheet: RefCell<Option<preview::InfoSheet>>,
+    present_properties: Option<PresentProperties>,
+    preview: RefCell<Option<preview::Playback>>,
+    project: Rc<RefCell<Project>>,
     dirty: Rc<Cell<bool>>,
     force_rebuild: Rc<Cell<bool>>,
     polls: control::Polls,
@@ -75,6 +79,8 @@ struct State {
 }
 
 impl InspectorHost for State {
+    const INLINE_PROPERTIES: bool = false;
+
     fn format_date(seconds: i64) -> Option<String> {
         info::format_date(seconds)
     }
@@ -145,18 +151,18 @@ impl Inspector {
         let dirty = Rc::new(Cell::new(true));
         let snapshot = shrimply_editor_state::preferences::snapshot(&preferences);
         let controller = State::configure_inspector(
-            InspectorController::new(project, player.clone(), selection)
+            InspectorController::new(project.clone(), player.clone(), selection)
                 .with_property_clipboard(clipboard),
             preferences.clone(),
         );
-        let (controller, preview_focus, settings_window) = match scope {
+        let (controller, preview_focus, present_properties) = match scope {
             InspectorScope::Editor {
                 preview_focus,
-                settings_window,
+                present_properties,
             } => (
                 controller.with_project_fonts(),
                 preview_focus,
-                Some(settings_window),
+                Some(present_properties),
             ),
             InspectorScope::Project => (
                 controller.for_project_dialog(),
@@ -175,9 +181,10 @@ impl Inspector {
             player,
             focus: focus::FocusMap::new(controller, preview_focus),
             host: ViewHost::new(mtm),
-            project_dialog: settings_window.is_none(),
-            settings_window,
-            info_sheet: RefCell::new(None),
+            project_dialog: present_properties.is_none(),
+            present_properties,
+            preview: Default::default(),
+            project,
             dirty,
             force_rebuild: Rc::new(Cell::new(false)),
             polls: Rc::new(RefCell::new(Vec::new())),
@@ -252,6 +259,9 @@ impl Inspector {
         let errors = shrimply_inspector_core::manim_parameters::take_scene_errors();
         if self.view().window().is_none() || self.view().isHiddenOrHasHiddenAncestor() {
             editing::finish(self.view());
+            if let Some(preview) = self.state.preview.borrow().as_ref() {
+                preview.hide();
+            }
             return errors;
         }
         #[cfg(debug_assertions)]
@@ -263,6 +273,16 @@ impl Inspector {
             self.view().layoutSubtreeIfNeeded();
             layout_debug::dump(self.view(), 0);
             layout_debug::expanded_cards(mtm);
+        }
+        if let Some(preview) = self.state.preview.borrow_mut().as_mut()
+            && let Some(document) = self.state.visible_document.borrow().as_ref()
+        {
+            preview.poll(
+                &self.state.project,
+                &self.state.player,
+                &self.state.preferences,
+                document.preview.as_ref().unwrap_or(&Preview::Loading),
+            );
         }
         // Keep the inspector tree stable throughout a scrub or native tracking
         // loop. Seeks update graph playheads in the document, which otherwise
@@ -292,9 +312,6 @@ impl Inspector {
 impl Drop for Inspector {
     fn drop(&mut self) {
         editing::cancel_color_pickers(self.view());
-        if let Some(sheet) = self.state.info_sheet.take() {
-            sheet.close();
-        }
     }
 }
 
@@ -302,13 +319,12 @@ impl State {
     fn rebuild(self: &Rc<Self>, mtm: MainThreadMarker) {
         let target = self.controller.target();
         if self
-            .info_sheet
+            .preview
             .borrow()
             .as_ref()
-            .is_some_and(|sheet| sheet.target != target)
-            && let Some(sheet) = self.info_sheet.take()
+            .is_some_and(|view| view.target != target)
         {
-            sheet.close();
+            self.preview.take();
         }
         // Live edits can change values, titles, and even reflected controls.
         // Preserve marked text and the color draft until editing finishes.
@@ -321,11 +337,6 @@ impl State {
                 .is_some_and(|previous| previous.target == target)
             && (editing::active(self.host.view())
                 || self
-                    .info_sheet
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|sheet| editing::active(sheet.content.view()))
-                || self
                     .media_drop
                     .borrow()
                     .load()
@@ -337,7 +348,10 @@ impl State {
         if !self.project_dialog {
             let selected = self.list.borrow().active_category(&target)
                 == Some(shrimply_inspector_core::preview::CATEGORY);
-            self.controller.set_preview_visible(&target, selected);
+            self.controller.set_preview_visible(
+                &target,
+                selected && shrimply_inspector_core::preview::capture_target(&target).is_none(),
+            );
         }
         let document = Self::inspector_document(&self.controller);
         if !self.force_rebuild.replace(false) {
@@ -397,16 +411,16 @@ impl State {
     ) -> Retained<NSView> {
         use block2::RcBlock;
         use objc2::MainThreadOnly;
-        use objc2::runtime::Bool;
+        use objc2::runtime::{AnyClass, Bool};
         use objc2_app_kit::{
-            NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
-            NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
-            NSTextAlignment, NSTextField,
+            NSBezelStyle, NSCellImagePosition, NSColor, NSImage, NSImageView,
+            NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired,
+            NSLineBreakMode, NSMenu, NSTextAlignment, NSTextField,
         };
         use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
         use shrimply_components_appkit::{
-            ActionButton, EffectRole, EffectView, SingleLineTextInput, attach_menu, column_append,
-            row_stack, sized_symbol,
+            ActionButton, EffectRole, EffectView, attach_menu, column_append, row_stack,
+            scroll_edge_fade, search_field, sized_symbol,
         };
         use shrimply_i18n::text;
 
@@ -538,15 +552,27 @@ impl State {
             list.borrow_mut().media_query = query;
         };
         filter(query.clone());
-        let search = SingleLineTextInput::new(
-            &query,
-            Some(&text("Search files")),
-            None,
-            filter,
-            |_| {},
+        let search = search_field(&query, &text("Search files"), filter, mtm);
+        search.setDrawsBackground(false);
+        let search = inset(
+            &search,
+            NSEdgeInsets {
+                top: 0.0,
+                left: 6.0,
+                bottom: 0.0,
+                right: 6.0,
+            },
             mtm,
         );
-        toolbar.addArrangedSubview(search.view());
+        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
+        glass.set_corner_radius(14.0);
+        glass.set_content_view(Some(&search));
+        let glass = glass.view();
+        glass.setContentHuggingPriority_forOrientation(
+            NSLayoutPriorityDefaultLow,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        toolbar.addArrangedSubview(glass);
         let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),
@@ -568,7 +594,18 @@ impl State {
             },
             mtm,
         );
+        add.view().setBordered(true);
+        add.view()
+            .setBezelStyle(if AnyClass::get(c"NSGlassEffectView").is_some() {
+                NSBezelStyle::Glass
+            } else {
+                NSBezelStyle::Push
+            });
         toolbar.addArrangedSubview(add.view());
+        glass
+            .heightAnchor()
+            .constraintEqualToAnchor(&add.view().heightAnchor())
+            .setActive(true);
         let horizontal_inset = NSEdgeInsets {
             top: 0.0,
             left: CONTENT_INSET,
@@ -584,27 +621,13 @@ impl State {
             mtm,
         );
         let scroll = ScrollingColumn::new(&files, mtm);
+        scroll.view().setDrawsBackground(false);
         unsafe {
             column.setMenu(Some(&menu));
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
         self.visible_scroll.replace(Some(scroll.clone()));
-        let toolbar = inset(
-            &toolbar,
-            NSEdgeInsets {
-                top: 6.0,
-                left: 8.0,
-                bottom: 6.0,
-                right: 8.0,
-            },
-            mtm,
-        );
-        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
-        glass.set_corner_radius(12.0);
-        toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
-        glass.set_content_view(Some(&toolbar));
-        let glass = glass.view();
         let pane = inset(
             scroll.view(),
             NSEdgeInsets {
@@ -615,33 +638,30 @@ impl State {
             },
             mtm,
         );
-        glass.setTranslatesAutoresizingMaskIntoConstraints(false);
-        pane.addSubview(glass);
+        let fade = scroll_edge_fade(mtm);
+        for overlay in [&*fade, &toolbar] {
+            overlay.setTranslatesAutoresizingMaskIntoConstraints(false);
+            pane.addSubview(overlay);
+        }
         for constraint in [
+            fade.leadingAnchor()
+                .constraintEqualToAnchor(&pane.leadingAnchor()),
+            fade.trailingAnchor()
+                .constraintEqualToAnchor(&pane.trailingAnchor()),
+            fade.topAnchor().constraintEqualToAnchor(&pane.topAnchor()),
+            fade.bottomAnchor()
+                .constraintEqualToAnchor_constant(&toolbar.bottomAnchor(), 10.0),
             toolbar
                 .leadingAnchor()
-                .constraintEqualToAnchor(&glass.leadingAnchor()),
+                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 8.0),
+            pane.trailingAnchor()
+                .constraintEqualToAnchor_constant(&toolbar.trailingAnchor(), 8.0),
             toolbar
-                .trailingAnchor()
-                .constraintEqualToAnchor(&glass.trailingAnchor()),
-            toolbar
-                .topAnchor()
-                .constraintEqualToAnchor(&glass.topAnchor()),
-            toolbar
-                .bottomAnchor()
-                .constraintEqualToAnchor(&glass.bottomAnchor()),
-            glass
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 6.0),
-            glass
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&pane.trailingAnchor(), -6.0),
-            glass
                 .topAnchor()
                 .constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
             top_space
                 .heightAnchor()
-                .constraintEqualToAnchor_constant(&glass.heightAnchor(), 12.0),
+                .constraintEqualToAnchor_constant(&toolbar.heightAnchor(), 12.0),
         ] {
             constraint.setActive(true);
         }
@@ -685,59 +705,74 @@ impl State {
             if self.project_dialog && index != selected {
                 continue;
             }
-            let column = column_stack(CONTENT_SPACING, mtm);
-            column.setHuggingPriority_forOrientation(
-                objc2_app_kit::NSLayoutPriorityRequired,
-                objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
-            );
-            column.setClippingResistancePriority_forOrientation(
-                objc2_app_kit::NSLayoutPriorityRequired,
-                objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
-            );
-            let is_preview = category.key == shrimply_inspector_core::preview::CATEGORY;
-            let info_label_width =
-                (is_preview || category.key == "info").then(|| info::label_width(category, mtm));
-            for item in &category.items {
-                match item {
-                    InspectorListItem::Item(item) => column_append_intrinsic(
-                        &column,
-                        &self.card(&document.target, item, &context, mtm),
-                    ),
-                    InspectorListItem::Flat(section) => {
-                        control::append_section(&column, section, &context, info_label_width, mtm);
+            let scroll = if category.key == shrimply_inspector_core::preview::CATEGORY {
+                let mut mounted = self.preview.borrow_mut();
+                let playback = mounted.get_or_insert_with(|| {
+                    let state = Rc::downgrade(self);
+                    let target = document.target.clone();
+                    preview::Playback::new(
+                        target.clone(),
+                        &self.player,
+                        move || {
+                            if let Some(state) = state.upgrade()
+                                && let Some(parent) = state.host.view().window()
+                                && parent.attachedSheet().is_none()
+                                && let Some(properties) = Properties::new(
+                                    state.project.clone(),
+                                    state.player.clone(),
+                                    state.preferences.clone(),
+                                    target.clone(),
+                                    mtm,
+                                )
+                            {
+                                let present = state
+                                    .present_properties
+                                    .expect("editor properties presenter");
+                                present(&parent, properties, state.preferences.clone(), mtm);
+                            }
+                        },
+                        mtm,
+                    )
+                });
+                playback.root.removeFromSuperview();
+                ScrollingColumn::new(&playback.root, mtm)
+            } else {
+                let column = column_stack(CONTENT_SPACING, mtm);
+                column.setHuggingPriority_forOrientation(
+                    objc2_app_kit::NSLayoutPriorityRequired,
+                    objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
+                );
+                column.setClippingResistancePriority_forOrientation(
+                    objc2_app_kit::NSLayoutPriorityRequired,
+                    objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
+                );
+                let label_width =
+                    (category.key == "info").then(|| info::label_width(category, mtm));
+                for item in &category.items {
+                    match item {
+                        InspectorListItem::Item(item) => column_append_intrinsic(
+                            &column,
+                            &self.card(&document.target, item, &context, mtm),
+                        ),
+                        InspectorListItem::Flat(section) => {
+                            control::append_section(&column, section, &context, label_width, mtm);
+                        }
                     }
                 }
-            }
-            let padded = inset(
-                &column,
-                NSEdgeInsets {
-                    top: CONTENT_INSET,
-                    left: CONTENT_INSET,
-                    bottom: CONTENT_INSET,
-                    right: CONTENT_INSET,
-                },
-                mtm,
-            );
-            let mut scroll = ScrollingColumn::new(&padded, mtm);
-            if is_preview {
-                if let Some(sheet) = self.info_sheet.borrow().as_ref() {
-                    sheet.set_content(&scroll);
-                }
-                let state = Rc::downgrade(self);
-                let details = scroll;
-                let page = preview::view(
-                    document.preview.as_ref().expect("preview category model"),
-                    move || {
-                        if let Some(state) = state.upgrade() {
-                            preview::present(&state, &details, mtm);
-                        }
+                let padded = inset(
+                    &column,
+                    NSEdgeInsets {
+                        top: CONTENT_INSET,
+                        left: CONTENT_INSET,
+                        bottom: CONTENT_INSET,
+                        right: CONTENT_INSET,
                     },
                     mtm,
                 );
-                scroll = ScrollingColumn::new(&page, mtm);
-            }
+                ScrollingColumn::new(&padded, mtm)
+            };
+            scroll.view().setDrawsBackground(false);
             if self.project_dialog || document.target == InspectorTarget::Performance {
-                scroll.view().setDrawsBackground(false);
                 let view = scroll.view().as_super().into();
                 self.visible_scroll.replace(Some(scroll));
                 return view;
@@ -903,7 +938,6 @@ impl State {
 fn same_card_structure(previous: &InspectorDocument, current: &InspectorDocument) -> bool {
     previous.target == current.target
         && previous.title == current.title
-        && previous.preview == current.preview
         && previous.categories.len() == current.categories.len()
         && previous
             .categories

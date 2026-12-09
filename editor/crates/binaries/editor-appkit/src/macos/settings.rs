@@ -143,11 +143,25 @@ impl SettingsList {
     }
 }
 
+enum InspectorSettings {
+    Project(shrimply_inspector_appkit::Inspector, &'static str),
+    Properties(shrimply_inspector_appkit::Properties),
+}
+
+impl InspectorSettings {
+    fn view(&self) -> &NSView {
+        match self {
+            Self::Project(inspector, _) => inspector.view(),
+            Self::Properties(properties) => properties.view(),
+        }
+    }
+}
+
 pub struct PreferencesIvars {
     store: SharedPreferences,
     settings: RefCell<Preferences>,
-    project: Option<(shrimply_inspector_appkit::Inspector, &'static str)>,
-    project_query: RefCell<String>,
+    inspector: Option<InspectorSettings>,
+    inspector_query: RefCell<String>,
     layout: OnceCell<Layout>,
     categories: OnceCell<Vec<Value>>,
     search_results: RefCell<Value>,
@@ -232,9 +246,23 @@ define_class!(
                     button.setAccessibilityLabel(Some(&NSString::from_str(&row.label)));
                     button.setEnabled(row.enabled);
                     button.setState(if row.selected { NSControlStateValueOn } else { NSControlStateValueOff });
+                    button.setContentHuggingPriority_forOrientation(
+                        objc2_app_kit::NSLayoutPriorityRequired,
+                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                    );
+                    button.setContentCompressionResistancePriority_forOrientation(
+                        objc2_app_kit::NSLayoutPriorityRequired,
+                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                    );
                     let line = row_stack(6.0, mtm);
-                    line.addArrangedSubview(&button);
-                    line.addArrangedSubview(&stack);
+                    let views: [&NSView; 2] = if mode == NSButtonType::Radio {
+                        [&stack, &button]
+                    } else {
+                        [&button, &stack]
+                    };
+                    for view in views {
+                        line.addArrangedSubview(view);
+                    }
                     table_cell(&line, &label, 5.0, mtm)
                 } else {
                     table_cell(&stack, &label, 5.0, mtm)
@@ -300,8 +328,8 @@ define_class!(
         #[unsafe(method(searchCategories:))]
         fn search_categories(&self, sender: &NSSearchField) {
             let query = sender.stringValue().to_string();
-            if self.ivars().project.is_some() {
-                self.ivars().project_query.replace(query);
+            if self.ivars().inspector.is_some() {
+                self.ivars().inspector_query.replace(query);
                 self.refresh();
             } else {
                 self.apply(&json!({"action":"category_search","query":query}));
@@ -403,27 +431,43 @@ impl SettingsWindow {
         store: SharedPreferences,
         inspector: shrimply_inspector_appkit::Inspector,
     ) -> Retained<Self> {
-        Self::with_document(mtm, store, Preferences::default(), Some(inspector))
+        let location = shrimply_settings_ffi::project_location_label(
+            &shrimply_project_document::project::active_project_path(),
+        );
+        Self::with_document(
+            mtm,
+            store,
+            Preferences::default(),
+            Some(InspectorSettings::Project(inspector, location)),
+        )
+    }
+
+    pub(super) fn present_properties(
+        parent: &NSWindow,
+        properties: shrimply_inspector_appkit::Properties,
+        store: SharedPreferences,
+        mtm: MainThreadMarker,
+    ) {
+        Self::with_document(
+            mtm,
+            store,
+            Preferences::default(),
+            Some(InspectorSettings::Properties(properties)),
+        )
+        .present(parent);
     }
 
     fn with_document(
         mtm: MainThreadMarker,
         store: SharedPreferences,
         settings: Preferences,
-        project: Option<shrimply_inspector_appkit::Inspector>,
+        inspector: Option<InspectorSettings>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PreferencesIvars {
             store,
             settings: RefCell::new(settings),
-            project: project.map(|project| {
-                (
-                    project,
-                    shrimply_settings_ffi::project_location_label(
-                        &shrimply_project_document::project::active_project_path(),
-                    ),
-                )
-            }),
-            project_query: RefCell::new(String::new()),
+            inspector,
+            inspector_query: RefCell::new(String::new()),
             layout: OnceCell::new(),
             categories: OnceCell::new(),
             search_results: RefCell::new(Value::Null),
@@ -477,7 +521,7 @@ impl SettingsWindow {
         let completed = RcBlock::new(move |_| {
             if let Some(owner) = owner.load() {
                 owner.ivars().closing.set(true);
-                if owner.ivars().project.is_none() {
+                if owner.ivars().inspector.is_none() {
                     let _ = owner
                         .ivars()
                         .settings
@@ -577,8 +621,8 @@ impl SettingsWindow {
         sidebar_scroll.setHasVerticalScroller(true);
         sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
-        let form = if let Some((project, _)) = &self.ivars().project {
-            project.view().into()
+        let form = if let Some(inspector) = &self.ivars().inspector {
+            inspector.view().into()
         } else {
             unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
                 .expect("create native Settings form")
@@ -670,12 +714,16 @@ impl SettingsWindow {
     }
 
     fn snapshot(&self) -> Value {
-        if let Some((_, location)) = &self.ivars().project {
-            return shrimply_settings_ffi::project_navigation(
-                &self.ivars().project_query.borrow(),
-                location,
-                false,
-            );
+        if let Some(inspector) = &self.ivars().inspector {
+            let query = self.ivars().inspector_query.borrow();
+            return match inspector {
+                InspectorSettings::Project(_, location) => {
+                    shrimply_settings_ffi::project_navigation(&query, location, false)
+                }
+                InspectorSettings::Properties(properties) => {
+                    shrimply_settings_ffi::category_search(properties.navigation(), &query)
+                }
+            };
         }
         self.ivars()
             .settings
@@ -686,9 +734,11 @@ impl SettingsWindow {
     fn refresh(&self) {
         let document = self.snapshot();
         self.render(&document);
-        if let Some((project, _)) = &self.ivars().project {
-            for error in project.poll(self.mtm()) {
-                error_alert::show(self.mtm(), &error);
+        if let Some(inspector) = &self.ivars().inspector {
+            if let InspectorSettings::Project(project, _) = inspector {
+                for error in project.poll(self.mtm()) {
+                    error_alert::show(self.mtm(), &error);
+                }
             }
             return;
         }
@@ -861,9 +911,15 @@ impl SettingsWindow {
         let index = self.ivars().selected.get();
         self.update_navigation(&layout.navigation, &document["search_results"], index);
         let page = &items(&document["controls"])[index];
-        if let Some((project, _)) = &self.ivars().project {
-            project.select_project_category(string(&page["id"]), self.mtm());
-            self.ivars().target_position.take();
+        if let Some(inspector) = &self.ivars().inspector {
+            let id = string(&page["id"]);
+            let row = self.ivars().target_position.take().and_then(|(_, row)| row);
+            match inspector {
+                InspectorSettings::Project(project, _) => {
+                    project.select_project_category(id, self.mtm())
+                }
+                InspectorSettings::Properties(properties) => properties.show(id, row, self.mtm()),
+            }
             return;
         }
         if let Some(reset) = &layout.reset {

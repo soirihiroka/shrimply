@@ -41,20 +41,21 @@ pub fn inspect_video(
         selection_state::new(),
         preview_focus::new(),
         preferences.clone(),
-        media,
+        media.clone(),
         Mode::Inspect,
     );
     let video = surface.widget();
     video.set_height_request(1);
     video.set_vexpand(false);
-    let size_project = project.clone();
     video.connect_resize(move |video, width, _| {
-        let size = size_project.borrow().canvas_size;
+        let size = project.borrow().canvas_size;
         let height = (i64::from(width) * i64::from(size.height) / i64::from(size.width.max(1)))
             .clamp(1, i64::from(i32::MAX)) as i32;
         if video.height_request() != height {
             video.set_height_request(height);
         }
+        let scale = video.scale_factor() as u32;
+        media.set_preview_extent(Some([width.max(1) as u32 * scale, height as u32 * scale]));
     });
     playback_shortcuts::attach(video, Some(preferences), move |command| {
         shrimply_editor_state::shortcuts::playback(&player, command)
@@ -112,28 +113,31 @@ impl ClipTransport {
         let seek = PlaybarSeek::attach(&scale, player, Some(range.clone()));
         let elapsed = gtk::Label::builder().css_classes(["numeric"]).build();
         let duration = gtk::Label::builder().css_classes(["numeric"]).build();
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        end.append(&duration);
+        end.append(info);
         let times = gtk::CenterBox::builder()
             .start_widget(&elapsed)
             .center_widget(&play)
-            .end_widget(&duration)
+            .end_widget(&end)
             .build();
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        times.set_hexpand(true);
-        controls.append(&times);
-        controls.append(info);
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        widget.set_margin_start(8);
+        widget.set_margin_end(8);
         widget.append(&scale);
-        widget.append(&controls);
+        widget.append(&times);
         let tick_seek = seek.clone();
         let sync: Rc<dyn Fn()> = Rc::new({
             let scale = scale.downgrade();
+            let play = play.downgrade();
             let elapsed = elapsed.downgrade();
             let duration = duration.downgrade();
             let player = Rc::downgrade(player);
             let range = range.clone();
             move || {
-                let (Some(scale), Some(elapsed), Some(duration), Some(player)) = (
+                let (Some(scale), Some(play), Some(elapsed), Some(duration), Some(player)) = (
                     scale.upgrade(),
+                    play.upgrade(),
                     elapsed.upgrade(),
                     duration.upgrade(),
                     player.upgrade(),
@@ -141,7 +145,9 @@ impl ClipTransport {
                     return;
                 };
                 let state = player_state::snapshot(&player);
-                let [start, end] = range.get().unwrap_or([Time::ZERO, state.duration]);
+                let [start, end] = range.get().unwrap_or([Time::ZERO; 2]);
+                scale.set_sensitive(range.get().is_some());
+                play.set_sensitive(range.get().is_some());
                 elapsed.set_label(&time_format::playback_time(
                     state.position.clamp(start, end).saturating_sub(start),
                 ));

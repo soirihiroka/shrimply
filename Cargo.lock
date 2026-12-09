@@ -8628,6 +8628,7 @@ name = "shrimply-inspector-appkit"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "ika",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -8640,9 +8641,12 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
+ "shrimply-preview-interaction-nori",
+ "shrimply-preview-render-core",
  "shrimply-preview-render-metal",
  "shrimply-project-document",
  "shrimply-property-transfer",
+ "shrimply-surface-metal",
  "shrimply-timeline-edit",
  "shrimply-tts",
 ]
@@ -8749,7 +8753,6 @@ dependencies = [
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
  "shrimply-preview-gtk",
- "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-project-evaluation",

@@ -25,6 +25,8 @@ pub use video::inspector_item as video_item;
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub trait InspectorHost {
+    const INLINE_PROPERTIES: bool = true;
+
     fn format_date(seconds: i64) -> Option<String>;
 
     fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend;
@@ -45,6 +47,7 @@ pub trait InspectorHost {
             Self::format_date,
             &preferences.compute_server_url,
             &preferences.last_tts_model,
+            Self::INLINE_PROPERTIES,
         )
     }
 }
@@ -488,24 +491,25 @@ fn document(
     format_date: fn(i64) -> Option<String>,
     server_url: &str,
     remembered_tts_model: &str,
+    inline_properties: bool,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
-    let metadata = media_metadata(controller, &snapshot, format_date);
+    let metadata = inline_properties
+        .then(|| media_metadata(controller, &snapshot, format_date))
+        .flatten();
     let mut document = basic(snapshot);
     document.server_url = server_url.into();
-    if let Some(section) = metadata
-        && let Some(category) = document
-            .categories
-            .iter_mut()
-            .find(|category| category.icon == CategoryIcon::Preview)
-    {
-        category.items.push(InspectorListItem::Flat(section));
-    }
-    if document
+    if let Some(category) = document
         .categories
-        .iter()
-        .any(|category| category.icon == CategoryIcon::Preview)
+        .iter_mut()
+        .find(|category| category.icon == CategoryIcon::Preview)
     {
+        if !inline_properties {
+            category.items.clear();
+        }
+        if let Some(section) = metadata {
+            category.items.push(InspectorListItem::Flat(section));
+        }
         document.preview = Some(controller.inspector_preview(&document.target));
     }
     for category in &mut document.categories {
@@ -583,6 +587,48 @@ pub fn properties(
         });
     }
     categories
+}
+
+pub fn property_section(category: &InspectorCategory) -> &InspectorSection {
+    let [InspectorListItem::Flat(section)] = category.items.as_slice() else {
+        unreachable!("properties categories contain flat sections");
+    };
+    section
+}
+
+pub fn property_navigation(model: &[InspectorCategory], target: &InspectorTarget) -> Value {
+    use serde_json::json;
+    use shrimply_preferences_core::remote::{category_document, category_page};
+    use shrimply_project_document::project::ItemKind;
+
+    category_document(
+        "Properties",
+        model.iter().map(|category| {
+            let icon = match (category.key, target) {
+                ("track", InspectorTarget::Track(track)) => match track.kind() {
+                    ItemKind::Video => "video-x-generic-symbolic",
+                    ItemKind::Audio => "audio-x-generic-symbolic",
+                    _ => "rich-text-symbolic",
+                },
+                _ => category.icon.symbolic_name(),
+            };
+            let controls = property_section(category)
+                .controls
+                .iter()
+                .filter(|control| control.visible)
+                .map(|control| {
+                    json!({"label":shrimply_i18n::text(&control.label),"display":control.value,"subtitle":control.subtitle})
+                })
+                .collect::<Vec<_>>();
+            category_page(
+                category.key,
+                category.label,
+                icon,
+                "#336AC6",
+                vec![json!({"controls":controls})],
+            )
+        }),
+    )
 }
 
 fn media_metadata(

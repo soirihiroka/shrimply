@@ -401,6 +401,26 @@ impl Scene {
         }
     }
 
+    fn inspection_position(&self, project: &Project, position: Time) -> Time {
+        let Some(CaptureTarget::Item(item)) = &self.capture_target else {
+            return position;
+        };
+        let Some((start, end)) = project.projected_item_times(item) else {
+            return position;
+        };
+        if position < start {
+            start
+        } else if position >= end {
+            // End is exclusive. Keep the last visible frame when the playhead leaves a clip.
+            let last_frame = end.as_frame_ceil(project.fps).saturating_sub(1);
+            panko_core::time_from_frame(last_frame, project.fps)
+                .unwrap_or(start)
+                .max(start)
+        } else {
+            position
+        }
+    }
+
     pub fn set_capture_target(&mut self, target: Option<CaptureTarget>) -> bool {
         if self.capture_target == target {
             return false;

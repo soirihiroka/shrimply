@@ -6,12 +6,10 @@ use std::{
 
 use adw::prelude::*;
 use shrimply_components_gtk::{tr, ui::I18nWidgetExt};
-use shrimply_inspector_core::{
-    InspectorTarget,
-    preview::{Preview, playback_range},
+use shrimply_inspector_core::preview::{
+    Preview, capture_target, media_kind, playback_range, waveform_bars,
 };
 use shrimply_preview_gtk::{ClipTransport, Fraction, inspect_video};
-use shrimply_preview_render_core::CaptureTarget;
 use shrimply_project_document::project::{ItemKind, Time};
 
 use crate::{InspectorContext, player_state, properties};
@@ -40,11 +38,7 @@ impl Page {
             properties::show(button.upcast_ref(), &properties_context)
         });
 
-        let (kind, capture) = match &context.list_target {
-            InspectorTarget::Item(item) => (item.kind(), CaptureTarget::Item(item.clone())),
-            InspectorTarget::Track(track) => (track.kind(), CaptureTarget::Track(track.clone())),
-            _ => unreachable!("Inspect is an item or track page"),
-        };
+        let kind = media_kind(&context.list_target).expect("Inspect has a media kind");
         let player = matches!(kind, ItemKind::Audio | ItemKind::Video)
             .then(|| ClipTransport::new(&context.player_state, &info));
         let audio = (kind == ItemKind::Audio).then(|| Waveform::new(&context.player_state));
@@ -59,7 +53,7 @@ impl Page {
             .build();
         status.add_child(&spinner);
         status.add_child(&label);
-        if kind == ItemKind::Video {
+        if let Some(capture) = capture_target(&context.list_target) {
             // Start the scoped renderer when the Inspect page is first shown.
             let project = context.project.clone();
             let transport = context.player_state.clone();
@@ -187,15 +181,8 @@ impl Waveform {
             let fg = widget.color();
             let accent = adw::StyleManager::for_display(&widget.display()).accent_color_rgba();
             cr.set_line_width(2.0);
-            let columns = ((width / 4.0) as usize).clamp(1, bars.len());
-            for (column, start) in
-                (0..columns).map(|column| (column, column * bars.len() / columns))
-            {
-                let end = (column + 1) * bars.len() / columns;
-                let peak = bars[start..end].iter().copied().max().unwrap_or(0);
-                let x = (column as f64 + 0.5) * width / columns as f64;
-                let radius = (mid - 3.0) * f64::from(peak) / f64::from(u8::MAX);
-                let radius = radius.max(1.0);
+            for (x, peak) in waveform_bars(bars, width) {
+                let radius = ((mid - 3.0) * peak).max(1.0);
                 let (color, opacity) = if x <= playhead {
                     (accent, 1.0)
                 } else {
@@ -251,7 +238,7 @@ impl Waveform {
                 let fraction = Fraction::new(u64::from(offset), width as u64);
                 player_state::seek_time(
                     &player,
-                    start + end.saturating_sub(start).scaled(fraction),
+                    start.saturating_add(end.saturating_sub(start).scaled(fraction)),
                 );
             }
         };

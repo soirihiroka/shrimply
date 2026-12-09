@@ -3,7 +3,20 @@ import SwiftUI
 
 @MainActor
 private final class SettingsContent: NSView {
+    static let sidebarFraction: CGFloat = 0.30
     weak var search: NSSearchField?
+
+    override func draw(_ dirtyRect: NSRect) {
+        let background = NSColor.textBackgroundColor
+        background.setFill()
+        dirtyRect.fill()
+        var sidebar = bounds
+        sidebar.size.width *= Self.sidebarFraction
+        let sidebarBackground = background.blended(withFraction: 0.08, of: .labelColor)
+            ?? .underPageBackgroundColor
+        sidebarBackground.setFill()
+        sidebar.intersection(dirtyRect).fill()
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
@@ -67,7 +80,7 @@ public func layoutSettings(
         search.leadingAnchor.constraint(equalTo: navigation.leadingAnchor, constant: 12),
         search.trailingAnchor.constraint(equalTo: navigation.trailingAnchor, constant: -12),
         navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-        navigation.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.30),
+        navigation.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: SettingsContent.sidebarFraction),
         navigation.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
         navigation.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
         form.leadingAnchor.constraint(equalTo: navigation.trailingAnchor),

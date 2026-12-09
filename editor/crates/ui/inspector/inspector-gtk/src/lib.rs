@@ -83,6 +83,8 @@ struct InspectorState {
 }
 
 impl InspectorHost for InspectorState {
+    const INLINE_PROPERTIES: bool = false;
+
     fn format_date(seconds: i64) -> Option<String> {
         info::format_date(seconds)
     }
@@ -289,7 +291,7 @@ impl InspectorState {
         InspectorContext {
             inspector_core: self.core.clone(),
             project: self.project.clone(),
-            player_state: self.player_self.clone(),
+            player_state: self.player_state.clone(),
             selected_item: match &target {
                 InspectorTarget::Item(item) | InspectorTarget::Transition { item, .. } => {
                     Some(item.clone())
@@ -303,7 +305,7 @@ impl InspectorState {
             listener_scope: Rc::new(()),
             refresh: self.refresh.clone(),
             list_target: target,
-            list_state: self.list_self.clone(),
+            list_state: self.list_state.clone(),
             media_properties: self.media_properties.clone(),
             category_bar,
             ebi_drafts: self.ebi_drafts.clone(),
