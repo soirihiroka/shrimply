@@ -5,6 +5,7 @@
 #include <QQuickFramebufferObject>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QImage>
 #include <QString>
 #include <cstdint>
@@ -95,6 +96,7 @@ class PreviewSurface : public QQuickFramebufferObject {
     Q_PROPERTY(bool textSelectionEnabled READ textSelectionEnabled WRITE setTextSelectionEnabled NOTIFY textSelectionChanged)
     Q_PROPERTY(bool recognizingText READ recognizingText NOTIFY textSelectionChanged)
     Q_PROPERTY(bool fullscreenPreview READ fullscreenPreview WRITE setFullscreenPreview NOTIFY fullscreenPreviewChanged)
+    Q_PROPERTY(QQuickItem *scopes READ scopes WRITE setScopes)
     Q_PROPERTY(bool penToolActive READ penToolActive NOTIFY paintToolChanged)
     Q_PROPERTY(bool fillToolActive READ fillToolActive NOTIFY paintToolChanged)
     Q_PROPERTY(bool transformToolActive READ transformToolActive NOTIFY paintToolChanged)
@@ -114,6 +116,8 @@ public:
     void setGuidesVisible(bool visible);
     bool fullscreenPreview() const;
     void setFullscreenPreview(bool fullscreen);
+    QQuickItem *scopes() const { return scopes_; }
+    void setScopes(QQuickItem *scopes) { scopes_ = scopes; }
     bool penToolActive() const;
     bool fillToolActive() const;
     bool transformToolActive() const;
@@ -149,10 +153,27 @@ protected:
 
 private:
     bool fullscreen_preview_ = false;
+    QPointer<QQuickItem> scopes_;
     QImage captured_image_;
     std::uint32_t click_count_ = 0;
     std::uint64_t last_click_time_ = 0;
     QPointF last_click_position_;
+};
+
+class ScopeSurface : public QQuickFramebufferObject {
+    Q_OBJECT
+    Q_PROPERTY(bool parade MEMBER parade_ NOTIFY modeChanged)
+
+public:
+    explicit ScopeSurface(QQuickItem *parent = nullptr);
+    Renderer *createRenderer() const override;
+    bool parade() const { return parade_; }
+
+signals:
+    void modeChanged();
+
+private:
+    bool parade_ = false;
 };
 
 class AudioMeterSurface : public QQuickFramebufferObject {

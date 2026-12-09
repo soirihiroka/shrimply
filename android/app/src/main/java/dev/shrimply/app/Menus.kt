@@ -16,13 +16,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +66,19 @@ internal fun SettingsRow(title: String, summary: String = "", enabled: Boolean =
 }
 
 private val LocalMenuBottomSheet = staticCompositionLocalOf { false }
+
+internal fun Modifier.contextClick(pass: PointerEventPass, scope: Any? = null, open: (Offset) -> Unit): Modifier =
+    pointerInput(pass, scope) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(pass)
+                if (event.type != PointerEventType.Press || !event.buttons.isSecondaryPressed) continue
+                val press = event.changes.firstOrNull { !it.isConsumed } ?: continue
+                press.consume()
+                open(press.position)
+            }
+        }
+    }
 
 internal val LocalMenuInputSource = staticCompositionLocalOf<MutableState<String>> { error("Native menus need an input source") }
 

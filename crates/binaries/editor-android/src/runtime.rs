@@ -60,6 +60,7 @@ pub(crate) struct Runtime {
     wake: Arc<dyn Fn() + Send + Sync>,
     #[cfg(target_os = "android")]
     pub preview_frame: Option<PresentedFrame<shrimply_preview_render_vulkan::worker::Frame>>,
+    pub scope_mode: ika::gpu::waveform::Mode,
     #[cfg(target_os = "android")]
     preview_image: Option<preview_image::PreviewImage>,
     pub native_palette: Option<palette::NativePalette>,
@@ -133,6 +134,7 @@ impl Runtime {
             wake,
             #[cfg(target_os = "android")]
             preview_frame: None,
+            scope_mode: Default::default(),
             #[cfg(target_os = "android")]
             preview_image: None,
             native_palette: None,
@@ -285,6 +287,15 @@ impl Runtime {
         }
         self.backend.validate_target(request)?;
         let operation = crate::project::operation(request)?;
+        if operation == "preview_scope_mode" {
+            use ika::gpu::waveform::Mode;
+            self.scope_mode = if request["parade"].as_bool().ok_or("Missing scope mode")? {
+                Mode::Parade
+            } else {
+                Mode::Waveform
+            };
+            return Ok(serde_json::json!({}));
+        }
         let inspector_handled = if matches!(operation, "inspector" | "inspector_numeric") {
             let revision = player::snapshot(&self.player).revision;
             let controller = self.inspector.as_ref().ok_or("Open a project first")?;

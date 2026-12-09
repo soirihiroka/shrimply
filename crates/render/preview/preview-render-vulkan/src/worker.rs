@@ -34,6 +34,17 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
 }
 
 impl Frame {
+    pub fn scope_source(&self, target: Option<&ItemAddress>) -> Option<(&Buffer, [u32; 2])> {
+        match target {
+            Some(target) => self
+                .scope
+                .as_ref()
+                .filter(|frame| frame.target.as_ref() == target)
+                .map(|frame| (&frame.buffer, frame.size)),
+            None => Some((&self.rendered, [self.width, self.height])),
+        }
+    }
+
     pub fn capture_rgba(&self) -> Result<RgbaFrame, String> {
         RgbaFrame::from_dimensions(self.width, self.height, self.rendered.readback()?)
     }
