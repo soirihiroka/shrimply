@@ -737,6 +737,7 @@ impl State {
                 scroll = ScrollingColumn::new(&page, mtm);
             }
             if self.project_dialog {
+                scroll.view().setDrawsBackground(false);
                 let view = scroll.view().as_super().into();
                 self.visible_scroll.replace(Some(scroll));
                 return view;
