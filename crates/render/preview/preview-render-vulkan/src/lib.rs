@@ -25,6 +25,7 @@ use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
+use shrimply_visual_core::generated::CanvasExtent;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -486,17 +487,18 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     // Viewport filtering can sample outside the recorded content region.
-                    let bounded = viewport_canvases.is_none_or(|canvases| canvases[index])
-                        && frame.canvas_bounds_supported()
-                        && layer.accepts_bounded_canvas();
+                    let extent = layer.canvas_extent(
+                        viewport_canvases.is_none_or(|canvases| canvases[index])
+                            && frame.canvas_bounds_supported(),
+                    );
                     let (buffer, region) = ebi::render_generated(
                         &mut self.renderer,
                         &mut self.ebi_gpu,
                         frame,
-                        bounded,
+                        extent,
                         submissions,
                     )?;
-                    generated_region = bounded.then_some(region);
+                    generated_region = (extent != CanvasExtent::Full).then_some(region);
                     buffer
                 }
                 Source::Background(uniforms) => {
@@ -531,7 +533,7 @@ impl Compositor {
                             renderer,
                             &mut self.ebi_gpu,
                             frame,
-                            false,
+                            CanvasExtent::Full,
                             submissions,
                         )?;
                         Ok((buffer, region.size[0] as usize * size_of::<u32>()))

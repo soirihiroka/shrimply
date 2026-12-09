@@ -2,7 +2,7 @@
 use super::{Buffer, Renderer, Scene, Submission};
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
-use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
+use shrimply_visual_core::generated::{CanvasCache, CanvasExtent, GeneratedFrame, Region};
 
 pub(super) fn scene() -> Scene {
     #[cfg(target_os = "android")]
@@ -23,7 +23,7 @@ pub(super) fn render_generated(
     renderer: &mut Renderer,
     output: &mut Option<Output>,
     frame: &GeneratedFrame,
-    bounded: bool,
+    extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region), String> {
     if output.is_none() {
@@ -32,7 +32,7 @@ pub(super) fn render_generated(
     let result = output.as_mut().expect("initialized Ebi GPU output").render(
         renderer,
         frame,
-        bounded,
+        extent,
         submissions,
     );
     if result.is_err() {
@@ -62,16 +62,16 @@ impl Output {
         &mut self,
         renderer: &mut Renderer,
         frame: &GeneratedFrame,
-        bounded: bool,
+        extent: CanvasExtent,
         submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
-        let key = frame.canvas_key(bounded);
+        let key = frame.canvas_key(extent);
         if let Some(output) = self.canvases.get(key.as_ref()) {
             shrimply_profiling::increment("Vulkan rendering / Retained Ika canvases");
             return Ok(output);
         }
         let (buffer, region, submission) =
-            render_native(&mut self.native, renderer, frame, bounded)?;
+            render_native(&mut self.native, renderer, frame, extent)?;
         submissions.push(submission);
         let output = (buffer, region);
         self.canvases.insert(key, &output, output.0.len());
@@ -87,9 +87,9 @@ fn render_native(
     output: &mut NativeOutput,
     native: &mut Renderer,
     frame: &GeneratedFrame,
-    bounded: bool,
+    extent: CanvasExtent,
 ) -> Result<(Buffer, Region, Submission), String> {
-    let (target, region, ready) = output.render(frame, bounded, |input, target, ready| {
+    let (target, region, ready) = output.render(frame, extent, |input, target, ready| {
         native.copy_video_to_hardware(&input.frame, &target.buffer, ready)
     })?;
     let (buffer, ready, submission) = native.import_rgba_hardware(&target.buffer, ready)?;
@@ -105,11 +105,11 @@ fn render_native(
     output: &mut NativeOutput,
     native: &mut Renderer,
     frame: &GeneratedFrame,
-    bounded: bool,
+    extent: CanvasExtent,
 ) -> Result<(Buffer, Region, Submission), String> {
     let ((image, ready, done), region) = match &frame.visual {
         Source::Canvas(_) => {
-            let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
+            let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");
             (output.render_canvas_region(&canvas, region)?, region)
         }
         Source::Ebi(visual) => {

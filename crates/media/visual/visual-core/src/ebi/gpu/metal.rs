@@ -1,5 +1,5 @@
 use super::{RGBA, Renderer, generated, texture_2d, wgpu};
-use crate::generated::{CanvasCache, GeneratedFrame, Source};
+use crate::generated::{CanvasCache, CanvasExtent, GeneratedFrame, Source};
 use ika::gpu::scene::Region;
 use shrimply_gpu_metal::webgpu;
 use shrimply_render_metal::{Buffer, ImportedFrame, Renderer as MetalRenderer};
@@ -30,15 +30,15 @@ impl MetalOutput {
         &mut self,
         metal: &mut MetalRenderer,
         frame: &GeneratedFrame,
-        bounded: bool,
+        extent: CanvasExtent,
     ) -> Result<((Buffer, usize), Region), String> {
-        let key = frame.canvas_key(bounded);
+        let key = frame.canvas_key(extent);
         if let Some(output) = self.canvases.get(key.as_ref()) {
             return Ok(output);
         }
         let (pixels, region) = match &frame.visual {
             Source::Canvas(_) => {
-                let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
+                let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");
                 (self.renderer.record_canvas_region(&canvas, region)?, region)
             }
             Source::Ebi(visual) => {

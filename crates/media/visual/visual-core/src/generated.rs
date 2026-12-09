@@ -60,7 +60,14 @@ pub struct CanvasKey {
     content: CanvasContentKey,
     dimensions: [[u32; 2]; 2],
     transform: [u32; 9],
-    bounded: bool,
+    extent: CanvasExtent,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum CanvasExtent {
+    Full,
+    Tight,
+    Tiled,
 }
 
 pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
@@ -70,7 +77,7 @@ impl GeneratedFrame {
         matches!(self.visual, Source::Canvas(_))
     }
 
-    pub fn canvas_key(&self, bounded: bool) -> Option<CanvasKey> {
+    pub fn canvas_key(&self, extent: CanvasExtent) -> Option<CanvasKey> {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
@@ -83,30 +90,33 @@ impl GeneratedFrame {
             content: visual.cache_key()?,
             dimensions: [size(self.render_size), size(self.canvas_size)],
             transform: transform.to_cols_array().map(f32::to_bits),
-            bounded,
+            extent,
         })
     }
 
-    pub fn record_canvas(&self, bounded: bool) -> Result<Option<(Canvas, Region)>, String> {
+    pub fn record_canvas(&self, extent: CanvasExtent) -> Result<Option<(Canvas, Region)>, String> {
         let Source::Canvas(visual) = &self.visual else {
             return Ok(None);
         };
         let canvas = visual.record(self.render_size, self.canvas_size, &self.operations)?;
-        let region = canvas_region(&canvas, bounded)?;
+        let region = canvas_region(&canvas, extent)?;
         Ok(Some((canvas, region)))
     }
 }
 
-fn canvas_region(canvas: &Canvas, bounded: bool) -> Result<Region, String> {
-    Ok(if bounded {
-        const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
+fn canvas_region(canvas: &Canvas, extent: CanvasExtent) -> Result<Region, String> {
+    const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
+    if extent == CanvasExtent::Full {
+        return Ok(Region::full(canvas.size()));
+    }
+    let Some(region) = canvas.content_region()? else {
         // Empty, transparent recordings have no native surface of their own.
-        canvas.content_region()?.map_or_else(
-            || Region::full([1, 1]),
-            |region| region.padded_to(TARGET_ALIGNMENT, canvas.size()),
-        )
+        return Ok(Region::full([1, 1]));
+    };
+    Ok(if extent == CanvasExtent::Tiled {
+        region.padded_to(TARGET_ALIGNMENT, canvas.size())
     } else {
-        Region::full(canvas.size())
+        region
     })
 }
 

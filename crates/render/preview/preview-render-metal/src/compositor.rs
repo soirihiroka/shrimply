@@ -7,7 +7,7 @@ use shrimply_preview_render_core::{
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use shrimply_visual_core::{
     ebi::gpu::MetalOutput,
-    generated::{GeneratedFrame, Region},
+    generated::{CanvasExtent, GeneratedFrame, Region},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, TryRecvError};
@@ -33,7 +33,7 @@ fn render_generated(
     renderer: &mut crate::gpu::Renderer,
     output: &mut Option<MetalOutput>,
     frame: &GeneratedFrame,
-    bounded: bool,
+    extent: CanvasExtent,
 ) -> Result<((crate::gpu::Buffer, usize), Region), String> {
     if output.is_none() {
         *output = Some(MetalOutput::new(renderer)?);
@@ -41,7 +41,7 @@ fn render_generated(
     output
         .as_mut()
         .expect("Metal canvas renderer")
-        .render(renderer, frame, bounded)
+        .render(renderer, frame, extent)
 }
 
 /// Accurate frame capture with cooperative cancellation between GPU polls.
@@ -571,14 +571,14 @@ impl Compositor {
             let mut generated_region = None;
             let (mut buffer, rgba_pitch) = match &layer.source {
                 Source::Generated(frame) => {
-                    let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
+                    let extent = layer.canvas_extent(frame.canvas_bounds_supported());
                     let ((buffer, pitch), region) = render_generated(
                         self.compute.as_mut().expect("initialized Metal compositor"),
                         &mut self.ebi_gpu,
                         frame,
-                        bounded,
+                        extent,
                     )?;
-                    generated_region = bounded.then_some(region);
+                    generated_region = (extent != CanvasExtent::Full).then_some(region);
                     (buffer, Some(pitch))
                 }
                 Source::Group(children) => {
@@ -649,7 +649,7 @@ impl Compositor {
                         &mut self.used_layered_sources,
                         effect_submissions,
                         |renderer, frame, _| {
-                            render_generated(renderer, &mut self.ebi_gpu, frame, false)
+                            render_generated(renderer, &mut self.ebi_gpu, frame, CanvasExtent::Full)
                                 .map(|(output, _)| output)
                         },
                     )?,
