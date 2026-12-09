@@ -135,6 +135,37 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Verify environment-based CLI targets
+        if: matrix.platform == 'linux'
+        run: |
+          nix develop .#gtk --accept-flake-config --command make build
+          cli="$CARGO_TARGET_DIR/debug/shrimply"
+          workspace=$(mktemp -d)
+          export SHRIMPLY_PROJECT="$workspace/Default Project.shrimp"
+          "$cli" project create --name Default | jq -e '.success' >/dev/null
+          "$cli" project create --project "$workspace/Explicit.shrimp" --name Explicit | jq -e '.success' >/dev/null
+          "$cli" project get | jq -e '.success and (.project | endswith("/Default Project.shrimp"))' >/dev/null
+          "$cli" project get --project "$workspace/Explicit.shrimp" | jq -e '.success and (.project | endswith("/Explicit.shrimp"))' >/dev/null
+
+          printf 'Box(width=100pt, height=80pt)\nwait(1s)\n' > "$workspace/scene.ebi"
+          jq -n --rawfile text "$workspace/scene.ebi" '{path:"scene.ebi", $text}' > "$workspace/body.json"
+          "$cli" project files write --body "@$workspace/body.json" | jq -e '.success' >/dev/null
+          "$cli" ebi insert --path scene.ebi --frame 0 | jq -e '.success' >/dev/null
+          address=$("$cli" clips list | jq -ec '.result.clips[] | select(.project_file == "scene.ebi") | .address')
+          export SHRIMPLY_CLIP=$(jq -er '.item_id' <<< "$address")
+          "$cli" clips get | jq -e '.success' >/dev/null
+          "$cli" ebi get | jq -e '.success' >/dev/null
+          "$cli" clips trim --end-frame 29 --dry-run | jq -e '.success and .result.dry_run' >/dev/null
+          SHRIMPLY_CLIP=invalid "$cli" ebi get --address "$address" | jq -e '.success' >/dev/null
+          SHRIMPLY_PROJECT=http://invalid SHRIMPLY_CLIP=invalid "$cli" project sessions list | jq -e '.success' >/dev/null
+          SHRIMPLY_PROJECT=http://invalid SHRIMPLY_CLIP=invalid "$cli" schema clips get | jq -e '.command == "shrimply clips get"' >/dev/null
+          remote_uuid=00000000-0000-4000-8000-000000000001
+          SHRIMPLY_PROJECT="http://localhost:12345#$remote_uuid" "$cli" project close |
+            jq -e --arg suffix "$remote_uuid.shrimp" '.success and .result.already_closed and (.project | endswith($suffix))' >/dev/null
+          "$cli" project close | jq -e '.success' >/dev/null
+          "$cli" project close --project "$workspace/Explicit.shrimp" | jq -e '.success' >/dev/null
+          echo "Project and clip defaults, explicit overrides, remote targets, and discovery verified."
+
       - name: Check
         run: ${{ matrix.command }}
 
