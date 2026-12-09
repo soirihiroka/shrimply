@@ -2,9 +2,7 @@ use crate::gpu::{Buffer, ImportedFrame, Renderer, Submission};
 use shrimply_preview_render_core::{DecodedImage, Layer, Raster, Source};
 use shrimply_render_core::{
     LayerBlendMode, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
-    aligned_rgba_region,
-    math::{Mat3, Vec2},
-    normal_rgba_layer, place_canvas_region,
+    aligned_rgba_region, math::Mat3, normal_rgba_layer, place_canvas_region,
 };
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
@@ -169,12 +167,10 @@ impl Sources {
                 samples
             } else {
                 let mut input = *parameters;
-                let origin = Vec2::from_array(region.origin.map(|coordinate| coordinate as f32));
-                input.inverse *= Mat3::from_translation(origin);
                 input.opacity = 1.;
                 input.blend_mode = LayerBlendMode::Normal;
                 let (samples, submission) = renderer
-                    .composite_buffers(&[(input, buffer.clone())], width, height, 0)?
+                    .composite_region(&[(input, buffer.clone())], region, 0)?
                     .into_parts();
                 submissions.push(submission);
                 self.sampled_images

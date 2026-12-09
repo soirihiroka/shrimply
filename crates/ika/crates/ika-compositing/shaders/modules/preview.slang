@@ -974,10 +974,11 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
                            uniform Nv12LayerParams *layers,
                            uniform BufferIndex layer_count,
                            uniform uint *output, uniform uint width,
-                           uniform uint height, uniform uint background) {
+                           uniform uint height, uniform uint background,
+                           uniform uint origin_x, uniform uint origin_y) {
   if (id.x >= width || id.y >= height)
     return;
-  float2 point = float2(id.xy) + 0.5f;
+  float2 point = float2(id.xy + uint2(origin_x, origin_y)) + 0.5f;
   uint pixel = background;
   for (BufferIndex index = 0; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
