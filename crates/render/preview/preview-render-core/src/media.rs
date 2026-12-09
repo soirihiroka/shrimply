@@ -505,6 +505,27 @@ mod playback_tests {
     }
 
     #[test]
+    fn playback_keeps_the_decode_generation_for_a_reversed_clip() {
+        let shared = Arc::new(Shared::default());
+        let mut media = media_without_worker(shared.clone());
+        let mut request = request();
+        request.time = Time::from_seconds(1);
+        assert!(
+            !media
+                .request(vec![request.clone()], Some(Time::ZERO))
+                .unwrap()
+        );
+        let generation = shared.generation.load(Ordering::Relaxed);
+        request.time = request.time.saturating_sub(Time::from_fraction(1, 60));
+        assert!(
+            !media
+                .request(vec![request], Some(Time::from_fraction(1, 60)))
+                .unwrap()
+        );
+        assert_eq!(shared.generation.load(Ordering::Relaxed), generation);
+    }
+
+    #[test]
     fn playback_reports_decode_failure_and_clears_it_at_a_clip_cut() {
         let shared = Arc::new(Shared::default());
         let request = request();
