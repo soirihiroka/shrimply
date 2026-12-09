@@ -100,6 +100,10 @@ impl AudioRuntime {
         let remaining = time_from_sample_frame(duration - frame, self.sample_rate);
         let output_frames =
             unscaled_time_delta(remaining, speed).as_frame_ceil(Fraction::from(self.sample_rate));
+        if output_frames == 0 {
+            self.output.stop_transport();
+            return;
+        }
         let transport = self
             .output
             .begin_transport(frame, frame.saturating_add(output_frames));
@@ -108,6 +112,7 @@ impl AudioRuntime {
             speed,
             transport,
         });
+        self.start_output();
     }
 
     pub(super) fn start_output(&self) {

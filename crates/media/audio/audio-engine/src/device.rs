@@ -166,7 +166,6 @@ impl AudioPlayer {
                 return;
             };
             runtime.play_from(position, speed);
-            runtime.start_output();
         } else if let Some(runtime) = &state.runtime {
             runtime.output.stop_transport();
             runtime.send(AudioCommand::Pause);

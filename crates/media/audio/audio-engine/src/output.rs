@@ -23,6 +23,7 @@ pub(super) type SharedPlaybackWindow = Arc<RwLock<Arc<PlaybackWindow>>>;
 pub(super) struct PlaybackFailure {
     pub(super) message: String,
     pub(super) requested: bool,
+    render_error: bool,
 }
 
 #[derive(Clone)]
@@ -47,6 +48,10 @@ pub(super) struct Transport {
 
 impl OutputState {
     pub(super) fn begin_transport(&self, start_frame: u64, end_frame: u64) -> Arc<Transport> {
+        let mut failure = self.failure.lock().expect("audio failure lock poisoned");
+        if failure.as_ref().is_some_and(|failure| failure.render_error) {
+            *failure = None;
+        }
         let transport = Arc::new(Transport {
             active: AtomicBool::new(true),
             cursor_frame: AtomicU64::new(start_frame),
@@ -324,7 +329,11 @@ pub(super) fn fail_output(
     let requested = current
         .take()
         .is_some_and(|transport| transport.active.swap(false, Ordering::AcqRel));
-    *failure = Some(PlaybackFailure { message, requested });
+    *failure = Some(PlaybackFailure {
+        message,
+        requested,
+        render_error: expected.is_some(),
+    });
 }
 
 #[cfg(test)]
@@ -347,8 +356,10 @@ mod tests {
             let old = state.begin_transport(0, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
+            fail_output("worker error before the seek".into(), &state, Some(&old));
+            assert!(state.failure.lock().unwrap().is_some());
             let active = state.begin_transport(0, end);
-            fail_output("stale worker error".into(), &state, Some(&old));
+            fail_output("worker error after the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_none());
             let mut cursor = 0;
             assert_eq!(next_frame(&window, &mut cursor), (0.0, 0.0));
