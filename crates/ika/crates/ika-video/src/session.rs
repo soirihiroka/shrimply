@@ -902,6 +902,7 @@ impl FfmpegSession {
             .as_ref()
             .is_some_and(|request| request.target == position);
         let mut candidate = cached.filter(|frame| frame.0 <= position);
+        let last_visible_time = candidate.as_ref().map(|frame| frame.0);
         if let Some(best_before) = self
             .active_request
             .as_ref()
@@ -1001,9 +1002,10 @@ impl FfmpegSession {
                 if playback_started
                     .is_some_and(|started| started.elapsed() >= PLAYBACK_DECODE_BUDGET)
                     && frame.0.saturating_add(Time::from_fraction(1, 10)) < position
+                    && last_visible_time.is_none_or(|visible| frame.0 > visible)
                 {
-                    // Show decoder progress even when the playhead is advancing
-                    // faster than this decoder can reach the requested sample.
+                    // Publish forward progress while the decoder chases the clock.
+                    // A restarted GOP can initially yield frames we already showed.
                     self.active_request = None;
                     self.seek_target = None;
                     self.seek_started_at = None;
