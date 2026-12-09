@@ -284,7 +284,8 @@ impl Compositor {
         let size = (plan.width, plan.height);
         let output =
             shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent);
-        let direct = output == size
+        let scaled_preview = output != size;
+        let direct = !scaled_preview
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
@@ -296,6 +297,7 @@ impl Compositor {
                 &external_masks,
                 &mut submissions,
                 None,
+                false,
             )?;
             let (buffer, submission) = self
                 .renderer
@@ -311,8 +313,9 @@ impl Compositor {
             &external_masks,
             &mut submissions,
             Some(&mut scope),
+            scaled_preview,
         )?;
-        if output != size {
+        if scaled_preview {
             shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
             let scale = shrimply_render_core::math::Mat3::from_scale(
                 shrimply_render_core::math::Vec2::new(
@@ -320,13 +323,8 @@ impl Compositor {
                     size.1 as f32 / output.1 as f32,
                 ),
             );
-            for (layer, (parameters, _)) in plan.layers.iter().zip(&mut layers) {
+            for (parameters, _) in &mut layers {
                 parameters.inverse *= scale;
-                // Bounded generated rasters use nearest sampling at authored
-                // size. Restore their filter when scaling to the viewport.
-                if matches!(layer.source, Source::Generated(_)) {
-                    parameters.sample_method = layer.parameters.sample_method;
-                }
             }
         }
         let buffer = if direct {
@@ -369,7 +367,7 @@ impl Compositor {
             }),
             width: output.0,
             height: output.1,
-            scaled_preview: output != size,
+            scaled_preview,
             audio_analysis: plan.audio_analysis,
             loading: plan.loading,
             contains_live_input: plan.contains_live_input,
@@ -419,6 +417,7 @@ impl Compositor {
         external_masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
         mut scope: Option<&mut Option<(Buffer, [u32; 2])>>,
+        viewport_scaled: bool,
     ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
         let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
         let mut result = Vec::with_capacity(layers.len());
@@ -476,7 +475,10 @@ impl Compositor {
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
-                    let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
+                    // Viewport filtering can sample outside the recorded content region.
+                    let bounded = !viewport_scaled
+                        && frame.canvas_bounds_supported()
+                        && layer.accepts_bounded_canvas();
                     let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
                     generated_region = bounded.then_some(region);
                     buffer
@@ -493,6 +495,7 @@ impl Compositor {
                         external_masks,
                         submissions,
                         scope.as_deref_mut(),
+                        false,
                     )?;
                     let (buffer, submission) = self
                         .renderer
@@ -577,6 +580,7 @@ impl Compositor {
                             external_masks,
                             submissions,
                             Some(scope),
+                            false,
                         )?;
                     }
                     None => {}
