@@ -773,8 +773,10 @@ impl Renderer {
                 .rgba_pitch
                 .checked_mul(params.source_height as usize)
                 .ok_or("Source buffer size overflow")?;
-            if params.kind != shrimply_render_core::LayerKind::Rgba
-                || params.source_width == 0
+            if !matches!(
+                params.kind,
+                shrimply_render_core::LayerKind::Rgba | shrimply_render_core::LayerKind::RgbaOpaque
+            ) || params.source_width == 0
                 || params.source_height == 0
                 || params.rgba_pitch < row_bytes
                 || params.rgba_pitch % size_of::<u32>() != 0
@@ -844,7 +846,11 @@ impl Renderer {
             .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
         let extent = if normal {
+            let opaque_backdrop = parameters
+                .first()
+                .is_some_and(|layer| shrimply_render_core::full_opaque_rgba(layer, region));
             arguments
+                .set("opaque_backdrop", &u32::from(opaque_backdrop).to_ne_bytes())?
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?
                 .set("origin_x", &region.origin[0].to_ne_bytes())?

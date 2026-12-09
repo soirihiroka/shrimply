@@ -976,20 +976,27 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
                            uniform BufferIndex layer_count,
                            uniform uint *output, uniform uint width,
                            uniform uint height, uniform uint background,
-                           uniform uint origin_x, uniform uint origin_y) {
+                           uniform uint origin_x, uniform uint origin_y
+#if !defined(SHRIMPLY_VULKAN)
+                           , uniform uint opaque_backdrop
+#endif
+                           ) {
   if (id.x >= width || id.y >= height)
     return;
   float2 point = float2(id.xy + uint2(origin_x, origin_y)) + 0.5f;
   uint pixel = background;
   BufferIndex first = 0u;
 #if defined(SHRIMPLY_VULKAN)
-  if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
+  bool opaque_base = (COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u;
+#else
+  bool opaque_base = opaque_backdrop != 0u;
+#endif
+  if (opaque_base) {
     Nv12LayerParams base = layers[0];
     BufferIndex row = BufferIndex(id.y) * (buffer_pitch(base.rgba_pitch) / 4u);
     pixel = base.rgba[row + id.x];
     first = 1u;
   }
-#endif
   for (BufferIndex index = first; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
     float2 position = transform_point2(layer.inverse, point);
@@ -998,15 +1005,13 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
       continue;
     Color source = finish_rgba_sample(normal_rgba_sample(layer, position));
     Color destination = color_from_rgba(pixel);
-#if defined(SHRIMPLY_VULKAN)
-    if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
+    if (opaque_base) {
       float alpha = clamp(source.a * layer.opacity, 0.0f, 1.0f);
       float3 rgb = (1.0f - alpha) * float3(destination.r, destination.g, destination.b)
           + alpha * float3(source.r, source.g, source.b);
       pixel = color_to_rgba(color(rgb.x, rgb.y, rgb.z, 1.0f));
       continue;
     }
-#endif
     pixel = color_to_rgba(blend_over(source, destination,
         LayerBlendMode::Normal, source.a * layer.opacity, true));
   }

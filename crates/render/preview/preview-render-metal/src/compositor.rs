@@ -767,7 +767,7 @@ impl Compositor {
                 (parameters, buffer)
             } else {
                 let renderer = self.compute.as_mut().expect("initialized Metal compositor");
-                super::effects::apply_layer(
+                let (mut parameters, buffer) = super::effects::apply_layer(
                     renderer,
                     layer,
                     (parameters, buffer),
@@ -779,7 +779,11 @@ impl Compositor {
                         sam2_proxy: &mut self.sam2_proxy_buffer,
                     },
                     effect_submissions,
-                )?
+                )?;
+                if matches!(layer.source, Source::Video(_)) && !layer.has_effects() {
+                    parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
+                }
+                (parameters, buffer)
             };
             if let Some(scope) = scope.as_deref_mut() {
                 match &layer.scope_source {

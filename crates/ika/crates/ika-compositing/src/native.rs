@@ -42,3 +42,11 @@ pub fn normal_rgba_layer(p: &Nv12LayerParams) -> bool {
         && normal_texel_layer(p)
         && p.sample_method.samples_texel_centers_exactly()
 }
+
+/// Whether a compositor can load an opaque canvas backdrop directly.
+pub fn full_opaque_rgba(p: &Nv12LayerParams, region: Region) -> bool {
+    region.origin == [0; 2]
+        && p.kind == LayerKind::RgbaOpaque
+        && p.opacity >= 1.
+        && aligned_rgba_region(p, region.size) == Some(region)
+}

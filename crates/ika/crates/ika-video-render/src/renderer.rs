@@ -916,15 +916,9 @@ impl Renderer {
             .set("background", &background.to_ne_bytes())?;
         if normal {
             arguments.specialization = 0;
-            if region.origin == [0; 2]
-                && parameters.first().is_some_and(|base| {
-                    base.kind == shrimply_render_core::LayerKind::RgbaOpaque
-                        && base.opacity >= 1.
-                        && shrimply_render_core::aligned_rgba_region(base, [width, height])
-                            .is_some_and(|region| {
-                                region.origin == [0, 0] && region.size == [width, height]
-                            })
-                })
+            if parameters
+                .first()
+                .is_some_and(|base| shrimply_render_core::full_opaque_rgba(base, region))
             {
                 arguments.specialization = OPAQUE_BASE;
                 shrimply_profiling::increment("Vulkan rendering / Full opaque backdrops");
