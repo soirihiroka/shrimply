@@ -16,12 +16,23 @@ struct SampledImage {
     target: [u32; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct OverlayPair {
+    rasters: [u64; 2],
+    placement: [[u32; 9]; 2],
+    opacity: [u32; 2],
+    target: [u32; 2],
+}
+
 #[derive(Default)]
 pub(super) struct Sources {
     images: HashMap<u64, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
+    overlays: RetainedLayers<OverlayPair, Buffer>,
+    previous_overlays: HashSet<OverlayPair>,
+    frame_overlays: HashSet<OverlayPair>,
     videos: HashMap<usize, Rc<ImportedFrame>>,
     live_rgba: HashMap<u64, Buffer>,
     luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
@@ -35,6 +46,8 @@ impl Sources {
     pub(super) fn begin_frame(&mut self) {
         std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
         self.frame_samples.clear();
+        std::mem::swap(&mut self.previous_overlays, &mut self.frame_overlays);
+        self.frame_overlays.clear();
         self.used_images.clear();
         self.used_videos.clear();
         self.used_live_rgba.clear();
@@ -105,7 +118,7 @@ impl Sources {
         &mut self,
         renderer: &mut Renderer,
         source: &[Layer],
-        layers: &mut [(Nv12LayerParams, Buffer)],
+        layers: &mut Vec<(Nv12LayerParams, Buffer)>,
         target: [u32; 2],
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
@@ -118,7 +131,7 @@ impl Sources {
         }
         let mut retained_bytes = 0usize;
         let mut retained_layers = 0;
-        for (layer, (parameters, buffer)) in source.iter().zip(layers) {
+        for (layer, (parameters, buffer)) in source.iter().zip(layers.iter_mut()) {
             let Source::Image(image) = &layer.source else {
                 continue;
             };
@@ -187,6 +200,107 @@ impl Sources {
             parameters.sample_method = VideoSampleMethod::Nearest;
             parameters.rgba_pitch = pitch;
             *buffer = samples;
+        }
+        self.reuse_still_overlays(renderer, source, layers, target, submissions)?;
+        Ok(())
+    }
+
+    fn reuse_still_overlays(
+        &mut self,
+        renderer: &mut Renderer,
+        source: &[Layer],
+        layers: &mut Vec<(Nv12LayerParams, Buffer)>,
+        target: [u32; 2],
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(), String> {
+        let mut unfolded = source.len();
+        let mut retained_bytes = 0usize;
+        let mut retained_layers = 0;
+        for top in (1..source.len()).rev() {
+            if top >= unfolded {
+                continue;
+            }
+            let base = top - 1;
+            let (Source::Image(first), Source::Image(second)) =
+                (&source[base].source, &source[top].source)
+            else {
+                continue;
+            };
+            let pair = &layers[base..=top];
+            let [first_params, second_params] = [pair[0].0, pair[1].0];
+            if source[base].has_effects()
+                || source[top].has_effects()
+                || first_params.opacity <= 0.
+                || second_params.opacity <= 0.
+            {
+                continue;
+            }
+            let (Some(first_region), Some(second_region)) = (
+                aligned_rgba_region(&first_params, target),
+                aligned_rgba_region(&second_params, target),
+            ) else {
+                continue;
+            };
+            let key = OverlayPair {
+                rasters: [first.identity(), second.identity()],
+                placement: [
+                    source[base].parameters.inverse,
+                    source[top].parameters.inverse,
+                ]
+                .map(|inverse| inverse.to_cols_array().map(f32::to_bits)),
+                opacity: [
+                    first_params.opacity.to_bits(),
+                    second_params.opacity.to_bits(),
+                ],
+                target,
+            };
+            self.frame_overlays.insert(key);
+            if !self.previous_overlays.contains(&key) {
+                continue;
+            }
+            let origin =
+                std::array::from_fn(|i| first_region.origin[i].min(second_region.origin[i]));
+            let size = std::array::from_fn(|i| {
+                (first_region.origin[i] + first_region.size[i])
+                    .max(second_region.origin[i] + second_region.size[i])
+                    - origin[i]
+            });
+            let region = Region { origin, size };
+            let pitch = size[0] as usize * size_of::<u32>();
+            let Some(bytes) = pitch.checked_mul(size[1] as usize) else {
+                continue;
+            };
+            if !RetainedLayers::<OverlayPair, Buffer>::can_retain(
+                retained_bytes.saturating_add(bytes),
+                retained_layers + 1,
+            ) {
+                continue;
+            }
+            retained_bytes += bytes;
+            retained_layers += 1;
+            let samples = if let Some((samples, _)) = self.overlays.get(Some(&key)) {
+                samples
+            } else {
+                let (samples, submission) =
+                    renderer.composite_region(pair, region, 0)?.into_parts();
+                submissions.push(submission);
+                self.overlays
+                    .insert(Some(key), &(samples.clone(), region), bytes);
+                #[cfg(not(target_os = "macos"))]
+                shrimply_profiling::increment("Preview / Static overlays cached");
+                samples
+            };
+            let mut parameters = first_params;
+            parameters.kind = LayerKind::Rgba;
+            parameters.opacity = 1.;
+            parameters.inverse = Mat3::IDENTITY;
+            parameters.blend_mode = LayerBlendMode::Normal;
+            parameters.sample_method = VideoSampleMethod::Nearest;
+            parameters.rgba_pitch = pitch;
+            place_canvas_region(&mut parameters, region);
+            layers[base] = (parameters, samples);
+            layers.remove(top);
+            unfolded = base;
         }
         Ok(())
     }
