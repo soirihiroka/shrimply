@@ -1569,8 +1569,11 @@ impl Parser<'_> {
     fn after_numeric_literal(rest: &str) -> Option<&str> {
         let rest = Self::skip_numeric_type_trivia(rest);
         let rest = rest.strip_prefix(['-', '+']).unwrap_or(rest).trim_start();
+        if !rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
         let length = ebi_core::math::number_literal_len(rest);
-        (length != 0).then(|| Self::skip_numeric_type_trivia(&rest[length..]))
+        Some(Self::skip_numeric_type_trivia(&rest[length..]))
     }
     fn skip_numeric_type_trivia(mut rest: &str) -> &str {
         loop {
