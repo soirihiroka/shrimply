@@ -403,23 +403,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 }
             };
             match event {
-                VideoEvent::Loading {
-                    position,
-                    show_spinner,
-                    render_elapsed,
-                    render_generation,
-                } if self
-                    .inner
-                    .video_tx
-                    .render_generation_is_current(render_generation) =>
-                {
-                    render_loading = Some(show_spinner);
-                    elapsed = Some(render_elapsed);
-                    loading_position = Some(position);
-                }
                 event @ VideoEvent::Frame {
+                    position,
                     revision,
                     settled,
+                    loading,
                     render_elapsed,
                     render_generation,
                     ..
@@ -428,10 +416,14 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
-                    if settled {
-                        loading_position = None;
-                    }
-                    render_loading = Some(!settled);
+                    loading_position = if loading {
+                        Some(position)
+                    } else if settled {
+                        None
+                    } else {
+                        loading_position
+                    };
+                    render_loading = Some(loading || !settled);
                     elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);

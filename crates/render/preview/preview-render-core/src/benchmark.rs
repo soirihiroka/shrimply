@@ -35,7 +35,7 @@ pub struct Pass {
     pub first_frame_ns: u128,
     pub p50_ns: u128,
     pub p95_ns: u128,
-    pub p95_interval_ns: u128,
+    pub p95_delivery_interval_ns: u128,
     pub max_ns: u128,
     pub profile: serde_json::Value,
 }
@@ -263,12 +263,12 @@ pub fn run<F: Send + 'static>(
                 first_frame_ns: first_frame.as_nanos(),
                 p50_ns: percentile(&samples, 50),
                 p95_ns: percentile(&samples, 95),
-                p95_interval_ns: percentile(&intervals, 95),
+                p95_delivery_interval_ns: percentile(&intervals, 95),
                 max_ns: *samples.last().expect("frame samples"),
                 profile: serde_json::from_str(&profile).expect("serialized profiling report"),
             };
-            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} p95_interval_ns={} max_ns={} cleared_frames={cleared_frames}",
-                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.p95_interval_ns, measurement.max_ns).expect("write benchmark report");
+            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} p95_delivery_interval_ns={} max_ns={} cleared_frames={cleared_frames}",
+                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.p95_delivery_interval_ns, measurement.max_ns).expect("write benchmark report");
             writeln!(report, "profile pass={pass} {profile}").expect("write profile");
             passes.push(measurement);
         }
