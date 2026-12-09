@@ -438,6 +438,70 @@ define_class!(
             self.update_editor_layout(|layout| layout.inspector_visible = !layout.inspector_visible);
         }
 
+        #[unsafe(method(verifyScopeDivider:))]
+        fn verify_scope_divider(&self, _timer: &NSTimer) {
+            use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+            use objc2_foundation::{NSProcessInfo, NSSize};
+            let window = self.ivars().window.get().unwrap();
+            let layout = self.ivars().layout.get().unwrap();
+            self.update_editor_layout(|layout| layout.inspector_visible = true);
+            let app = NSApplication::sharedApplication(self.mtm());
+            let check = |width: f64, stacked: bool| {
+                window.setContentSize(NSSize::new(width, 800.0));
+                let content = window.contentView().unwrap();
+                content.layoutSubtreeIfNeeded();
+                let split = &layout.scopes.split;
+                let panes = split.arrangedSubviews();
+                let viewer = panes.objectAtIndex(0);
+                let scope = panes.objectAtIndex(1);
+                assert_eq!(!split.isVertical(), stacked, "split orientation and width {:?}", split.bounds());
+                assert!(!scope.isHidden());
+                let divider = split.dividerThickness();
+                assert!(divider > 1.0, "native pane splitter thickness {divider}");
+                let preview = viewer.frame();
+                let position = if stacked {
+                    NSPoint::new(split.bounds().size.width / 2.0, preview.max().y + divider / 2.0)
+                } else {
+                    NSPoint::new(preview.max().x + divider / 2.0, split.bounds().size.height / 2.0)
+                };
+                let start = split.convertPoint_toView(position, None);
+                let mut end = start;
+                if stacked {
+                    end.y += 46.0;
+                } else {
+                    end.x += 46.0;
+                }
+                let target = content.hitTest(content.superview().unwrap().convertPoint_fromView(start, None))
+                    .expect("active divider is in the window");
+                assert!(std::ptr::eq(&*target, split.as_super()), "editor hit {target:?} instead of the Scopes splitter");
+                let extent = || if stacked { scope.frame().size.height } else { scope.frame().size.width };
+                let before = extent();
+                let uptime = NSProcessInfo::processInfo().systemUptime();
+                let event = |kind, point, seconds| {
+                    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                        kind, point, NSEventModifierFlags::empty(), uptime + seconds,
+                        window.windowNumber(), None, 1, 1, 1.0,
+                    ).unwrap()
+                };
+                app.postEvent_atStart(&event(NSEventType::LeftMouseDragged, end, 0.02), true);
+                app.postEvent_atStart(&event(NSEventType::LeftMouseUp, end, 0.03), false);
+                window.sendEvent(&event(NSEventType::LeftMouseDown, start, 0.0));
+                content.layoutSubtreeIfNeeded();
+                let after = extent();
+                assert!((after - before).abs() >= 40.0, "drag left extent at {before} -> {after}, stacked={stacked}");
+                println!("Editor window dragged Scopes {before:.1}pt -> {after:.1}pt, stacked={stacked}");
+            };
+            window.setContentSize(NSSize::new(1340.0, 800.0));
+            window.contentView().unwrap().layoutSubtreeIfNeeded();
+            layout.scopes.toggle();
+            check(1340.0, false);
+            window.setContentSize(NSSize::new(900.0, 800.0));
+            window.contentView().unwrap().layoutSubtreeIfNeeded();
+            layout.scopes.update_orientation();
+            check(900.0, true);
+            window.performClose(None);
+        }
+
         #[unsafe(method(toggleScopes:))]
         fn toggle_scopes(&self, _sender: &NSObject) {
             if let Some(layout) = self.ivars().layout.get() {

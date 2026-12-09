@@ -397,16 +397,16 @@ impl State {
     ) -> Retained<NSView> {
         use block2::RcBlock;
         use objc2::MainThreadOnly;
-        use objc2::runtime::Bool;
+        use objc2::runtime::{AnyClass, Bool};
         use objc2_app_kit::{
-            NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
-            NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
-            NSTextAlignment, NSTextField,
+            NSBezelStyle, NSCellImagePosition, NSColor, NSImage, NSImageView,
+            NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired,
+            NSLineBreakMode, NSMenu, NSTextAlignment, NSTextField,
         };
         use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
         use shrimply_components_appkit::{
-            ActionButton, EffectRole, EffectView, SingleLineTextInput, attach_menu, column_append,
-            row_stack, sized_symbol,
+            ActionButton, EffectRole, EffectView, attach_menu, column_append, row_stack,
+            scroll_edge_fade, search_field, sized_symbol,
         };
         use shrimply_i18n::text;
 
@@ -538,15 +538,29 @@ impl State {
             list.borrow_mut().media_query = query;
         };
         filter(query.clone());
-        let search = SingleLineTextInput::new(
-            &query,
-            Some(&text("Search files")),
-            None,
-            filter,
-            |_| {},
+        let search = search_field(&query, &text("Search files"), filter, mtm);
+        search.setBordered(false);
+        search.setBezeled(false);
+        search.setDrawsBackground(false);
+        let search = inset(
+            &search,
+            NSEdgeInsets {
+                top: 0.0,
+                left: 6.0,
+                bottom: 0.0,
+                right: 6.0,
+            },
             mtm,
         );
-        toolbar.addArrangedSubview(search.view());
+        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
+        glass.set_corner_radius(14.0);
+        glass.set_content_view(Some(&search));
+        let glass = glass.view();
+        glass.setContentHuggingPriority_forOrientation(
+            NSLayoutPriorityDefaultLow,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        toolbar.addArrangedSubview(glass);
         let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),
@@ -568,7 +582,18 @@ impl State {
             },
             mtm,
         );
+        add.view().setBordered(true);
+        add.view()
+            .setBezelStyle(if AnyClass::get(c"NSGlassEffectView").is_some() {
+                NSBezelStyle::Glass
+            } else {
+                NSBezelStyle::Push
+            });
         toolbar.addArrangedSubview(add.view());
+        glass
+            .heightAnchor()
+            .constraintEqualToAnchor(&add.view().heightAnchor())
+            .setActive(true);
         let horizontal_inset = NSEdgeInsets {
             top: 0.0,
             left: CONTENT_INSET,
@@ -584,27 +609,13 @@ impl State {
             mtm,
         );
         let scroll = ScrollingColumn::new(&files, mtm);
+        scroll.view().setDrawsBackground(false);
         unsafe {
             column.setMenu(Some(&menu));
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
         self.visible_scroll.replace(Some(scroll.clone()));
-        let toolbar = inset(
-            &toolbar,
-            NSEdgeInsets {
-                top: 6.0,
-                left: 8.0,
-                bottom: 6.0,
-                right: 8.0,
-            },
-            mtm,
-        );
-        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
-        glass.set_corner_radius(12.0);
-        toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
-        glass.set_content_view(Some(&toolbar));
-        let glass = glass.view();
         let pane = inset(
             scroll.view(),
             NSEdgeInsets {
@@ -615,33 +626,31 @@ impl State {
             },
             mtm,
         );
-        glass.setTranslatesAutoresizingMaskIntoConstraints(false);
-        pane.addSubview(glass);
+        let fade = scroll_edge_fade(mtm);
+        for overlay in [&*fade, &toolbar] {
+            overlay.setTranslatesAutoresizingMaskIntoConstraints(false);
+            pane.addSubview(overlay);
+        }
         for constraint in [
+            fade.leadingAnchor()
+                .constraintEqualToAnchor(&pane.leadingAnchor()),
+            fade.trailingAnchor()
+                .constraintEqualToAnchor(&pane.trailingAnchor()),
+            fade.topAnchor().constraintEqualToAnchor(&pane.topAnchor()),
+            fade.bottomAnchor()
+                .constraintEqualToAnchor_constant(&toolbar.bottomAnchor(), 10.0),
             toolbar
                 .leadingAnchor()
-                .constraintEqualToAnchor(&glass.leadingAnchor()),
+                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 8.0),
             toolbar
                 .trailingAnchor()
-                .constraintEqualToAnchor(&glass.trailingAnchor()),
+                .constraintEqualToAnchor_constant(&pane.trailingAnchor(), -8.0),
             toolbar
-                .topAnchor()
-                .constraintEqualToAnchor(&glass.topAnchor()),
-            toolbar
-                .bottomAnchor()
-                .constraintEqualToAnchor(&glass.bottomAnchor()),
-            glass
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 6.0),
-            glass
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&pane.trailingAnchor(), -6.0),
-            glass
                 .topAnchor()
                 .constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
             top_space
                 .heightAnchor()
-                .constraintEqualToAnchor_constant(&glass.heightAnchor(), 12.0),
+                .constraintEqualToAnchor_constant(&toolbar.heightAnchor(), 12.0),
         ] {
             constraint.setActive(true);
         }

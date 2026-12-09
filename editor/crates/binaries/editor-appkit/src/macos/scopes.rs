@@ -12,10 +12,10 @@ use objc2_app_kit::{
     NSGestureRecognizerState, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
     NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
 };
-use objc2_foundation::{
-    NSInsetRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
+use shrimply_components_core::layout::{
+    PANEL_DIVIDER_WIDTH, SCOPES_MIN_EXTENT, scopes_extent_with_divider, scopes_stacked,
 };
-use shrimply_components_core::layout::{SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked};
 use shrimply_components_nori::tree::ROW_HEIGHT;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::player_state;
@@ -23,8 +23,6 @@ use shrimply_preview_render_core::scopes::{Context, Mode as PaneMode, Pane, View
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, RefCell};
-
-const DIVIDER_GRAB_MARGIN: f64 = 5.0;
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -34,24 +32,6 @@ define_class!(
     unsafe impl NSObjectProtocol for ScopesDivider {}
 
     unsafe impl NSSplitViewDelegate for ScopesDivider {
-        #[unsafe(method(splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:))]
-        fn divider_rect(
-            &self,
-            split: &NSSplitView,
-            rect: NSRect,
-            _drawn: NSRect,
-            _index: isize,
-        ) -> NSRect {
-            if rect.is_empty() {
-                return rect;
-            }
-            if split.isVertical() {
-                NSInsetRect(rect, -DIVIDER_GRAB_MARGIN, 0.0)
-            } else {
-                NSInsetRect(rect, 0.0, -DIVIDER_GRAB_MARGIN)
-            }
-        }
-
         #[unsafe(method(splitView:constrainSplitPosition:ofSubviewAt:))]
         fn constrain_position(&self, split: &NSSplitView, position: f64, _index: isize) -> f64 {
             let total = extent_of(split.bounds().size, !split.isVertical());
@@ -80,7 +60,12 @@ fn extent_of(size: NSSize, stacked: bool) -> f64 {
 fn scope_extent(split: &NSSplitView, preferred: f64) -> f64 {
     let stacked = !split.isVertical();
     let total = extent_of(split.bounds().size, stacked);
-    f64::from(scopes_extent(total as f32, stacked, preferred as f32))
+    f64::from(scopes_extent_with_divider(
+        total as f32,
+        stacked,
+        preferred as f32,
+        split.dividerThickness() as f32,
+    ))
 }
 
 #[derive(Default)]
@@ -183,10 +168,9 @@ impl Scopes {
         };
         view.addGestureRecognizer(&press);
 
-        // Let AppKit track the divider directly so the pane follows pointer drags.
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), NSRect::ZERO);
         split.setVertical(true);
-        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        split.setDividerStyle(NSSplitViewDividerStyle::PaneSplitter);
         let viewer = layout::pane(viewer, mtm);
         let pane = layout::filled_pane(&view, &NSColor::blackColor(), mtm).into_super();
         split.addArrangedSubview(&viewer);
@@ -275,13 +259,15 @@ impl Scopes {
         }
     }
 
-    fn update_orientation(&self) {
+    pub(super) fn update_orientation(&self) {
         let split = &self.split;
         let size = split.bounds().size;
         if self.layout_size.replace(size) == size {
             return;
         }
-        let stacked = scopes_stacked(size.width as f32);
+        let stacked = scopes_stacked(
+            size.width as f32 + PANEL_DIVIDER_WIDTH - split.dividerThickness() as f32,
+        );
         let changed = split.isVertical() == stacked;
         if changed {
             self.remember_extent();

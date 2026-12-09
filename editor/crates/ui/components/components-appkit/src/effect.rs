@@ -1,11 +1,11 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyClass;
-use objc2::{ClassType, MainThreadOnly};
+use objc2::{AnyThread, ClassType, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView,
+    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSGradient,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView,
 };
-use objc2_foundation::{MainThreadMarker, NSRect};
+use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect};
 use std::cell::RefCell;
 
 pub enum EffectRole {
@@ -25,6 +25,39 @@ enum Effect {
 
 pub struct EffectView {
     effect: Effect,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    struct ScrollEdgeFade;
+
+    unsafe impl NSObjectProtocol for ScrollEdgeFade {}
+
+    impl ScrollEdgeFade {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _dirty: NSRect) {
+            let color = NSColor::windowBackgroundColor();
+            let gradient = NSGradient::initWithStartingColor_endingColor(
+                NSGradient::alloc(),
+                &color.colorWithAlphaComponent(0.0),
+                &color.colorWithAlphaComponent(1.0),
+            )
+            .expect("scroll edge colors share a color space");
+            gradient.drawInRect_angle(self.bounds(), 90.0);
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> Option<&NSView> {
+            None
+        }
+    }
+);
+
+pub fn scroll_edge_fade(mtm: MainThreadMarker) -> Retained<NSView> {
+    let fade: Retained<ScrollEdgeFade> =
+        unsafe { msg_send![ScrollEdgeFade::alloc(mtm), initWithFrame: NSRect::ZERO] };
+    fade.into_super()
 }
 
 impl EffectView {

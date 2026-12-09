@@ -332,6 +332,13 @@ impl Editor {
         menus::install(self);
         self.sync_panels();
         self.install_fullscreen_events();
+        if std::env::var_os("SHRIMPLY_VERIFY_SCOPE_DIVIDER").is_some() {
+            unsafe {
+                NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                    0.8, self, sel!(verifyScopeDivider:), None, false,
+                );
+            }
+        }
         self.ivars().outcome.set(Ok(true));
     }
 
