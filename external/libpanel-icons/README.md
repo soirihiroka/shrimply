@@ -1,1 +1,0 @@
-`panel-bottom-symbolic.svg` is the unmodified [GNOME libpanel 1.10.4 artwork](https://gitlab.gnome.org/GNOME/libpanel/-/blob/1.10.4/data/icons/hicolor/scalable/actions/panel-bottom-symbolic.svg), distributed under the [GNU Lesser General Public License v3](../../crates/ika/crates/ika-icons/catalogs/Libpanel-LICENSE).
