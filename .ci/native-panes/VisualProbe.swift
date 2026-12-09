@@ -58,12 +58,12 @@ struct Main {
             let body = bitmap.colorAt(x: bitmap.pixelsWide * 3 / 5, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
             precondition(abs(sidebar.redComponent - body.redComponent) >= 0.04, "Sidebar and content are too close: \(sidebar) \(body)")
             list.layoutSubtreeIfNeeded()
-            let labelX = addressLabel.convert(addressLabel.bounds, to: form).minX
+            try capture(sheet, "settings-\(name)")
+            let labelX = list.convert(addressLabel.alignmentRect(forFrame: addressLabel.frame), to: form).minX
             let buttonX = radio.convert(radio.bounds, to: form).minX
             print("Server row label x \(labelX), plain label x \(titleLabel.frame.minX), radio x \(buttonX)")
             precondition(abs(labelX - titleLabel.frame.minX) < 1, "Server text moved from its leading alignment: \(labelX)")
             precondition(buttonX > labelX + 300, "Server radio is not at the trailing edge")
-            try capture(sheet, "settings-\(name)")
             parent.endSheet(sheet)
             wait()
         }

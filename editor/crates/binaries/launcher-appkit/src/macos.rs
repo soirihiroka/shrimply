@@ -7,11 +7,11 @@ use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBezelStyle,
-    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSFont,
-    NSImage, NSImageView, NSLineBreakMode, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSOpenSavePanelDelegate, NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel,
-    NSScrollView, NSSearchField, NSSplitViewController, NSSplitViewItem, NSTableColumn,
-    NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSFont, NSImage, NSImageView,
+    NSLineBreakMode, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSOpenSavePanelDelegate,
+    NSPopUpArrowPosition, NSPopUpButton, NSPopUpButtonCell, NSSavePanel, NSScrollView,
+    NSSearchField, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
     NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSView, NSViewController, NSWindow,
     NSWindowDelegate, NSWorkspace,
 };
@@ -163,9 +163,9 @@ define_class!(
 
             let requested_dialog = launcher::requested_project_dialog();
             let mut initial_button = None;
-            for (index, (command, symbol, title, selector, key)) in [
-                (Action::NewProject, "list-add-symbolic", "Create Project", sel!(createProject:), ns_string!("n")),
-                (Action::OpenProject, "folder-open-symbolic", "Open Project", sel!(openProject:), ns_string!("o")),
+            for (index, (command, symbol, title, selector)) in [
+                (Action::NewProject, "list-add-symbolic", "Create Project", sel!(createProject:)),
+                (Action::OpenProject, "folder-open-symbolic", "Open Project", sel!(openProject:)),
             ].into_iter().enumerate() {
                 let icon = bundled_symbol(symbol, title);
                 let button = unsafe {
@@ -174,8 +174,6 @@ define_class!(
                 let title = NSString::from_str(title);
                 button.setToolTip(Some(&title));
                 button.setAccessibilityLabel(Some(&title));
-                button.setKeyEquivalent(key);
-                button.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
                 button.setBezelStyle(NSBezelStyle::Push);
                 button.setControlSize(NSControlSize::Regular);
                 button.setFrame(NSRect::new(NSPoint::new(
