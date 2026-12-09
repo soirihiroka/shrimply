@@ -189,10 +189,12 @@ wait(350ms)
   brightness of the tinted backdrop. Set `blur` to the Gaussian standard
   deviation in points, and `refraction` to the maximum bend in points.
   Change the tint's alpha to adjust its strength.
-- `Material.ripple` draws visual press feedback over a box's fill. The
-  ripple spreads from `origin` and fades as `progress` approaches 1.
+- `Material.ripple` draws a soft expanding wave over a box's fill. It starts
+  at `origin`, drifts toward the center, and fades as `progress` approaches 1.
   The origin is relative to the box, from `[0, 0]` at the top left to
-  `[1, 1]` at the bottom right. Set `grain = 0` for a smooth ripple.
+  `[1, 1]` at the bottom right. `grain` controls the white sparkles along
+  the expanding edge. Set it to 0 for a smooth wave. Animate `progress` linearly
+  to play the built-in Android press curve followed by a linear release.
 - `Material.shader` runs a GPU function directly on the box surface.
   A bound `sig` argument updates the shader as the signal changes.
   See [GPU functions](../functions.md#gpu-functions) for `ShaderContext` fields.

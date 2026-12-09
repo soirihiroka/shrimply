@@ -335,7 +335,7 @@ impl Op {
             ),
             Self::Ripple => (
                 "Material.ripple",
-                "Draw tinted press feedback with a normalized origin, progress, and grain.",
+                "Draw a soft press wave with edge sparkles, using a normalized origin and progress.",
             ),
             Self::Paper => (
                 "Material.paper",
@@ -463,7 +463,7 @@ impl Op {
                 default_color("tint", "blue2", Fraction::new(176u64, 255u64))?,
                 raw("origin", Value::from_vector(vec![0.5, 0.5], Unit::Number)?),
                 raw("progress", number(Fraction::new(1u64, 2u64), Unit::Number)),
-                raw("grain", number(Fraction::new(1u64, 4u64), Unit::Number)),
+                raw("grain", number(1.into(), Unit::Number)),
             ],
             Self::Paper | Self::Eggshell => {
                 let mut fields = vec![
