@@ -49,34 +49,31 @@ pub fn connect_audio_playback(
             if project_audio_changed {
                 media_player.set_project(&project.borrow());
             }
-            if (position_changed && !natural_playback)
-                || playing_changed
-                || playback_speed_changed
-                || project_audio_changed
+            if playing_changed
+                || (snapshot.playing
+                    && ((position_changed && !natural_playback)
+                        || playback_speed_changed
+                        || project_audio_changed))
             {
-                if (position_changed && !natural_playback)
-                    || (playing_changed && snapshot.playing)
-                    || project_audio_changed
-                {
-                    media_player.seek(snapshot.position);
-                }
-                media_player.set_playback_speed(snapshot.playback_speed);
-                media_player.set_playing(snapshot.playing);
-                if position_changed
-                    && !snapshot.playing
-                    && matches!(
-                        event,
-                        player_state::PlayerEvent::State(player_state::StateChange {
-                            position: Some(
-                                player_state::PositionChange::Seek
-                                    | player_state::PositionChange::Step
-                            ),
-                            ..
-                        })
-                    )
-                {
-                    media_player.preview_from(snapshot.position);
-                }
+                media_player.set_playing(
+                    snapshot.playing,
+                    snapshot.position,
+                    snapshot.playback_speed,
+                );
+            }
+            if position_changed
+                && !snapshot.playing
+                && matches!(
+                    event,
+                    player_state::PlayerEvent::State(player_state::StateChange {
+                        position: Some(
+                            player_state::PositionChange::Seek | player_state::PositionChange::Step
+                        ),
+                        ..
+                    })
+                )
+            {
+                media_player.preview_from(snapshot.position);
             }
             if position_changed || playing_changed || playback_speed_changed {
                 last_position.set(snapshot.position);

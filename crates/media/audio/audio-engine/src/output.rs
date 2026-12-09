@@ -35,10 +35,21 @@ pub(super) struct OutputState {
     pub(super) cursor_frame: Arc<AtomicU64>,
     pub(super) preview_end_frame: Arc<AtomicU64>,
     pub(super) duration_frames: Arc<AtomicU64>,
+    pub(super) playback_end_frame: Arc<AtomicU64>,
+    pub(super) generation: Arc<AtomicU64>,
     pub(super) output_channels: usize,
     pub(super) levels: SharedAudioLevels,
     pub(super) failure: Arc<Mutex<Option<PlaybackFailure>>>,
     pub(super) recoverable_error_log: Arc<Mutex<Option<Instant>>>,
+}
+
+impl OutputState {
+    pub(super) fn begin_transport(&self) -> u64 {
+        self.requested.store(false, Ordering::SeqCst);
+        self.generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
 }
 
 impl PlaybackWindow {
@@ -197,7 +208,7 @@ fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: 
             }
         }
     }
-    output_state.levels.record(peaks[0], peaks[1]);
+    output_state.levels.record(peaks);
 }
 
 fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
@@ -208,7 +219,9 @@ fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
 }
 
 fn next_frame(output_state: &OutputState, window: &PlaybackWindow) -> (f32, f32) {
-    if !output_state.requested.load(Ordering::SeqCst) {
+    if !output_state.requested.load(Ordering::SeqCst)
+        || window.generation != output_state.generation.load(Ordering::SeqCst)
+    {
         return (0.0, 0.0);
     }
     let playing = output_state.playing.load(Ordering::SeqCst);
@@ -218,15 +231,14 @@ fn next_frame(output_state: &OutputState, window: &PlaybackWindow) -> (f32, f32)
     }
 
     let frame = output_state.cursor_frame.load(Ordering::SeqCst);
-    let duration_frames = output_state.duration_frames.load(Ordering::SeqCst);
-    if frame >= duration_frames {
+    let end_frame = if playing {
+        output_state.playback_end_frame.load(Ordering::SeqCst)
+    } else {
+        output_state.preview_end_frame.load(Ordering::SeqCst)
+    };
+    if frame >= end_frame {
         output_state.requested.store(false, Ordering::SeqCst);
         output_state.playing.store(false, Ordering::SeqCst);
-        output_state.previewing.store(false, Ordering::SeqCst);
-        return (0.0, 0.0);
-    }
-    if !playing && frame >= output_state.preview_end_frame.load(Ordering::SeqCst) {
-        output_state.requested.store(false, Ordering::SeqCst);
         output_state.previewing.store(false, Ordering::SeqCst);
         return (0.0, 0.0);
     }
@@ -234,7 +246,13 @@ fn next_frame(output_state: &OutputState, window: &PlaybackWindow) -> (f32, f32)
     let Some(samples) = window.sample_at(frame) else {
         return (0.0, 0.0);
     };
-    output_state.cursor_frame.fetch_add(1, Ordering::SeqCst);
+    if output_state
+        .cursor_frame
+        .compare_exchange(frame, frame + 1, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return (0.0, 0.0);
+    }
     samples
 }
 
@@ -286,4 +304,45 @@ pub(super) fn fail_output(message: String, output_state: &OutputState) {
     output_state.playing.store(false, Ordering::SeqCst);
     output_state.previewing.store(false, Ordering::SeqCst);
     *failure = Some(PlaybackFailure { message, requested });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_output_stops_at_its_own_endpoint_and_discards_old_audio() {
+        for end in [3, 12] {
+            let mut window = PlaybackWindow::new();
+            let state = OutputState {
+                window: Arc::new(RwLock::new(Arc::new(window.clone()))),
+                shutting_down: Arc::default(),
+                requested: Arc::new(AtomicBool::new(true)),
+                playing: Arc::new(AtomicBool::new(true)),
+                previewing: Arc::default(),
+                cursor_frame: Arc::default(),
+                preview_end_frame: Arc::default(),
+                duration_frames: Arc::new(AtomicU64::new(6)),
+                playback_end_frame: Arc::new(AtomicU64::new(end)),
+                generation: Arc::default(),
+                output_channels: 2,
+                levels: Arc::default(),
+                failure: Arc::default(),
+                recoverable_error_log: Arc::default(),
+            };
+            window.store_chunk(0, 0, vec![1.0; end as usize * CHANNELS], 0, 12);
+            let generation = state.begin_transport();
+            state.requested.store(true, Ordering::SeqCst);
+            assert_eq!(next_frame(&state, &window), (0.0, 0.0));
+            assert_eq!(state.cursor_frame.load(Ordering::SeqCst), 0);
+
+            window.store_chunk(generation, 0, vec![0.5; end as usize * CHANNELS], 0, 12);
+            for _ in 0..end {
+                assert_eq!(next_frame(&state, &window), (0.5, 0.5));
+            }
+            assert_eq!(next_frame(&state, &window), (0.0, 0.0));
+            assert_eq!(state.cursor_frame.load(Ordering::SeqCst), end);
+            assert!(!state.playing.load(Ordering::SeqCst));
+        }
+    }
 }

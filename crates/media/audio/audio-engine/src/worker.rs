@@ -23,10 +23,16 @@ const IDLE_WAIT_MS: u64 = 20;
 
 pub(super) enum AudioCommand {
     SetProject(Box<Project>),
-    SetPlaybackSpeed(Fraction),
-    Seek { frame: u64 },
-    PlayFrom { frame: u64 },
-    Preview { frame: u64, frames: usize },
+    PlayFrom {
+        frame: u64,
+        speed: Fraction,
+        generation: u64,
+    },
+    Preview {
+        frame: u64,
+        frames: usize,
+        generation: u64,
+    },
     Pause,
     Stop,
 }
@@ -51,6 +57,7 @@ struct WorkerState {
     mode: FillMode,
     sample_rate: u32,
     playback_speed: Fraction,
+    tempo: Option<streaming::TempoFilter>,
 }
 
 pub(super) fn spawn(
@@ -76,6 +83,7 @@ fn worker_loop(
         mode: FillMode::Idle,
         sample_rate,
         playback_speed: default_playback_speed(),
+        tempo: None,
     };
 
     loop {
@@ -129,36 +137,17 @@ fn handle_command(command: AudioCommand, state: &mut WorkerState, shared: &Outpu
         AudioCommand::SetProject(project) => {
             state.project = *project;
             streaming::retain_project_sessions(&state.project, &mut state.sessions);
-            shared.duration_frames.store(
-                state.project.duration().as_sample_frame(state.sample_rate),
-                Ordering::SeqCst,
-            );
-            clear_window(state, shared);
-            state.mode = if shared.playing.load(Ordering::SeqCst) {
-                let frame = shared.cursor_frame.load(Ordering::SeqCst);
-                FillMode::Play {
-                    next_output_frame: frame,
-                    next_timeline_frame: frame,
-                }
-            } else {
-                FillMode::Idle
-            };
+            state.tempo = None;
+            state.mode = FillMode::Idle;
             false
         }
-        AudioCommand::SetPlaybackSpeed(playback_speed) => {
-            state.playback_speed = playback_speed;
-            if shared.playing.load(Ordering::SeqCst) {
-                clear_window(state, shared);
-                let frame = shared.cursor_frame.load(Ordering::SeqCst);
-                state.mode = FillMode::Play {
-                    next_output_frame: frame,
-                    next_timeline_frame: frame,
-                };
-            }
-            false
-        }
-        AudioCommand::Seek { frame } => {
-            clear_window(state, shared);
+        AudioCommand::PlayFrom {
+            frame,
+            speed,
+            generation,
+        } => {
+            clear_window(state, shared, generation);
+            state.playback_speed = speed;
             state.mode = if shared.playing.load(Ordering::SeqCst) {
                 FillMode::Play {
                     next_output_frame: frame,
@@ -169,20 +158,17 @@ fn handle_command(command: AudioCommand, state: &mut WorkerState, shared: &Outpu
             };
             false
         }
-        AudioCommand::PlayFrom { frame } => {
-            clear_window(state, shared);
-            state.mode = FillMode::Play {
-                next_output_frame: frame,
-                next_timeline_frame: frame,
-            };
-            false
-        }
-        AudioCommand::Preview { frame, frames } => {
-            clear_window(state, shared);
+        AudioCommand::Preview {
+            frame,
+            frames,
+            generation,
+        } => {
+            clear_window(state, shared, generation);
             state.mode = FillMode::Preview { frame, frames };
             false
         }
         AudioCommand::Pause => {
+            state.tempo = None;
             state.mode = FillMode::Idle;
             false
         }
@@ -197,7 +183,10 @@ fn fill_preview(
     frames: usize,
 ) -> Result<(), String> {
     let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
-    if frame >= duration_frames || frames == 0 {
+    if frame >= duration_frames
+        || frames == 0
+        || state.generation != shared.generation.load(Ordering::SeqCst)
+    {
         return Ok(());
     }
     let frames = frames.min(duration_frames.saturating_sub(frame) as usize);
@@ -210,11 +199,9 @@ fn fill_preview(
     )?;
     store_chunk(state, shared, frame, samples);
 
-    shared.cursor_frame.store(frame, Ordering::SeqCst);
-    shared
-        .preview_end_frame
-        .store(frame.saturating_add(frames as u64), Ordering::SeqCst);
-    shared.previewing.store(true, Ordering::SeqCst);
+    if state.generation == shared.generation.load(Ordering::SeqCst) {
+        shared.previewing.store(true, Ordering::SeqCst);
+    }
     Ok(())
 }
 
@@ -225,13 +212,16 @@ fn fill_play(
     next_timeline_frame: u64,
     command_rx: &Receiver<AudioCommand>,
 ) -> Result<ControlFlow<(), FillMode>, String> {
-    if !shared.playing.load(Ordering::SeqCst) {
+    if !shared.playing.load(Ordering::SeqCst)
+        || state.generation != shared.generation.load(Ordering::SeqCst)
+    {
         return Ok(ControlFlow::Continue(FillMode::Idle));
     }
 
     let cursor = shared.cursor_frame.load(Ordering::SeqCst);
     let lookahead_frames = frames_for_ms(state.sample_rate, LOOKAHEAD_MS) as u64;
-    let fill_until = cursor.saturating_add(lookahead_frames);
+    let playback_end = shared.playback_end_frame.load(Ordering::SeqCst);
+    let fill_until = cursor.saturating_add(lookahead_frames).min(playback_end);
     let (next_output_frame, next_timeline_frame) = if cursor > next_output_frame {
         (
             cursor,
@@ -261,53 +251,49 @@ fn fill_play(
         .min(fill_until.saturating_sub(next_output_frame) as usize);
     let timeline_frames = scaled_frame_count(frames, state.playback_speed)
         .min(duration_frames.saturating_sub(next_timeline_frame) as usize);
-    let samples = mix_playback_range(state, next_timeline_frame, frames, timeline_frames)?;
-    store_chunk(state, shared, next_output_frame, samples);
-
-    Ok(ControlFlow::Continue(FillMode::Play {
-        next_output_frame: next_output_frame.saturating_add(frames as u64),
-        next_timeline_frame: next_timeline_frame.saturating_add(timeline_frames as u64),
-    }))
-}
-
-fn mix_playback_range(
-    state: &mut WorkerState,
-    timeline_frame: u64,
-    output_frames: usize,
-    timeline_frames: usize,
-) -> Result<Vec<f32>, String> {
-    if output_frames == 0 {
-        return Ok(Vec::new());
-    }
-    if timeline_frames == output_frames {
-        return streaming::mix_project_range_result(
-            &state.project,
-            &mut state.sessions,
-            timeline_frame,
-            output_frames,
-            state.sample_rate,
-        );
-    }
-
+    let next_timeline = next_timeline_frame.saturating_add(timeline_frames as u64);
+    let at_end = next_timeline == duration_frames;
     let source = streaming::mix_project_range_result(
         &state.project,
         &mut state.sessions,
-        timeline_frame,
-        timeline_frames.max(1),
+        next_timeline_frame,
+        timeline_frames,
         state.sample_rate,
     )?;
-    let fallback = trim_or_pad_samples(source.clone(), output_frames);
-    Ok(streaming::pitch_preserving_speed(
-        &source,
-        state.playback_speed,
-        state.sample_rate,
-        output_frames,
-    )
-    .unwrap_or(fallback))
+    let mut samples = if state.playback_speed == default_playback_speed() {
+        source
+    } else {
+        if state.tempo.is_none() {
+            state.tempo = Some(streaming::TempoFilter::new(
+                state.playback_speed,
+                state.sample_rate,
+            )?);
+        }
+        state
+            .tempo
+            .as_mut()
+            .expect("audio tempo filter initialized")
+            .process(&source, at_end)?
+    };
+    let remaining_samples =
+        (playback_end.saturating_sub(next_output_frame) as usize).saturating_mul(super::CHANNELS);
+    samples.truncate(remaining_samples);
+    if at_end {
+        samples.resize(remaining_samples, 0.0);
+        state.tempo = None;
+    }
+    let delivered = (samples.len() / super::CHANNELS) as u64;
+    store_chunk(state, shared, next_output_frame, samples);
+
+    Ok(ControlFlow::Continue(FillMode::Play {
+        next_output_frame: next_output_frame.saturating_add(delivered),
+        next_timeline_frame: next_timeline,
+    }))
 }
 
-fn clear_window(state: &mut WorkerState, shared: &OutputState) {
-    state.generation = state.generation.wrapping_add(1);
+fn clear_window(state: &mut WorkerState, shared: &OutputState, generation: u64) {
+    state.tempo = None;
+    state.generation = generation;
     let mut next = PlaybackWindow::new();
     next.clear(state.generation);
     match shared.window.write() {
@@ -357,11 +343,4 @@ fn scaled_frame_count(frames: usize, playback_speed: Fraction) -> usize {
         .saturating_add(denominator.saturating_sub(1))
         .saturating_div(denominator)
         .min(usize::MAX as u128) as usize
-}
-
-fn trim_or_pad_samples(mut samples: Vec<f32>, output_frames: usize) -> Vec<f32> {
-    let output_len = output_frames * super::CHANNELS;
-    samples.truncate(output_len);
-    samples.resize(output_len, 0.0);
-    samples
 }
