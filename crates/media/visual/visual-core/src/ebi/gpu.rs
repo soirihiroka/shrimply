@@ -5,6 +5,7 @@ use ebi_runtime::ebi_render::GpuRenderer;
 pub use ika::gpu::wgpu;
 use ika::gpu::{scene, texture_2d};
 use shrimply_project_document::project::CanvasSize;
+use shrimply_resource_pipeline::cache::Cache;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -34,26 +35,42 @@ pub struct Renderer {
     straight: Target,
 }
 
-#[derive(Default)]
-struct Target(Option<([u32; 2], wgpu::TextureView)>);
+struct Target {
+    current: Option<([u32; 2], wgpu::TextureView)>,
+    views: Cache<[u32; 2], wgpu::TextureView, wgpu::TextureView>,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self {
+            current: None,
+            views: Cache::new(64 * 1024 * 1024, 8),
+        }
+    }
+}
 
 impl Target {
     fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
-        if let Some((current, view)) = &self.0
+        if let Some((current, view)) = &self.current
             && *current == size
         {
             return view.clone();
         }
-        let view = texture_2d(
-            device,
-            "Ika Ebi compositor texture",
-            size,
-            RGBA,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        )
-        .create_view(&Default::default());
-        self.0 = Some((size, view.clone()));
+        let view = self.views.get(&size).unwrap_or_else(|| {
+            let view = texture_2d(
+                device,
+                "Ika Ebi compositor texture",
+                size,
+                RGBA,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default());
+            let bytes = size[0] as usize * size[1] as usize * size_of::<u32>();
+            self.views.insert(size, view.clone(), bytes);
+            view
+        });
+        self.current = Some((size, view.clone()));
         view
     }
 }

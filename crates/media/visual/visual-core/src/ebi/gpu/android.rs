@@ -4,11 +4,20 @@ use crate::generated::Source;
 use ebi_runtime::ebi_render::VideoFrame;
 use ika::gpu::scene::Region;
 use shrimply_gpu_vulkan::{HardwareInput, HardwareOutput, SyncFd, device_for_uuid};
+use std::collections::VecDeque;
+
+const MAX_TARGETS: usize = 8;
+const MAX_TARGET_BYTES: u64 = 64 * 1024 * 1024;
+
+struct Target {
+    extent: [u32; 2],
+    output: HardwareOutput,
+    ready: Option<SyncFd>,
+}
 
 pub struct AndroidOutput {
     renderer: Renderer,
-    target: Option<HardwareOutput>,
-    target_available: Option<SyncFd>,
+    targets: VecDeque<Target>,
     video: Vec<(Option<u64>, HardwareInput)>,
 }
 
@@ -17,8 +26,7 @@ impl AndroidOutput {
         let (device, queue) = device_for_uuid(uuid)?;
         Ok(Self {
             renderer: Renderer::new(device, queue),
-            target: None,
-            target_available: None,
+            targets: VecDeque::new(),
             video: Vec::new(),
         })
     }
@@ -36,21 +44,41 @@ impl AndroidOutput {
         );
         let size = region.size;
         let renderer = &mut self.renderer;
-        if self
-            .target
-            .as_ref()
-            .is_none_or(|target| size != [target.texture.width(), target.texture.height()])
-        {
-            self.target = Some(HardwareOutput::new(&renderer.device, size)?);
-            self.target_available = None;
+        if let Some(index) = self.targets.iter().position(|target| target.extent == size) {
+            let target = self
+                .targets
+                .remove(index)
+                .expect("Android GPU target index");
+            self.targets.push_front(target);
+        } else {
+            let requested = target_bytes(size);
+            let mut used = self
+                .targets
+                .iter()
+                .map(|target| target_bytes(target.extent))
+                .sum::<u64>();
+            while !self.targets.is_empty()
+                && (self.targets.len() >= MAX_TARGETS
+                    || used.saturating_add(requested) > MAX_TARGET_BYTES)
+            {
+                let removed = self
+                    .targets
+                    .pop_back()
+                    .expect("nonempty Android target pool");
+                used -= target_bytes(removed.extent);
+            }
+            self.targets.push_front(Target {
+                extent: size,
+                output: HardwareOutput::new(&renderer.device, size)?,
+                ready: None,
+            });
         }
-        let target = self.target.as_mut().expect("Android Ebi render target");
-        target.acquire(
-            &renderer.device,
-            &renderer.queue,
-            self.target_available.take(),
-        )?;
+        let target = self.targets.front_mut().expect("Android Ebi render target");
+        target
+            .output
+            .acquire(&renderer.device, &renderer.queue, target.ready.take())?;
         let view = target
+            .output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         match &frame.visual {
@@ -89,16 +117,23 @@ impl AndroidOutput {
                 )?;
             }
             Source::Canvas(_) => {
-                let (canvas, region) = recording.expect("generated canvas");
+                let (canvas, _) = recording.expect("generated canvas");
                 let pixels = renderer.record_canvas_region(&canvas, region)?;
                 renderer.convert(&pixels, &view)?;
             }
         }
-        let ready = target.release(&renderer.device, &renderer.queue)?;
-        Ok((target, region, ready))
+        let ready = target.output.release(&renderer.device, &renderer.queue)?;
+        Ok((&target.output, region, ready))
     }
 
     pub fn complete_transfer(&mut self, ready: SyncFd) {
-        self.target_available = Some(ready);
+        self.targets
+            .front_mut()
+            .expect("Android Ebi render target")
+            .ready = Some(ready);
     }
+}
+
+fn target_bytes([width, height]: [u32; 2]) -> u64 {
+    (u64::from(width) * u64::from(height)).saturating_mul(size_of::<u32>() as u64)
 }
