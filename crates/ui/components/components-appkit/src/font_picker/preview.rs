@@ -19,13 +19,13 @@ pub(super) struct Key {
     pub dark: bool,
 }
 
-type Pixels = Arc<Vec<u8>>;
-type Cache = VecDeque<(Key, Pixels)>;
+type Specimen = Arc<FontSpecimen>;
+type Cache = VecDeque<(Key, Specimen)>;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
 pub(super) struct Previews {
     jobs: Option<mpsc::SyncSender<(Key, FontPickerItem)>>,
-    results: mpsc::Receiver<(Key, Result<Vec<u8>, String>)>,
+    results: mpsc::Receiver<(Key, Result<Specimen, String>)>,
     wanted: Arc<Mutex<HashSet<Key>>>,
     pending: HashSet<Key>,
     failures: HashMap<Key, String>,
@@ -49,7 +49,14 @@ impl Previews {
                         break;
                     };
                     let result = if wanted.lock().expect("preview viewport lock").contains(&key) {
-                        load(&item).and_then(|face| render(face, &key))
+                        load(&item).and_then(|face| {
+                            FontSpecimen::prepare(
+                                &face,
+                                SPECIMEN_SIZE * key.scale as f32,
+                                color(&key),
+                            )
+                            .map(Arc::new)
+                        })
                     } else {
                         Err(String::new())
                     };
@@ -75,14 +82,14 @@ impl Previews {
         while let Ok((key, result)) = self.results.try_recv() {
             self.pending.remove(&key);
             match result {
-                Ok(bytes) => {
+                Ok(specimen) => {
                     changed.insert(key.clone());
                     let mut cache = CACHE
                         .get_or_init(Mutex::default)
                         .lock()
                         .expect("preview cache lock");
                     cache.retain(|(cached, _)| cached != &key);
-                    cache.push_front((key, Arc::new(bytes)));
+                    cache.push_front((key, specimen));
                     cache.truncate(CACHE_ENTRIES);
                 }
                 Err(error) if !error.is_empty() => {
@@ -95,16 +102,16 @@ impl Previews {
         changed
     }
 
-    pub fn cached(&self, key: &Key) -> Option<Result<Pixels, String>> {
+    pub fn cached(&self, key: &Key) -> Option<Result<Specimen, String>> {
         let mut cache = CACHE
             .get_or_init(Mutex::default)
             .lock()
             .expect("preview cache lock");
         if let Some(index) = cache.iter().position(|(cached, _)| cached == key) {
             let entry = cache.remove(index).expect("cached preview index");
-            let bytes = entry.1.clone();
+            let specimen = entry.1.clone();
             cache.push_front(entry);
-            return Some(Ok(bytes));
+            return Some(Ok(specimen));
         }
         drop(cache);
         self.failures.get(key).map(|error| Err(error.clone()))
@@ -132,19 +139,20 @@ impl Drop for Previews {
     }
 }
 
-fn render(face: FontFace, key: &Key) -> Result<Vec<u8>, String> {
+fn color(key: &Key) -> Color {
+    let channel = if key.dark { 235 } else { 40 };
+    Color::from(Color::<u8>::from([channel; 3]))
+}
+
+pub(super) fn record(specimen: &FontSpecimen, key: &Key) -> Canvas {
     let scale = key.scale as f32;
     let edge = (SPECIMEN_EDGE as f32 * scale) as u32;
     let inset = SPECIMEN_INSET * scale;
-    let channel = if key.dark { 235 } else { 40 };
-    let color = Color::from(Color::<u8>::from([channel; 3]));
-    let specimen = FontSpecimen::prepare(&face, SPECIMEN_SIZE * scale, color)?;
     let canvas = Canvas::new([edge; 2]);
     specimen.draw_centered(
         &canvas,
         Rect::from_min_size(Vec2::splat(inset), Vec2::splat(edge as f32 - 2.0 * inset)),
-        color,
+        color(key),
     );
-    let pixels = canvas.read_straight_rgba(Color::TRANSPARENT)?;
-    ika::image::encode_png(edge, edge, &pixels)
+    canvas
 }
