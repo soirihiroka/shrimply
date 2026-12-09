@@ -539,8 +539,6 @@ impl State {
         };
         filter(query.clone());
         let search = search_field(&query, &text("Search files"), filter, mtm);
-        search.setBordered(false);
-        search.setBezeled(false);
         search.setDrawsBackground(false);
         let search = inset(
             &search,
@@ -642,9 +640,8 @@ impl State {
             toolbar
                 .leadingAnchor()
                 .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 8.0),
-            toolbar
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&pane.trailingAnchor(), -8.0),
+            pane.trailingAnchor()
+                .constraintEqualToAnchor_constant(&toolbar.trailingAnchor(), 8.0),
             toolbar
                 .topAnchor()
                 .constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),

@@ -7,11 +7,14 @@ private final class SettingsContent: NSView {
     weak var search: NSSearchField?
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.textBackgroundColor.setFill()
+        let background = NSColor.textBackgroundColor
+        background.setFill()
         dirtyRect.fill()
         var sidebar = bounds
         sidebar.size.width *= Self.sidebarFraction
-        NSColor.windowBackgroundColor.setFill()
+        let sidebarBackground = background.blended(withFraction: 0.08, of: .labelColor)
+            ?? .underPageBackgroundColor
+        sidebarBackground.setFill()
         sidebar.intersection(dirtyRect).fill()
     }
 

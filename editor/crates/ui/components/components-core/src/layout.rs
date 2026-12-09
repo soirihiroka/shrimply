@@ -15,14 +15,18 @@ pub const TRANSPORT_ROW_MIN_WIDTH: f32 = 520.0;
 const SCOPES_WIDTH: f32 = 320.0;
 const SCOPES_HEIGHT: f32 = 180.0;
 pub const SCOPES_MIN_EXTENT: f32 = 80.0;
-pub const SCOPES_STACK_WIDTH: f32 = MIN_PREVIEW_WIDTH + SCOPES_WIDTH + PANEL_DIVIDER_WIDTH;
+pub const SCOPES_STACK_WIDTH: f32 = scopes_stack_width(PANEL_DIVIDER_WIDTH);
+
+const fn scopes_stack_width(divider: f32) -> f32 {
+    MIN_PREVIEW_WIDTH + SCOPES_WIDTH + divider
+}
 
 pub fn scopes_stacked(width: f32) -> bool {
     scopes_stacked_with_divider(width, PANEL_DIVIDER_WIDTH)
 }
 
 pub fn scopes_stacked_with_divider(width: f32, divider: f32) -> bool {
-    width < MIN_PREVIEW_WIDTH + SCOPES_WIDTH + divider
+    width < scopes_stack_width(divider)
 }
 
 pub fn scopes_extent(total: f32, stacked: bool, preferred: f32) -> f32 {

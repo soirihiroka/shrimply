@@ -35,11 +35,32 @@ struct Main {
             let formLabel = NSTextField(labelWithString: "FPS      30\n\nResolution      1920 × 1080")
             formLabel.frame = NSRect(x: 16, y: 300, width: 380, height: 64)
             form.addSubview(formLabel)
+            let titleLabel = NSTextField(labelWithString: "Inference server")
+            let addressLabel = NSTextField(labelWithString: "https://compute.example")
+            let radio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
+            radio.state = .on
+            radio.setContentHuggingPriority(.required, for: .horizontal)
+            radio.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let list = NSStackView(views: [addressLabel, radio])
+            list.orientation = .horizontal
+            list.spacing = 6
+            list.frame = NSRect(x: 16, y: 206, width: 440, height: 24)
+            titleLabel.frame = NSRect(x: 16, y: 242, width: 380, height: 24)
+            form.addSubview(titleLabel)
+            form.addSubview(list)
             let done = NSButton(title: "Done", target: nil, action: nil)
             layoutSettings(pointer(sheet), pointer(navigation), pointer(form), pointer(search), pointer(done), nil)
             parent.beginSheet(sheet)
             wait()
             precondition(sheet.standardWindowButton(.closeButton)?.isHidden ?? true)
+            let root = sheet.contentView!
+            let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+            let sidebar = bitmap.colorAt(x: bitmap.pixelsWide / 6, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+            let body = bitmap.colorAt(x: bitmap.pixelsWide * 3 / 5, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+            precondition(abs(sidebar.redComponent - body.redComponent) >= 0.04, "Sidebar and content are too close: \(sidebar) \(body)")
+            precondition(abs(addressLabel.convert(addressLabel.bounds, to: form).minX - titleLabel.frame.minX) < 1)
+            precondition(radio.convert(radio.bounds, to: form).minX > addressLabel.convert(addressLabel.bounds, to: form).maxX)
             try capture(sheet, "settings-\(name)")
             parent.endSheet(sheet)
             wait()
@@ -63,8 +84,6 @@ struct Main {
         pane.addSubview(fade)
         let field = NSSearchField(frame: NSRect(x: 6, y: 0, width: 358, height: 28))
         field.placeholderString = "Search files"
-        field.isBordered = false
-        field.isBezeled = false
         field.drawsBackground = false
         field.autoresizingMask = [.width, .height]
         let wrapper = NSView(frame: NSRect(x: 0, y: 0, width: 368, height: 28))

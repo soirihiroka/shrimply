@@ -232,9 +232,23 @@ define_class!(
                     button.setAccessibilityLabel(Some(&NSString::from_str(&row.label)));
                     button.setEnabled(row.enabled);
                     button.setState(if row.selected { NSControlStateValueOn } else { NSControlStateValueOff });
+                    button.setContentHuggingPriority_forOrientation(
+                        objc2_app_kit::NSLayoutPriorityRequired,
+                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                    );
+                    button.setContentCompressionResistancePriority_forOrientation(
+                        objc2_app_kit::NSLayoutPriorityRequired,
+                        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                    );
                     let line = row_stack(6.0, mtm);
-                    line.addArrangedSubview(&button);
-                    line.addArrangedSubview(&stack);
+                    let views: [&NSView; 2] = if mode == NSButtonType::Radio {
+                        [&stack, &button]
+                    } else {
+                        [&button, &stack]
+                    };
+                    for view in views {
+                        line.addArrangedSubview(view);
+                    }
                     table_cell(&line, &label, 5.0, mtm)
                 } else {
                     table_cell(&stack, &label, 5.0, mtm)
