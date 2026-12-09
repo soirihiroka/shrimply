@@ -1,12 +1,12 @@
 name: AppKit Inspector verification
 on:
   push:
-    branches: [verify/appkit-inspector-20261209]
+    branches: [verify/appkit-inspector-macos15-20261209]
 permissions:
   contents: write
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       TZ: UTC
