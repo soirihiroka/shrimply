@@ -313,27 +313,45 @@ impl Media {
             .zip(playback_time)
             .is_some_and(|(previous, next)| next < previous);
         self.playback_time = playback_time;
-        if rewound {
-            // Timeline reversals are discontinuities. Source timestamps alone
-            // can go backwards during normal playback of a reversed clip.
-            self.shared.generation.fetch_add(1, Ordering::Relaxed);
-            self.frames.clear();
-            self.requested.clear();
-            self.error = None;
-            self.revision += 1;
-        }
+        let sources_changed = requests.len() != self.requested.len()
+            || requests
+                .iter()
+                .zip(&self.requested)
+                .any(|(next, previous)| !next.matches_source(previous));
+        let changed = rewound
+            || sources_changed
+            || requests
+                .iter()
+                .zip(&self.requested)
+                .any(|(next, previous)| {
+                    next.time != previous.time
+                        || !decode_equivalent(next.accuracy, previous.accuracy)
+                });
+        let continuous = requests
+            .iter()
+            .all(|request| request.accuracy.continuous_playback());
+        let was_continuous = self
+            .requested
+            .iter()
+            .all(|request| request.accuracy.continuous_playback());
         let epoch = self.shared.epoch.load(Ordering::Relaxed);
-        let generation = self.shared.generation.load(Ordering::Relaxed);
         let mut slots = self
             .shared
             .slots
             .lock()
             .expect("preview media slots poisoned");
         if rewound {
-            slots.pending = None;
+            // Source timestamps also go backwards during normal reverse playback.
+            self.frames.clear();
+            self.revision += 1;
         }
-        // Accept the last completed target before advancing to the latest mouse
-        // position. A new seek must not discard a frame that finished between paints.
+        if rewound || changed && (sources_changed || !continuous || !was_continuous) {
+            // The decoder cache survives a cut, but results from its previous
+            // source set must not fail or replace the new scene.
+            self.shared.generation.fetch_add(1, Ordering::Relaxed);
+            self.error = None;
+        }
+        let generation = self.shared.generation.load(Ordering::Relaxed);
         if let Some(completed) = slots
             .completed
             .take()
@@ -348,39 +366,9 @@ impl Media {
                 Err(error) => self.error = Some(error),
             }
         }
-        let changed = requests.len() != self.requested.len()
-            || requests
-                .iter()
-                .zip(&self.requested)
-                .any(|(left, right)| !left.matches_decode(right));
-        let continuous = requests
-            .iter()
-            .all(|request| request.accuracy.continuous_playback());
         if changed {
-            // Continuous playback may finish its active frame. Interactive
-            // seeks and quality changes supersede stale decode work immediately,
-            // without dropping decoder contexts or immutable source caches.
-            let was_continuous = self
-                .requested
-                .iter()
-                .all(|request| request.accuracy.continuous_playback());
-            if !continuous || !was_continuous {
-                self.shared.generation.fetch_add(1, Ordering::Relaxed);
-            }
-            // A playback clock step may be the first poll after decoding fails.
-            if !continuous
-                || !was_continuous
-                || requests.len() != self.requested.len()
-                || requests
-                    .iter()
-                    .zip(&self.requested)
-                    .any(|(next, previous)| !next.matches_source(previous))
-            {
-                self.error = None;
-            }
             self.requested.clone_from(&requests);
         }
-        let generation = self.shared.generation.load(Ordering::Relaxed);
         self.frames.retain(|id, (completed, _)| {
             requests
                 .iter()
@@ -576,9 +564,10 @@ mod playback_tests {
                 .request(vec![request.clone()], Some(Time::ZERO))
                 .unwrap()
         );
+        let old_generation = shared.generation.load(Ordering::Relaxed);
         shared.slots.lock().unwrap().completed = Some(Completed {
             epoch: 0,
-            generation: shared.generation.load(Ordering::Relaxed),
+            generation: old_generation,
             frames: Err("decoder failed".into()),
         });
 
@@ -600,12 +589,20 @@ mod playback_tests {
                 .request(vec![next.clone()], Some(Time::from_fraction(2, 60)))
                 .unwrap()
         );
-        let slots = shared.slots.lock().unwrap();
+        let mut slots = shared.slots.lock().unwrap();
+        let pending = slots.pending.as_ref().unwrap();
+        assert!(pending.requests.as_slice() == std::slice::from_ref(&next));
+        assert_ne!(pending.decode.generation, old_generation);
+        slots.completed = Some(Completed {
+            epoch: 0,
+            generation: old_generation,
+            frames: Err("late error from the outgoing clip".into()),
+        });
+        drop(slots);
         assert!(
-            slots
-                .pending
-                .as_ref()
-                .is_some_and(|batch| batch.requests == [next])
+            !media
+                .request(vec![next], Some(Time::from_fraction(3, 60)))
+                .unwrap()
         );
     }
 }

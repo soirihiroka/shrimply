@@ -23,7 +23,7 @@ pub(super) type SharedPlaybackWindow = Arc<RwLock<Arc<PlaybackWindow>>>;
 pub(super) struct PlaybackFailure {
     pub(super) message: String,
     pub(super) requested: bool,
-    render_error: bool,
+    pub(super) render_error: bool,
 }
 
 #[derive(Clone)]
@@ -47,6 +47,16 @@ pub(super) struct Transport {
 }
 
 impl OutputState {
+    pub(super) fn observe_failure(&self, report_render_error: bool) -> Option<PlaybackFailure> {
+        let mut failure = self.failure.lock().expect("audio failure lock poisoned");
+        if failure.as_ref().is_some_and(|failure| failure.render_error) {
+            // Starting another transport can recover from a decode or mix error.
+            return report_render_error.then(|| failure.take()).flatten();
+        }
+        // Keep native stream failures latched until its callbacks have stopped.
+        failure.clone()
+    }
+
     pub(super) fn begin_transport(&self, start_frame: u64, end_frame: u64) -> Arc<Transport> {
         let mut failure = self.failure.lock().expect("audio failure lock poisoned");
         if failure.as_ref().is_some_and(|failure| failure.render_error) {
@@ -311,7 +321,11 @@ pub(super) fn fail_output(
         .failure
         .lock()
         .expect("audio failure lock poisoned");
-    if failure.is_some() || output_state.shutting_down.load(Ordering::Acquire) {
+    if output_state.shutting_down.load(Ordering::Acquire)
+        || failure
+            .as_ref()
+            .is_some_and(|failure| !failure.render_error || expected.is_some())
+    {
         return;
     }
     let mut current = output_state
@@ -326,9 +340,10 @@ pub(super) fn fail_output(
         return;
     }
     tracing::error!("{message}");
-    let requested = current
+    let active = current
         .take()
         .is_some_and(|transport| transport.active.swap(false, Ordering::AcqRel));
+    let requested = active || failure.as_ref().is_some_and(|failure| failure.requested);
     *failure = Some(PlaybackFailure {
         message,
         requested,
@@ -358,6 +373,7 @@ mod tests {
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
             fail_output("worker error before the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_some());
+            assert!(state.observe_failure(false).is_none());
             let active = state.begin_transport(0, end);
             fail_output("worker error after the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_none());
@@ -378,6 +394,20 @@ mod tests {
             );
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), end);
             assert!(!active.active.load(Ordering::Acquire));
+
+            let failing = state.begin_transport(0, 3);
+            fail_output("mix error".into(), &state, Some(&failing));
+            assert_eq!(state.observe_failure(true).unwrap().message, "mix error");
+            assert!(state.observe_failure(true).is_none());
+
+            let failing = state.begin_transport(0, 3);
+            fail_output("mix error".into(), &state, Some(&failing));
+            fail_output("device disconnected".into(), &state, None);
+            let failure = state.observe_failure(false).unwrap();
+            assert!(failure.requested);
+            assert!(!failure.render_error);
+            assert_eq!(failure.message, "device disconnected");
+            assert!(state.observe_failure(true).is_some());
         }
     }
 }

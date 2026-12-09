@@ -67,18 +67,15 @@ struct PlayerState {
 }
 
 impl PlayerState {
-    fn collect_failure(&mut self) {
-        let failure = self.runtime.as_ref().and_then(|runtime| {
-            // Keep the failure latched until dropping the stream has stopped its callbacks.
-            runtime
-                .output
-                .failure
-                .lock()
-                .expect("audio failure lock poisoned")
-                .clone()
-        });
+    fn collect_failure(&mut self, report_render_error: bool) {
+        let failure = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.output.observe_failure(report_render_error));
         if let Some(failure) = failure {
-            self.runtime = None;
+            if !failure.render_error {
+                self.runtime = None;
+            }
             if failure.requested {
                 self.failure.get_or_insert(failure.message);
             }
@@ -86,7 +83,7 @@ impl PlayerState {
     }
 
     fn runtime(&mut self, levels: &SharedAudioLevels) -> Option<&AudioRuntime> {
-        self.collect_failure();
+        self.collect_failure(false);
         if self.stopped || self.failure.is_some() {
             return None;
         }
@@ -143,13 +140,10 @@ impl AudioPlayer {
         let Some(runtime) = state.runtime(&self.levels) else {
             return;
         };
-        let frame = position
-            .as_sample_frame(runtime.sample_rate)
-            .min(runtime.output.duration_frames.load(Ordering::SeqCst));
+        let duration = runtime.output.duration_frames.load(Ordering::SeqCst);
+        let frame = position.as_sample_frame(runtime.sample_rate).min(duration);
         let preview_frames = runtime.sample_rate as u64 * SCRUB_PREVIEW_MS / 1_000;
-        let end_frame = frame
-            .saturating_add(preview_frames)
-            .min(runtime.output.duration_frames.load(Ordering::SeqCst));
+        let end_frame = frame.saturating_add(preview_frames).min(duration);
         if frame >= end_frame {
             runtime.output.stop_transport();
             return;
@@ -180,7 +174,7 @@ impl AudioPlayer {
 
     pub fn take_failure(&self) -> Option<String> {
         let mut state = self.state.borrow_mut();
-        state.collect_failure();
+        state.collect_failure(true);
         state.failure.take()
     }
 }
