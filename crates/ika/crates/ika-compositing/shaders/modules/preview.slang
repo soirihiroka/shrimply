@@ -7,13 +7,14 @@ import nis_coefficients;
 #if defined(SHRIMPLY_VULKAN)
 // Remove unused filter implementations before the driver allocates registers.
 static const uint ALIGNED_RGBA = 1u << 27;
-[[vk::constant_id(0)]] const uint COMPOSITE_OPTIONS = ~ALIGNED_RGBA;
+static const uint OPAQUE_BASE = 1u << 26;
+[[vk::constant_id(0)]] const uint COMPOSITE_OPTIONS = ~(ALIGNED_RGBA | OPAQUE_BASE);
 // Upper bits describe optional compositor paths; lower bits select samplers.
 static const uint ADVANCED_BLEND = 1u << 31;
 static const uint MOTION_SAMPLES = 1u << 30;
 static const uint EXTENDED_BORDER = 1u << 29;
 static const uint GENERAL_ADDRESS = 1u << 28;
-static const uint SAMPLER_MASK = ALIGNED_RGBA - 1u;
+static const uint SAMPLER_MASK = OPAQUE_BASE - 1u;
 #define SAMPLE_ENABLED(method) ((COMPOSITE_OPTIONS & (1u << uint(VideoSampleMethod::method))) != 0u)
 #else
 #define SAMPLE_ENABLED(method) true
@@ -979,14 +980,33 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
     return;
   float2 point = float2(id.xy) + 0.5f;
   uint pixel = background;
-  for (BufferIndex index = 0; index < layer_count; ++index) {
+  BufferIndex first = 0u;
+#if defined(SHRIMPLY_VULKAN)
+  if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
+    Nv12LayerParams base = layers[0];
+    BufferIndex row = BufferIndex(id.y) * (buffer_pitch(base.rgba_pitch) / 4u);
+    pixel = base.rgba[row + id.x];
+    first = 1u;
+  }
+#endif
+  for (BufferIndex index = first; index < layer_count; ++index) {
     Nv12LayerParams layer = layers[index];
     float2 position = transform_point2(layer.inverse, point);
     if (any(position < float2(0.0f)) ||
         any(position >= float2(layer.source_width, layer.source_height)))
       continue;
     Color source = finish_rgba_sample(normal_rgba_sample(layer, position));
-    pixel = color_to_rgba(blend_over(source, color_from_rgba(pixel),
+    Color destination = color_from_rgba(pixel);
+#if defined(SHRIMPLY_VULKAN)
+    if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
+      float alpha = clamp(source.a * layer.opacity, 0.0f, 1.0f);
+      float3 rgb = (1.0f - alpha) * float3(destination.r, destination.g, destination.b)
+          + alpha * float3(source.r, source.g, source.b);
+      pixel = color_to_rgba(color(rgb.x, rgb.y, rgb.z, 1.0f));
+      continue;
+    }
+#endif
+    pixel = color_to_rgba(blend_over(source, destination,
         LayerBlendMode::Normal, source.a * layer.opacity, true));
   }
   output[id.y * width + id.x] = pixel;
