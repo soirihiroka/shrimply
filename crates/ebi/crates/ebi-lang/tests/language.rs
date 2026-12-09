@@ -185,7 +185,15 @@ macro_rules! reject {
 }
 #[test]
 fn removed_shape_constructors_are_not_registered() {
-    for name in ["Rect", "Rectangle", "Circle"] {
+    for name in [
+        "Rect",
+        "Rectangle",
+        "Circle",
+        "Arc",
+        "Line",
+        "Polyline",
+        "Polygon",
+    ] {
         assert!(ebi_lang::prelude::builtin(name).is_none());
         let mut sources = MemorySources::default();
         sources.insert("main.ebi", format!("let shape={name}()\nAnimation()"));

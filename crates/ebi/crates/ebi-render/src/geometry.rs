@@ -1,6 +1,6 @@
 use ebi_core::{math::to_f64, *};
 use ika::draw::{Corners, box_path};
-pub(crate) use ika::draw::{Mesh, Rect, rect, rounded_rect, tessellate};
+pub(crate) use ika::draw::{Mesh, Rect, rect, rounded_rect};
 use lyon_path::{
     Path, PathEvent, Winding,
     iterator::PathIterator,
@@ -112,6 +112,12 @@ pub(crate) fn prepared_path(
                 path.add_circle(point(0., 0.), to_f64(*radius)? as f32, Winding::Positive);
                 path.build()
             }
+            Geometry::Path {
+                start,
+                segments,
+                closed,
+                ..
+            } => math::path::build(*start, segments, *closed)?,
             Geometry::Box { .. } => {
                 let edges = ebi_core::scrolling::viewport(element)?;
                 box_path(

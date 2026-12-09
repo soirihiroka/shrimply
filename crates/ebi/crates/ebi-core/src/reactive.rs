@@ -1609,6 +1609,8 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         | Property::PlotStrokeWidth => math::projection::Plot::property_type(property)
             .is_some_and(|expected| expected.accepts(ty)),
         Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
+        Property::PathStart => math::path::point_type().accepts(ty),
+        Property::PathSegments => math::path::segments_type().accepts(ty),
         Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
         Property::Scale
         | Property::StretchX

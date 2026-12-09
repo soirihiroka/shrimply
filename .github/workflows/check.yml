@@ -135,7 +135,7 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
-      - name: Verify named Ebi type arguments
+      - name: Verify named Ebi type arguments and paths
         if: matrix.platform == 'linux'
         run: |
           work="$(mktemp -d)"
@@ -156,17 +156,43 @@ jobs:
           assert(a.right and b.right)
           wait(100ms)
           EBI
-          nix develop .#gtk --accept-flake-config --command bash -euo pipefail -c '
-            make -C crates/ebi run "ARGS=check $1/named.ebi --json" | grep ""ok":true"
-            make -C crates/ebi run "ARGS=check $1/named.ebi --set size=\"500pt\" --json" | grep ""ok":true"
-            for type in "Length<step=1s>" "Length<step=0pt>" "Length<step=1pt,step=2pt>" "Number<0, min=1>" "Number<max=4, 0>"; do
-              printf "let x: %s = reflect(1)\nwait(100ms)\n" "$type" > "$1/rejected.ebi"
-              if make -C crates/ebi run "ARGS=check $1/rejected.ebi --json"; then
-                echo "unexpectedly accepted $type" >&2
-                exit 1
-              fi
-            done
-          ' _ "$work"
+          export EBI_SMOKE_DIR="$work"
+          nix develop .#gtk --accept-flake-config --command bash -euo pipefail <<'SMOKE'
+          cd "$EBI_SMOKE_DIR"
+          ebi() {
+            make --no-print-directory -s -C "$GITHUB_WORKSPACE/crates/ebi" run "ARGS=$*"
+          }
+          ebi check "$PWD/named.ebi" --json | rg -F '"ok":true'
+          ebi check "$PWD/named.ebi" --set 'size=\"500pt\"' --json | rg -F '"ok":true'
+          for type in "Length<step=1s>" "Length<step=0pt>" "Length<step=1pt,step=2pt>" "Number<0, min=1>" "Number<max=4, 0>"; do
+            printf 'let x: %s = reflect(1)\nwait(100ms)\n' "$type" > rejected.ebi
+            if ebi check "$PWD/rejected.ebi" --json; then
+              echo "unexpectedly accepted $type" >&2
+              exit 1
+            fi
+          done
+          cat > path.ebi <<'EBI'
+          sig sweep: Angle = 30deg
+          Path(start=[-52pt, -24pt], segments=[
+              {to=[0pt, -24pt]},
+              {center=[0pt, 0pt], sweep=sweep},
+              {to=[24pt, 32pt]},
+          ], width=6pt, cap="round", fill="blue2")
+          Path(position=[95pt, 0pt], start=[24pt, 0pt],
+              segments=[{center=[0pt, 0pt], sweep=360deg}], closed=True, fill="purple3")
+          animate(sweep, to=120deg, duration=1s, ease="linear")
+          EBI
+          ebi check "$PWD/path.ebi" --json | rg -F '"ok":true'
+          for time in 250ms 750ms; do
+            ebi render "$PWD/path.ebi" --time "$time" --width 300 --height 160 --output "$PWD/$time.png" --json | rg -F '"ok":true'
+          done
+          test -s 250ms.png
+          test -s 750ms.png
+          if cmp -s 250ms.png 750ms.png; then
+            echo "expected the path arc to animate" >&2
+            exit 1
+          fi
+          SMOKE
 
       - name: Check
         run: ${{ matrix.command }}

@@ -72,6 +72,13 @@ pub enum Geometry {
         #[serde(default)]
         presentation: Option<crate::code::view::Presentation>,
     },
+    Path {
+        start: Vec2,
+        segments: Arc<Vec<math::path::Segment>>,
+        closed: bool,
+        bounds: crate::verify::Bounds,
+        width: Option<Fraction>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -258,6 +265,8 @@ pub struct Layout {
     pub ripple: Option<Arc<crate::ripple::Ripple>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<Arc<Vec<ika::compositing::PixelEffect>>>,
+    #[serde(default, skip_serializing_if = "crate::paint::StrokeStyle::is_default")]
+    pub stroke_style: crate::paint::StrokeStyle,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -468,6 +477,8 @@ pub enum Property {
     Ripple,
     CornerStyle,
     Effects,
+    PathStart,
+    PathSegments,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -787,6 +798,19 @@ impl Element {
                 value: self.rotation,
                 unit: crate::Unit::Angle,
             }),
+            Property::PathStart | Property::PathSegments => {
+                let Geometry::Path {
+                    start, segments, ..
+                } = self.geometry.as_ref()
+                else {
+                    return Err(format!("{} has no path geometry", self.id));
+                };
+                if property == Property::PathStart {
+                    math::path::point_value(*start)?
+                } else {
+                    math::path::value(segments)?
+                }
+            }
             Property::Scale => Value::Number(crate::Number {
                 value: self.scale,
                 unit: crate::Unit::Number,
@@ -862,7 +886,7 @@ impl Element {
                     (Property::Radius, Geometry::Circle { radius }) => *radius,
                     (Property::Radius, Geometry::Box { .. } | Geometry::Media { .. } | Geometry::Code { .. }) => self.resolved_corner_radius()?,
                     (Property::Width, Geometry::Media { width, .. }) => *width,
-                    (Property::Width, Geometry::Line { width, .. } | Geometry::Polyline { width, .. }) => *width,
+                    (Property::Width, Geometry::Line { width, .. } | Geometry::Polyline { width, .. } | Geometry::Path { width: Some(width), .. }) => *width,
                     (Property::Height, Geometry::Media { height, .. }) => *height,
                     (Property::Width, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.width.map(|number|number.value).ok_or_else(|| format!("{}.width is automatic; provide an explicit width before reading it",self.id))?,
                     (Property::Height, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.height.map(|number|number.value).ok_or_else(|| format!("{}.height is automatic; provide an explicit height before reading it",self.id))?,
@@ -1113,6 +1137,31 @@ impl Element {
                 self.layout.scroll = Some(offset);
             }
             Property::Position => self.position = value.vec2()?,
+            Property::PathStart | Property::PathSegments => {
+                let Geometry::Path {
+                    start,
+                    segments,
+                    bounds,
+                    closed,
+                    ..
+                } = Arc::make_mut(&mut self.geometry)
+                else {
+                    return Err(format!("{} has no path geometry", self.id));
+                };
+                if property == Property::PathStart {
+                    let next = value.vec2()?;
+                    if next != *start {
+                        *bounds = math::path::bounds(&math::path::build(next, segments, *closed)?);
+                        *start = next;
+                    }
+                } else {
+                    let next = math::path::parse(&value)?;
+                    if next != **segments {
+                        *bounds = math::path::bounds(&math::path::build(*start, &next, *closed)?);
+                        *segments = Arc::new(next);
+                    }
+                }
+            }
             Property::Rotation => {
                 let number = value.number()?;
                 if number.unit != crate::Unit::Angle || !math::finite(&number.value) {
@@ -1175,13 +1224,13 @@ impl Element {
             }
             Property::Radius | Property::Width | Property::Height => {
                 let number = value.number()?;
+                let radial = matches!(self.geometry.as_ref(), Geometry::Circle { .. });
                 let positive = !matches!(self.geometry.as_ref(), Geometry::Box { .. })
-                    && (property != Property::Radius
-                        || matches!(self.geometry.as_ref(), Geometry::Circle { .. }));
+                    && (property != Property::Radius || radial);
                 let stroke_width = property == Property::Width
                     && matches!(
                         self.geometry.as_ref(),
-                        Geometry::Line { .. } | Geometry::Polyline { .. }
+                        Geometry::Line { .. } | Geometry::Polyline { .. } | Geometry::Path { .. }
                     );
                 let relative =
                     matches!(property, Property::Width | Property::Height) && !stroke_width;
@@ -1196,9 +1245,7 @@ impl Element {
                         "{property:?} requires a finite {requirement} Length"
                     ));
                 }
-                if property == Property::Radius
-                    && !matches!(self.geometry.as_ref(), Geometry::Circle { .. })
-                {
+                if property == Property::Radius && !radial {
                     return Err(format!(
                         "{} does not have a Radius geometry property",
                         self.id
@@ -1238,6 +1285,7 @@ impl Element {
                         Property::Width,
                         Geometry::Line { width, .. } | Geometry::Polyline { width, .. },
                     ) => *width = number.value,
+                    (Property::Width, Geometry::Path { width, .. }) => *width = Some(number.value),
                     (
                         Property::Height,
                         Geometry::Media {

@@ -63,12 +63,12 @@ fn manim_ranges_expand_from_the_median_with_matching_curve_and_timing() {
     let p = prepare(
         r#"
 let before_range = Box(id="before_range",children=[
-    Line(position=[-30pt, 20pt],end=[40pt, 0pt]),
-    Line(position=[10pt, 20pt],end=[0pt, 16pt])
+    Path(position=[-30pt, 20pt],start=[0pt, 0pt],segments=[{to=[40pt, 0pt]}]),
+    Path(position=[10pt, 20pt],start=[0pt, 0pt],segments=[{to=[0pt, 16pt]}])
 ])
 let after_range = Box(id="after_range",children=[
-    Line(position=[-30pt, 60pt],end=[40pt, 0pt]),
-    Line(position=[-10pt, 60pt],end=[0pt, 16pt])
+    Path(position=[-30pt, 60pt],start=[0pt, 0pt],segments=[{to=[40pt, 0pt]}]),
+    Path(position=[-10pt, 60pt],start=[0pt, 0pt],segments=[{to=[0pt, 16pt]}])
 ])
 wait(300ms)
 before_range.expand_x(origin=50%, offset=10pt, duration=400ms, ease="smootherstep")

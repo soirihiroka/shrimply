@@ -791,6 +791,8 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "overflow_x" => Property::OverflowX,
         "overflow_y" => Property::OverflowY,
         "rotation" => Property::Rotation,
+        "start" => Property::PathStart,
+        "segments" => Property::PathSegments,
         "scale" => Property::Scale,
         "opacity" => Property::Opacity,
         "fill" => Property::Fill,

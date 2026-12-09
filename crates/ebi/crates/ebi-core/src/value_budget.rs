@@ -571,6 +571,9 @@ pub fn charge_with_budget(
             Geometry::Outline { outline, .. } => {
                 take(bytes, items, std::mem::size_of_val(outline.as_slice()))?;
             }
+            Geometry::Path { segments, .. } => {
+                take(bytes, items, std::mem::size_of_val(segments.as_slice()))?;
+            }
             Geometry::Text {
                 text,
                 font,

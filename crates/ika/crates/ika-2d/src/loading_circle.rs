@@ -1,10 +1,6 @@
 //! Animated geometry shared by native canvas and WebGPU loading indicators.
 
-use lyon_path::{
-    Path, Winding,
-    geom::Arc,
-    math::{Angle, point, vector},
-};
+use lyon_path::{Path, Winding, math::point};
 use lyon_tessellation::{LineCap, StrokeOptions};
 use std::time::Duration;
 
@@ -58,21 +54,9 @@ impl LoadingCircle {
         let center = point(x, y);
         let mut track = Path::builder();
         track.add_circle(center, self.path_radius, Winding::Positive);
-        let arc = Arc {
-            center,
-            radii: vector(self.path_radius, self.path_radius),
-            start_angle: Angle::radians(self.start_angle),
-            sweep_angle: Angle::radians(self.sweep_angle),
-            x_rotation: Angle::radians(0.0),
-        };
-        let mut sweep = Path::builder();
-        sweep.begin(arc.from());
-        arc.for_each_quadratic_bezier(&mut |segment| {
-            sweep.quadratic_bezier_to(segment.ctrl, segment.to);
-        });
-        sweep.end(false);
-
-        [track.build(), sweep.build()]
+        let sweep =
+            super::circular_arc(center, self.path_radius, self.start_angle, self.sweep_angle);
+        [track.build(), sweep]
     }
 
     /// Tessellate the track first and the rounded sweep second.

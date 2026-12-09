@@ -45,7 +45,7 @@ fn topmost_visible_native_path_wins_and_keeps_ancestry() {
 fn transform_resize_reveal_and_stroke_match_actual_rendered_coverage() {
     let mut renderer = Renderer::default();
     let mut animation = animation(
-        "let line=Line(end=[50pt, 0pt],width=0.75pt,position=[-25pt, 20pt])\nlet shape=Box(width=50pt, height=30pt, radius=8pt, rotation=30deg, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet group=Box(children=[shape,line],rotation=20deg,position=[10pt, -8pt])\ngroup.create(duration=1s, ease=\"linear\")",
+        "let line=Path(start=[0pt, 0pt],segments=[{to=[50pt, 0pt]}],width=0.75pt,position=[-25pt, 20pt])\nlet shape=Box(width=50pt, height=30pt, radius=8pt, rotation=30deg, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nlet group=Box(children=[shape,line],rotation=20deg,position=[10pt, -8pt])\ngroup.create(duration=1s, ease=\"linear\")",
     );
     animation.background = Color::parse("transparent").unwrap();
     let scene = renderer.prepare(animation).unwrap();
@@ -84,7 +84,7 @@ fn thin_lines_have_device_pixel_tolerance_and_no_invisible_future_hits() {
     let mut renderer = Renderer::default();
     let scene = renderer
         .prepare(animation(
-            "wait(1s)\nlet line=Line(end=[100pt, 0pt],width=0.25pt)\nAnimation(children=[line])\nwait(1s)",
+            "wait(1s)\nlet line=Path(start=[0pt, 0pt],segments=[{to=[100pt, 0pt]}],width=0.25pt)\nAnimation(children=[line])\nwait(1s)",
         ))
         .unwrap();
     let options = Options::for_animation(scene.animation());

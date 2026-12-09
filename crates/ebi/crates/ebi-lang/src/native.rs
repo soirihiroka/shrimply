@@ -454,6 +454,27 @@ pub(crate) fn make_element(
         "Circle" => Geometry::Circle {
             radius: positive(args, "radius", Fraction::from(32))?,
         },
+        "Path" => {
+            let start = required("start")?.vec2()?;
+            let segments = math::path::parse(required("segments")?)?;
+            let closed = args
+                .get("closed")
+                .map(Value::boolean)
+                .transpose()?
+                .unwrap_or(false);
+            let bounds = math::path::bounds(&math::path::build(start, &segments, closed)?);
+            Geometry::Path {
+                start,
+                segments: Arc::new(segments),
+                closed,
+                bounds,
+                width: if closed && !args.contains_key("width") {
+                    None
+                } else {
+                    Some(positive(args, "width", Fraction::from(1))?)
+                },
+            }
+        }
         "Box" => Geometry::Box {
             children: args
                 .get("children")
@@ -686,7 +707,8 @@ pub(crate) fn make_element_with_geometry(
             .map(Value::boolean)
             .transpose()?
             .unwrap_or(false),
-        width: if matches!(name, "Line" | "Polyline") {
+        stroke_style: ebi_core::paint::StrokeStyle::from_values(args.get("cap"), args.get("join"))?,
+        width: if matches!(name, "Line" | "Polyline" | "Path") {
             None
         } else {
             args.get("width").map(Value::number).transpose()?

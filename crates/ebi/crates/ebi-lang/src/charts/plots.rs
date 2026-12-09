@@ -4,7 +4,6 @@ use ebi_core::math::chart::plot::{self, DensityOptions, Normalization};
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Polyline,
     Range,
     Line,
     Area,
@@ -16,11 +15,6 @@ enum Kind {
     Legend,
 }
 const PLOTS: &[(&str, &str, Kind)] = &[
-    (
-        "Polyline",
-        "Draw an open path connecting a series of points.",
-        Kind::Polyline,
-    ),
     (
         "DataRange",
         "Calculate a plotting domain covering the values, optionally padding it and including zero.",
@@ -75,9 +69,7 @@ pub(super) fn expensive(name: &str) -> Option<&'static str> {
     Some(match kind {
         Kind::Density => "Gaussian kernel density estimation",
         Kind::Histogram | Kind::Ecdf | Kind::Range => "statistical data processing",
-        Kind::Polyline | Kind::Line | Kind::Area | Kind::Band | Kind::Normal => {
-            "curve/area geometry processing"
-        }
+        Kind::Line | Kind::Area | Kind::Band | Kind::Normal => "curve/area geometry processing",
         Kind::Legend => "legend text shaping",
     })
 }
@@ -104,17 +96,6 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
                     p("values", list(num.clone()), true),
                     p("padding", num.clone(), false),
                     p("include_zero", Type::Bool, false),
-                ]),
-                Kind::Polyline => parameters.extend([
-                    p(
-                        "points",
-                        list(Type::List(
-                            Box::new(Type::Numeric(Unit::Length)),
-                            ebi_core::ListLength::Exact(2),
-                        )),
-                        true,
-                    ),
-                    p("width", length.clone(), false),
                 ]),
                 Kind::Legend => parameters.extend([
                     p("labels", list(Type::String), true),
@@ -370,7 +351,6 @@ impl Chart<'_> {
 
 fn work_units(kind: Kind, args: &OrdMap<String, Value>) -> Result<usize, String> {
     let count = match kind {
-        Kind::Polyline => required(args, "points")?.list()?.len(),
         Kind::Range | Kind::Histogram | Kind::Density | Kind::Ecdf => {
             required(args, "values")?.list()?.len()
         }
@@ -389,7 +369,6 @@ fn work_units(kind: Kind, args: &OrdMap<String, Value>) -> Result<usize, String>
     let sorting = count.max(1).ilog2() as usize + 1;
     let multiplier = match kind {
         Kind::Range => 4,
-        Kind::Polyline => 2,
         Kind::Line | Kind::Area => {
             if text(args, "interpolation", "linear")? == "monotone" {
                 integer(args, "subdivisions", 8, 64)?.saturating_add(4)
@@ -437,9 +416,6 @@ fn evaluate(
         .ok_or("unknown plot constructor")?;
     let max_work = usize::try_from(context.remaining_work).unwrap_or(usize::MAX);
     context.charge_work(work_units(kind, args)?)?;
-    if matches!(kind, Kind::Polyline) {
-        return native::make_element(name, args, context.module, context.identity, context.span);
-    }
     if matches!(kind, Kind::Range) {
         let bounds = plot::extent(
             &numbers(args, "values")?,

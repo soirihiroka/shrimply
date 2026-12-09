@@ -2,9 +2,13 @@ use crate::{
     Recording, Renderer,
     geometry::{self, Mesh, Rect, corners, rect},
 };
-use ebi_core::{math::to_f64, *};
+use ebi_core::{
+    math::to_f64,
+    paint::{LineCap, LineJoin, StrokeStyle},
+    *,
+};
 use ebi_data::media::Prepared;
-use ika::draw::Corners;
+use ika::draw::{self, Corners, StrokeOptions};
 use panko::{Affine2, Vec2 as Point};
 use std::sync::Arc;
 
@@ -506,6 +510,7 @@ impl Context {
     fn hit(&self, element: &Element, bounds: Rect) -> Arc<crate::Hit> {
         let kind = match element.geometry.as_ref() {
             Geometry::Circle { .. } => "Circle",
+            Geometry::Path { .. } => "Path",
             Geometry::Line { .. } => "Line",
             Geometry::Polyline { .. } => "Polyline",
             Geometry::Polygon { .. } => "Polygon",
@@ -553,13 +558,13 @@ struct Shape<'a> {
     path: &'a lyon_path::Path,
     bounds: Rect,
     paint: &'a Paint,
-    stroke: Option<f32>,
+    stroke: Option<StrokeOptions>,
     opacity: f32,
     marker_radius: Option<Fraction>,
 }
 
 impl<'a> Shape<'a> {
-    const fn new(
+    fn new(
         bounds: Rect,
         path: &'a lyon_path::Path,
         paint: &'a Paint,
@@ -570,10 +575,27 @@ impl<'a> Shape<'a> {
             bounds,
             path,
             paint,
-            stroke,
+            stroke: stroke.map(draw::stroke_options),
             opacity,
             marker_radius: None,
         }
+    }
+
+    fn with_stroke_style(mut self, style: StrokeStyle) -> Self {
+        if let Some(stroke) = self.stroke {
+            let cap = match style.cap {
+                LineCap::Butt => draw::LineCap::Butt,
+                LineCap::Round => draw::LineCap::Round,
+                LineCap::Square => draw::LineCap::Square,
+            };
+            let join = match style.join {
+                LineJoin::Round => draw::LineJoin::Round,
+                LineJoin::Bevel => draw::LineJoin::Bevel,
+                LineJoin::Miter => draw::LineJoin::Miter,
+            };
+            self.stroke = Some(stroke.with_line_cap(cap).with_line_join(join));
+        }
+        self
     }
 }
 
@@ -636,7 +658,7 @@ impl Drawing<'_> {
         &mut self,
         context: &Context,
         path: &lyon_path::Path,
-        stroke: Option<f32>,
+        stroke: Option<StrokeOptions>,
         fill: lyon_path::FillRule,
         mut draw: Primitive,
         marker_radius: Option<Fraction>,
@@ -658,7 +680,7 @@ impl Drawing<'_> {
             cached.mesh.clone()
         } else {
             let before = self.work;
-            let mesh = geometry::tessellate(path, stroke, fill, tolerance, &mut self.work)?;
+            let mesh = draw::tessellate_path(path, stroke, fill, tolerance, &mut self.work)?;
             if let Some(radius) = marker_radius {
                 let bytes = mesh.vertices.capacity() * std::mem::size_of::<[f32; 2]>()
                     + mesh.indices.capacity() * std::mem::size_of::<u32>();
@@ -918,6 +940,7 @@ impl Drawing<'_> {
             && element.layout.projected_anchor
             && element.layout.material.is_none()
             && element.stroke.is_none()
+            && element.layout.stroke_style.is_default()
             && reveal.progress == 1.into()
             && let Geometry::Polyline { points, width } = element.geometry.as_ref()
             && let [a, b] = points.as_slice()
@@ -975,7 +998,11 @@ impl Drawing<'_> {
             self.paint_surface(context, &surface_shape, surface, hit.clone())?;
         }
         match element.geometry.as_ref() {
-            Geometry::Line { width, .. } | Geometry::Polyline { width, .. } => {
+            Geometry::Line { width, .. }
+            | Geometry::Polyline { width, .. }
+            | Geometry::Path {
+                width: Some(width), ..
+            } => {
                 self.path(
                     context,
                     Shape::new(
@@ -984,7 +1011,8 @@ impl Drawing<'_> {
                         &element.fill,
                         Some(to_f64(*width)? as f32),
                         opacity,
-                    ),
+                    )
+                    .with_stroke_style(element.layout.stroke_style),
                     Some(hit.clone()),
                 )?;
             }
@@ -1080,7 +1108,8 @@ impl Drawing<'_> {
                     &stroke.paint,
                     Some(to_f64(stroke.width)? as f32),
                     opacity,
-                ),
+                )
+                .with_stroke_style(element.layout.stroke_style),
                 Some(hit),
             )?;
         }

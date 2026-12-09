@@ -8,7 +8,7 @@ function calls, compose them inside a `Box`, bind attributes to
 
 - [Box and Layout](elements/box.md) — flex containers, sizing, alignment, surface materials, and scrolling
 - [Text](elements/text.md) — styled text, wrapping rules, fonts, and weights
-- [Shapes and Icons](elements/shapes.md) — `Line`, `Polyline`, `Polygon`, and bundled vector `Icon` sets
+- [Shapes and Icons](elements/shapes.md) — `Path` and bundled vector `Icon` sets
 - [Image and Video](elements/media.md) — `<Image>`, `<Video>`, and per-layer GPU `Effect`s
 - [Code](code.md) — syntax-highlighted source blocks with diffs, selections, and scope folding
 - [Tex](elements/tex.md) — RaTeX/KaTeX math typesetting and fragment animation

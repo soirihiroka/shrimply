@@ -337,41 +337,30 @@ fn build_builtins() -> Vec<Builtin> {
         native_types::fixed,
     );
     let mut params = common();
+    params
+        .iter_mut()
+        .find(|parameter| parameter.name == "width")
+        .expect("element width")
+        .ty = length.clone();
+    use ebi_core::{math::path, paint::StrokeStyle};
     params.extend([
+        p("start", path::point_type(), true),
+        p("segments", path::segments_type(), true),
+        p("closed", Bool, false),
         p(
-            "end",
-            List(
-                Box::new(Numeric(Dimension::Length)),
-                ebi_core::ListLength::Exact(2),
-            ),
-            true,
+            "cap",
+            Type::string_choices(StrokeStyle::CAPS.map(|(name, _)| name)),
+            false,
         ),
-        p("width", length.clone(), false),
+        p(
+            "join",
+            Type::string_choices(StrokeStyle::JOINS.map(|(name, _)| name)),
+            false,
+        ),
     ]);
     add(
-        "Line",
-        "Draw a line segment with a configurable stroke.",
-        params,
-        Element,
-        false,
-        Execution::Native(native::element),
-        native_types::fixed,
-    );
-    let mut params = common();
-    params.push(p(
-        "points",
-        List(
-            Box::new(List(
-                Box::new(Numeric(Dimension::Length)),
-                ebi_core::ListLength::Exact(2),
-            )),
-            ebi_core::ListLength::Unknown,
-        ),
-        true,
-    ));
-    add(
-        "Polygon",
-        "Draw a closed shape from points with configurable fill and stroke.",
+        "Path",
+        "Draw a continuous stroke of connected straight and circular segments.",
         params,
         Element,
         false,
