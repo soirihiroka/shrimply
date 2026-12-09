@@ -82,4 +82,3 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
         groups,
     })
 }
-
