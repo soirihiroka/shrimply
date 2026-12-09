@@ -421,11 +421,11 @@ impl Scene {
                     };
                     let width = frame.width;
                     let height = frame.height;
-                    let operations = if capture_host {
-                        Vec::new()
-                    } else {
-                        vec![Operation::Transform(transform.matrix()).into()]
-                    };
+                    let matrix = transform.matrix();
+                    let operations = (!capture_host && matrix != panko::Mat3::IDENTITY)
+                        .then(|| Operation::Transform(matrix).into())
+                        .into_iter()
+                        .collect();
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
                         visual: shrimply_visual_core::generated::Source::Ebi(
                             shrimply_visual_core::ebi::RecordedVisual::new(frame),

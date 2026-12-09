@@ -842,12 +842,21 @@ impl Renderer {
         } else if normal {
             shrimply_profiling::increment("Vulkan rendering / Normal RGBA compositions");
         }
+        let first = &parameters[0];
+        let backdrop = normal
+            && first.kind == shrimply_render_core::LayerKind::RgbaOpaque
+            && first.inverse == shrimply_render_core::math::Mat3::IDENTITY
+            && first.opacity == 1.
+            && (first.source_width, first.source_height) == (width, height)
+            && first.rgba_pitch == width as usize * size_of::<u32>();
+        let backdrop_address = if backdrop { first.rgba as u64 } else { 0 };
+        let parameters = &parameters[usize::from(backdrop)..];
         let output = self.allocate(length)?;
         resources.push(output.clone());
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 parameters.as_ptr().cast(),
-                std::mem::size_of_val(parameters.as_slice()),
+                std::mem::size_of_val(parameters),
             )
         };
         let layers = self.upload(bytes)?;
@@ -879,6 +888,7 @@ impl Renderer {
             .set("background", &background.to_ne_bytes())?;
         if normal {
             arguments
+                .set("backdrop", &backdrop_address.to_ne_bytes())?
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?;
             let submission = unsafe {

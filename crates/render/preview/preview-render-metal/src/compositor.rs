@@ -437,16 +437,14 @@ impl Compositor {
         effect_submissions.append(&mut self.deferred_submissions);
         self.retain_used_sources(&used_manim);
         let compute = self.compute.as_mut().expect("initialized Metal compositor");
-        let buffer = if display && shrimply_preview_render_core::math::is_unmodified_video(&plan) {
+        let background = u32::from(self.background_alpha) << 24;
+        let buffer = if display
+            && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
+        {
             layers.swap_remove(0).1
         } else {
             let (buffer, submission) = compute
-                .composite_buffers(
-                    &layers,
-                    plan.width,
-                    plan.height,
-                    u32::from(self.background_alpha) << 24,
-                )?
+                .composite_buffers(&layers, plan.width, plan.height, background)?
                 .into_parts();
             effect_submissions.push(submission);
             buffer

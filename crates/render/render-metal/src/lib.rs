@@ -815,6 +815,7 @@ impl Renderer {
             .set("background", &background.to_ne_bytes())?;
         let extent = if normal {
             arguments
+                .set("backdrop", &0u64.to_ne_bytes())?
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?;
             [width as usize, height as usize, 1]
