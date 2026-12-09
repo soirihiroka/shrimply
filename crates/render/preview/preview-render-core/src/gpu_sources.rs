@@ -19,7 +19,7 @@ struct SampledImage {
 pub(super) struct Sources {
     images: HashMap<u64, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
-    recent_samples: HashSet<SampledImage>,
+    recent_samples: HashMap<SampledImage, u8>,
     videos: HashMap<usize, ImportedFrame>,
     live_rgba: HashMap<u64, Buffer>,
     luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
@@ -113,11 +113,24 @@ impl Sources {
         {
             return Ok(());
         }
+        let mut retained_bytes = 0usize;
         for (layer, (parameters, buffer)) in source.iter().zip(layers) {
             let Source::Image(image) = &layer.source else {
                 continue;
             };
+            let source_size = [parameters.source_width, parameters.source_height];
+            #[cfg(target_os = "macos")]
+            let buffer_bytes = buffer.metal().length();
+            #[cfg(not(target_os = "macos"))]
+            let buffer_bytes = buffer.len();
             if layer.has_effects()
+                || parameters.opacity <= 0.
+                || source_size != image.size()
+                || parameters.rgba_pitch != source_size[0] as usize * size_of::<u32>()
+                || parameters
+                    .rgba_pitch
+                    .checked_mul(source_size[1] as usize)
+                    .is_none_or(|length| length > buffer_bytes)
                 || parameters.sample_method != VideoSampleMethod::Bicubic
                 || aligned_rgba_region(parameters, target).is_some()
             {
@@ -128,33 +141,42 @@ impl Sources {
                 inverse: parameters.inverse.to_cols_array().map(f32::to_bits),
                 target,
             };
-            self.recent_samples.insert(key);
-            let pixel_bytes = LayerKind::RgbaSampled.rgba_pixel_bytes();
-            let (samples, region) = if let Some(cached) = self.sampled_images.get(Some(&key)) {
-                shrimply_profiling::increment("Preview / Filtered images reused");
-                cached
+            let seen = previous.get(&key).copied().unwrap_or(0);
+            self.recent_samples.insert(key, (seen + 1).min(2));
+            // Admit only stable transforms, and cap this frame's active set so
+            // a crowded layout does not evict and rebuild every image on each tick.
+            let cached = self.sampled_images.get(Some(&key));
+            let region = if let Some((_, region)) = &cached {
+                *region
             } else {
-                // Skip changing transforms. One isolated frame is cheaper to
-                // sample in its composite pass than to populate a cache.
-                if !previous.contains(&key) {
+                if seen < 2 {
                     continue;
                 }
-                let source_size = [parameters.source_width, parameters.source_height];
                 let Some(region) =
                     Region::from_inverse_affine(parameters.inverse, source_size, target)
                 else {
                     continue;
                 };
-                let [width, height] = region.size.map(|extent| extent as usize);
-                let Some(bytes) = width
-                    .checked_mul(height)
-                    .and_then(|area| area.checked_mul(pixel_bytes))
-                else {
-                    continue;
-                };
-                if !RetainedLayers::<SampledImage, Buffer>::can_retain(bytes) {
-                    continue;
-                }
+                region
+            };
+            let pixel_bytes = LayerKind::RgbaSampled.rgba_pixel_bytes();
+            let [width, height] = region.size.map(|extent| extent as usize);
+            let Some(bytes) = width
+                .checked_mul(height)
+                .and_then(|area| area.checked_mul(pixel_bytes))
+            else {
+                continue;
+            };
+            if !RetainedLayers::<SampledImage, Buffer>::can_retain(
+                retained_bytes.saturating_add(bytes),
+            ) {
+                continue;
+            }
+            retained_bytes += bytes;
+            let samples = if let Some((samples, _)) = cached {
+                shrimply_profiling::increment("Preview / Filtered images reused");
+                samples
+            } else {
                 let output = renderer.allocate(bytes)?;
                 let mut input = *parameters;
                 input.rgba = buffer.address() as usize as *const u32;
@@ -182,10 +204,10 @@ impl Sources {
                         [width, height, 1],
                     )
                 }?);
-                let sampled = (output, region);
-                self.sampled_images.insert(Some(key), &sampled, bytes);
+                self.sampled_images
+                    .insert(Some(key), &(output.clone(), region), bytes);
                 shrimply_profiling::increment("Preview / Filtered images cached");
-                sampled
+                output
             };
             parameters.inverse = Mat3::IDENTITY;
             place_canvas_region(parameters, region);
