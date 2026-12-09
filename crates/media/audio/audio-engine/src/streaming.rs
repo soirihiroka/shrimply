@@ -1527,6 +1527,8 @@ pub(super) struct TempoFilter {
     graph: ffmpeg::filter::Graph,
     sample_rate: u32,
     next_sample: i64,
+    speed: Fraction,
+    until_first_output: Option<Vec<f32>>,
 }
 
 impl TempoFilter {
@@ -1573,6 +1575,8 @@ impl TempoFilter {
             graph,
             sample_rate,
             next_sample: 0,
+            speed: playback_speed,
+            until_first_output: Some(Vec::new()),
         })
     }
 
@@ -1588,7 +1592,7 @@ impl TempoFilter {
             for (target, frame) in input
                 .plane_mut::<f32>(channel)
                 .iter_mut()
-                .zip(samples.chunks_exact(CHANNELS))
+                .zip(samples.as_chunks::<CHANNELS>().0)
             {
                 *target = frame[channel];
             }
@@ -1613,6 +1617,25 @@ impl TempoFilter {
                 Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => break,
                 Err(error) => return Err(error.to_string()),
             }
+        }
+        if output.is_empty() {
+            if let Some(first_samples) = &mut self.until_first_output {
+                first_samples.extend_from_slice(samples);
+                if end {
+                    // Very short streams may flush before atempo emits any audio.
+                    let duration = time_from_sample_frame(
+                        (first_samples.len() / CHANNELS) as u64,
+                        self.sample_rate,
+                    );
+                    let frames = shrimply_project_document::project::unscaled_time_delta(
+                        duration, self.speed,
+                    )
+                    .as_frame_ceil(Fraction::from(self.sample_rate));
+                    output = naive_speed_samples(first_samples, self.speed, frames as usize);
+                }
+            }
+        } else {
+            self.until_first_output = None;
         }
         Ok(output)
     }
@@ -1674,6 +1697,9 @@ mod tempo_tests {
             })
             .collect::<Vec<_>>();
         for speed in [Fraction::new_raw(3, 4), Fraction::new_raw(3, 2)] {
+            let mut short = TempoFilter::new(speed, sample_rate).expect("pitch filter");
+            let short = short.process(&input[..960 * CHANNELS], true).unwrap();
+            assert!(short.iter().any(|sample| sample.abs() >= 0.1));
             let mut tempo = TempoFilter::new(speed, sample_rate).expect("pitch filter");
             let mut chunks = input.chunks(3840 * CHANNELS).peekable();
             let mut output = Vec::new();
@@ -1690,7 +1716,7 @@ mod tempo_tests {
                 frames.abs_diff(expected) < 1600,
                 "tempo output length at {speed}"
             );
-            for window in output.chunks_exact(128 * CHANNELS) {
+            for window in output.as_chunks::<{ 128 * CHANNELS }>().0 {
                 assert!(
                     window.iter().any(|sample| sample.abs() >= 0.1),
                     "silent block at {speed}"

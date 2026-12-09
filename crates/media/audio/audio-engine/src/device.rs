@@ -123,6 +123,7 @@ impl AudioPlayer {
         let mut state = self.state.borrow_mut();
         state.project = project.clone();
         if let Some(runtime) = &state.runtime {
+            runtime.output.stop_transport();
             runtime.output.duration_frames.store(
                 project.duration().as_sample_frame(runtime.sample_rate),
                 Ordering::SeqCst,
@@ -134,6 +135,9 @@ impl AudioPlayer {
     pub fn preview_from(&self, position: Time) {
         let mut state = self.state.borrow_mut();
         if position >= state.project.duration() {
+            if let Some(runtime) = &state.runtime {
+                runtime.output.stop_transport();
+            }
             return;
         }
         let Some(runtime) = state.runtime(&self.levels) else {
@@ -147,23 +151,11 @@ impl AudioPlayer {
             .saturating_add(preview_frames)
             .min(runtime.output.duration_frames.load(Ordering::SeqCst));
         if frame >= end_frame {
-            runtime.output.requested.store(false, Ordering::SeqCst);
+            runtime.output.stop_transport();
             return;
         }
-        let generation = runtime.output.begin_transport();
-        runtime.output.cursor_frame.store(frame, Ordering::SeqCst);
-        runtime
-            .output
-            .preview_end_frame
-            .store(end_frame, Ordering::SeqCst);
-        runtime.output.playing.store(false, Ordering::SeqCst);
-        runtime.output.previewing.store(false, Ordering::SeqCst);
-        runtime.output.requested.store(true, Ordering::SeqCst);
-        runtime.send(AudioCommand::Preview {
-            frame,
-            frames: end_frame.saturating_sub(frame) as usize,
-            generation,
-        });
+        let transport = runtime.output.begin_transport(frame, end_frame);
+        runtime.send(AudioCommand::Preview { frame, transport });
         runtime.start_output();
     }
 
@@ -176,9 +168,7 @@ impl AudioPlayer {
             runtime.play_from(position, speed);
             runtime.start_output();
         } else if let Some(runtime) = &state.runtime {
-            runtime.output.requested.store(false, Ordering::SeqCst);
-            runtime.output.playing.store(false, Ordering::SeqCst);
-            runtime.output.previewing.store(false, Ordering::SeqCst);
+            runtime.output.stop_transport();
             runtime.send(AudioCommand::Pause);
         }
     }
