@@ -1,6 +1,7 @@
 import { connectEditor, type EditorModel } from "./editor";
-import { playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
+import { editorHeight, playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
+import { highlightSource, type EbiCodeTools } from "./code-highlight";
 import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evaluation, type Player } from "./preview";
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
@@ -11,7 +12,7 @@ type Evaluator = {
   evaluate(source: string, overrides: string): Promise<Evaluation>;
   free(): void;
 };
-type EbiWeb = {
+type EbiWeb = EbiCodeTools & {
   default(options: { module_or_path: Response }): Promise<unknown>;
   load_editor_font(): Promise<void>;
   configure_video_worker(url: string): void;
@@ -49,7 +50,7 @@ async function loadRuntime(base: URL): Promise<[EbiWeb, Response]> {
 }
 
 let loading: Promise<EbiWeb> | undefined;
-function runtime(base: URL) {
+export function loadEbiRuntime(base: URL) {
   loading ??= (async () => {
     const [ebi, wasm] = await loadRuntime(base);
     if (!wasm.ok || !wasm.body) throw new Error("Could not load the Ebi WebAssembly runtime");
@@ -261,8 +262,22 @@ async function mountAll(
   const frameRate = hasGpu && previewEntries.length > 0
     ? displayFrameRate(signal)
     : Promise.resolve(defaultFrameRate);
-  const ebi = await runtime(base);
+  const ebi = await loadEbiRuntime(base);
   if (signal.aborted) return;
+  for (const example of examples) {
+    try {
+      const formatted = ebi.format_source(example.source);
+      if (formatted === example.source) continue;
+      const fallback = example.root.querySelector(".ebi-editor-fallback code");
+      if (fallback) fallback.innerHTML = highlightSource(ebi, formatted);
+      example.root.querySelector<HTMLElement>(".ebi-editor")!.style
+        .setProperty("--ebi-editor-height", editorHeight(formatted.split("\n").length) + "px");
+      example.source = formatted;
+    } catch (error) {
+      // Keep invalid source editable so the evaluator can show its diagnostic.
+      console.warn("Could not format an Ebi playground example", error);
+    }
+  }
   const createPlayer = (canvas: HTMLCanvasElement) => ebi.Player.create(canvas, false);
   let editorDevice: Promise<EditorGpu | undefined> | undefined;
   const createEditorGpu = () => editorDevice ??= ebi.EditorGpu.create(document.createElement("canvas")).then(device => {
@@ -351,7 +366,7 @@ export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSign
     const source = root.querySelector(".ebi-editor-fallback code")!.textContent;
     const example: Example = { root, source };
     const copy = root.querySelector<HTMLElement>(".copy-code")!;
-    bindCodeCopy(copy, () => example.model?.source ?? source, signal);
+    bindCodeCopy(copy, () => example.model?.source ?? example.source, signal);
     return example;
   });
   void mountAll(examples, base, signal).catch((error) => {

@@ -20,6 +20,17 @@ pub fn configure_video_worker(url: String) -> Result<(), JsError> {
     ika::video::configure_worker(url).map_err(|error| JsError::new(&error))
 }
 
+#[wasm_bindgen]
+pub fn format_source(source: &str) -> Result<String, JsError> {
+    ebi_lang::formatter::format_source(
+        "example.ebi",
+        source,
+        Default::default(),
+        ebi_lang::Limits::default().max_parse_steps,
+    )
+    .map_err(|error| JsError::new(&error.to_string()))
+}
+
 /// Highlight with the native expression editor or Code parser, returning UTF-8-safe runs.
 #[wasm_bindgen]
 pub fn highlight_source(source: &str, language: Option<String>) -> Result<js_sys::Array, JsError> {
