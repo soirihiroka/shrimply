@@ -26,7 +26,7 @@ pub fn spawn_worker(
     observer: Option<shrimply_preview_render_core::worker::PlaybackRenderObserver>,
 ) -> (
     shrimply_preview_render_core::worker::VideoCommandSender,
-    std::sync::mpsc::Receiver<VideoEvent>,
+    shrimply_preview_render_core::worker::EventReceiver<VideoEvent>,
 ) {
     shrimply_preview_render_vulkan::worker::spawn_worker(project, config, observer, None)
 }

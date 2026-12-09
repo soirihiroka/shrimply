@@ -1077,30 +1077,46 @@ impl AudioDecoderSession {
     }
 
     fn decode_frames(&mut self, start_frame: u64, frame_count: usize) -> Result<Vec<f32>, String> {
-        if frame_count == 0 {
-            return Ok(Vec::new());
+        let mut samples = vec![0.; frame_count * CHANNELS];
+        self.decode_frames_into(start_frame, samples.as_chunks_mut::<CHANNELS>().0)?;
+        Ok(samples)
+    }
+
+    fn decode_frames_into(
+        &mut self,
+        start_frame: u64,
+        output: &mut [[f32; CHANNELS]],
+    ) -> Result<(), String> {
+        if output.is_empty() {
+            return Ok(());
         }
         if !self.can_read_or_decode_forward(start_frame) {
             self.seek(start_frame)?;
         }
 
-        let end_frame = start_frame.saturating_add(frame_count as u64);
-        self.decode_until(end_frame)?;
-
-        let mut output = vec![0.0; frame_count * CHANNELS];
+        let end_frame = start_frame.saturating_add(output.len() as u64);
+        if end_frame > self.buffer_end_frame() && !self.eof {
+            self.decode_until(end_frame)?;
+        }
         let buffer_end = self.buffer_end_frame();
-        for frame in start_frame..end_frame.min(buffer_end) {
-            if frame < self.buffer_start_frame {
-                continue;
-            }
+        let first = start_frame.max(self.buffer_start_frame);
+        let limit = end_frame.min(buffer_end);
+        if first >= limit {
+            output.fill([0.; CHANNELS]);
+        } else {
+            let written_start = (first - start_frame) as usize;
+            let written_end = (limit - start_frame) as usize;
+            output[..written_start].fill([0.; CHANNELS]);
+            output[written_end..].fill([0.; CHANNELS]);
+        }
+        for frame in first..limit {
             let source = frame.saturating_sub(self.buffer_start_frame) as usize * CHANNELS;
-            let destination = frame.saturating_sub(start_frame) as usize * CHANNELS;
-            output[destination] = self.samples.get(source).copied().unwrap_or(0.0);
-            output[destination + 1] = self.samples.get(source + 1).copied().unwrap_or(0.0);
+            output[(frame - start_frame) as usize] =
+                [self.samples[source], self.samples[source + 1]];
         }
 
         self.trim_before(start_frame.saturating_sub(BUFFER_LOOKBEHIND_FRAMES));
-        Ok(output)
+        Ok(())
     }
 
     fn decode_repeated_item_frames(
@@ -1117,35 +1133,14 @@ impl AudioDecoderSession {
                 .div_ceil(u128::from(speed_denominator)))
             .min(usize::MAX as u128) as usize;
             let timeline_start = time_from_sample_frame(timeline_start_frame, self.sample_rate);
-            let mut samples = vec![0.0; source_frames * CHANNELS];
-            let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
-            let mut cached_source = None;
-            let mut cached_samples = [0.0; CHANNELS];
-            for frame in 0..source_frames {
+            let delta_denominator = u64::from(self.sample_rate).saturating_mul(speed_numerator);
+            let samples = self.decode_sampled_item_frames(item, source_frames, |frame| {
                 let delta_numerator = (frame as u64).saturating_mul(speed_denominator);
-                let delta_denominator = u64::from(self.sample_rate).saturating_mul(speed_numerator);
-                let timeline = timeline_start.saturating_add(Time::from_fraction(
+                timeline_start.saturating_add(Time::from_fraction(
                     delta_numerator.min(i64::MAX as u64) as i64,
                     delta_denominator.min(i64::MAX as u64) as i64,
-                ));
-                let Some(source_time) = audio_source_time_at(item, timeline) else {
-                    continue;
-                };
-                if source_end_frame == 0 {
-                    continue;
-                }
-                let source_frame = source_time
-                    .as_sample_frame(self.sample_rate)
-                    .min(source_end_frame.saturating_sub(1));
-                if cached_source != Some(source_frame) {
-                    let frame_samples = self.decode_frames(source_frame, 1)?;
-                    cached_samples[0] = frame_samples.first().copied().unwrap_or(0.0);
-                    cached_samples[1] = frame_samples.get(1).copied().unwrap_or(0.0);
-                    cached_source = Some(source_frame);
-                }
-                let destination = frame * CHANNELS;
-                samples[destination..destination + CHANNELS].copy_from_slice(&cached_samples);
-            }
+                ))
+            })?;
             let processing_speed = if playback_speed_is_negative(playback_speed) {
                 -playback_speed
             } else {
@@ -1175,35 +1170,40 @@ impl AudioDecoderSession {
         timeline_start_frame: u64,
         frame_count: usize,
     ) -> Result<Vec<f32>, String> {
+        let sample_rate = self.sample_rate;
+        self.decode_sampled_item_frames(item, frame_count, |frame| {
+            time_from_sample_frame(
+                timeline_start_frame.saturating_add(frame as u64),
+                sample_rate,
+            )
+        })
+    }
+
+    fn decode_sampled_item_frames(
+        &mut self,
+        item: &AudioItem,
+        frame_count: usize,
+        position: impl Fn(usize) -> Time,
+    ) -> Result<Vec<f32>, String> {
         let mut output = vec![0.0; frame_count * CHANNELS];
-        if frame_count == 0 {
+        let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
+        if source_end_frame == 0 {
             return Ok(output);
         }
-        let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
         let mut cached_source = None;
-        let mut cached_samples = [0.0; CHANNELS];
-        for frame in 0..frame_count {
-            let timeline = time_from_sample_frame(
-                timeline_start_frame.saturating_add(frame as u64),
-                self.sample_rate,
-            );
-            let Some(source_time) = audio_source_time_at(item, timeline) else {
+        let mut cached_samples = [[0.0; CHANNELS]];
+        for (frame, samples) in output.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
+            let Some(source_time) = audio_source_time_at(item, position(frame)) else {
                 continue;
             };
-            if source_end_frame == 0 {
-                continue;
-            }
             let source_frame = source_time
                 .as_sample_frame(self.sample_rate)
                 .min(source_end_frame.saturating_sub(1));
             if cached_source != Some(source_frame) {
-                let samples = self.decode_frames(source_frame, 1)?;
-                cached_samples[0] = samples.first().copied().unwrap_or(0.0);
-                cached_samples[1] = samples.get(1).copied().unwrap_or(0.0);
+                self.decode_frames_into(source_frame, &mut cached_samples)?;
                 cached_source = Some(source_frame);
             }
-            let destination = frame * CHANNELS;
-            output[destination..destination + CHANNELS].copy_from_slice(&cached_samples);
+            *samples = cached_samples[0];
         }
         Ok(output)
     }
@@ -1433,15 +1433,6 @@ fn apply_transition_gain(
     }
 }
 
-pub fn pitch_preserving_speed(
-    samples: &[f32],
-    playback_speed: Fraction,
-    sample_rate: u32,
-    output_frames: usize,
-) -> Result<Vec<f32>, String> {
-    tempo_adjust_samples(samples, playback_speed, sample_rate, output_frames)
-}
-
 fn is_default_speed(playback_speed: Fraction) -> bool {
     let playback_speed = playback_speed_or_default(playback_speed);
     fraction_numerator(playback_speed) == 1 && fraction_denominator(playback_speed) == 1
@@ -1525,89 +1516,129 @@ fn tempo_adjust_samples(
         return Ok(trim_or_pad_samples(samples.to_vec(), output_frames));
     }
 
-    let mut graph = ffmpeg::filter::Graph::new();
-    let format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
-    let layout = ffmpeg::channel_layout::ChannelLayout::STEREO;
-    let args = format!(
-        "time_base=1/{sample_rate}:sample_rate={sample_rate}:sample_fmt={}:channel_layout=0x{:x}",
-        format.name(),
-        layout.bits()
-    );
-    graph
-        .add(
-            &ffmpeg::filter::find("abuffer").ok_or("FFmpeg abuffer filter not found")?,
-            "in",
-            &args,
-        )
-        .map_err(|error| error.to_string())?;
-    graph
-        .add(
-            &ffmpeg::filter::find("abuffersink").ok_or("FFmpeg abuffersink filter not found")?,
-            "out",
-            "",
-        )
-        .map_err(|error| error.to_string())?;
+    let mut tempo = TempoFilter::new(playback_speed, sample_rate)?;
+    Ok(trim_or_pad_samples(
+        tempo.process(samples, true)?,
+        output_frames,
+    ))
+}
 
-    let filter_spec = format!(
-        "{},aformat=sample_fmts={}:sample_rates={sample_rate}:channel_layouts=stereo",
-        atempo_spec(playback_speed),
-        format.name()
-    );
-    graph
-        .output("in", 0)
-        .map_err(|error| error.to_string())?
-        .input("out", 0)
-        .map_err(|error| error.to_string())?
-        .parse(&filter_spec)
-        .map_err(|error| error.to_string())?;
-    graph.validate().map_err(|error| error.to_string())?;
+pub(super) struct TempoFilter {
+    graph: ffmpeg::filter::Graph,
+    sample_rate: u32,
+    next_sample: i64,
+    speed: Fraction,
+    until_first_output: Option<Vec<f32>>,
+}
 
-    let mut input = ffmpeg::frame::Audio::new(format, input_frames, layout);
-    input.set_rate(sample_rate);
-    input.set_pts(Some(0));
-    {
-        let left = input.plane_mut::<f32>(0);
-        for frame in 0..input_frames {
-            left[frame] = samples[frame * CHANNELS];
-        }
-    }
-    {
-        let right = input.plane_mut::<f32>(1);
-        for frame in 0..input_frames {
-            right[frame] = samples[frame * CHANNELS + 1];
-        }
-    }
+impl TempoFilter {
+    pub(super) fn new(playback_speed: Fraction, sample_rate: u32) -> Result<Self, String> {
+        let mut graph = ffmpeg::filter::Graph::new();
+        let format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
+        let layout = ffmpeg::channel_layout::ChannelLayout::STEREO;
+        let args = format!(
+            "time_base=1/{sample_rate}:sample_rate={sample_rate}:sample_fmt={}:channel_layout=0x{:x}",
+            format.name(),
+            layout.bits()
+        );
+        graph
+            .add(
+                &ffmpeg::filter::find("abuffer").ok_or("FFmpeg abuffer filter not found")?,
+                "in",
+                &args,
+            )
+            .map_err(|error| error.to_string())?;
+        graph
+            .add(
+                &ffmpeg::filter::find("abuffersink")
+                    .ok_or("FFmpeg abuffersink filter not found")?,
+                "out",
+                "",
+            )
+            .map_err(|error| error.to_string())?;
 
-    graph
-        .get("in")
-        .ok_or("FFmpeg audio source not found")?
-        .source()
-        .add(&input)
-        .map_err(|error| error.to_string())?;
-    graph
-        .get("in")
-        .ok_or("FFmpeg audio source not found")?
-        .source()
-        .flush()
-        .map_err(|error| error.to_string())?;
+        let filter_spec = format!(
+            "{},aformat=sample_fmts={}:sample_rates={sample_rate}:channel_layouts=stereo",
+            atempo_spec(playback_speed),
+            format.name()
+        );
+        graph
+            .output("in", 0)
+            .map_err(|error| error.to_string())?
+            .input("out", 0)
+            .map_err(|error| error.to_string())?
+            .parse(&filter_spec)
+            .map_err(|error| error.to_string())?;
+        graph.validate().map_err(|error| error.to_string())?;
 
-    let mut output = Vec::new();
-    loop {
-        let mut frame = ffmpeg::frame::Audio::empty();
-        match graph
-            .get("out")
-            .ok_or("FFmpeg audio sink not found")?
-            .sink()
-            .frame(&mut frame)
-        {
-            Ok(()) => append_frame_samples(&frame, &mut output),
-            Err(ffmpeg::Error::Eof) => break,
-            Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => break,
-            Err(error) => return Err(error.to_string()),
-        }
+        Ok(Self {
+            graph,
+            sample_rate,
+            next_sample: 0,
+            speed: playback_speed,
+            until_first_output: Some(Vec::new()),
+        })
     }
 
-    Ok(trim_or_pad_samples(output, output_frames))
+    pub(super) fn process(&mut self, samples: &[f32], end: bool) -> Result<Vec<f32>, String> {
+        let frames = samples.len() / CHANNELS;
+        let format = ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
+        let layout = ffmpeg::channel_layout::ChannelLayout::STEREO;
+        let mut input = ffmpeg::frame::Audio::new(format, frames, layout);
+        input.set_rate(self.sample_rate);
+        input.set_pts(Some(self.next_sample));
+        self.next_sample = self.next_sample.saturating_add(frames as i64);
+        for channel in 0..CHANNELS {
+            for (target, frame) in input
+                .plane_mut::<f32>(channel)
+                .iter_mut()
+                .zip(samples.as_chunks::<CHANNELS>().0)
+            {
+                *target = frame[channel];
+            }
+        }
+
+        let mut source = self.graph.get("in").expect("validated audio source");
+        source
+            .source()
+            .add(&input)
+            .map_err(|error| error.to_string())?;
+        if end {
+            source.source().flush().map_err(|error| error.to_string())?;
+        }
+
+        let mut sink = self.graph.get("out").expect("validated audio sink");
+        let mut output = Vec::new();
+        loop {
+            let mut frame = ffmpeg::frame::Audio::empty();
+            match sink.sink().frame(&mut frame) {
+                Ok(()) => append_frame_samples(&frame, &mut output),
+                Err(ffmpeg::Error::Eof) => break,
+                Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => break,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if output.is_empty() {
+            if let Some(first_samples) = &mut self.until_first_output {
+                first_samples.extend_from_slice(samples);
+                if end {
+                    // Very short streams may flush before atempo emits any audio.
+                    let duration = time_from_sample_frame(
+                        (first_samples.len() / CHANNELS) as u64,
+                        self.sample_rate,
+                    );
+                    let frames = shrimply_project_document::project::unscaled_time_delta(
+                        duration, self.speed,
+                    )
+                    .as_frame_ceil(Fraction::from(self.sample_rate));
+                    output = naive_speed_samples(first_samples, self.speed, frames as usize);
+                }
+            }
+        } else {
+            self.until_first_output = None;
+        }
+        Ok(output)
+    }
 }
 
 fn atempo_spec(playback_speed: Fraction) -> String {
@@ -1648,5 +1679,49 @@ fn append_frame_samples(frame: &ffmpeg::frame::Audio, samples: &mut Vec<f32>) {
         let right = right[index];
         samples.push(if left.is_finite() { left } else { 0.0 });
         samples.push(if right.is_finite() { right } else { 0.0 });
+    }
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+
+    #[test]
+    fn playback_tempo_keeps_audio_contiguous_across_input_batches() {
+        ffmpeg::init().expect("FFmpeg");
+        let sample_rate = 48_000;
+        let input = (0..sample_rate)
+            .flat_map(|frame| {
+                let phase = std::f32::consts::TAU * 440.0 * frame as f32 / sample_rate as f32;
+                [phase.sin() * 0.5; CHANNELS]
+            })
+            .collect::<Vec<_>>();
+        for speed in [Fraction::new_raw(3, 4), Fraction::new_raw(3, 2)] {
+            let mut short = TempoFilter::new(speed, sample_rate).expect("pitch filter");
+            let short = short.process(&input[..960 * CHANNELS], true).unwrap();
+            assert!(short.iter().any(|sample| sample.abs() >= 0.1));
+            let mut tempo = TempoFilter::new(speed, sample_rate).expect("pitch filter");
+            let mut chunks = input.chunks(3840 * CHANNELS).peekable();
+            let mut output = Vec::new();
+            while let Some(chunk) = chunks.next() {
+                output.extend(tempo.process(chunk, chunks.peek().is_none()).unwrap());
+            }
+            let expected = shrimply_project_document::project::unscaled_time_delta(
+                Time::from_seconds(1),
+                speed,
+            )
+            .as_sample_frame(sample_rate) as usize;
+            let frames = output.len() / CHANNELS;
+            assert!(
+                frames.abs_diff(expected) < 1600,
+                "tempo output length at {speed}"
+            );
+            for window in output.as_chunks::<{ 128 * CHANNELS }>().0 {
+                assert!(
+                    window.iter().any(|sample| sample.abs() >= 0.1),
+                    "silent block at {speed}"
+                );
+            }
+        }
     }
 }

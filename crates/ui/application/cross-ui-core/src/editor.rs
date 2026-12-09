@@ -280,7 +280,7 @@ impl EditorSession {
         })
     }
 
-    pub fn poll(&self) -> SessionUpdate {
+    pub fn poll(&self, advance_playback: bool) -> SessionUpdate {
         let version_notice = {
             let editing = self.editing.borrow();
             let Some(editing) = editing.as_ref() else {
@@ -296,7 +296,9 @@ impl EditorSession {
             notice
         };
         project::poll_commit_status();
-        player_state::tick(&self.player_state);
+        if advance_playback {
+            player_state::tick(&self.player_state);
+        }
         let streaming_video = {
             let mut coordinator = self.live_coordinator.borrow_mut();
             let coordinator = coordinator

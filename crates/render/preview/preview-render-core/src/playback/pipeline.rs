@@ -145,10 +145,15 @@ impl Pipeline {
         self.still_since = None;
         self.text_reset_pending = true;
 
-        let mut queue = DependencyQueue::new();
         if playing {
-            queue.queue(Job::InteractiveRender(accuracy), (), [], 1);
-        } else if !accuracy.content_accurate() {
+            // A clock update has one render and no post-render dependencies.
+            self.queue = DependencyQueue::new();
+            self.active = Active::InteractiveRender(accuracy);
+            return Some((position, accuracy));
+        }
+
+        let mut queue = DependencyQueue::new();
+        if !accuracy.content_accurate() {
             let interactive = Job::InteractiveRender(accuracy);
             let accurate = Job::AccurateRender(if accuracy.local_scrub() {
                 CompositeAccuracy::LOCAL_FULLY_ACCURATE

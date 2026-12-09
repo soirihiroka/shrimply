@@ -393,10 +393,20 @@ impl Surface {
         }
     }
 
-    pub fn displayed_position(&self, clock: Clock) -> Time {
+    /// The accepted frame for this project revision, even after a transport pause.
+    pub fn presented_position(&self, revision: u64) -> Option<Time> {
         self.presented
-            .filter(|(revision, _)| *revision == clock.revision && clock.moving)
-            .map_or(clock.position, |(_, position)| position)
+            .filter(|(presented, _)| *presented == revision)
+            .map(|(_, position)| position)
+    }
+
+    pub fn displayed_position(&self, clock: Clock) -> Time {
+        if clock.moving {
+            self.presented_position(clock.revision)
+                .unwrap_or(clock.position)
+        } else {
+            clock.position
+        }
     }
 
     pub fn ensure_readonly(

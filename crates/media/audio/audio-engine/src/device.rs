@@ -6,7 +6,7 @@ use panko_core::Fraction;
 
 use shrimply_project_document::project::{Project, Time};
 
-use super::{CHANNELS, project, runtime::AudioRuntime, worker::AudioCommand};
+use super::{CHANNELS, output::TransportKind, runtime::AudioRuntime, worker::AudioCommand};
 
 /// Initialize the application resources used by CPAL's native AAudio host.
 ///
@@ -47,12 +47,9 @@ impl AudioLevels {
             .map(|peak| f32::from_bits(peak.swap(0, Ordering::Relaxed)))
     }
 
-    pub(super) fn record(&self, left: f32, right: f32) {
-        for (peak, sample) in self.peaks.iter().zip([left, right]) {
-            let sample = sample.abs();
-            if sample.is_finite() {
-                peak.fetch_max(sample.to_bits(), Ordering::Relaxed);
-            }
+    pub(super) fn record(&self, peaks: [f32; CHANNELS]) {
+        for (peak, sample) in self.peaks.iter().zip(peaks) {
+            peak.fetch_max(sample.to_bits(), Ordering::Relaxed);
         }
     }
 }
@@ -64,31 +61,21 @@ pub struct AudioPlayer {
 
 struct PlayerState {
     project: Project,
-    position: Time,
-    playback_speed: Fraction,
     runtime: Option<AudioRuntime>,
     failure: Option<String>,
     stopped: bool,
 }
 
 impl PlayerState {
-    fn collect_failure(&mut self) {
-        let failure = self.runtime.as_ref().and_then(|runtime| {
-            // Keep the failure latched until dropping the stream has stopped its callbacks.
-            runtime
-                .output
-                .failure
-                .lock()
-                .expect("audio failure lock poisoned")
-                .clone()
-        });
+    fn collect_failure(&mut self, report_render_error: bool) {
+        let failure = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.output.observe_failure(report_render_error));
         if let Some(failure) = failure {
-            let runtime = self.runtime.as_ref().expect("failed audio runtime exists");
-            self.position = panko_core::time_from_sample_frame(
-                runtime.output.cursor_frame.load(Ordering::SeqCst),
-                runtime.sample_rate,
-            );
-            self.runtime = None;
+            if !failure.render_error {
+                self.runtime = None;
+            }
             if failure.requested {
                 self.failure.get_or_insert(failure.message);
             }
@@ -96,19 +83,13 @@ impl PlayerState {
     }
 
     fn runtime(&mut self, levels: &SharedAudioLevels) -> Option<&AudioRuntime> {
-        self.collect_failure();
+        self.collect_failure(false);
         if self.stopped || self.failure.is_some() {
             return None;
         }
         if self.runtime.is_none() {
             match AudioRuntime::new(&self.project, levels.clone()) {
                 Ok(runtime) => {
-                    let frame = self
-                        .position
-                        .as_sample_frame(runtime.sample_rate)
-                        .min(runtime.output.duration_frames.load(Ordering::SeqCst));
-                    runtime.output.cursor_frame.store(frame, Ordering::SeqCst);
-                    runtime.send(AudioCommand::SetPlaybackSpeed(self.playback_speed));
                     self.runtime = Some(runtime);
                 }
                 Err(error) => {
@@ -127,8 +108,6 @@ impl AudioPlayer {
         Ok(Self {
             state: RefCell::new(PlayerState {
                 project: project.clone(),
-                position: Time::ZERO,
-                playback_speed: project::default_playback_speed(),
                 runtime: None,
                 failure: None,
                 stopped: false,
@@ -141,6 +120,7 @@ impl AudioPlayer {
         let mut state = self.state.borrow_mut();
         state.project = project.clone();
         if let Some(runtime) = &state.runtime {
+            runtime.output.stop_transport();
             runtime.output.duration_frames.store(
                 project.duration().as_sample_frame(runtime.sample_rate),
                 Ordering::SeqCst,
@@ -149,89 +129,42 @@ impl AudioPlayer {
         }
     }
 
-    pub fn seek(&self, position: Time) {
-        let mut state = self.state.borrow_mut();
-        state.position = position;
-        if let Some(runtime) = &state.runtime {
-            let frame = position
-                .as_sample_frame(runtime.sample_rate)
-                .min(runtime.output.duration_frames.load(Ordering::SeqCst));
-            runtime.output.cursor_frame.store(frame, Ordering::SeqCst);
-            runtime.output.previewing.store(false, Ordering::SeqCst);
-            runtime.output.requested.store(
-                runtime.output.playing.load(Ordering::SeqCst),
-                Ordering::SeqCst,
-            );
-            runtime.send(AudioCommand::Seek { frame });
-        }
-    }
-
     pub fn preview_from(&self, position: Time) {
         let mut state = self.state.borrow_mut();
-        state.position = position;
         if position >= state.project.duration() {
+            if let Some(runtime) = &state.runtime {
+                runtime.output.stop_transport();
+            }
             return;
         }
         let Some(runtime) = state.runtime(&self.levels) else {
             return;
         };
-        let frame = position
-            .as_sample_frame(runtime.sample_rate)
-            .min(runtime.output.duration_frames.load(Ordering::SeqCst));
+        let duration = runtime.output.duration_frames.load(Ordering::SeqCst);
+        let frame = position.as_sample_frame(runtime.sample_rate).min(duration);
         let preview_frames = runtime.sample_rate as u64 * SCRUB_PREVIEW_MS / 1_000;
-        let end_frame = frame
-            .saturating_add(preview_frames)
-            .min(runtime.output.duration_frames.load(Ordering::SeqCst));
+        let end_frame = frame.saturating_add(preview_frames).min(duration);
         if frame >= end_frame {
-            runtime.output.requested.store(false, Ordering::SeqCst);
+            runtime.output.stop_transport();
             return;
         }
-        runtime.output.cursor_frame.store(frame, Ordering::SeqCst);
-        runtime
+        let transport = runtime
             .output
-            .preview_end_frame
-            .store(end_frame, Ordering::SeqCst);
-        runtime.output.playing.store(false, Ordering::SeqCst);
-        runtime.output.previewing.store(false, Ordering::SeqCst);
-        runtime.output.requested.store(true, Ordering::SeqCst);
-        runtime.send(AudioCommand::Preview {
-            frame,
-            frames: end_frame.saturating_sub(frame) as usize,
-        });
+            .begin_transport(TransportKind::Audition, frame, end_frame);
+        runtime.send(AudioCommand::Preview { frame, transport });
         runtime.start_output();
     }
 
-    pub fn set_playback_speed(&self, playback_speed: Fraction) {
-        let mut state = self.state.borrow_mut();
-        state.playback_speed = playback_speed;
-        if let Some(runtime) = &state.runtime {
-            runtime.send(AudioCommand::SetPlaybackSpeed(playback_speed));
-        }
-    }
-
-    pub fn set_playing(&self, playing: bool) {
+    pub fn set_playing(&self, playing: bool, position: Time, speed: Fraction) {
         let mut state = self.state.borrow_mut();
         if playing {
             let Some(runtime) = state.runtime(&self.levels) else {
                 return;
             };
-            runtime.output.previewing.store(false, Ordering::SeqCst);
-            runtime.output.requested.store(true, Ordering::SeqCst);
-            runtime.output.playing.store(true, Ordering::SeqCst);
-            runtime.send(AudioCommand::PlayFrom {
-                frame: runtime.output.cursor_frame.load(Ordering::SeqCst),
-            });
-            runtime.start_output();
+            runtime.play_from(position, speed);
         } else if let Some(runtime) = &state.runtime {
-            runtime.output.requested.store(false, Ordering::SeqCst);
-            runtime.output.playing.store(false, Ordering::SeqCst);
-            runtime.output.previewing.store(false, Ordering::SeqCst);
-            let position = panko_core::time_from_sample_frame(
-                runtime.output.cursor_frame.load(Ordering::SeqCst),
-                runtime.sample_rate,
-            );
+            runtime.output.stop_transport();
             runtime.send(AudioCommand::Pause);
-            state.position = position;
         }
     }
 
@@ -243,7 +176,7 @@ impl AudioPlayer {
 
     pub fn take_failure(&self) -> Option<String> {
         let mut state = self.state.borrow_mut();
-        state.collect_failure();
+        state.collect_failure(true);
         state.failure.take()
     }
 }

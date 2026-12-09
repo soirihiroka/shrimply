@@ -85,7 +85,7 @@ impl Device {
                 )
             };
             nvdec().or_else(|error| {
-                tracing::debug!(%error, "Using software video decoding with Vulkan composition");
+                tracing::debug!(%error, "NVDEC unavailable; try Vulkan Video on the selected GPU");
                 Self::from_ffmpeg(ptr::null_mut(), create_vulkan_device(None)?, None, None)
             })
         }
@@ -252,11 +252,21 @@ fn linux_device() -> Result<Device, String> {
     };
     match std::env::var("SHRIMPLY_GPU").as_deref() {
         Ok("nvdec" | "cuda") => nvdec(None),
+        Ok("vulkan") => {
+            let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
+            let adapter = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get());
+            let (device, node) = if let Some(adapter) = adapter {
+                (adapter_vulkan_device(adapter)?, adapter.render_node.clone())
+            } else {
+                (create_vulkan_device(None)?, None)
+            };
+            Device::from_ffmpeg(ptr::null_mut(), device, node, None)
+        }
         Ok("vaapi" | "intel") => match render_node.as_deref() {
             Some(node) => open_vaapi_device(&adapter_for_node(node)?),
             None => vaapi_device(),
         },
-        Ok("auto" | "vulkan") | Err(std::env::VarError::NotPresent) => {
+        Ok("auto") | Err(std::env::VarError::NotPresent) => {
             let pinned = render_node.as_deref().map(adapter_for_node).transpose()?;
             if let Some(adapter) = pinned.as_ref().or_else(|| SELECTED_ADAPTER.get()) {
                 let hardware = if adapter.vendor == adapters::NVIDIA {
@@ -265,7 +275,7 @@ fn linux_device() -> Result<Device, String> {
                     open_vaapi_device(adapter)
                 };
                 return hardware.or_else(|error| {
-                    tracing::debug!(%error, "Using software video decoding on the selected Vulkan adapter");
+                    tracing::debug!(%error, "Try Vulkan Video on the selected adapter");
                     Device::from_ffmpeg(
                         ptr::null_mut(),
                         adapter_vulkan_device(adapter)?,
@@ -276,7 +286,7 @@ fn linux_device() -> Result<Device, String> {
             }
             nvdec(None).or_else(|nvdec_error: String| {
                 vaapi_device().or_else(|vaapi_error: String| {
-                    tracing::debug!(%nvdec_error, %vaapi_error, "Using software video decoding with Vulkan composition");
+                    tracing::debug!(%nvdec_error, %vaapi_error, "Try Vulkan Video on the selected GPU");
                     let vulkan = create_vulkan_device(None).and_then(|vulkan| {
                         Device::from_ffmpeg(ptr::null_mut(), vulkan, None, None)
                     });
@@ -284,7 +294,7 @@ fn linux_device() -> Result<Device, String> {
                 })
             })
         }
-        _ => Err("SHRIMPLY_GPU must be auto, nvdec, or vaapi".into()),
+        _ => Err("SHRIMPLY_GPU must be auto, nvdec, vaapi, or vulkan".into()),
     }
 }
 

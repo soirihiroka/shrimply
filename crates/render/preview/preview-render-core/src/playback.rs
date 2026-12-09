@@ -4,7 +4,8 @@ pub mod toolbar;
 use crate::{
     CompositeAccuracy, ProjectInvalidation,
     worker::{
-        PlaybackRenderObserver, RenderResourceConfig, VideoCommand, VideoCommandSender, VideoEvent,
+        EventReceiver, PlaybackRenderObserver, RenderResourceConfig, VideoCommand,
+        VideoCommandSender, VideoEvent,
     },
 };
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
@@ -73,7 +74,7 @@ pub struct PreviewMedia<F> {
 
 struct State<F> {
     video_tx: VideoCommandSender,
-    video_rx: RefCell<Receiver<VideoEvent<F>>>,
+    video_rx: RefCell<EventReceiver<VideoEvent<F>>>,
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     displayed_position: Cell<Option<Time>>,
@@ -84,6 +85,7 @@ struct State<F> {
     stopped: Cell<bool>,
     visible: Cell<bool>,
     scope_target: RefCell<Option<Arc<ItemAddress>>>,
+    preview_extent: Cell<Option<[u32; 2]>>,
     preferences: preferences_store::SharedPreferences,
     text_selection_enabled: Cell<bool>,
     text_toolbar: Cell<toolbar::TextSelection>,
@@ -170,7 +172,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             Project,
             RenderResourceConfig,
             Option<PlaybackRenderObserver>,
-        ) -> (VideoCommandSender, Receiver<VideoEvent<F>>),
+        ) -> (VideoCommandSender, EventReceiver<VideoEvent<F>>),
     ) -> Self {
         let initial_project = project.borrow().clone();
         let preference = preferences_store::snapshot(&preferences);
@@ -198,6 +200,7 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 stopped: Cell::new(false),
                 visible: Cell::new(true),
                 scope_target: RefCell::default(),
+                preview_extent: Cell::default(),
                 preferences: preferences.clone(),
                 text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
                 text_toolbar: Cell::new(toolbar::TextSelection::default()),
@@ -407,7 +410,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             errors: Vec::new(),
         };
         let mut render_loading = None;
-        let mut elapsed = None;
         let mut loading_position = None;
         let mut render_error = false;
         loop {
@@ -420,24 +422,11 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 }
             };
             match event {
-                VideoEvent::Loading {
-                    position,
-                    show_spinner,
-                    render_elapsed,
-                    render_generation,
-                } if self
-                    .inner
-                    .video_tx
-                    .render_generation_is_current(render_generation) =>
-                {
-                    render_loading = Some(show_spinner);
-                    elapsed = Some(render_elapsed);
-                    loading_position = Some(position);
-                }
                 event @ VideoEvent::Frame {
+                    position,
                     revision,
                     settled,
-                    render_elapsed,
+                    loading,
                     render_generation,
                     ..
                 } if self
@@ -445,11 +434,14 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     .video_tx
                     .render_generation_is_current(render_generation) =>
                 {
-                    if settled {
-                        loading_position = None;
-                    }
+                    loading_position = if loading {
+                        Some(position)
+                    } else if settled {
+                        None
+                    } else {
+                        loading_position
+                    };
                     render_loading = Some(!settled);
-                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     } else {
@@ -458,7 +450,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 }
                 event @ VideoEvent::Clear {
                     revision,
-                    render_elapsed,
                     render_generation,
                     ..
                 } if self
@@ -468,7 +459,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 {
                     loading_position = None;
                     render_loading = Some(false);
-                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     }
@@ -478,7 +468,13 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     &self.inner.player_state,
                     update,
                 ),
-                VideoEvent::Error(error) => {
+                VideoEvent::RenderError {
+                    render_generation, ..
+                } if !self
+                    .inner
+                    .video_tx
+                    .render_generation_is_current(render_generation) => {}
+                VideoEvent::RenderError { error, .. } | VideoEvent::Error(error) => {
                     tracing::error!(%error, "video compositor error");
                     render_loading = Some(false);
                     render_error = true;
@@ -624,12 +620,20 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     player.playback_speed,
                 ),
             );
-        update.toolbar_changed =
-            self.inner
-                .toolbar
-                .borrow_mut()
-                .update(render_loading, elapsed, lagging)
-                || text_changed;
+        let delivery = match update.visual.as_ref() {
+            Some(VideoEvent::Frame {
+                render_generation,
+                position,
+                settled: true,
+                accuracy,
+                ..
+            }) if accuracy.continuous_playback() => Some((*render_generation, *position)),
+            _ => None,
+        };
+        let mut toolbar = self.inner.toolbar.borrow_mut();
+        update.toolbar_changed = toolbar.update(render_loading, lagging)
+            | toolbar.update_delivery(player.playing, delivery, now)
+            | text_changed;
         update
     }
 
@@ -646,6 +650,21 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         self.inner.pipeline.borrow_mut().clear();
         if !self.inner.stopped.replace(true) {
             send(&self.inner.video_tx, VideoCommand::Stop);
+        }
+    }
+
+    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {
+        // Preserve explicit pixel sampling when the user requests it.
+        let extent = extent.filter(|_| {
+            preferences_store::preview_downsample_method(&self.inner.preferences)
+                != preferences_store::PreviewDownsampleMethod::Nearest
+        });
+        if self.inner.preview_extent.replace(extent) == extent {
+            return;
+        }
+        send(&self.inner.video_tx, VideoCommand::SetPreviewExtent(extent));
+        if extent.is_none() {
+            self.request_current_frame();
         }
     }
 

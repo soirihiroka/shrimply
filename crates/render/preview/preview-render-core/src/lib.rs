@@ -208,6 +208,7 @@ pub enum CaptureTarget {
 #[derive(Default)]
 pub struct Scene {
     pub scope_target: Option<std::sync::Arc<ItemAddress>>,
+    pub preview_extent: Option<[u32; 2]>,
     paint_caches: std::collections::HashMap<
         uuid::Uuid,
         std::rc::Rc<std::cell::RefCell<shrimply_paint_render::PaintCache>>,
@@ -549,7 +550,10 @@ impl Scene {
             )?;
         }
         let dependency_records = traversal.records;
-        if !self.media.request(requests)? {
+        if !self
+            .media
+            .request(requests, accuracy.continuous_playback().then_some(time))?
+        {
             return Ok(None);
         }
         self.live_recording_generation = live_generation;

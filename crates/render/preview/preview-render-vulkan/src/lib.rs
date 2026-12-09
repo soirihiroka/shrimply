@@ -20,13 +20,14 @@ mod sources;
 pub mod worker;
 pub use sam2::Sam2ProxyFrameSource;
 
-use gpu::{Buffer, Renderer, Submission};
+use gpu::{Buffer, ImportedFrame, Renderer, Submission};
 use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -41,19 +42,26 @@ pub struct Rendered {
     scope: Option<worker::ScopeFrame>,
     pub width: u32,
     pub height: u32,
+    pub scaled_preview: bool,
     pub audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
     pub loading: bool,
     contains_live_input: bool,
     pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
     _submissions: Vec<Submission>,
+    video_producer: Option<Rc<ImportedFrame>>,
 }
 
 impl Rendered {
     pub fn wait(&self) -> Result<(), String> {
-        if let Some(last) = self._submissions.last() {
-            last.wait()?;
-        }
-        Ok(())
+        self.end_submission().map_or(Ok(()), Submission::wait)
+    }
+
+    fn end_submission(&self) -> Option<&Submission> {
+        self._submissions.last().or_else(|| {
+            self.video_producer
+                .as_ref()
+                .map(|source| &source.submission)
+        })
     }
 }
 
@@ -64,8 +72,7 @@ pub struct PreviewFrame {
 impl PreviewFrame {
     pub fn completed(&self) -> Result<bool, String> {
         self.rendered
-            ._submissions
-            .last()
+            .end_submission()
             .map_or(Ok(true), Submission::completed)
     }
 }
@@ -274,11 +281,15 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
-        let direct = shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
+        let size = (plan.width, plan.height);
+        let output =
+            shrimply_preview_render_core::math::playback_extent(&plan, self.scene.preview_extent);
+        let scaled_preview = output != size;
+        let direct = !scaled_preview
+            && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
         let mut external_masks = Vec::new();
-        let size = (plan.width, plan.height);
         for external in &plan.external_layers {
             let layers = self.layers(
                 &external.layers,
@@ -286,6 +297,7 @@ impl Compositor {
                 &external_masks,
                 &mut submissions,
                 None,
+                false,
             )?;
             let (buffer, submission) = self
                 .renderer
@@ -295,24 +307,50 @@ impl Compositor {
             external_masks.push((external.dependency.clone(), buffer));
         }
         let mut scope = None;
-        let layers = self.layers(
+        let mut layers = self.layers(
             &plan.layers,
             size,
             &external_masks,
             &mut submissions,
             Some(&mut scope),
+            scaled_preview,
         )?;
+        if scaled_preview {
+            shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
+            let scale = shrimply_render_core::math::Mat3::from_scale(
+                shrimply_render_core::math::Vec2::new(
+                    size.0 as f32 / output.0 as f32,
+                    size.1 as f32 / output.1 as f32,
+                ),
+            );
+            for (parameters, _) in &mut layers {
+                parameters.inverse *= scale;
+            }
+        }
         let buffer = if direct {
             shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
             layers[0].1.clone()
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
+            if plan.accuracy.continuous_playback() && !plan.accuracy.content_accurate() {
+                self.sources.reuse_still_samples(
+                    &mut self.renderer,
+                    &plan.layers,
+                    &mut layers,
+                    [output.0, output.1],
+                    &mut submissions,
+                )?;
+            }
             let (buffer, composite) = self
                 .renderer
-                .composite_buffers(&layers, size.0, size.1, background)?
+                .composite_buffers(&layers, output.0, output.1, background)?
                 .into_parts();
             submissions.push(composite);
             buffer
+        };
+        let video_producer = match plan.layers.first().map(|layer| &layer.source) {
+            Some(Source::Video(video)) if direct => Some(self.sources.video_import(video)),
+            _ => None,
         };
         self.retain_used_sources();
         Ok(Rendered {
@@ -327,13 +365,15 @@ impl Compositor {
                 buffer,
                 size,
             }),
-            width: size.0,
-            height: size.1,
+            width: output.0,
+            height: output.1,
+            scaled_preview,
             audio_analysis: plan.audio_analysis,
             loading: plan.loading,
             contains_live_input: plan.contains_live_input,
             accuracy: plan.accuracy,
             _submissions: submissions,
+            video_producer,
         })
     }
 
@@ -377,6 +417,7 @@ impl Compositor {
         external_masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
         mut scope: Option<&mut Option<(Buffer, [u32; 2])>>,
+        viewport_scaled: bool,
     ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
         let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
         let mut result = Vec::with_capacity(layers.len());
@@ -434,7 +475,10 @@ impl Compositor {
                 },
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
-                    let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
+                    // Viewport filtering can sample outside the recorded content region.
+                    let bounded = !viewport_scaled
+                        && frame.canvas_bounds_supported()
+                        && layer.accepts_bounded_canvas();
                     let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
                     generated_region = bounded.then_some(region);
                     buffer
@@ -451,6 +495,7 @@ impl Compositor {
                         external_masks,
                         submissions,
                         scope.as_deref_mut(),
+                        false,
                     )?;
                     let (buffer, submission) = self
                         .renderer
@@ -535,6 +580,7 @@ impl Compositor {
                             external_masks,
                             submissions,
                             Some(scope),
+                            false,
                         )?;
                     }
                     None => {}

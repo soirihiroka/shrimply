@@ -1,6 +1,8 @@
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 #[path = "imported_frame.rs"]
 mod imported_frame;
+#[cfg(all(target_os = "android", feature = "android-media"))]
+use crate::android_egl;
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 pub use imported_frame::ImportedFrame;
 #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -46,7 +48,7 @@ pub use video_surface::decoder_backend;
 
 use ash::vk::{self, Handle};
 use device::Device;
-use shrimply_render_core::Nv12LayerParams;
+use shrimply_render_core::{Nv12LayerParams, Region};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -63,6 +65,7 @@ const MOTION_SAMPLES: u32 = 1 << 30;
 const EXTENDED_BORDER: u32 = 1 << 29;
 const GENERAL_ADDRESS: u32 = 1 << 28;
 const ALIGNED_RGBA: u32 = 1 << 27;
+const OPAQUE_BASE: u32 = 1 << 26;
 // Bound retained allocations across changing canvas sizes and effect graphs.
 const MAX_CACHED_BUFFER_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_BUFFERS: usize = 64;
@@ -173,6 +176,8 @@ impl Frame {
 
 pub struct Renderer {
     #[cfg(all(target_os = "android", feature = "android-media"))]
+    android_egl: Option<android_egl::Converter>,
+    #[cfg(all(target_os = "android", feature = "android-media"))]
     native_samplers: HashMap<android_image::SamplerKey, Rc<android_image::Sampler>>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     native_images: VecDeque<(u64, Rc<android_image::HardwareImage>)>,
@@ -231,6 +236,8 @@ impl Renderer {
         .map_err(|e| format!("create Vulkan pipeline layout: {e:?}"))?;
         Ok(Self {
             #[cfg(all(target_os = "android", feature = "android-media"))]
+            android_egl: None,
+            #[cfg(all(target_os = "android", feature = "android-media"))]
             native_samplers: HashMap::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             native_images: VecDeque::new(),
@@ -280,8 +287,12 @@ impl Renderer {
         Ok(())
     }
     pub fn warmup(&mut self) -> Result<(), String> {
-        let arguments = self.arguments("composite_normal_rgba")?;
-        self.kernel(&arguments, self.pipeline_layout).map(|_| ())
+        let mut arguments = self.arguments("composite_normal_rgba")?;
+        for options in [0, OPAQUE_BASE] {
+            arguments.specialization = options;
+            self.kernel(&arguments, self.pipeline_layout)?;
+        }
+        Ok(())
     }
     fn kernel(
         &mut self,
@@ -757,6 +768,34 @@ impl Renderer {
         background: u32,
         transforms: &[shrimply_render_core::math::Mat3],
     ) -> Result<Frame, String> {
+        self.composite_region_with_transforms(
+            layers,
+            Region::full([width, height]),
+            background,
+            transforms,
+        )
+    }
+
+    pub fn composite_region(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+    ) -> Result<Frame, String> {
+        if !region.fits([u32::MAX; 2]) {
+            return Err("Invalid RGBA composition region".into());
+        }
+        self.composite_region_with_transforms(layers, region, background, &[])
+    }
+
+    fn composite_region_with_transforms(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+        transforms: &[shrimply_render_core::math::Mat3],
+    ) -> Result<Frame, String> {
+        let [width, height] = region.size;
         if transforms.iter().any(|transform| !transform.is_finite()) {
             return Err("Vulkan motion transforms must be finite".into());
         }
@@ -830,9 +869,10 @@ impl Renderer {
             parameters.push(params);
             resources.push(buffer.clone());
         }
-        let aligned = parameters
-            .iter()
-            .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
+        let aligned = region.origin == [0; 2]
+            && parameters
+                .iter()
+                .all(|p| shrimply_render_core::aligned_rgba_region(p, [width, height]).is_some());
         let normal = !aligned
             && parameters
                 .iter()
@@ -853,6 +893,9 @@ impl Renderer {
         let layers = self.upload(bytes)?;
         let layers_address = layers.address();
         resources.push(layers);
+        if !normal && region.origin != [0; 2] {
+            return Err("Offset composition requires normal RGBA sampling".into());
+        }
         let transforms_address = if normal || aligned || transforms.is_empty() {
             0
         } else {
@@ -878,9 +921,25 @@ impl Renderer {
             .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
         if normal {
+            arguments.specialization = 0;
+            if region.origin == [0; 2]
+                && parameters.first().is_some_and(|base| {
+                    base.kind == shrimply_render_core::LayerKind::RgbaOpaque
+                        && base.opacity >= 1.
+                        && shrimply_render_core::aligned_rgba_region(base, [width, height])
+                            .is_some_and(|region| {
+                                region.origin == [0, 0] && region.size == [width, height]
+                            })
+                })
+            {
+                arguments.specialization = OPAQUE_BASE;
+                shrimply_profiling::increment("Vulkan rendering / Full opaque backdrops");
+            }
             arguments
                 .set("width", &width.to_ne_bytes())?
-                .set("height", &height.to_ne_bytes())?;
+                .set("height", &height.to_ne_bytes())?
+                .set("origin_x", &region.origin[0].to_ne_bytes())?
+                .set("origin_y", &region.origin[1].to_ne_bytes())?;
             let submission = unsafe {
                 self.dispatch(arguments, resources, [width as usize, height as usize, 1])
             }?;

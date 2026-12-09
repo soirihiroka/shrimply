@@ -104,6 +104,21 @@ pub struct HardwareInput {
     external: bool,
 }
 
+/// Allocate an RGBA buffer renderable and sampleable by Android GPU APIs.
+pub fn allocate_rgba_hardware_buffer(
+    [width, height]: [u32; 2],
+) -> Result<HardwareBufferRef, String> {
+    HardwareBuffer::allocate(HardwareBufferDesc {
+        width,
+        height,
+        layers: 1,
+        format: HardwareBufferFormat::R8G8B8A8_UNORM,
+        usage: HardwareBufferUsage::GPU_COLOR_OUTPUT | HardwareBufferUsage::GPU_SAMPLED_IMAGE,
+        stride: 0,
+    })
+    .map_err(|error| format!("allocate Android GPU image: {error}"))
+}
+
 fn allocate_hardware_texture(
     device: &wgpu::Device,
     [width, height]: [u32; 2],
@@ -113,15 +128,7 @@ fn allocate_hardware_texture(
     initial_uses: wgpu::TextureUses,
     initialized: bool,
 ) -> Result<(HardwareBufferRef, wgpu::Texture), String> {
-    let buffer = HardwareBuffer::allocate(HardwareBufferDesc {
-        width,
-        height,
-        layers: 1,
-        format: HardwareBufferFormat::R8G8B8A8_UNORM,
-        usage: HardwareBufferUsage::GPU_COLOR_OUTPUT | HardwareBufferUsage::GPU_SAMPLED_IMAGE,
-        stride: 0,
-    })
-    .map_err(|error| format!("allocate Android GPU image: {error}"))?;
+    let buffer = allocate_rgba_hardware_buffer([width, height])?;
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
         .ok_or("Android GPU image requires Vulkan")?;
     let raw = hal.raw_device();
@@ -373,12 +380,14 @@ impl HardwareInput {
     ) -> Result<wgpu::CommandBuffer, String> {
         let copied = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
         let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let sample_stages =
+            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER;
         let (old_layout, new_layout, src_stage, dst_stage, src_access, dst_access) = if acquire {
             (
                 copied,
                 sampled,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                sample_stages,
                 vk::AccessFlags::empty(),
                 vk::AccessFlags::SHADER_READ,
             )
@@ -386,7 +395,7 @@ impl HardwareInput {
             (
                 sampled,
                 copied,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                sample_stages,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::AccessFlags::SHADER_READ,
                 vk::AccessFlags::empty(),

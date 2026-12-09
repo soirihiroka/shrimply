@@ -1,14 +1,14 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use shrimply_project_document::project::Project;
+use panko_core::{Fraction, Time, time_from_sample_frame};
+use shrimply_project_document::project::{Project, unscaled_time_delta};
 
 use super::SharedAudioLevels;
-use super::output::{self, OutputState, PlaybackWindow};
+use super::output::{self, OutputState, TransportKind};
 use super::worker::{self, AudioCommand};
 
 pub(super) struct AudioRuntime {
@@ -53,30 +53,11 @@ impl AudioRuntime {
             config.buffer_size,
         );
 
-        let window = Arc::new(RwLock::new(Arc::new(PlaybackWindow::new())));
-        let playing = Arc::new(AtomicBool::new(false));
-        let previewing = Arc::new(AtomicBool::new(false));
-        let cursor_frame = Arc::new(AtomicU64::new(0));
-        let preview_end_frame = Arc::new(AtomicU64::new(0));
-        let duration_frames = Arc::new(AtomicU64::new(
+        let output_state = OutputState::new(
             project.duration().as_sample_frame(sample_rate),
-        ));
-        let failure = Arc::new(Mutex::new(None));
-        let recoverable_error_log = Arc::new(Mutex::new(None));
-        let output_state = OutputState {
-            window,
-            shutting_down: Arc::new(AtomicBool::new(false)),
-            requested: Arc::new(AtomicBool::new(true)),
-            playing,
-            previewing,
-            cursor_frame,
-            preview_end_frame,
-            duration_frames,
             output_channels,
             levels,
-            failure,
-            recoverable_error_log,
-        };
+        );
         let stream = output::build_stream(
             &device,
             &config,
@@ -101,6 +82,29 @@ impl AudioRuntime {
             .expect("streaming audio worker disconnected");
     }
 
+    pub(super) fn play_from(&self, position: Time, speed: Fraction) {
+        let duration = self.output.duration_frames.load(Ordering::SeqCst);
+        let frame = position.as_sample_frame(self.sample_rate).min(duration);
+        let remaining = time_from_sample_frame(duration - frame, self.sample_rate);
+        let output_frames =
+            unscaled_time_delta(remaining, speed).as_frame_ceil(Fraction::from(self.sample_rate));
+        if output_frames == 0 {
+            self.output.stop_transport();
+            return;
+        }
+        let transport = self.output.begin_transport(
+            TransportKind::Playback,
+            frame,
+            frame.saturating_add(output_frames),
+        );
+        self.send(AudioCommand::PlayFrom {
+            frame,
+            speed,
+            transport,
+        });
+        self.start_output();
+    }
+
     pub(super) fn start_output(&self) {
         {
             let mut failure = self
@@ -111,9 +115,7 @@ impl AudioRuntime {
             if let Some(failure) = failure.as_mut() {
                 // A device can fail between checking the runtime and requesting playback.
                 failure.requested = true;
-                self.output.requested.store(false, Ordering::SeqCst);
-                self.output.playing.store(false, Ordering::SeqCst);
-                self.output.previewing.store(false, Ordering::SeqCst);
+                self.output.stop_transport();
                 return;
             }
         }
@@ -123,7 +125,11 @@ impl AudioRuntime {
             match self.stream.play() {
                 Ok(()) => self.started.set(true),
                 Err(error) => {
-                    output::fail_output(format!("Audio output failed: {error}"), &self.output);
+                    output::fail_output(
+                        format!("Audio output failed: {error}"),
+                        &self.output,
+                        None,
+                    );
                 }
             }
         }
@@ -134,9 +140,7 @@ impl Drop for AudioRuntime {
     fn drop(&mut self) {
         // Closing a server stream can race with its outstanding timing callbacks.
         self.output.shutting_down.store(true, Ordering::SeqCst);
-        self.output.requested.store(false, Ordering::SeqCst);
-        self.output.playing.store(false, Ordering::SeqCst);
-        self.output.previewing.store(false, Ordering::SeqCst);
+        self.output.stop_transport();
         // The receiver may already be gone if the worker panicked; join reports that failure.
         let _ = self.command_tx.send(AudioCommand::Stop);
         if let Some(worker) = self.worker.take() {

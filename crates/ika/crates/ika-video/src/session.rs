@@ -375,6 +375,7 @@ struct FfmpegSession {
     seek_started_at: Option<Instant>,
     seek_target: Option<Time>,
     seek_first_frame_received: bool,
+    indexed_catch_up: bool,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
 }
@@ -551,6 +552,8 @@ impl FfmpegSession {
             .ok_or("opened video decoder has no codec")?
             .name()
             .to_owned();
+        let indexed_catch_up = unsafe { (*input.as_ptr()).pb.as_ref() }
+            .is_some_and(|io| i64::from(io.seekable) & i64::from(sys::AVIO_SEEKABLE_NORMAL) != 0);
         Ok(Self {
             source: source.clone(),
             media_track_id,
@@ -580,6 +583,7 @@ impl FfmpegSession {
             seek_started_at: None,
             seek_target: None,
             seek_first_frame_received: false,
+            indexed_catch_up,
             active_request: None,
             nonadvancing_frames: 0,
         })
@@ -775,7 +779,7 @@ impl FfmpegSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         if mode.time_accurate() {
-            self.frame_at_exact(position, cached, controls, mode.continuous())
+            self.frame_at_exact(position, cached, controls, mode)
         } else {
             self.frame_at(position, cached, controls)
         }
@@ -876,7 +880,7 @@ impl FfmpegSession {
         position: Time,
         cached: Option<DecodedVisual>,
         controls: DecodeControls<'_>,
-        continuous: bool,
+        mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Exact total");
         if self.cancel_if_superseded(controls) {
@@ -927,7 +931,7 @@ impl FfmpegSession {
         }
 
         let maximum_forward_gap =
-            (!continuous).then_some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS));
+            (!mode.continuous()).then_some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS));
         // Cancellation can discard the candidate preceding a retained lookahead frame. Without
         // that candidate, decoding forward from beyond the target would return lookahead forever.
         let backward_tolerance =
@@ -936,16 +940,41 @@ impl FfmpegSession {
             } else {
                 Time::ZERO
             };
-        if !continuing_active_seek
-            && !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap)
-        {
-            self.seek(position)?;
-            candidate = candidate.filter(|frame| frame.0 <= position);
-        } else if !continuing_active_seek {
-            self.active_request = Some(DecodeRequestState {
-                target: position,
-                best_before: candidate.clone(),
-            });
+        if !continuing_active_seek {
+            let must_seek =
+                !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap);
+            let seeked = if must_seek {
+                self.seek(position)?;
+                true
+            } else if mode == DecodeMode::Continuous
+                && self.indexed_catch_up
+                && let Some(restart) = self.catch_up_restart_timestamp(position)
+            {
+                match self.seek(position) {
+                    Ok(()) => {
+                        shrimply_profiling::increment("Video decode / Playback catch-up seeks");
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "Restore decoder after a failed catch-up seek");
+                        self.indexed_catch_up = false;
+                        if let Err(error) = self.seek_timestamp(position, restart, false) {
+                            self.decoder.flush();
+                            self.reset_stream_state();
+                            return Err(error);
+                        }
+                        true
+                    }
+                }
+            } else {
+                false
+            };
+            if !seeked {
+                self.active_request = Some(DecodeRequestState {
+                    target: position,
+                    best_before: candidate.clone(),
+                });
+            }
         }
 
         let _fill = shrimply_profiling::measure("Video decode / Exact fill");
@@ -976,6 +1005,25 @@ impl FfmpegSession {
             self.finish_exact(position);
             return Ok(DecodeOutcome::Frame(candidate));
         }
+    }
+
+    fn catch_up_restart_timestamp(&self, position: Time) -> Option<i64> {
+        let last = self.last_decoded_position?;
+        // Pay for restarting the decoder only when it avoids a meaningful
+        // stretch of work. An index entry in the same GOP cannot help.
+        let earliest = last.saturating_add(Time::from_fraction(1, 4));
+        if position < earliest {
+            return None;
+        }
+        let timestamp = |time| {
+            source_time_to_stream_timestamp(time, self.stream_time_base, self.stream_start_time)
+        };
+        let stream = self
+            .input
+            .stream(self.stream_index)
+            .expect("active video stream");
+        indexed_keyframe_in_range(&stream, timestamp(earliest), timestamp(position))
+            .then(|| timestamp(last))
     }
 
     pub fn seek(&mut self, position: Time) -> Result<(), String> {
@@ -1364,6 +1412,19 @@ fn startup_pressure(error: &str) -> bool {
     error.to_ascii_lowercase().contains("out of memory")
 }
 
+fn indexed_keyframe_in_range(stream: &ffmpeg::Stream<'_>, earliest: i64, target: i64) -> bool {
+    // Copy the timestamp while the selected stream and its index are borrowed.
+    unsafe {
+        sys::avformat_index_get_entry_from_timestamp(
+            stream.as_ptr().cast_mut(),
+            target,
+            sys::AVSEEK_FLAG_BACKWARD,
+        )
+        .as_ref()
+        .is_some_and(|entry| entry.timestamp >= earliest && entry.timestamp <= target)
+    }
+}
+
 fn cached_frame(
     cached: Option<&DecodedVisual>,
     position: Time,
@@ -1391,6 +1452,39 @@ fn candidate_precedes_retained_lookahead<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_catchup_only_skips_to_an_indexed_keyframe_before_the_target() {
+        let context = unsafe { sys::avformat_alloc_context() };
+        assert!(!context.is_null());
+        let input = unsafe { ffmpeg::format::context::Input::wrap(context) };
+        let stream = unsafe { sys::avformat_new_stream(context, ptr::null()) };
+        assert!(!stream.is_null());
+        for (position, timestamp, flags) in [
+            (0, 0, sys::AVINDEX_KEYFRAME),
+            (100, 15, 0),
+            (200, 30, sys::AVINDEX_KEYFRAME),
+            (300, 60, sys::AVINDEX_KEYFRAME),
+        ] {
+            assert!(
+                unsafe {
+                    sys::av_add_index_entry(
+                        stream,
+                        position,
+                        timestamp,
+                        1,
+                        0,
+                        i64::from(flags) as i32,
+                    )
+                } >= 0
+            );
+        }
+        let stream = input.stream(0).unwrap();
+        assert!(!indexed_keyframe_in_range(&stream, 10, 20));
+        assert!(indexed_keyframe_in_range(&stream, 10, 45));
+        assert!(!indexed_keyframe_in_range(&stream, 31, 59));
+        assert!(indexed_keyframe_in_range(&stream, 31, 60));
+    }
 
     #[test]
     fn quantized_candidate_precedes_retained_lookahead() {

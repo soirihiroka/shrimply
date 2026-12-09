@@ -20,16 +20,35 @@ impl Drop for FrameLock {
     }
 }
 
-pub fn decoder_backend() -> Result<ika_video::DecoderBackend, String> {
+pub fn decoder_backend(
+    parameters: Option<&ffmpeg::codec::Parameters>,
+) -> Result<ika_video::DecoderBackend, String> {
     let device = Device::get()?;
     if let Some(nvdec) = &device.nvdec {
         return Ok(nvdec.clone());
     }
-    if device.va.is_null() {
-        return Ok(ika_video::DecoderBackend::Software);
+    if !device.va.is_null() {
+        let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
+        return Ok(ika_video::DecoderBackend::Hardware(retained));
     }
-    let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
-    Ok(ika_video::DecoderBackend::Hardware(retained))
+    let operation = match parameters.map(ffmpeg::codec::Parameters::id) {
+        Some(ffmpeg::codec::Id::H264) => vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+        Some(ffmpeg::codec::Id::HEVC) => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+        Some(ffmpeg::codec::Id::AV1) => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
+        _ => return Ok(ika_video::DecoderBackend::Software),
+    };
+    let device_context = unsafe { &*(*device.vulkan).data.cast::<sys::AVHWDeviceContext>() };
+    let vulkan = unsafe { &*device_context.hwctx.cast::<sys::AVVulkanDeviceContext>() };
+    if vulkan.qf[..vulkan.nb_qf as usize].iter().any(|queue| {
+        queue.num > 0
+            && vk::QueueFlags::from_raw(queue.flags).contains(vk::QueueFlags::VIDEO_DECODE_KHR)
+            && operation.as_raw() & queue.video_caps as u32 != 0
+    }) {
+        let retained = unsafe { ika_video::HardwareDevice::retain(device.vulkan) }?;
+        Ok(ika_video::DecoderBackend::Hardware(retained))
+    } else {
+        Ok(ika_video::DecoderBackend::Software)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -151,7 +170,7 @@ impl Drop for FramesContext {
 pub(super) struct MappedVideo {
     frame: ffmpeg::frame::Video,
     // Must follow frame: unmap before releasing the owning context.
-    _context: Rc<FramesContext>,
+    context: Option<Rc<FramesContext>>,
 }
 
 unsafe extern "C" fn release_borrowed_context(_: *mut std::ffi::c_void, _: *mut u8) {}
@@ -257,7 +276,7 @@ impl Renderer {
             }
             return Ok(MappedVideo {
                 frame,
-                _context: context,
+                context: Some(context),
             });
         }
         // FFmpeg's execution pool retains mapped buffers until its next use. An owning
@@ -302,7 +321,7 @@ impl Renderer {
         }
         Ok(MappedVideo {
             frame: mapped,
-            _context: context,
+            context: Some(context),
         })
     }
 
@@ -311,6 +330,33 @@ impl Renderer {
         source: &ffmpeg::frame::Video,
         write: bool,
     ) -> Result<Option<MappedVideo>, String> {
+        if source.format() == Pixel::VULKAN {
+            let frames = unsafe {
+                &*(*(*source.as_ptr()).hw_frames_ctx)
+                    .data
+                    .cast::<sys::AVHWFramesContext>()
+            };
+            let device = unsafe {
+                &*(*frames.device_ctx)
+                    .hwctx
+                    .cast::<sys::AVVulkanDeviceContext>()
+            };
+            if device.act_dev as u64 != self.device.raw.handle().as_raw() {
+                return Err("Vulkan Video frame belongs to a different device".into());
+            }
+            let mut frame = ffmpeg::frame::Video::empty();
+            let status = unsafe { sys::av_frame_ref(frame.as_mut_ptr(), source.as_ptr()) };
+            if status < 0 {
+                return Err(format!(
+                    "Retain Vulkan Video frame: {}",
+                    ffmpeg::Error::from(status)
+                ));
+            }
+            return Ok(Some(MappedVideo {
+                frame,
+                context: None,
+            }));
+        }
         let flags = sys::AV_HWFRAME_MAP_DIRECT as i32
             | if write {
                 sys::AV_HWFRAME_MAP_WRITE as i32
@@ -351,7 +397,10 @@ impl Renderer {
         } else {
             vk::AccessFlags2::TRANSFER_READ
         };
-        let native = unsafe { &mut *(*mapped.frame.as_mut_ptr()).data[0].cast::<sys::AVVkFrame>() };
+        let native = unsafe { (*mapped.frame.as_mut_ptr()).data[0].cast::<sys::AVVkFrame>() };
+        if native.is_null() {
+            return Err("Missing native Vulkan Video frame".into());
+        }
         let frames = unsafe { (*mapped.frame.as_ptr()).hw_frames_ctx };
         let frames = unsafe { (*frames).data.cast::<sys::AVHWFramesContext>() };
         let vulkan_frames = unsafe { &*(*frames).hwctx.cast::<sys::AVVulkanFramesContext>() };
@@ -365,6 +414,7 @@ impl Renderer {
             frame: native,
             unlock: vulkan_frames.unlock_frame,
         };
+        let native = unsafe { &mut *native };
         let mut waits = Vec::new();
         let mut signals = Vec::new();
         let image_count = native.img.iter().take_while(|image| **image != 0).count();
@@ -374,12 +424,31 @@ impl Renderer {
             ));
         }
         let mut barriers = Vec::new();
+        let native_decode = mapped.context.is_none();
         for index in 0..image_count {
+            let (producer_stage, producer_access) = if native_decode {
+                if ![vk::QUEUE_FAMILY_IGNORED, self.device.family]
+                    .contains(&native.queue_family[index])
+                {
+                    return Err("Vulkan Video frame is owned by a different queue family".into());
+                }
+                if native.sem[index] == 0 {
+                    return Err("Vulkan Video frame has no producer semaphore".into());
+                }
+                // The timeline wait makes decoder writes visible to this queue.
+                // Video-decode access masks are not valid on every compositor queue.
+                (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE)
+            } else {
+                (
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    vk::AccessFlags2::from_raw(native.access[index] as _),
+                )
+            };
             barriers.push(
                 vk::ImageMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_stage_mask(producer_stage)
                     .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                    .src_access_mask(vk::AccessFlags2::from_raw(native.access[index] as _))
+                    .src_access_mask(producer_access)
                     .dst_access_mask(access)
                     .old_layout(vk::ImageLayout::from_raw(native.layout[index]))
                     .new_layout(image_layout)
@@ -489,6 +558,8 @@ impl Renderer {
                     })
                     .dst_queue_family_index(if ignored {
                         vk::QUEUE_FAMILY_IGNORED
+                    } else if native_decode {
+                        self.device.family
                     } else {
                         vk::QUEUE_FAMILY_EXTERNAL
                     })
@@ -512,7 +583,7 @@ impl Renderer {
         for index in 0..image_count {
             native.layout[index] = vk::ImageLayout::GENERAL.as_raw() as _;
             native.access[index] = 0;
-            if native.queue_family[index] != vk::QUEUE_FAMILY_IGNORED {
+            if !native_decode && native.queue_family[index] != vk::QUEUE_FAMILY_IGNORED {
                 native.queue_family[index] = vk::QUEUE_FAMILY_EXTERNAL;
             }
             if native.sem[index] != 0 {

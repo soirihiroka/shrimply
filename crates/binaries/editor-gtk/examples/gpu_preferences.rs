@@ -90,7 +90,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         position: rendered,
                         ..
                     } if rendered == position => break frame,
-                    VideoEvent::Error(error) => return Err(error.into()),
+                    VideoEvent::Error(error) | VideoEvent::RenderError { error, .. } => {
+                        return Err(error.into());
+                    }
                     _ => {}
                 }
             };
@@ -105,7 +107,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         commands.send(VideoCommand::Stop)?;
         loop {
             match events.recv_timeout(Duration::from_secs(180)) {
-                Ok(VideoEvent::Error(error)) => return Err(error.into()),
+                Ok(VideoEvent::Error(error) | VideoEvent::RenderError { error, .. }) => {
+                    return Err(error.into());
+                }
                 Ok(_) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(error) => return Err(error.into()),

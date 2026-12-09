@@ -874,7 +874,8 @@ impl<'a> FlatFrame<'a> {
                     );
                     let mut composite = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
                     let opacity = f64::from(*opacity);
-                    self.buffers.bind(&mut composite, &gpu.backdrop_composite);
+                    self.buffers
+                        .bind(&mut composite, gpu.backdrop_composite_pipeline());
                     composite.set_blend_constant(wgpu::Color {
                         r: opacity,
                         g: opacity,

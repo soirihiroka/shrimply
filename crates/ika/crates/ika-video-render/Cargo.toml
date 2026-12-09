@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 [features]
 default = ["renderer"]
 renderer = []
-android-media = ["renderer", "dep:shrimply-gpu-vulkan", "dep:shrimply-video-decoder", "dep:shrimply-visual-frame"]
+android-media = ["renderer", "dep:glow", "dep:shrimply-gpu-vulkan", "dep:shrimply-video-decoder", "dep:shrimply-visual-frame"]
 preview = ["renderer", "dep:glow", "dep:ika-wgpu", "dep:wgpu"]
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "android"))'.dependencies]
@@ -44,6 +44,7 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 ash.workspace = true
+glow = { workspace = true, optional = true }
 shrimply-gpu-vulkan = { workspace = true, optional = true }
 tracing.workspace = true
 ndk = { version = "0.9.0", default-features = false, features = ["api-level-31"] }

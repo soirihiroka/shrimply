@@ -175,6 +175,13 @@ impl Drop for HardwareImage {
     }
 }
 
+const UNSAMPLEABLE_IMAGE: &str = "Android hardware buffer cannot be sampled on this GPU";
+
+enum ReleaseTo<'a> {
+    WebGpu(&'a SyncSemaphore),
+    Egl(&'a SyncSemaphore),
+}
+
 impl Renderer {
     pub fn import_rgba_hardware(
         &mut self,
@@ -185,15 +192,17 @@ impl Renderer {
         let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
         let description = buffer.describe();
         let size = (description.width, description.height);
-        let (output, mut submission) = self.import_hardware_image(
-            buffer,
-            size,
-            [0, 0, size.0 as i32, size.1 as i32],
-            ready.0,
-            // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
-            None,
-            Some(&done),
-        )?;
+        let (output, mut submission) = self
+            .import_hardware_image(
+                buffer,
+                size,
+                [0, 0, size.0 as i32, size.1 as i32],
+                || Ok(ready.0),
+                // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
+                None,
+                Some(ReleaseTo::WebGpu(&done)),
+            )?
+            .ok_or(UNSAMPLEABLE_IMAGE)?;
         let fence = done.export()?;
         submission._native_semaphores.push(done);
         Ok((output, fence, submission))
@@ -228,7 +237,7 @@ impl Renderer {
         {
             return Err("Android hardware buffer dimensions do not match RGBA buffer".into());
         }
-        let imported = self.hardware_image(target)?;
+        let imported = self.hardware_image(target)?.ok_or(UNSAMPLEABLE_IMAGE)?;
         if !imported.transfer_dst {
             return Err("Android hardware buffer does not support TRANSFER_DST on this GPU".into());
         }
@@ -337,14 +346,58 @@ impl Renderer {
         let native = source
             .android()
             .ok_or("Video frame is not an acquired Android hardware image")?;
-        self.import_hardware_image(
-            native.buffer(),
-            (source.native().width(), source.native().height()),
-            native.crop_rect()?,
-            native.ready_fence()?,
+        let buffer = native.buffer();
+        let size = (source.native().width(), source.native().height());
+        let crop = native.crop_rect()?;
+        if let Some(imported) = self.import_hardware_image(
+            buffer,
+            size,
+            crop,
+            || native.ready_fence(),
             Some(source.clone()),
             None,
-        )
+        )? {
+            return Ok(imported);
+        }
+
+        if self.android_egl.is_none() {
+            let description = buffer.describe();
+            tracing::info!(format = ?description.format, "Use EGL to sample a MediaCodec hardware format not supported by Vulkan");
+            self.android_egl = Some(super::android_egl::Converter::new()?);
+        }
+        let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
+        let (slot, rgba, ready) = self.android_egl.as_mut().expect("EGL converter").convert(
+            buffer,
+            size,
+            crop,
+            native.ready_fence()?,
+        )?;
+        let imported = self
+            .import_hardware_image(
+                &rgba,
+                size,
+                [0, 0, size.0 as i32, size.1 as i32],
+                || Ok(Some(ready)),
+                Some(source.clone()),
+                Some(ReleaseTo::Egl(&done)),
+            )
+            .and_then(|image| image.ok_or_else(|| UNSAMPLEABLE_IMAGE.into()));
+        let (output, mut submission) = match imported {
+            Ok(result) => result,
+            Err(error) => {
+                // Vulkan never took ownership, so keep the source until EGL finishes.
+                self.android_egl.as_ref().expect("EGL converter").finish();
+                return Err(format!("Import EGL conversion output into Vulkan: {error}"));
+            }
+        };
+        let returned = done.export()?;
+        submission._native_semaphores.push(done);
+        self.android_egl
+            .as_mut()
+            .expect("EGL converter")
+            .returned(slot, returned.0);
+        shrimply_profiling::increment("Video decode / EGL GPU format conversions");
+        Ok((output, submission))
     }
 
     pub fn import_android_image(
@@ -361,10 +414,11 @@ impl Renderer {
             buffer,
             size,
             crop,
-            native.ready_fence()?,
+            || native.ready_fence(),
             Some(native.clone()),
             None,
-        )
+        )?
+        .ok_or_else(|| UNSAMPLEABLE_IMAGE.into())
     }
 
     fn import_hardware_image(
@@ -372,17 +426,19 @@ impl Renderer {
         buffer: &HardwareBuffer,
         size: (u32, u32),
         crop: [i32; 4],
-        ready: Option<OwnedFd>,
+        ready: impl FnOnce() -> Result<Option<OwnedFd>, String>,
         source: Option<Arc<dyn std::any::Any + Send + Sync>>,
-        returned_to_webgpu: Option<&SyncSemaphore>,
-    ) -> Result<(Buffer, Submission), String> {
+        release_to: Option<ReleaseTo<'_>>,
+    ) -> Result<Option<(Buffer, Submission)>, String> {
+        let Some(imported) = self.hardware_image(buffer)? else {
+            return Ok(None);
+        };
         let description = buffer.describe();
-        let imported = self.hardware_image(buffer)?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let (producer, producer_layout) = if returned_to_webgpu.is_some() {
+        let (producer, producer_layout) = if matches!(release_to, Some(ReleaseTo::WebGpu(_))) {
             (
                 vk::QUEUE_FAMILY_EXTERNAL,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -435,9 +491,11 @@ impl Renderer {
             .set("crop", &crop.map(f32::to_ne_bytes).concat())?
             .set("source_size", &dimensions.map(f32::to_ne_bytes).concat())?;
         let ready =
-            unsafe { SyncSemaphore::from_fd(&self.device.instance, &self.device.raw, ready) }?;
+            unsafe { SyncSemaphore::from_fd(&self.device.instance, &self.device.raw, ready()?) }?;
         let wait = ready.as_ref().map(|semaphore| (semaphore.raw(), 0));
-        let signal = returned_to_webgpu.map(|semaphore| (semaphore.raw(), 0));
+        let signal = release_to.map(|release| match release {
+            ReleaseTo::WebGpu(semaphore) | ReleaseTo::Egl(semaphore) => (semaphore.raw(), 0),
+        });
         let mut submission = unsafe {
             self.dispatch_bound(
                 arguments,
@@ -458,10 +516,13 @@ impl Renderer {
             _source: source,
         });
         submission._native_semaphores.extend(ready);
-        Ok((output, submission))
+        Ok(Some((output, submission)))
     }
 
-    fn hardware_image(&mut self, buffer: &HardwareBuffer) -> Result<Rc<HardwareImage>, String> {
+    fn hardware_image(
+        &mut self,
+        buffer: &HardwareBuffer,
+    ) -> Result<Option<Rc<HardwareImage>>, String> {
         let id = buffer
             .id()
             .map_err(|error| format!("Identify decoder allocation: {error}"))?;
@@ -473,7 +534,7 @@ impl Renderer {
             let image = entry.1.clone();
             self.native_images.push_back(entry);
             shrimply_profiling::increment("Vulkan rendering / Hardware allocations reused");
-            return Ok(image);
+            return Ok(Some(image));
         }
         let _measurement =
             shrimply_profiling::measure("Vulkan rendering / Import hardware allocation");
@@ -484,7 +545,7 @@ impl Renderer {
             .format_features
             .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
         {
-            return Err("Decoder hardware buffer cannot be sampled on this GPU".into());
+            return Ok(None);
         }
         let converted = format.format == vk::Format::UNDEFINED
             || format.format_features.intersects(
@@ -492,7 +553,7 @@ impl Renderer {
                     | vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES,
             );
         if format.format == vk::Format::UNDEFINED && format.external_format == 0 {
-            return Err("Decoder hardware buffer has no supported native format".into());
+            return Ok(None);
         }
         let components = format.sampler_ycbcr_conversion_components;
         let key = SamplerKey {
@@ -689,6 +750,6 @@ impl Renderer {
         if imported.bytes <= super::MAX_CACHED_BUFFER_BYTES as u64 {
             self.native_images.push_back((id, imported.clone()));
         }
-        Ok(imported)
+        Ok(Some(imported))
     }
 }

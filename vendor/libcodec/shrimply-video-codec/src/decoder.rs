@@ -335,6 +335,7 @@ fn pixel_format(kind: sys::AVHWDeviceType) -> sys::AVPixelFormat {
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA => sys::AVPixelFormat::AV_PIX_FMT_CUDA,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA => sys::AVPixelFormat::AV_PIX_FMT_D3D11,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI => sys::AVPixelFormat::AV_PIX_FMT_VAAPI,
+        sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN => sys::AVPixelFormat::AV_PIX_FMT_VULKAN,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC => {
             sys::AVPixelFormat::AV_PIX_FMT_MEDIACODEC
         }

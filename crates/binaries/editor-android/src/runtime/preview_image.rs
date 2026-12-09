@@ -4,8 +4,11 @@ use crate::bridge::export::write_document;
 use serde_json::{Value, json};
 use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_export_core::video::ExportProgress;
-use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use shrimply_preview_render_core::playback::toolbar::ContextRequest;
+use shrimply_preview_render_core::{
+    CaptureTarget,
+    capture::{PresentedFrame, RgbaFrame},
+};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -19,34 +22,33 @@ pub(super) struct PreviewImage {
 
 enum Capture {
     Preview(PresentedFrame<shrimply_preview_render_vulkan::worker::Frame>),
-    Selected {
+    Render {
         project: Box<shrimply_project_document::Project>,
         position: panko_core::Time,
-        items: Vec<uuid::Uuid>,
+        target: Option<CaptureTarget>,
         decoder_limit: usize,
     },
 }
 
 impl Capture {
+    fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview(_) | Self::Render { target: None, .. })
+    }
+
     fn png(self, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let png = match self {
             Self::Preview(PresentedFrame::Image(frame)) => frame.png()?,
             Self::Preview(PresentedFrame::Clear(size)) => RgbaFrame::transparent(size).png()?,
-            Self::Selected {
+            Self::Render {
                 project,
                 position,
-                items,
+                target,
                 decoder_limit,
             } => {
                 let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
                 compositor.set_decoder_limit(decoder_limit);
                 compositor
-                    .render_rgba(
-                        &project,
-                        position,
-                        Some(shrimply_preview_render_core::CaptureTarget::Items(items)),
-                        cancelled,
-                    )?
+                    .render_rgba(&project, position, target, cancelled)?
                     .png()?
             }
         };
@@ -63,7 +65,22 @@ impl Runtime {
             .preview_frame
             .clone()
             .ok_or("The preview has no rendered image")?;
-        self.capture_image(request, Capture::Preview(frame))
+        let capture = if frame.image().is_some_and(|image| image.scaled_preview) {
+            // Keep the authored capture extent while live playback uses the
+            // display-sized texture. Only the requested capture reads pixels.
+            let project = self
+                .backend
+                .project()
+                .ok_or("Open a project first")?
+                .clone();
+            let position = self
+                .presented_capture_position()
+                .ok_or("The preview is updating. Capture again when it is ready.")?;
+            self.render_image_capture(project, position, None)
+        } else {
+            Capture::Preview(frame)
+        };
+        self.capture_image(request, capture)
     }
 
     pub(super) fn capture_selected_frame(
@@ -79,17 +96,24 @@ impl Runtime {
         if items.is_empty() {
             return Err("No video is selected.".into());
         }
-        let decoder_limit = shrimply_preferences_core::snapshot(&self.backend.preferences)
-            .temporal_decoder_pool_size as usize;
-        self.capture_image(
-            request,
-            Capture::Selected {
-                project: Box::new(project),
-                position,
-                items,
-                decoder_limit,
-            },
-        )
+        let capture =
+            self.render_image_capture(project, position, Some(CaptureTarget::Items(items)));
+        self.capture_image(request, capture)
+    }
+
+    fn render_image_capture(
+        &self,
+        project: shrimply_project_document::Project,
+        position: panko_core::Time,
+        target: Option<CaptureTarget>,
+    ) -> Capture {
+        Capture::Render {
+            project: Box::new(project),
+            position,
+            target,
+            decoder_limit: shrimply_preferences_core::snapshot(&self.backend.preferences)
+                .temporal_decoder_pool_size as usize,
+        }
     }
 
     fn capture_image(&mut self, request: ContextRequest, capture: Capture) -> Result<(), String> {
@@ -97,7 +121,7 @@ impl Runtime {
             return Err("An image capture is already pending".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let preview = matches!(capture, Capture::Preview(_));
+        let preview = capture.is_preview();
         let saving = matches!(request, ContextRequest::SaveImage);
         let error_title = match (preview, saving) {
             (true, true) => "Could not save preview image",
@@ -156,7 +180,7 @@ impl Runtime {
             .pending
             .take()
             .ok_or("No preview image is waiting to be saved")?;
-        let kind = if matches!(capture, Capture::Preview(_)) {
+        let kind = if capture.is_preview() {
             "preview_image"
         } else {
             "selected_frame"
@@ -217,6 +241,16 @@ impl Runtime {
     }
 
     pub(super) fn preview_image_available(&self) -> bool {
-        self.preview_frame.is_some() && self.preview_image.is_none()
+        self.preview_image.is_none()
+            && self.preview_frame.as_ref().is_some_and(|frame| {
+                frame.image().is_none_or(|image| {
+                    !image.scaled_preview || self.presented_capture_position().is_some()
+                })
+            })
+    }
+
+    fn presented_capture_position(&self) -> Option<panko_core::Time> {
+        self.preview_interaction
+            .presented_position(super::player::snapshot(&self.player).revision)
     }
 }

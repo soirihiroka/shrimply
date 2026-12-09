@@ -55,7 +55,9 @@ fn signal_submitted_work(
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{HardwareInput, HardwareOutput, SyncFd, SyncSemaphore};
+pub use android::{
+    HardwareInput, HardwareOutput, SyncFd, SyncSemaphore, allocate_rgba_hardware_buffer,
+};
 
 pub struct SharedContext {
     pub instance: wgpu::Instance,

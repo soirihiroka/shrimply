@@ -4,7 +4,7 @@ use shrimply_preview_render_core::{
     CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
 use shrimply_project_document::project::{ItemAddress, Project, Time};
-use std::sync::{Arc, mpsc::Receiver};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Frame {
@@ -12,6 +12,7 @@ pub struct Frame {
     pub scope: Option<ScopeFrame>,
     pub width: u32,
     pub height: u32,
+    pub scaled_preview: bool,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     contains_live_input: bool,
 }
@@ -41,7 +42,7 @@ impl Frame {
                 .as_ref()
                 .filter(|frame| frame.target.as_ref() == target)
                 .map(|frame| (&frame.buffer, frame.size)),
-            None => Some((&self.rendered, [self.width, self.height])),
+            None => (!self.scaled_preview).then_some((&self.rendered, [self.width, self.height])),
         }
     }
 
@@ -78,6 +79,7 @@ impl PendingGpuFrame for PreviewFrame {
                 scope: rendered.scope,
                 width: rendered.width,
                 height: rendered.height,
+                scaled_preview: rendered.scaled_preview,
                 ebi_sources: rendered.ebi_sources,
                 contains_live_input: rendered.contains_live_input,
             },
@@ -151,7 +153,7 @@ pub fn spawn_worker(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     spawn(project, config, observer, wake, true)
 }
 
@@ -159,7 +161,7 @@ pub fn spawn_snapshot_worker(
     project: Project,
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     spawn(project, config, observer, None, false)
 }
 
@@ -169,7 +171,7 @@ fn spawn(
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
     live_inputs: bool,
-) -> (VideoCommandSender, Receiver<VideoEvent<Frame>>) {
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     let (sender, events, mut channels) = channels(observer, wake);
     channels.live_inputs = live_inputs;
     std::thread::spawn(move || worker::<Frame>(project, config, channels));

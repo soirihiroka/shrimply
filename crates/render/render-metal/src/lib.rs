@@ -14,7 +14,7 @@ use objc2_metal::{
     MTLResource, MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage,
 };
-use shrimply_render_core::Nv12LayerParams;
+use shrimply_render_core::{Nv12LayerParams, Region};
 use std::collections::HashMap;
 
 const MESH_FLOW_THREAD_WIDTH: usize = 16;
@@ -287,16 +287,14 @@ impl Renderer {
         Ok((output, submission))
     }
 
-    /// Compile the complete built-in pipeline set on the renderer's owning worker.
+    /// Compile the common playback kernels on the renderer's owning worker.
     pub fn warmup(&mut self) -> Result<(), String> {
-        for module in MODULES {
-            if module.name == "mesh_flow" {
-                self.mesh_flow_pipeline()?;
-            } else {
-                for kernel in module.kernels {
-                    self.kernel(kernel.name)?;
-                }
-            }
+        for kernel in [
+            "video_texture_to_rgba",
+            "composite_normal_rgba",
+            "composite_nv12_layers",
+        ] {
+            self.kernel(kernel)?;
         }
         Ok(())
     }
@@ -708,6 +706,34 @@ impl Renderer {
         background: u32,
         transforms: &[shrimply_render_core::math::Mat3],
     ) -> Result<Frame, String> {
+        self.composite_region_with_transforms(
+            layers,
+            Region::full([width, height]),
+            background,
+            transforms,
+        )
+    }
+
+    pub fn composite_region(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+    ) -> Result<Frame, String> {
+        if !region.fits([u32::MAX; 2]) {
+            return Err("Invalid RGBA composition region".into());
+        }
+        self.composite_region_with_transforms(layers, region, background, &[])
+    }
+
+    fn composite_region_with_transforms(
+        &mut self,
+        layers: &[(Nv12LayerParams, Buffer)],
+        region: Region,
+        background: u32,
+        transforms: &[shrimply_render_core::math::Mat3],
+    ) -> Result<Frame, String> {
+        let [width, height] = region.size;
         u32::try_from(transforms.len())
             .map_err(|_| "Motion transform count exceeds the shared ABI")?;
         if transforms.iter().any(|transform| !transform.is_finite()) {
@@ -788,6 +814,9 @@ impl Renderer {
             && parameters
                 .iter()
                 .all(shrimply_render_core::normal_rgba_layer);
+        if !normal && region.origin != [0; 2] {
+            return Err("Offset composition requires normal RGBA sampling".into());
+        }
         let transforms_address = if normal || transforms.is_empty() {
             0
         } else {
@@ -817,7 +846,9 @@ impl Renderer {
         let extent = if normal {
             arguments
                 .set("width", &width.to_ne_bytes())?
-                .set("height", &height.to_ne_bytes())?;
+                .set("height", &height.to_ne_bytes())?
+                .set("origin_x", &region.origin[0].to_ne_bytes())?
+                .set("origin_y", &region.origin[1].to_ne_bytes())?;
             [width as usize, height as usize, 1]
         } else {
             arguments

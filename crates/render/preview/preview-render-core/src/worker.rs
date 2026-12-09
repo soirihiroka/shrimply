@@ -1,5 +1,7 @@
 //! Shared preview request ordering, cancellation, publication and worker ownership.
+mod events;
 use crate::CompositeAccuracy;
+pub use events::{EventReceiver, EventSender, Wake};
 use panko_core::{Fraction, Time};
 use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
@@ -54,6 +56,7 @@ pub enum VideoCommand {
     },
     SetPreviewExclusion(Option<Uuid>),
     SetScopeTarget(Option<Arc<ItemAddress>>),
+    SetPreviewExtent(Option<[u32; 2]>),
     ConfigureResources(RenderResourceConfig),
     Render {
         position: Time,
@@ -184,6 +187,7 @@ impl VideoCommandSender {
                 WorkerCommand::SetPreviewExclusion(item_id)
             }
             VideoCommand::SetScopeTarget(target) => WorkerCommand::SetScopeTarget(target),
+            VideoCommand::SetPreviewExtent(extent) => WorkerCommand::SetPreviewExtent(extent),
             VideoCommand::Render { position, accuracy } => {
                 if accuracy.continuous_playback() {
                     shrimply_profiling::increment(
@@ -197,7 +201,7 @@ impl VideoCommandSender {
                     .expect("last video render mutex poisoned");
                 let coalesces = previous.is_some_and(|(prev_pos, prev_acc)| {
                     prev_acc == accuracy
-                        && (accuracy.continuous_playback()
+                        && ((accuracy.continuous_playback() && position >= prev_pos)
                             || (prev_pos == position
                                 && accuracy == CompositeAccuracy::TIME_ACCURATE)
                             || (accuracy == CompositeAccuracy::LOCAL_TIME_ACCURATE
@@ -240,6 +244,7 @@ impl VideoCommandSender {
                     VideoCommand::SetPreviewExclusion(item_id)
                 }
                 WorkerCommand::SetScopeTarget(target) => VideoCommand::SetScopeTarget(target),
+                WorkerCommand::SetPreviewExtent(extent) => VideoCommand::SetPreviewExtent(extent),
                 WorkerCommand::Render {
                     position, accuracy, ..
                 } => VideoCommand::Render { position, accuracy },
@@ -260,6 +265,7 @@ pub enum WorkerCommand {
     SetProject,
     SetPreviewExclusion(Option<Uuid>),
     SetScopeTarget(Option<Arc<ItemAddress>>),
+    SetPreviewExtent(Option<[u32; 2]>),
     ConfigureResources(RenderResourceConfig),
     ScheduleSam2Analysis,
     Render {
@@ -272,12 +278,6 @@ pub enum WorkerCommand {
 }
 
 pub enum VideoEvent<F> {
-    Loading {
-        position: Time,
-        show_spinner: bool,
-        render_elapsed: Duration,
-        render_generation: u64,
-    },
     Frame {
         frame: F,
         audio_analysis: FrameAudioAnalysis,
@@ -286,6 +286,7 @@ pub enum VideoEvent<F> {
         excluded_item_id: Option<Uuid>,
         accuracy: CompositeAccuracy,
         settled: bool,
+        loading: bool,
         render_elapsed: Duration,
         render_generation: u64,
     },
@@ -299,59 +300,11 @@ pub enum VideoEvent<F> {
         render_generation: u64,
     },
     Manim(shrimply_manim_state::Update),
+    RenderError {
+        error: String,
+        render_generation: u64,
+    },
     Error(String),
-}
-
-pub fn publish_render_event<F>(
-    event_tx: &EventSender<VideoEvent<F>>,
-    event: VideoEvent<F>,
-    accuracy: CompositeAccuracy,
-) {
-    if accuracy.continuous_playback() && !accuracy.content_accurate() {
-        let _ = event_tx.try_send(event);
-    } else {
-        let _ = event_tx.send(event);
-    }
-}
-
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
-
-pub struct EventSender<T> {
-    sender: mpsc::SyncSender<T>,
-    wake: Option<Wake>,
-}
-impl<T> Clone for EventSender<T> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-            wake: self.wake.clone(),
-        }
-    }
-}
-impl<T> EventSender<T> {
-    pub fn send(&self, event: T) -> Result<(), mpsc::SendError<T>> {
-        // Wake a consumer before a potentially blocking send, then notify it
-        // again once the new event is visible. Native document I/O can be busy.
-        if let Some(wake) = &self.wake {
-            wake();
-        }
-        let result = self.sender.send(event);
-        if result.is_ok()
-            && let Some(wake) = &self.wake
-        {
-            wake();
-        }
-        result
-    }
-    pub fn try_send(&self, event: T) -> Result<(), mpsc::TrySendError<T>> {
-        let result = self.sender.try_send(event);
-        if result.is_ok()
-            && let Some(wake) = &self.wake
-        {
-            wake();
-        }
-        result
-    }
 }
 
 pub fn channels<F>(
@@ -359,15 +312,11 @@ pub fn channels<F>(
     wake: Option<Wake>,
 ) -> (
     VideoCommandSender,
-    Receiver<VideoEvent<F>>,
+    EventReceiver<VideoEvent<F>>,
     VideoWorkerChannels<F>,
 ) {
     let (command_tx, command_rx) = mpsc::channel();
-    let (event_tx, event_rx) = mpsc::sync_channel(PREVIEW_DISPLAY_SURFACES);
-    let event_tx = EventSender {
-        sender: event_tx,
-        wake,
-    };
+    let (event_tx, event_rx) = EventSender::channel(PREVIEW_DISPLAY_SURFACES, wake);
     let next_request_id = Arc::new(AtomicU64::new(0));
     let cancel_generation = Arc::new(AtomicU64::new(0));
     let last_render = Arc::new(Mutex::new(None));
@@ -609,6 +558,9 @@ pub fn run_gpu_worker<C, F>(
                     compositor.scene().set_exclusion(item);
                 }
                 WorkerCommand::SetScopeTarget(target) => compositor.scene().scope_target = target,
+                WorkerCommand::SetPreviewExtent(extent) => {
+                    compositor.scene().preview_extent = extent
+                }
                 WorkerCommand::ConfigureResources(config) => {
                     compositor.set_decoder_limit(config.maximum_temporal_decoders);
                 }
@@ -647,7 +599,10 @@ pub fn run_gpu_worker<C, F>(
                 match frame.completed() {
                     Ok(false) => break,
                     Err(error) => {
-                        let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                        let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                            error,
+                            render_generation: submission.request.generation,
+                        });
                         pending.pop_front();
                         continue;
                     }
@@ -681,6 +636,7 @@ pub fn run_gpu_worker<C, F>(
                                 excluded_item_id: exclusion,
                                 accuracy: current.accuracy,
                                 settled,
+                                loading,
                                 render_elapsed: elapsed,
                                 render_generation: current.generation,
                             },
@@ -710,19 +666,15 @@ pub fn run_gpu_worker<C, F>(
                         project_fps: project.fps,
                     });
                 }
-                publish_render_event(&channels.event_tx, event, current.accuracy);
-                if loading {
-                    publish_render_event(
-                        &channels.event_tx,
-                        VideoEvent::Loading {
-                            position: current.position,
-                            show_spinner: true,
-                            render_elapsed: elapsed,
-                            render_generation: current.generation,
-                        },
-                        current.accuracy,
-                    );
-                } else if request.is_some_and(|request| request.id == current.id)
+                if current.accuracy.continuous_playback() && !current.accuracy.content_accurate() {
+                    if channels.event_tx.replace_preview(event) {
+                        shrimply_profiling::increment("Preview / Superseded playback frames");
+                    }
+                } else {
+                    let _ = channels.event_tx.send(event);
+                }
+                if !loading
+                    && request.is_some_and(|request| request.id == current.id)
                     && !compositor.needs_update()
                 {
                     request = None;
@@ -745,10 +697,13 @@ pub fn run_gpu_worker<C, F>(
         }
         let rendered = compositor.render(&project, current.position, current.accuracy);
         for error in compositor.scene().take_ebi_errors() {
-            let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+            let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                error,
+                render_generation: current.generation,
+            });
         }
         for update in compositor.take_manim_updates() {
-            if channels.event_tx.send(VideoEvent::Manim(update)).is_err() {
+            if !channels.event_tx.send(VideoEvent::Manim(update)) {
                 return;
             }
         }
@@ -786,7 +741,10 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
             Err(error) => {
-                let _ = channels.event_tx.try_send(VideoEvent::Error(error));
+                let _ = channels.event_tx.try_send(VideoEvent::RenderError {
+                    error,
+                    render_generation: current.generation,
+                });
                 request = None;
             }
         }
@@ -865,6 +823,9 @@ mod cancellation_tests {
             _: CompositeAccuracy,
         ) -> Result<Option<PreviewSubmission<Self::Pending>>, String> {
             let source = self.source.load(Ordering::Acquire);
+            if source == usize::MAX {
+                return Err("fixture source failed".into());
+            }
             let key = (position, source);
             Ok((self.last_attempt.replace(key) != Some(key))
                 .then_some(PreviewSubmission::Frame(TestFrame(position, source))))
@@ -902,12 +863,9 @@ mod cancellation_tests {
                 .send(VideoCommand::Render { position, accuracy })
                 .expect("render request");
         };
-        let next_frame = || loop {
-            match events.recv_timeout(timeout).expect("preview event") {
-                VideoEvent::Frame { frame, .. } => break frame,
-                VideoEvent::Loading { .. } => {}
-                _ => panic!("unexpected preview event"),
-            }
+        let next_frame = || match events.recv_timeout(timeout).expect("preview event") {
+            VideoEvent::Frame { frame, .. } => frame,
+            _ => panic!("unexpected preview event"),
         };
 
         let previous = Time::from_fraction(59, 60);
@@ -939,6 +897,24 @@ mod cancellation_tests {
         source.store(3, Ordering::Release);
         render(cut, playback);
         assert_eq!(next_frame(), (cut, 3));
+
+        source.store(usize::MAX, Ordering::Release);
+        render(Time::from_seconds(2), playback);
+        let VideoEvent::RenderError {
+            render_generation, ..
+        } = events.recv_timeout(timeout).expect("failed render event")
+        else {
+            panic!("expected render failure from the missing source");
+        };
+        assert!(commands.render_generation_is_current(render_generation));
+
+        source.store(0, Ordering::Release);
+        render(previous, CompositeAccuracy::TIME_ACCURATE);
+        assert!(!commands.render_generation_is_current(render_generation));
+        assert_eq!(next_frame(), (previous, 0));
+        source.store(1, Ordering::Release);
+        source_wake();
+        assert_eq!(next_frame(), (previous, 1));
 
         commands.send(VideoCommand::Stop).expect("worker stop");
         worker.join().expect("worker shutdown");
@@ -1026,6 +1002,24 @@ mod cancellation_tests {
 
         commands
             .send(VideoCommand::Render {
+                position: Time::ZERO,
+                accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+            })
+            .expect("send playback rewind");
+        let WorkerCommand::Render {
+            request_id,
+            cancel_generation: rewind_generation,
+            ..
+        } = receiver.recv().expect("receive playback rewind")
+        else {
+            panic!("playback rewind command was not a render");
+        };
+        assert_eq!(request_id, 4);
+        assert!(rewind_generation > first_generation);
+        assert!(active.superseded(), "rewind left an old frame active");
+
+        commands
+            .send(VideoCommand::Render {
                 position: Time::from_seconds(2),
                 accuracy: CompositeAccuracy::TIME_ACCURATE,
             })
@@ -1036,8 +1030,8 @@ mod cancellation_tests {
                 cancel_generation,
                 ..
             } => {
-                assert_eq!(request_id, 4);
-                assert!(cancel_generation > first_generation);
+                assert_eq!(request_id, 5);
+                assert!(cancel_generation > rewind_generation);
             }
             _ => panic!("discontinuous command was not a render"),
         }

@@ -648,6 +648,10 @@ pub fn set_preview_upsample_method(store: &SharedPreferences, method: PreviewUps
     notify_listeners(state);
 }
 
+pub fn preview_downsample_method(store: &SharedPreferences) -> PreviewDownsampleMethod {
+    store.borrow().preview_downsample_method
+}
+
 pub fn set_preview_downsample_method(store: &SharedPreferences, method: PreviewDownsampleMethod) {
     let mut state = store.borrow_mut();
     if state.preview_downsample_method == method {
