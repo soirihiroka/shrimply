@@ -15,17 +15,22 @@ edit=$(jq -nc --argjson addr "$address" '{address:$addr,scale:{x:0.6,y:0.6},posi
 "$baseline" clips transform --project "$project" --body "$edit" >/dev/null
 "$baseline" project save --project "$project" >/dev/null
 "$baseline" project close --project "$project" >/dev/null
-for iteration in 1 2; do
-    "$baseline" player benchmark --project "$project" --frames 600 > "$work/baseline-$iteration.json"
-    "$candidate" player benchmark --project "$project" --frames 600 > "$work/candidate-$iteration.json"
-    jq '.result.passes[] | {pass,frames,steady_fps,p50_ns,p95_ns,counters:.profile.counters}' "$work/baseline-$iteration.json" "$work/candidate-$iteration.json"
+for iteration in 1 2 3; do
+    if (( iteration % 2 )); then variants=(baseline candidate); else variants=(candidate baseline); fi
+    for variant in "${variants[@]}"; do
+        "${!variant}" player benchmark --project "$project" --frames 600 > "$work/$variant-$iteration.json"
+        jq -c --arg variant "$variant" '.result.passes[] | {
+            variant:$variant,pass,frames,p95_ns,p95_delivery_interval_ns,
+            hardware:.profile.counters["Video decode / Hardware frames for preview"]
+        }' "$work/$variant-$iteration.json"
+    done
 done
 
 "$ffmpeg" -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=1920x1080' -frames:v 1 -update 1 "$work/base.jpg"
 "$ffmpeg" -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=3840x2160,hflip,hue=h=90' -frames:v 1 -update 1 "$work/detail.jpg"
 "$ffmpeg" -hide_banner -loglevel error -f lavfi -i 'color=green@0.4:s=1920x1080,format=rgba,drawbox=x=960:y=540:w=960:h=540:c=red:t=fill:replace=1' -frames:v 1 -update 1 "$work/translucent.png"
 
-for content in stills mixed; do
+for content in stills mixed complex; do
     mkdir -p "$work/$content"
     project="$work/$content/Preview.shrimp"
     "$baseline" project create --project "$project" --name "1080p $content" --fps '{"numerator":60,"denominator":1}' >/dev/null
@@ -42,6 +47,11 @@ for content in stills mixed; do
     if [[ "$content" == stills ]]; then source="$work/base.jpg"; else source="$work/first.mp4"; fi
     first_still=$(insert "$source" 0)
     edit trim "$(jq -nc --argjson address "$first_still" '{address:$address,end_frame:600}')"
+    if [[ "$content" == complex ]]; then
+        second_video=$(insert "$work/second.mp4" 0)
+        edit trim "$(jq -nc --argjson address "$second_video" '{address:$address,end_frame:600}')"
+        edit transform "$(jq -nc --argjson address "$second_video" '{address:$address,scale:{x:0.6,y:0.6},position:{x:1210,y:620}}')"
+    fi
     second_still=$(insert "$work/detail.jpg" 120)
     edit trim "$(jq -nc --argjson address "$second_still" '{address:$address,end_frame:475}')"
     alpha_still=$(insert "$work/translucent.png" 240)
@@ -52,5 +62,5 @@ for content in stills mixed; do
     "$baseline" project close --project "$project" >/dev/null
     "$baseline" player benchmark --project "$project" --frames 570 > "$work/$content-baseline.json"
     "$candidate" player benchmark --project "$project" --frames 570 > "$work/$content-candidate.json"
-    jq -c --arg content "$content" '.result.passes[] | {content:$content,pass,frames,steady_fps,p50_ns,p95_ns}'        "$work/$content-baseline.json" "$work/$content-candidate.json"
+    jq -c --arg content "$content" '.result.passes[] | {content:$content,pass,frames,p95_ns,p95_delivery_interval_ns}' "$work/$content-baseline.json" "$work/$content-candidate.json"
 done
