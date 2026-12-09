@@ -971,22 +971,34 @@ impl Runtime {
         self.sync_cursor();
     }
 
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self) -> PlaybackTick {
         match self.synchronize_lifecycle() {
             Ok(true) => {
                 self.refresh(false);
-                return true;
+                return PlaybackTick::State;
             }
             Err(error) => {
                 self.error = Some(error);
-                return true;
+                return PlaybackTick::State;
             }
             Ok(false) => {}
         }
         let before = player::snapshot(&self.player);
         player::tick(&self.player);
         self.sync_cursor();
-        player::snapshot(&self.player) != before
+        let after = player::snapshot(&self.player);
+        if after == before {
+            PlaybackTick::Idle
+        } else if after
+            == (player::Snapshot {
+                position: after.position,
+                ..before
+            })
+        {
+            PlaybackTick::Position
+        } else {
+            PlaybackTick::State
+        }
     }
 
     pub fn event(&mut self) -> String {
@@ -1064,6 +1076,12 @@ impl Runtime {
             self.inspect_serial
         )
     }
+}
+
+pub enum PlaybackTick {
+    Idle,
+    Position,
+    State,
 }
 
 #[cfg(test)]
@@ -1323,7 +1341,7 @@ mod tests {
             player::current_time(&runtime.player),
             time_from_frame(30, runtime.backend.project().unwrap().fps).unwrap()
         );
-        assert!(!runtime.tick());
+        assert!(matches!(runtime.tick(), PlaybackTick::Idle));
         let past = Instant::now() - std::time::Duration::from_secs(40);
         player::set_playing_at(&runtime.player, true, past);
         lifecycle

@@ -2,7 +2,7 @@ mod code_editor;
 pub(crate) mod export;
 mod recording;
 
-use crate::runtime::{Runtime, SharedLifecycle};
+use crate::runtime::{PlaybackTick, Runtime, SharedLifecycle};
 use ika::gpu::{
     scene::{GpuRenderer, SurfacePresenter},
     wgpu,
@@ -36,6 +36,7 @@ const PREVIEW_ROLE: usize = 1;
 // Keep only neighboring graph areas warm when lazy inspector rows leave composition.
 const MAX_IDLE_GRAPH_SURFACES: usize = 2;
 const FRAME_BUDGET_NS: u128 = 1_000_000_000 / 60;
+const PLAYBACK_CONTROLS_INTERVAL: Duration = Duration::from_millis(50);
 const SYNC_RESIZE_TIMEOUT: Duration = Duration::from_millis(8);
 static FONT_RESOURCES: std::sync::OnceLock<(Vec<std::path::PathBuf>, std::path::PathBuf)> =
     std::sync::OnceLock::new();
@@ -220,12 +221,19 @@ fn run_project(
     let mut input_at = None;
     let mut last_preview = None;
     let mut last_update = Instant::now();
+    let mut controls_pending = false;
+    let mut controls_published = last_update;
     loop {
         let benchmark_running =
             benchmark && benchmark_submitted.load(Ordering::Acquire) < BENCHMARK_FRAMES;
-        if changed {
+        if changed
+            || (controls_pending && controls_published.elapsed() >= PLAYBACK_CONTROLS_INTERVAL)
+        {
             publish(&runtime.event());
+            shrimply_profiling::increment("Android editor / Status updates");
             changed = false;
+            controls_pending = false;
+            controls_published = Instant::now();
         }
         let frame_interval = Duration::from_nanos(FRAME_BUDGET_NS as u64);
         let frame_delay = frame_interval.saturating_sub(last_update.elapsed());
@@ -247,6 +255,8 @@ fn run_project(
             ((runtime.foreground && runtime.timeline.is_some()) || runtime.streaming_video)
                 .then_some(shrimply_inspector_ffi::POLL_INTERVAL),
             playback_delay,
+            controls_pending
+                .then(|| PLAYBACK_CONTROLS_INTERVAL.saturating_sub(controls_published.elapsed())),
             runtime.live_recording_active().then_some(frame_delay),
             (runtime.foreground
                 && viewport.visible
@@ -809,10 +819,18 @@ fn run_project(
             runtime.sync_cursor();
             changed = true;
         }
+        let mut clock_moved = false;
         if (runtime.foreground || runtime.recording_clock_active())
             && player::snapshot(&runtime.player).playing
         {
-            changed |= runtime.tick();
+            match runtime.tick() {
+                PlaybackTick::Idle => {}
+                PlaybackTick::Position => {
+                    clock_moved = true;
+                    controls_pending = true;
+                }
+                PlaybackTick::State => changed = true,
+            }
         }
         if runtime.recording_clock_active()
             && let Some(scene) = runtime.timeline.as_mut()
@@ -868,11 +886,19 @@ fn run_project(
             }
             runtime.graph_dirty = false;
         }
-        let mut preview_dirty =
-            reset || changed || mutating_request || preview_surface_changed || preview_input;
+        let mut preview_dirty = reset
+            || changed
+            || clock_moved
+            || mutating_request
+            || preview_surface_changed
+            || preview_input;
         changed |= readonly_request_changed;
         if let Some(update) = runtime.poll_preview_media() {
-            changed |= update.toolbar_changed;
+            if player::snapshot(&runtime.player).playing {
+                controls_pending |= update.toolbar_changed;
+            } else {
+                changed |= update.toolbar_changed;
+            }
             if let Some(event) = update.visual {
                 use shrimply_preview_render_core::worker::VideoEvent;
                 runtime.preview_frame = Some(match event {
