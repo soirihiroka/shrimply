@@ -411,13 +411,13 @@ mod tests {
     fn playback_output_stops_at_its_own_endpoint_and_discards_old_audio() {
         for end in [3, 12] {
             let state = OutputState::new(6, 2, Arc::default());
-            let old = state.begin_transport(TransportKind::Playback, 3);
+            let old = state.begin_transport(TransportKind::Playback, 0, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
             fail_output("worker error before the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_some());
             assert!(state.observe_failure(false).is_none());
-            let active = state.begin_transport(TransportKind::Playback, end);
+            let active = state.begin_transport(TransportKind::Playback, 0, end);
             fail_output("worker error after the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_none());
             let mut cursor = 0;
@@ -444,12 +444,12 @@ mod tests {
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), end);
             assert!(!active.active.load(Ordering::Acquire));
 
-            let failing = state.begin_transport(TransportKind::Playback, 3);
+            let failing = state.begin_transport(TransportKind::Playback, 0, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             assert_eq!(state.observe_failure(true).unwrap().message, "mix error");
             assert!(state.observe_failure(true).is_none());
 
-            let failing = state.begin_transport(TransportKind::Playback, 3);
+            let failing = state.begin_transport(TransportKind::Playback, 0, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             fail_output("device disconnected".into(), &state, None);
             let failure = state.observe_failure(false).unwrap();
