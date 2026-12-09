@@ -4,7 +4,7 @@ mod audio;
 mod decoration;
 use crate::paint::visual_items as visual;
 
-pub use audio::*;
+pub(super) use audio::*;
 pub use decoration::*;
 pub use decoration::{row_screen_y, row_y};
 pub(super) use visual::*;
