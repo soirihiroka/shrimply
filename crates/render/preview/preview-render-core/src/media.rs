@@ -650,15 +650,17 @@ fn secondary_request(requests: &[Request], limit: usize, previous: Option<&Key>)
 
 // Decode a second independent surface concurrently without moving any codec
 // context between threads. Each batch still publishes one coherent set of frames.
+type LaneResult = Result<Option<(Request, Frame)>, String>;
+
 struct DecodeLane {
     source: Option<Key>,
     jobs: Sender<Option<(DecodeTarget, Request)>>,
-    results: Receiver<Result<Option<(Request, Frame)>, String>>,
+    results: Receiver<LaneResult>,
 }
 
 impl DecodeLane {
     fn new(shared: Arc<Shared>) -> Self {
-        let (jobs, receive) = mpsc::channel();
+        let (jobs, receive) = mpsc::channel::<Option<(DecodeTarget, Request)>>();
         let (send, results) = mpsc::channel();
         thread::Builder::new()
             .name("preview-media-second".into())
