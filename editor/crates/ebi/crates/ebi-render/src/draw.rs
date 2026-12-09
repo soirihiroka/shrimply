@@ -287,6 +287,7 @@ impl render::DrawCommand for Command {
                         size: [image.width(), image.height()],
                         pixels: image.pixels(),
                         sampling: render::ImageSampling::Nearest,
+                        premultiplied: false,
                     },
                     #[cfg(target_arch = "wasm32")]
                     Image::WebVideo(frame) => match frame.data() {

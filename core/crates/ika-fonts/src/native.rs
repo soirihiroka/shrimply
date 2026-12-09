@@ -12,6 +12,7 @@ use crate::changes::{
     APPLICATION_FILES as FILES, APPLICATION_REVISION as REVISION, notify_subscribers,
 };
 pub use crate::{FontChange, FontEpoch, subscribe};
+pub use pangocairo::FontMap as PlatformFontMap;
 
 struct ThreadMap {
     map: pango::FontMap,
@@ -143,6 +144,32 @@ pub fn set_families<'a>(
 
 pub fn layout(description: &pango::FontDescription) -> Result<pango::Layout, String> {
     Ok(layout_for(&system_map()?, description, true))
+}
+
+pub fn ui_layout(
+    map: &pango::FontMap,
+    text: &str,
+    size: f32,
+    width: Option<f32>,
+) -> Result<pango::Layout, String> {
+    let mut description = pango::FontDescription::new();
+    description.set_family("system-ui,sans-serif");
+    description.set_absolute_size(f64::from(size) * f64::from(pango::SCALE));
+    let layout = layout_for(map, &description, true);
+    let context = layout.context();
+    context.set_language(None);
+    let mut options = cairo::FontOptions::new().map_err(|error| error.to_string())?;
+    options.set_antialias(cairo::Antialias::Gray);
+    options.set_hint_style(cairo::HintStyle::Slight);
+    options.set_hint_metrics(cairo::HintMetrics::Off);
+    pangocairo::functions::context_set_font_options(&context, Some(&options));
+    layout.set_text(text);
+    if let Some(width) = width {
+        layout.set_width((width.max(1.0) * pango::SCALE as f32) as i32);
+        layout.set_height(-1);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+    }
+    Ok(layout)
 }
 
 fn layout_for(
