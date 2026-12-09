@@ -1,6 +1,8 @@
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 #[path = "imported_frame.rs"]
 mod imported_frame;
+#[cfg(all(target_os = "android", feature = "android-media"))]
+use crate::android_egl;
 #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
 pub use imported_frame::ImportedFrame;
 #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -174,6 +176,8 @@ impl Frame {
 
 pub struct Renderer {
     #[cfg(all(target_os = "android", feature = "android-media"))]
+    android_egl: Option<android_egl::Converter>,
+    #[cfg(all(target_os = "android", feature = "android-media"))]
     native_samplers: HashMap<android_image::SamplerKey, Rc<android_image::Sampler>>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     native_images: VecDeque<(u64, Rc<android_image::HardwareImage>)>,
@@ -231,6 +235,8 @@ impl Renderer {
         }
         .map_err(|e| format!("create Vulkan pipeline layout: {e:?}"))?;
         Ok(Self {
+            #[cfg(all(target_os = "android", feature = "android-media"))]
+            android_egl: None,
             #[cfg(all(target_os = "android", feature = "android-media"))]
             native_samplers: HashMap::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
