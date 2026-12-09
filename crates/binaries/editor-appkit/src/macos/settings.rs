@@ -370,7 +370,15 @@ impl SettingsWindow {
                 .iter()
                 .find_map(|view| view.downcast::<NSButton>().ok())
                 .expect("primary Done");
-            assert_eq!(done.keyEquivalent().to_string(), "\r");
+            let default = layout
+                .window
+                .defaultButtonCell()
+                .expect("default button cell");
+            let default_cell: &objc2_app_kit::NSCell = &default;
+            assert!(
+                done.cell()
+                    .is_some_and(|cell| std::ptr::eq(&*cell, default_cell))
+            );
             assert!(done.bezelColor().is_some());
             let category_row = layout
                 .navigation
