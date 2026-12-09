@@ -22,6 +22,7 @@ enum Kind {
     ShrinkToCenter,
     ExpandX,
     StretchXTo,
+    Ripple,
 }
 pub(crate) struct Definition {
     pub builtin: Builtin,
@@ -114,6 +115,11 @@ pub(crate) fn definitions() -> &'static [Definition] {
                 "Element.stretch_x_to",
                 "Animate this element's horizontal stretch from a chosen origin.",
             ),
+            (
+                Kind::Ripple,
+                "Element.ripple",
+                "Play a transient press ripple on this Box.",
+            ),
         ]
         .into_iter()
         .map(|(kind, name, documentation)| {
@@ -132,9 +138,25 @@ pub(crate) fn definitions() -> &'static [Definition] {
             if let Some(to) = to {
                 parameters.push(p("to", to, true));
             }
+            let ease = if kind == Kind::Ripple {
+                let number = Type::Numeric(Unit::Number);
+                parameters.extend([
+                    p("tint", Type::Color, false),
+                    p(
+                        "origin",
+                        Type::List(Box::new(number.clone()), ListLength::Exact(2)),
+                        false,
+                    ),
+                    p("grain", number.clone(), false),
+                ]);
+                Type::union([ebi_core::easing_type(), Type::Curve(Box::new(number))])
+                    .expect("named easing or scalar curve")
+            } else {
+                ebi_core::easing_type()
+            };
             parameters.extend([
                 p("duration", crate::animation_plan::duration_type(), false),
-                p("ease", ebi_core::easing_type(), false),
+                p("ease", ease, false),
             ]);
             if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
                 parameters.extend([
@@ -143,6 +165,7 @@ pub(crate) fn definitions() -> &'static [Definition] {
                 ]);
             }
             let easing = match kind {
+                Kind::Ripple => Easing::FastOutSlowIn,
                 Kind::FadeIn
                 | Kind::FadeOut
                 | Kind::FillTo
@@ -160,7 +183,11 @@ pub(crate) fn definitions() -> &'static [Definition] {
                 state_effect: false,
                 content: Default::default(),
                 timing: crate::timing::Timing {
-                    default: Fraction::new(3u64, 10u64),
+                    default: if kind == Kind::Ripple {
+                        Fraction::new(math::RIPPLE_DURATION_MS, 1000u64)
+                    } else {
+                        Fraction::new(3u64, 10u64)
+                    },
                     easing,
                 },
                 execute: Execution::Native(execute),
@@ -233,17 +260,12 @@ pub(crate) fn effect(
     if natural.is_some() && args.contains_key("ease") {
         return Err("keyframed move_to curves use their own easing handles; remove ease=".into());
     }
-    let easing = args
-        .get("ease")
-        .map(Value::string)
-        .transpose()?
-        .map(Easing::parse)
-        .transpose()?
-        .unwrap_or(if curve.is_some() {
-            Easing::Linear
-        } else {
-            definition.builtin.timing.easing
-        });
+    let easing = match args.get("ease") {
+        Some(Value::Curve(_)) if definition.kind == Kind::Ripple => Easing::Linear,
+        Some(ease) => Easing::parse(ease.string()?)?,
+        None if curve.is_some() => Easing::Linear,
+        None => definition.builtin.timing.easing,
+    };
     crate::animation_plan::sized_effect(
         name,
         args,
@@ -420,6 +442,16 @@ fn motion(
                 return Err("horizontal scale must be finite and nonnegative".into());
             }
             (Property::StretchX, required("to")?.clone(), None)
+        }
+        Kind::Ripple => {
+            if !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
+                return Err("ripple requires a Box".into());
+            }
+            (
+                Property::Ripple,
+                Value::None,
+                Some(ebi_core::ripple::Ripple::configuration(args)?),
+            )
         }
         Kind::FillTo => {
             if !matches!(

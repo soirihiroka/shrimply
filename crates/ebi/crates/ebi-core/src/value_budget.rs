@@ -417,6 +417,9 @@ pub fn charge_with_budget(
                 shared_text(source, bytes, items, fonts)?;
             }
         }
+        if let Some(ripple) = value.layout.ripple.as_deref() {
+            take(bytes, items, std::mem::size_of_val(ripple))?;
+        }
         if let Some(face) = &value.layout.spatial_face {
             take(
                 bytes,

@@ -32,6 +32,22 @@ pub use panko_interpolation::rational::{
     to_f64, visual_lerp, visual_polynomial, visual_product,
 };
 
+// Android's RippleAnimationSession enters over 450ms and releases over 375ms.
+const RIPPLE_PRESS_MS: u64 = 450;
+const RIPPLE_RELEASE_MS: u64 = 375;
+pub const RIPPLE_DURATION_MS: u64 = RIPPLE_PRESS_MS + RIPPLE_RELEASE_MS;
+
+pub(crate) fn ripple_progress(p: Fraction) -> Result<Fraction, String> {
+    let half = Fraction::new(1u64, 2u64);
+    let press_end = Fraction::new(RIPPLE_PRESS_MS, RIPPLE_DURATION_MS);
+    if p < press_end {
+        let press = crate::Easing::FastOutSlowIn.apply(progress(p, 0.into(), press_end)?)?;
+        visual_product(half, press)
+    } else {
+        visual_lerp(half, 1.into(), progress(p, press_end, 1.into())?)
+    }
+}
+
 pub fn range_count(start: usize, end: usize, step: usize) -> Result<usize, String> {
     if step == 0 {
         return Err("range step must be positive".into());

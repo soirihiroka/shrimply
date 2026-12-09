@@ -185,6 +185,7 @@ Call these methods on an element or a list of elements. An action shows its targ
 | `write()`, `unwrite()` | Trace and fill or erase an outline. |
 | `grow_from_center()`, `shrink_to_center()` | Scale a fixed-size, centered, unrotated element. |
 | `expand_x(origin=50%)`, `stretch_x_to(number, origin=50%)` | Reveal or scale horizontally from an origin. |
+| `ripple()` | Play a [press ripple](elements/box.md#ripple-effects) on a Box. The default duration is `825ms`. |
 
 Use `animate(input, to=value, duration=1s)` to change a [mutable variable](variables.md). Pass `curve=` to animate through [keyframes](types/curves.md).
 

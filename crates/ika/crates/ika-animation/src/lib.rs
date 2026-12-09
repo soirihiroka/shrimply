@@ -19,6 +19,7 @@ pub enum Easing {
     Smooth,
     Smootherstep,
     Overshoot,
+    FastOutSlowIn,
 }
 impl Easing {
     const OPTIONS: &'static [(&'static str, Self)] = &[
@@ -30,6 +31,7 @@ impl Easing {
         ("smooth", Easing::Smooth),
         ("smootherstep", Easing::Smootherstep),
         ("overshoot", Easing::Overshoot),
+        ("fast_out_slow_in", Easing::FastOutSlowIn),
     ];
 
     pub fn names() -> impl Iterator<Item = &'static str> {
@@ -61,6 +63,9 @@ impl Easing {
             Easing::Smooth => math::visual_polynomial(p, &[0, 0, 3, -2])?,
             Easing::Smootherstep => math::smootherstep(p)?,
             Easing::Overshoot => math::overshoot(p)?,
+            Easing::FastOutSlowIn => math::approximate(
+                panko_interpolation::Interpolation::FastOutSlowIn.value(math::to_f64(p)?),
+            )?,
         })
     }
 }

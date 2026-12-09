@@ -16,17 +16,26 @@ pub enum Interpolation {
     ManimSmooth,
     SineIn,
     SineOut,
+    #[serde(alias = "accelerate_decelerate")]
     SineInOut,
+    #[serde(alias = "accelerate_quad")]
     QuadIn,
+    #[serde(alias = "decelerate_quad")]
     QuadOut,
     QuadInOut,
+    #[serde(alias = "accelerate_cubic")]
     CubicIn,
+    #[serde(alias = "decelerate_cubic")]
     CubicOut,
     CubicInOut,
+    #[serde(alias = "accelerate_quart")]
     QuartIn,
+    #[serde(alias = "decelerate_quart")]
     QuartOut,
     QuartInOut,
+    #[serde(alias = "accelerate_quint")]
     QuintIn,
+    #[serde(alias = "decelerate_quint")]
     QuintOut,
     QuintInOut,
     ExpoIn,
@@ -46,12 +55,29 @@ pub enum Interpolation {
     BounceInOut,
     Spring,
     Jump,
+    FastOutSlowIn,
+    FastOutLinearIn,
+    LinearOutSlowIn,
+    #[serde(alias = "fast_out_extra_slow_in")]
+    Emphasized,
+    EmphasizedAccelerate,
+    EmphasizedDecelerate,
+    #[serde(alias = "aggressive_ease")]
+    Standard,
+    StandardAccelerate,
+    StandardDecelerate,
+    Anticipate,
+    AnticipateOvershoot,
+    Overshoot,
+    Bounce,
+    /// One full sine cycle returns to its starting value.
+    Cycle,
 }
 
 impl Interpolation {
     pub const CONTINUOUS: &'static [Self] = Self::KEYFRAME.split_last().unwrap().1;
 
-    pub const KEYFRAME: [Self; 34] = [
+    pub const KEYFRAME: [Self; 47] = [
         Self::Linear,
         Self::ManimSmooth,
         Self::SineIn,
@@ -85,6 +111,19 @@ impl Interpolation {
         Self::BounceOut,
         Self::BounceInOut,
         Self::Spring,
+        Self::FastOutSlowIn,
+        Self::FastOutLinearIn,
+        Self::LinearOutSlowIn,
+        Self::Emphasized,
+        Self::EmphasizedAccelerate,
+        Self::EmphasizedDecelerate,
+        Self::Standard,
+        Self::StandardAccelerate,
+        Self::StandardDecelerate,
+        Self::Anticipate,
+        Self::AnticipateOvershoot,
+        Self::Overshoot,
+        Self::Bounce,
         Self::Jump,
     ];
 
@@ -124,6 +163,20 @@ impl Interpolation {
             Self::BounceInOut => "Bounce In Out",
             Self::Spring => "Spring",
             Self::Jump => "Jump",
+            Self::FastOutSlowIn => "Fast Out Slow In",
+            Self::FastOutLinearIn => "Fast Out Linear In",
+            Self::LinearOutSlowIn => "Linear Out Slow In",
+            Self::Emphasized => "Emphasized",
+            Self::EmphasizedAccelerate => "Emphasized Accelerate",
+            Self::EmphasizedDecelerate => "Emphasized Decelerate",
+            Self::Standard => "Standard",
+            Self::StandardAccelerate => "Standard Accelerate",
+            Self::StandardDecelerate => "Standard Decelerate",
+            Self::Anticipate => "Anticipate",
+            Self::AnticipateOvershoot => "Anticipate Overshoot",
+            Self::Overshoot => "Overshoot",
+            Self::Bounce => "Bounce",
+            Self::Cycle => "Cycle",
         }
     }
 
