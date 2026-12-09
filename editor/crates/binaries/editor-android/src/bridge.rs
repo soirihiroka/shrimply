@@ -7,6 +7,7 @@ use ika::gpu::{
     scene::{GpuRenderer, SurfacePresenter},
     wgpu,
 };
+use ika_fonts::native::fontconfig::{self, FontResources};
 use jni::sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jlong, jobject};
 use jni::{
     EnvUnowned,
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 use shrimply_player_core as player;
 use shrimply_preview_render_core::capture::{PresentedFrame, RgbaFrame};
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -37,17 +39,15 @@ const PREVIEW_ROLE: usize = 1;
 const MAX_IDLE_GRAPH_SURFACES: usize = 2;
 const FRAME_BUDGET_NS: u128 = 1_000_000_000 / 60;
 const SYNC_RESIZE_TIMEOUT: Duration = Duration::from_millis(8);
-static FONT_RESOURCES: std::sync::OnceLock<(Vec<std::path::PathBuf>, std::path::PathBuf)> =
-    std::sync::OnceLock::new();
+static FONT_RESOURCES: std::sync::OnceLock<(FontResources, PathBuf)> = std::sync::OnceLock::new();
 static APPLICATION: std::sync::OnceLock<jni::refs::Global<JObject<'static>>> =
     std::sync::OnceLock::new();
 
 fn initialize_fonts() {
-    let (directories, cache) = FONT_RESOURCES
+    let (resources, cache) = FONT_RESOURCES
         .get()
         .expect("Android font resources configured");
-    ika_fonts::native::fontconfig::initialize(directories, cache)
-        .expect("initialize shared native font resources");
+    fontconfig::initialize(resources, cache).expect("initialize shared native font resources");
 }
 
 #[link(name = "log")]
@@ -1511,10 +1511,10 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
                 cache_dir.join("vulkan-pipelines.bin"),
             )
             .expect("initialize shared Vulkan pipeline cache");
-            let font_directories: Vec<std::path::PathBuf> =
-                serde_json::from_str(&fonts.try_to_string(env)?)
-                    .expect("Android system font directories");
-            let resources = (font_directories, cache_dir.join("fontconfig"));
+            let resources = (
+                serde_json::from_str(&fonts.try_to_string(env)?).expect("Android system fonts"),
+                cache_dir.join("fontconfig"),
+            );
             if FONT_RESOURCES.set(resources.clone()).is_err()
                 && FONT_RESOURCES.get() != Some(&resources)
             {

@@ -1,5 +1,6 @@
 //! Native hosts without a Fontconfig installation supply their font resources.
 use quick_xml::{Writer, events::BytesText};
+use serde::Deserialize;
 use std::{
     ffi::{CString, c_char, c_void},
     io,
@@ -20,19 +21,27 @@ unsafe extern "C" {
     fn FcConfigSetCurrent(config: *mut c_void) -> i32;
 }
 
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub struct FontResources {
+    pub directories: Vec<PathBuf>,
+    pub sans_serif: (PathBuf, u32),
+}
+
 /// Call before creating native font maps or document-rendering workers.
 /// Fontconfig retains the completed immutable configuration for all consumers,
 /// including Pango and PDF rendering; no process environment is modified.
-pub fn initialize(directories: &[PathBuf], cache: &Path) -> Result<(), String> {
-    static CONFIGURATION: OnceLock<Result<(Vec<PathBuf>, PathBuf), String>> = OnceLock::new();
+pub fn initialize(resources: &FontResources, cache: &Path) -> Result<(), String> {
+    static CONFIGURATION: OnceLock<Result<(FontResources, PathBuf), String>> = OnceLock::new();
     let configured = CONFIGURATION
         .get_or_init(|| {
-            if directories.is_empty() {
+            if resources.directories.is_empty() {
                 return Err("Native font directories are unavailable".into());
             }
             std::fs::create_dir_all(cache)
                 .map_err(|error| format!("Create font cache: {error}"))?;
-            let xml = config_xml(directories, cache)?;
+            let (path, index) = &resources.sans_serif;
+            let family = font_family(path, *index)?;
+            let xml = config_xml(&resources.directories, cache, &family)?;
             let config = unsafe { FcConfigCreate() };
             if config.is_null() {
                 return Err("Create native font configuration".into());
@@ -49,20 +58,18 @@ pub fn initialize(directories: &[PathBuf], cache: &Path) -> Result<(), String> {
             if !configured {
                 return Err("Initialize native font resources".into());
             }
-            crate::set_host_font_resources(directories, cache);
-            Ok((directories.to_vec(), cache.to_owned()))
+            crate::set_host_font_resources(&resources.directories, cache);
+            Ok((resources.clone(), cache.to_owned()))
         })
         .as_ref()
         .map_err(Clone::clone)?;
-    if configured.0 != directories || configured.1 != cache {
+    if &configured.0 != resources || configured.1 != cache {
         return Err("Native font resources cannot change after initialization".into());
     }
     Ok(())
 }
 
-fn config_xml(directories: &[PathBuf], cache: &Path) -> Result<CString, String> {
-    #[cfg(target_os = "android")]
-    let family = android_sans_family()?;
+fn config_xml(directories: &[PathBuf], cache: &Path, family: &str) -> Result<CString, String> {
     let mut xml = Writer::new(Vec::new());
     xml.create_element("fontconfig")
         .write_inner_content(|xml| {
@@ -77,7 +84,6 @@ fn config_xml(directories: &[PathBuf], cache: &Path) -> Result<CString, String> 
                 xml.create_element(tag)
                     .write_text_content(BytesText::new(path))?;
             }
-            #[cfg(target_os = "android")]
             for generic in ["sans-serif", "system-ui"] {
                 xml.create_element("alias")
                     .with_attribute(("binding", "strong"))
@@ -86,7 +92,7 @@ fn config_xml(directories: &[PathBuf], cache: &Path) -> Result<CString, String> 
                             .write_text_content(BytesText::new(generic))?;
                         xml.create_element("prefer").write_inner_content(|xml| {
                             xml.create_element("family")
-                                .write_text_content(BytesText::new(&family))?;
+                                .write_text_content(BytesText::new(family))?;
                             Ok(())
                         })?;
                         Ok(())
@@ -98,57 +104,14 @@ fn config_xml(directories: &[PathBuf], cache: &Path) -> Result<CString, String> 
     CString::new(xml.into_inner()).map_err(|_| "Font configuration contains a null byte".into())
 }
 
-#[cfg(target_os = "android")]
-fn android_sans_family() -> Result<String, String> {
-    use std::ffi::CStr;
-
-    #[link(name = "android")]
-    unsafe extern "C" {
-        fn AFontMatcher_create() -> *mut c_void;
-        fn AFontMatcher_destroy(matcher: *mut c_void);
-        fn AFontMatcher_match(
-            matcher: *const c_void,
-            family: *const c_char,
-            text: *const u16,
-            length: u32,
-            run_length: *mut u32,
-        ) -> *mut c_void;
-        fn AFont_getFontFilePath(font: *const c_void) -> *const c_char;
-        fn AFont_getCollectionIndex(font: *const c_void) -> usize;
-        fn AFont_close(font: *mut c_void);
-    }
-
-    // Ask Android which face it uses for a basic Latin glyph in the default family.
-    let (path, index) = unsafe {
-        let matcher = AFontMatcher_create();
-        if matcher.is_null() {
-            return Err("Create Android font matcher".into());
-        }
-        let font = AFontMatcher_match(
-            matcher,
-            c"sans-serif".as_ptr(),
-            &u16::from(b'A'),
-            1,
-            std::ptr::null_mut(),
-        );
-        AFontMatcher_destroy(matcher);
-        if font.is_null() {
-            return Err("Match Android system sans-serif".into());
-        }
-        let path = CStr::from_ptr(AFont_getFontFilePath(font)).to_owned();
-        let index = AFont_getCollectionIndex(font);
-        AFont_close(font);
-        (path, index)
-    };
-    let path = path.to_str().map_err(|error| error.to_string())?;
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("Read Android font {path}: {error}"))?;
-    let index = u32::try_from(index).map_err(|error| error.to_string())?;
+fn font_family(path: &Path, index: u32) -> Result<String, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("Read system font {}: {error}", path.display()))?;
     let face = ttf_parser::Face::parse(&bytes, index)
-        .map_err(|error| format!("Read Android font face {path}: {error}"))?;
+        .map_err(|error| format!("Read system font face {}: {error}", path.display()))?;
     face.names()
         .into_iter()
         .filter(|name| name.name_id == ttf_parser::name_id::FAMILY)
         .find_map(|name| name.to_string())
-        .ok_or_else(|| format!("Android font {path} has no family name"))
+        .ok_or_else(|| format!("System font {} has no family name", path.display()))
 }
