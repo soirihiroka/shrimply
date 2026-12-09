@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -30,6 +31,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun SearchInput(value: String, onValueChange: (String) -> Unit, enabled: Boolean, label: String,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    InspectorInput(modifier, enabled, focused = focused) {
+        TextInput(value, onValueChange, enabled, label,
+            Modifier.weight(1f).onFocusChanged { focused = it.isFocused }, placeholder = label)
+    }
+}
 
 @Composable
 internal fun TextInput(

@@ -127,12 +127,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val searchLabel = bin.getString("search_label")
-            var focused by remember { mutableStateOf(false) }
-            InspectorInput(Modifier.weight(1f), enabled, focused = focused) {
-                TextInput(mediaQuery, { mediaQuery = it }, enabled, searchLabel,
-                    Modifier.weight(1f).onFocusChanged { focused = it.isFocused }, placeholder = searchLabel)
-            }
+            SearchInput(mediaQuery, { mediaQuery = it }, enabled, bin.getString("search_label"), Modifier.weight(1f))
             Box {
                 IconButton(onClick = { showMediaActions = true }, enabled = enabled) {
                     Icon(iconVector("plus-symbolic"), bin.getString("add_label"), Modifier.size(16.dp))
