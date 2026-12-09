@@ -391,18 +391,23 @@ pub(crate) fn bounds_at(
     rotation: Fraction,
     scale: f64,
 ) -> Result<Bounds, String> {
-    if rotation != 0.into() && !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
+    if rotation != 0.into()
+        && !matches!(
+            element.geometry.as_ref(),
+            Geometry::Box { .. } | Geometry::Path { .. }
+        )
+    {
         return Err("rotated bounds require renderer evidence".into());
     }
     let zero = 0.0_f64;
     let (mut min, mut max) = match element.geometry.as_ref() {
         Geometry::Circle { radius } => (
             Vec2 {
-                values: [-to_f64(*radius)?, -to_f64(*radius)?],
+                values: [-to_f64(*radius)?; 2],
                 unit: crate::Unit::Length,
             },
             Vec2 {
-                values: [to_f64(*radius)?, to_f64(*radius)?],
+                values: [to_f64(*radius)?; 2],
                 unit: crate::Unit::Length,
             },
         ),
@@ -422,31 +427,17 @@ pub(crate) fn bounds_at(
                 unit: crate::Unit::Length,
             },
         ),
-        Geometry::Line { end, width } => {
-            let half = calc("/", to_f64(*width)?, 2.0)?;
-            (
-                Vec2 {
-                    values: [
-                        calc("-", zero.min(end.values[0]), half)?,
-                        calc("-", zero.min(end.values[1]), half)?,
-                    ],
-                    unit: crate::Unit::Length,
-                },
-                Vec2 {
-                    values: [
-                        calc("+", zero.max(end.values[0]), half)?,
-                        calc("+", zero.max(end.values[1]), half)?,
-                    ],
-                    unit: crate::Unit::Length,
-                },
-            )
-        }
+        Geometry::Line { end, .. } => (
+            Vec2 {
+                values: [zero.min(end.values[0]), zero.min(end.values[1])],
+                unit: crate::Unit::Length,
+            },
+            Vec2 {
+                values: [zero.max(end.values[0]), zero.max(end.values[1])],
+                unit: crate::Unit::Length,
+            },
+        ),
         Geometry::Polygon { points } | Geometry::Polyline { points, .. } => {
-            let half = if let Geometry::Polyline { width, .. } = element.geometry.as_ref() {
-                calc("/", to_f64(*width)?, 2.)?
-            } else {
-                0.
-            };
             let first = points.first().ok_or("empty path")?;
             let (mut low, mut high) = (first.values, first.values);
             for point in points.iter().skip(1) {
@@ -457,11 +448,11 @@ pub(crate) fn bounds_at(
             }
             (
                 Vec2 {
-                    values: [calc("-", low[0], half)?, calc("-", low[1], half)?],
+                    values: low,
                     unit: crate::Unit::Length,
                 },
                 Vec2 {
-                    values: [calc("+", high[0], half)?, calc("+", high[1], half)?],
+                    values: high,
                     unit: crate::Unit::Length,
                 },
             )
@@ -542,7 +533,9 @@ pub(crate) fn bounds_at(
                 },
             )
         }
-        Geometry::Outline { bounds, .. } => (bounds.min, bounds.max),
+        Geometry::Outline { bounds, .. } | Geometry::Path { bounds, .. } => {
+            (bounds.min, bounds.max)
+        }
         Geometry::Text {
             bounds, pending, ..
         } => {
@@ -552,15 +545,28 @@ pub(crate) fn bounds_at(
             (bounds.min, bounds.max)
         }
     };
-    if let Some(stroke) = &element.stroke {
-        let half = to_f64(stroke.width)? / 2.;
-        if half < 0. {
-            return Err("stroke width must be nonnegative".into());
-        }
-        for axis in 0..2 {
-            min.values[axis] = calc("-", min.values[axis], half)?;
-            max.values[axis] = calc("+", max.values[axis], half)?;
-        }
+    let border = element
+        .stroke
+        .as_ref()
+        .map(|stroke| to_f64(stroke.width))
+        .transpose()?
+        .unwrap_or(0.);
+    let path_width = element
+        .geometry
+        .stroke_width()
+        .map(to_f64)
+        .transpose()?
+        .unwrap_or(0.);
+    if border < 0. || path_width < 0. {
+        return Err("stroke width must be nonnegative".into());
+    }
+    let outset = element.layout.stroke_style.outset(
+        border.max(path_width),
+        !matches!(element.geometry.as_ref(), Geometry::Line { .. }),
+    );
+    for axis in 0..2 {
+        min.values[axis] = calc("-", min.values[axis], outset)?;
+        max.values[axis] = calc("+", max.values[axis], outset)?;
     }
     let [left, top, right, bottom] = transform::bounds(
         transform::element_at(element, position.values, rotation, scale)?,

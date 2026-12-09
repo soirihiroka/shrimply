@@ -1307,7 +1307,10 @@ fn markup_utility_diagnostics_are_specific_and_explicit_properties_are_intention
             "let panel=<Box w-20px />",
             "nonnegative logical point value",
         ),
-        ("let panel=<Line rounded-8 />", "does not support"),
+        (
+            "let panel=<Path rounded-8 start={[0pt,0pt]} segments={[{to=[8pt,0pt]}]} />",
+            "does not support",
+        ),
         ("let panel=<Box w-100 w-180 />", "overridden"),
         ("let panel=<Box w-100 w-100 />", "repeated"),
         ("let panel=<Box w-100 w-180 width={220pt} />", ""),

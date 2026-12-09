@@ -4,7 +4,6 @@ use ebi_core::math::chart::plot::{self, DensityOptions, Normalization};
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Polyline,
     Range,
     Line,
     Area,
@@ -16,11 +15,6 @@ enum Kind {
     Legend,
 }
 const PLOTS: &[(&str, &str, Kind)] = &[
-    (
-        "Polyline",
-        "Draw an open path connecting a series of points.",
-        Kind::Polyline,
-    ),
     (
         "DataRange",
         "Calculate a plotting domain covering the values, optionally padding it and including zero.",
@@ -75,9 +69,7 @@ pub(super) fn expensive(name: &str) -> Option<&'static str> {
     Some(match kind {
         Kind::Density => "Gaussian kernel density estimation",
         Kind::Histogram | Kind::Ecdf | Kind::Range => "statistical data processing",
-        Kind::Polyline | Kind::Line | Kind::Area | Kind::Band | Kind::Normal => {
-            "curve/area geometry processing"
-        }
+        Kind::Line | Kind::Area | Kind::Band | Kind::Normal => "curve/area geometry processing",
         Kind::Legend => "legend text shaping",
     })
 }
@@ -104,17 +96,6 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
                     p("values", list(num.clone()), true),
                     p("padding", num.clone(), false),
                     p("include_zero", Type::Bool, false),
-                ]),
-                Kind::Polyline => parameters.extend([
-                    p(
-                        "points",
-                        list(Type::List(
-                            Box::new(Type::Numeric(Unit::Length)),
-                            ebi_core::ListLength::Exact(2),
-                        )),
-                        true,
-                    ),
-                    p("width", length.clone(), false),
                 ]),
                 Kind::Legend => parameters.extend([
                     p("labels", list(Type::String), true),
@@ -344,33 +325,33 @@ impl Chart<'_> {
                 vec2(
                     math::float_arithmetic("-", point[0], center[0])?,
                     math::float_arithmetic("-", point[1], center[1])?,
-                )
+                )?
+                .vec2()
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut values = vec![
-            ("points", Value::List(vertices.into())),
-            ("position", vec2(center[0], center[1])?),
-            ("fill", ink.clone()),
-            ("opacity", scalar(opacity, Unit::Number)?),
-        ];
-        if let Some(width) = width {
-            values.push(("width", scalar(width, Unit::Length)?));
-        }
-        self.shape(
-            if width.is_some() {
-                "Polyline"
-            } else {
-                "Polygon"
+        let points = Arc::new(vertices);
+        let geometry = match width {
+            Some(width) => Geometry::Polyline {
+                points,
+                width: math::from_f64(positive(width, "width")?)?,
             },
+            None => Geometry::Polygon { points },
+        };
+        self.shape(
+            "Path",
             key,
-            values,
+            [
+                ("position", vec2(center[0], center[1])?),
+                ("fill", ink.clone()),
+                ("opacity", scalar(opacity, Unit::Number)?),
+            ],
+            Some(geometry),
         )
     }
 }
 
 fn work_units(kind: Kind, args: &OrdMap<String, Value>) -> Result<usize, String> {
     let count = match kind {
-        Kind::Polyline => required(args, "points")?.list()?.len(),
         Kind::Range | Kind::Histogram | Kind::Density | Kind::Ecdf => {
             required(args, "values")?.list()?.len()
         }
@@ -389,7 +370,6 @@ fn work_units(kind: Kind, args: &OrdMap<String, Value>) -> Result<usize, String>
     let sorting = count.max(1).ilog2() as usize + 1;
     let multiplier = match kind {
         Kind::Range => 4,
-        Kind::Polyline => 2,
         Kind::Line | Kind::Area => {
             if text(args, "interpolation", "linear")? == "monotone" {
                 integer(args, "subdivisions", 8, 64)?.saturating_add(4)
@@ -437,9 +417,6 @@ fn evaluate(
         .ok_or("unknown plot constructor")?;
     let max_work = usize::try_from(context.remaining_work).unwrap_or(usize::MAX);
     context.charge_work(work_units(kind, args)?)?;
-    if matches!(kind, Kind::Polyline) {
-        return native::make_element(name, args, context.module, context.identity, context.span);
-    }
     if matches!(kind, Kind::Range) {
         let bounds = plot::extent(
             &numbers(args, "values")?,
@@ -567,6 +544,7 @@ fn evaluate(
                         ("height", scalar((top - baseline).abs(), Unit::Length)?),
                         ("fill", ink.clone()),
                     ],
+                    None,
                 )?;
             }
         }
@@ -674,6 +652,7 @@ fn legend(chart: &mut Chart<'_>, args: &OrdMap<String, Value>) -> Result<(), Str
                 ("font_size", scalar(size, Unit::Length)?),
                 ("fill", color(args, "fill", "light2")?),
             ],
+            None,
         )?;
         let Value::Element(element) = chart.children.last_mut().expect("legend label") else {
             unreachable!()

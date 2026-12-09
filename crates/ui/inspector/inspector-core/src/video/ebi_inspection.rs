@@ -246,6 +246,7 @@ impl Node {
             Geometry::Line { .. } => ("Line", None),
             Geometry::Polygon { .. } => ("Polygon", None),
             Geometry::Polyline { .. } => ("Polyline", None),
+            Geometry::Path { .. } => ("Path", None),
             Geometry::Outline { .. } => ("Outline", None),
             Geometry::Text { text, .. } => (
                 "Text",

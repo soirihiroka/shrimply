@@ -99,3 +99,26 @@ float geometry_opacity(float2 position, uint draw_index) {
     return opacity;
 }
 
+
+
+struct Transparency {
+    float4 accumulated : SV_Target0;
+    float4 revealage : SV_Target1;
+};
+
+float4 spatial_opaque_color(float4 color) {
+    if (color.a < 1.0) {
+        discard;
+    }
+    return color;
+}
+
+Transparency spatial_translucent_color(float4 color, float depth) {
+    if (color.a <= 0.0 || color.a >= 1.0) {
+        discard;
+    }
+    let distance = 1.0 - depth;
+    let weight = 0.03 + 3.0 * distance * distance * distance;
+    Transparency result = {color * weight, float4(color.a)};
+    return result;
+}

@@ -120,26 +120,10 @@ float4 fragment(Vertex input) : SV_Target {
 
 [shader("fragment")]
 float4 spatial_opaque(Vertex input) : SV_Target {
-    let color = shade(input);
-    if (color.a < 1.0) {
-        discard;
-    }
-    return color;
+    return spatial_opaque_color(shade(input));
 }
-
-struct Transparency {
-    float4 accumulated : SV_Target0;
-    float4 revealage : SV_Target1;
-};
 
 [shader("fragment")]
 Transparency translucent(Vertex input) {
-    let color = shade(input);
-    if (color.a <= 0.0 || color.a >= 1.0) {
-        discard;
-    }
-    let distance = 1.0 - input.position.z;
-    let weight = 0.03 + 3.0 * distance * distance * distance;
-    Transparency result = {color * weight, float4(color.a)};
-    return result;
+    return spatial_translucent_color(shade(input), input.position.z);
 }

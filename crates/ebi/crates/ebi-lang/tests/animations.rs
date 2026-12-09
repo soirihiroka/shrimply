@@ -148,7 +148,7 @@ fn ambiguous_hierarchical_reveals_and_rotated_growth_fail_cleanly() {
         );
     }
     for source in [
-        "let shape=Line(end=[40pt, 0pt],rotation=90deg)\nshape.grow_from_center(duration=1s, ease=\"linear\")",
+        "let shape=Path(start=[0pt, 0pt],segments=[{to=[40pt, 0pt]}],rotation=90deg)\nshape.grow_from_center(duration=1s, ease=\"linear\")",
         "let shape=Box(width=64pt, height=64pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nshape.rotate_to(90deg, duration=1s, ease=\"linear\")\nshape.grow_from_center(duration=1s, ease=\"linear\")",
         "let shape=Box(width=64pt, height=64pt, fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\n<Animation absolute flow=\"sequence\">{shape.grow_from_center(duration=1s, ease=\"linear\") }</Animation>; shape.rotate_to(90deg, duration=1s, ease=\"linear\")",
     ] {

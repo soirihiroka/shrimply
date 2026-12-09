@@ -7,13 +7,13 @@ use lyon_tessellation::{
 };
 use panko::Color;
 
-mod corners;
 mod circular_arc;
+mod corners;
 mod loading_circle;
 mod path_measure;
 mod shaky;
+pub use circular_arc::{append_circular_arc, circular_arc};
 pub use corners::{Corners, box_contains, box_path};
-pub use circular_arc::circular_arc;
 pub use loading_circle::LoadingCircle;
 pub use lyon_path::math::Point;
 pub use lyon_path::{FillRule, LineCap, LineJoin, Path, path::Builder as PathBuilder};

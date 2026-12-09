@@ -397,7 +397,7 @@ fn portable_shaped_outlines_render_without_retaining_font_objects() {
 #[test]
 fn create_draws_a_line_segment_instead_of_fading_the_whole_line() {
     let scene = scene_in(
-        "let line=Line(end=[40pt, 0pt],width=4pt,fill=Color(\"red\"))\nline.create(duration=1s, ease=\"linear\")",
+        "let line=Path(start=[0pt, 0pt],segments=[{to=[40pt, 0pt]}],width=4pt,fill=Color(\"red\"))\nline.create(duration=1s, ease=\"linear\")",
         64,
         64,
     );
@@ -595,9 +595,13 @@ fn style_timing_and_viewport_hot_edits_reuse_paths_but_geometry_edits_do_not() {
 
 #[test]
 fn full_geometry_validation_rejects_nonfinite_path_measurements() {
-    let mut animation = scene_in("Animation(children=[Line(end=[1pt, 1pt])])", 64, 64)
-        .animation()
-        .clone();
+    let mut animation = scene_in(
+        "Animation(children=[Path(start=[0pt, 0pt],segments=[{to=[1pt, 1pt]}])])",
+        64,
+        64,
+    )
+    .animation()
+    .clone();
     animation.layers[0].element.geometry = ebi_core::Geometry::Line {
         end: ebi_core::Vec2 {
             values: [3e38, 3e38],

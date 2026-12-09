@@ -323,25 +323,31 @@ impl Checker<'_> {
                     ("unwrap", "default", Some(Type::Option(inner))) => inner,
                     _ => &parameter.ty,
                 };
-                if matches!(builtin.execute, prelude::Execution::Shader { .. })
-                    && parameter.name == "shader"
-                {
+                let mesh_stage =
+                    crate::textures::ShaderTarget::mesh_parameter(name, parameter.name);
+                let target = match builtin.execute {
+                    prelude::Execution::Shader { target } if parameter.name == "shader" => {
+                        Some(target)
+                    }
+                    _ => mesh_stage.map(crate::textures::ShaderTarget::Mesh),
+                };
+                if let Some(target) = target {
                     let ty = self.expression(value, env, None, variables)?;
                     let Type::Function(signature) = &ty else {
                         return Err(self.error(
                             "S106",
-                            "shader requires one declared pixel function",
+                            "shader requires a declared function",
                             value.span,
                         ));
                     };
-                    if !crate::textures::pixel_shader(signature) {
+                    if !target.accepts(signature) {
                         return Err(self.error(
                             "S106",
-                            format!("expected a shader taking one ShaderContext and returning Color, found {ty}; bind any other parameters by name before passing the function"),
+                            format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()),
                             value.span,
                         ));
                     }
-                    actuals.push(ty);
+                    actuals.push(mesh_stage.map_or(ty, |stage| stage.ty()));
                     continue;
                 }
                 let ty = self.expression(value, env, Some(expected), variables)?;

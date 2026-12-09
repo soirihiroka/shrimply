@@ -1,33 +1,22 @@
 # Shapes and Icons
 
+Use `Path` to draw lines, arcs, circles, and closed shapes. Every segment starts at the preceding endpoint. A line names its endpoint with `to`. An arc names its `center` and `sweep`. The distance from the current point to the center sets the radius. Positive angles sweep clockwise, negative angles sweep counterclockwise, and 360 degrees makes a full circle.
+
 ```ebi-demo-open
-let marker = <Box w-54 h-54 rounded-full fill="orange3" position={[-135pt, 0pt]} x_align={Align.Center} y_align={Align.Center}/>
-let triangle = <Polygon points={[[0pt,-40pt], [43pt,32pt], [-43pt,32pt]]} fill="purple3"/>
-let trail = <Polyline position={[130pt,0pt]} points={[[-34pt,22pt], [0pt,-26pt], [34pt,12pt]]} width={6pt} fill="blue2"/>
-let guide = <Line position={[0pt, 65pt]} end={[344pt, 0pt]} width={1pt} fill="light5"/>
-guide
-<Animation>
-    {marker.shift([0pt, -38pt], duration=1s)}
-    {triangle.rotate_to(180deg, duration=1s)}
-    {trail.scale_to(1.2, duration=1s)}
-</Animation>
-<Animation>
-    {marker.shift([0pt, 38pt], duration=1s)}
-    {triangle.rotate_to(360deg, duration=1s)}
-    {trail.scale_to(1, duration=1s)}
-</Animation>
+Path(start = [-52pt, -24pt], segments = [
+    {to = [0pt, -24pt]},
+    {center = [0pt, 0pt], sweep = 90deg},
+    {to = [24pt, 32pt]},
+], width = 6pt, cap = "round", fill = Color("blue2"))
+
+Path(position = [95pt, 0pt], start = [24pt, 0pt],
+    segments = [{center = [0pt, 0pt], sweep = 360deg}],
+    closed = true, fill = Color("purple3"))
 ```
 
-Change the polygon points or the path width. The dot is a square `Box` with `rounded-full`.
+An open path uses a 1pt stroke by default. Set `width` to change it. A closed path joins its first and last points and fills the enclosed area unless you set a stroke width. `cap` accepts `"butt"` (default), `"round"`, or `"square"`. `join` accepts `"round"` (default), `"bevel"`, or `"miter"`.
 
-| Element | Give it |
-| --- | --- |
-| `Box` | Width, height, and a fill. Add `rounded-lg` or `radius={12pt}` to round the corners. |
-| `Line` | An `end={[x, y]}` offset and a stroke `width`. |
-| `Polyline` | At least two `points` and a stroke `width`. |
-| `Polygon` | At least three `points`. Ebi closes the outline. |
-
-Use [colors and gradients](../types/colors.md) for fills and [animation methods](../animation.md#animation-methods) to move or reveal shapes.
+Use [colors and gradients](../types/colors.md) for the fill and [animation methods](../animation.md#animation-methods) to move or reveal paths. Use `Box` for rectangular elements that also need layout or rounded corners.
 
 ## Icons
 

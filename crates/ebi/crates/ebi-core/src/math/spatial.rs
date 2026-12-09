@@ -195,9 +195,11 @@ impl Op {
         let point = || vector_type(LEN, 3);
         let mut parameters = match self {
             Self::Mesh => vec![
-                ("points", points_type(3, Unit::Length), true),
-                ("triangles", list_type(vector_type(NUM, 3)), true),
+                ("points", points_type(3, Unit::Length), false),
+                ("triangles", list_type(vector_type(NUM, 3)), false),
                 ("normals", points_type(3, Unit::Number), false),
+                ("vertex_count", NUM, false),
+                ("triangle_count", NUM, false),
             ],
             Self::Transform => vec![
                 ("object", Series::input_type(), true),
@@ -244,6 +246,11 @@ impl Op {
         if matches!(self, Self::Sphere | Self::Torus | Self::Dot) {
             parameters.push(("smooth", Type::Bool, false));
         }
+        if self == Self::Mesh {
+            parameters.extend(
+                super::mesh_shader::Stage::ALL.map(|stage| (stage.parameter(), stage.ty(), false)),
+            );
+        }
         if self != Self::Transform {
             parameters.extend([
                 ("fill", crate::Paint::ty(), false),
@@ -260,6 +267,32 @@ impl Op {
     ) -> Result<Value, String> {
         let required = |key| args.get(key).ok_or_else(|| format!("missing {key}"));
         if self == Self::Mesh {
+            use super::mesh_shader::{Generator, Stage};
+            let fields = Generator::COUNTS
+                .into_iter()
+                .chain([
+                    Stage::GenerateVertices.parameter(),
+                    Stage::GenerateTriangles.parameter(),
+                ])
+                .filter_map(|key| args.get(key).map(|value| (key.to_owned(), value.clone())))
+                .collect::<imbl::OrdMap<_, _>>();
+            if !fields.is_empty() {
+                if ["points", "triangles", "normals"]
+                    .iter()
+                    .any(|key| args.contains_key(*key))
+                {
+                    return Err(
+                        "use GPU mesh generation arguments or explicit mesh geometry".into(),
+                    );
+                }
+                let generator = Generator::read(&Value::Record(fields))?;
+                reserve(cost(
+                    generator.vertex_count as usize + generator.triangle_count as usize,
+                ))?;
+                let mut args = args.clone();
+                args.insert("generator".into(), generator.value());
+                return mesh_value(Value::List(Vec::new().into()), args);
+            }
             let points = required("points")?;
             let normal_count = args
                 .get("normals")
@@ -304,6 +337,22 @@ impl Op {
             let [x, y, z] = vector("rotation", Unit::Angle)?.map(f64::to_radians);
             let rotation = DQuat::from_euler(EulerRot::XYZ, x, y, z);
             let scale = positive(args, "scale", 1.)?;
+            if ["vertex_shader", "fragment_shader", "generator"]
+                .iter()
+                .any(|key| matches!(fields.get(*key), Some(Value::Some(_))))
+            {
+                let mut model =
+                    super::mesh_shader::model(fields.get("model"))?.map(DVec3::from_array);
+                for axis in &mut model {
+                    *axis = rotation * (*axis * scale);
+                }
+                model[3] += translation;
+                fields.insert(
+                    "model".into(),
+                    vector_list(&model.map(|axis| axis.to_array()), Unit::Number)?,
+                );
+                return Ok(Value::Record(fields));
+            }
             if let Some(normals) = fields.get("normals")
                 && !normals.list()?.is_empty()
             {

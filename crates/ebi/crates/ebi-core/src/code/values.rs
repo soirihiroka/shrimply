@@ -34,6 +34,7 @@ pub enum Native {
     TextCursor,
     Material(crate::material::Op),
     Effect(crate::effect::Op),
+    MeshShader(crate::math::mesh_shader::Stage),
 }
 impl Native {
     pub const CODE_VALUES: &'static [Self] = &[
@@ -71,6 +72,11 @@ impl Native {
             .into_iter()
             .chain(Self::CODE_VALUES.iter().copied())
             .chain(crate::material::Op::ALL.into_iter().map(Self::Material))
+            .chain(
+                crate::math::mesh_shader::Stage::ALL
+                    .into_iter()
+                    .map(Self::MeshShader),
+            )
             .chain(crate::effect::Op::ALL.into_iter().map(Self::Effect))
             .chain(plot::Op::ALL.into_iter().map(Self::Plot))
             .find(|operation| operation.name() == name)
@@ -84,6 +90,7 @@ impl Native {
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
             Self::Material(operation) => operation.declaration(),
+            Self::MeshShader(stage) => stage.declaration(),
             Self::Effect(operation) => operation.declaration(),
             Self::Texture(operation) => operation.declaration(),
             Self::Plot(operation) => operation.declaration(),
@@ -131,6 +138,7 @@ impl Native {
         let num = Type::Numeric(Unit::Number);
         match self {
             Self::Material(operation) => operation.signature(),
+            Self::MeshShader(stage) => stage.signature(),
             Self::Effect(operation) => operation.signature(),
             Self::Texture(operation) => operation.signature(),
             Self::Plot(operation) => operation.signature(),
@@ -222,7 +230,7 @@ impl Native {
     fn work(self, args: &imbl::OrdMap<String, Value>) -> Result<usize, String> {
         match self {
             Self::Texture(_) => unreachable!("texture work is reserved by atomic evaluate"),
-            Self::Material(crate::material::Op::Shader) => args
+            Self::Material(crate::material::Op::Shader) | Self::MeshShader(_) => args
                 .get("work")
                 .ok_or("a compiled material shader needs work evidence")?
                 .number()?
@@ -248,7 +256,10 @@ impl Native {
             Self::String(operation) => return operation.evaluate(args, reserve),
             _ => {}
         }
-        let shader_bytes = if self == Self::Material(crate::material::Op::Shader) {
+        let shader_bytes = if matches!(
+            self,
+            Self::Material(crate::material::Op::Shader) | Self::MeshShader(_)
+        ) {
             args.get("wgsl")
                 .ok_or("a compiled material shader needs source")?
                 .string()?
@@ -266,6 +277,7 @@ impl Native {
     pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
         match self {
             Self::Material(operation) => return operation.execute(args),
+            Self::MeshShader(stage) => return stage.compile(args),
             Self::Effect(operation) => return operation.execute(args),
             Self::Texture(operation) => return operation.execute(args),
             Self::Plot(operation) => return operation.evaluate(args, |_| Ok(())),

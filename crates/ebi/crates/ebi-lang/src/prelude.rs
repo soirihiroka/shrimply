@@ -336,42 +336,33 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::element),
         native_types::fixed,
     );
-    let mut params = common();
+    use ebi_core::{math::path, paint::StrokeStyle};
+    let mut params = vec![
+        p("start", path::point_type(), true),
+        p("segments", path::segments_type(), true),
+    ];
+    params.extend(common());
+    params
+        .iter_mut()
+        .find(|parameter| parameter.name == "width")
+        .expect("element width")
+        .ty = length.clone();
     params.extend([
+        p("closed", Bool, false),
         p(
-            "end",
-            List(
-                Box::new(Numeric(Dimension::Length)),
-                ebi_core::ListLength::Exact(2),
-            ),
-            true,
+            "cap",
+            Type::string_choices(StrokeStyle::CAPS.map(|(name, _)| name)),
+            false,
         ),
-        p("width", length.clone(), false),
+        p(
+            "join",
+            Type::string_choices(StrokeStyle::JOINS.map(|(name, _)| name)),
+            false,
+        ),
     ]);
     add(
-        "Line",
-        "Draw a line segment with a configurable stroke.",
-        params,
-        Element,
-        false,
-        Execution::Native(native::element),
-        native_types::fixed,
-    );
-    let mut params = common();
-    params.push(p(
-        "points",
-        List(
-            Box::new(List(
-                Box::new(Numeric(Dimension::Length)),
-                ebi_core::ListLength::Exact(2),
-            )),
-            ebi_core::ListLength::Unknown,
-        ),
-        true,
-    ));
-    add(
-        "Polygon",
-        "Draw a closed shape from points with configurable fill and stroke.",
+        "Path",
+        "Draw a continuous stroke of connected straight and circular segments.",
         params,
         Element,
         false,
@@ -984,6 +975,18 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             Plain(Type::Shader),
             "A shader whose texture resolution is set by the Image that displays it.",
         ));
+        out.insert("VertexContext", TypeDeclaration::new(
+            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Vertex)),
+            "The object-space position and normal of a mesh vertex."));
+        out.insert("FragmentContext", TypeDeclaration::new(
+            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Fragment)),
+            "The interpolated object-space position and normal of a mesh fragment."));
+        out.insert("MeshIndex", TypeDeclaration::new(
+            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::GenerateVertices)),
+            "The output index and vertex and triangle counts for a GPU mesh generator."));
+        out.insert("MeshVertex", TypeDeclaration::new(
+            Plain(crate::textures::ShaderTarget::Mesh(ebi_core::math::mesh_shader::Stage::GenerateVertices).result()),
+            "The object-space position and normal produced by a mesh generator."));
         out.insert("ShaderContext", TypeDeclaration::new(
             Plain(crate::textures::context_type()),
             "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI.",

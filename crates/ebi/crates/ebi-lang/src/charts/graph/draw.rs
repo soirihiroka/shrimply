@@ -665,6 +665,7 @@ impl<'a> AxisStyle<'a> {
                 ("font_size", scalar(self.size, Unit::Length)?),
                 ("fill", self.ink.clone()),
             ],
+            None,
         )
     }
 }

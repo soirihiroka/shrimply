@@ -20,6 +20,10 @@ fn compile() {
             "geometry",
             &["vertex", "fragment", "spatial_opaque", "translucent"][..],
         ),
+        (
+            "mesh_geometry",
+            &["mesh_vertex", "mesh_opaque", "mesh_translucent"][..],
+        ),
         ("stroke", &["stroke_vertex", "stroke_fragment"][..]),
         ("transparency", &["vertex", "fragment"][..]),
         ("backdrop_blur", &["vertex", "fragment"][..]),
@@ -49,4 +53,5 @@ fn compile() {
         }
     }
     shader_adapter::write(&output);
+    shader_adapter::write_mesh(&output);
 }

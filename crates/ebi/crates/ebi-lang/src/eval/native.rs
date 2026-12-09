@@ -85,6 +85,30 @@ impl Runtime<'_, '_> {
             .map(|v| v.name.to_string())
             .collect::<Vec<_>>();
         let mut args = order_values(&arguments, &params);
+        if name == "Mesh3D" {
+            for stage in ebi_core::math::mesh_shader::Stage::ALL {
+                if let Some(callback) = args.remove(stage.parameter()) {
+                    let program = self.shader_program(
+                        &callback,
+                        span,
+                        crate::textures::ShaderTarget::Mesh(stage),
+                    )?;
+                    let arguments = self.shader_arguments(program, span)?;
+                    let mut work = 0;
+                    let value = ebi_core::code::values::Native::MeshShader(stage)
+                        .evaluate(&arguments, |cost| {
+                            if cost.bytes > self.limits.data.max_bytes {
+                                return Err("mesh shader exceeds the host byte budget".into());
+                            }
+                            work = cost.work as u64;
+                            Ok(())
+                        })
+                        .map_err(|error| self.error("S170", error, span))?;
+                    self.charge_native_work(work, span)?;
+                    args.insert(stage.parameter().into(), value);
+                }
+            }
+        }
         if matches!(builtin.execute, prelude::Execution::List) {
             return self.list_function(builtin, &args, span);
         }
@@ -327,18 +351,7 @@ impl Runtime<'_, '_> {
                 if target == crate::textures::ShaderTarget::Source {
                     return Ok(program.source);
                 }
-                args.insert("wgsl".into(), program.source);
-                args.extend(
-                    program
-                        .settings
-                        .map(|(name, value)| (name.to_owned(), value)),
-                );
-                self.observe_bound_signals(&program.bound);
-                let mut inputs = Values::new();
-                for (name, value) in program.bound {
-                    inputs.insert(name, self.sample_signal(value, span)?);
-                }
-                args.insert("inputs".into(), Value::Record(inputs));
+                args.extend(self.shader_arguments(program, span)?);
                 crate::native::configuration
             }
             _ => unreachable!("registered host operation was handled above"),

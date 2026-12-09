@@ -40,7 +40,19 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
                         .into_iter()
                         .map(projection::native::Op::Spatial),
                 )
-                .map(|operation| native::configuration_builtin(Native::Plot(operation))),
+                .map(|operation| {
+                    let mut builtin = native::configuration_builtin(Native::Plot(operation));
+                    for parameter in &mut builtin.parameters {
+                        if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(
+                            builtin.name,
+                            parameter.name,
+                        ) {
+                            parameter.ty =
+                                crate::textures::ShaderTarget::Mesh(stage).function_type();
+                        }
+                    }
+                    builtin
+                }),
         )
 }
 

@@ -562,6 +562,12 @@ impl Runtime<'_, '_> {
                 self.graph_node(Node::Index{list,index},expr.span)
             }
             ExprKind::Member(base,name)=>{
+                let mut names = BTreeSet::new();
+                dependencies(base, &mut names);
+                if names.iter().any(|name| locals.contains_key(name)) {
+                    let record = self.lower_expression(base, env, locals, depth + 1)?;
+                    return self.graph_node(Node::Field { record, name: name.clone() }, expr.span);
+                }
                 if let ExprKind::Name(alias)=&base.kind && let Some(Binding::Module(module))=env.get(alias){let binding=self.globals.get(module).and_then(|scope|scope.get(name)).cloned().ok_or_else(||self.error("S120",format!("module '{alias}' has no export '{name}'"),expr.span))?;return self.lower_binding(&binding,expr.span,depth);}
                 match self.expression(base,env)? {
                     Value::Record(fields) if !self.signal_in(base,env)=>{
@@ -591,19 +597,17 @@ impl Runtime<'_, '_> {
                     if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
                         let mut arguments = BTreeMap::new();
                         for (name, value) in supplied {
-                            if let prelude::Execution::Shader { target } = call.builtin.execute
+                            if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(call.builtin.name, name) {
+                                let fields = self.lower_shader_arguments(crate::textures::ShaderTarget::Mesh(stage), value, env, locals, depth)?;
+                                let node = self.graph_node(Node::NativeConfig {
+                                    operation: ebi_core::code::values::Native::MeshShader(stage), arguments: fields,
+                                }, expr.span)?;
+                                arguments.insert(name.into(), node);
+                            } else if let prelude::Execution::Shader { target } = call.builtin.execute
                                 && target != crate::textures::ShaderTarget::Source
                                 && name == "shader"
                             {
-                                let callback = self.expression(value, env)?;
-                                let program = self.shader_program(&callback, expr.span, target)?;
-                                for (name, value) in std::iter::once(("wgsl", program.source)).chain(program.settings) {
-                                    arguments.insert(name.into(), self.graph_node(Node::Constant(value), expr.span)?);
-                                }
-                                let fields = program.bound.into_iter()
-                                    .map(|(name, bound)| self.lower_binding(&Binding::Value(bound), value.span, depth + 1).map(|node| (name, node)))
-                                    .collect::<Result<BTreeMap<_, _>, _>>()?;
-                                arguments.insert("inputs".into(), self.graph_node(Node::Record { fields }, value.span)?);
+                                arguments.extend(self.lower_shader_arguments(target, value, env, locals, depth)?);
                             } else {
                                 arguments.insert(name.to_owned(), self.lower_expression(value, env, locals, depth + 1)?);
                             }
@@ -646,6 +650,86 @@ impl Runtime<'_, '_> {
             _=>Err(self.error("S140","this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let",expr.span)),
         }
     }
+    fn lower_shader_arguments(
+        &mut self,
+        target: crate::textures::ShaderTarget,
+        value: &Expr,
+        env: &Env,
+        locals: &BTreeMap<String, NodeId>,
+        depth: usize,
+    ) -> Result<BTreeMap<String, NodeId>, Diagnostic> {
+        let mut names = BTreeSet::new();
+        dependencies(value, &mut names);
+        let mut scope = env.clone();
+        let mut live_inputs = BTreeMap::new();
+        if names.iter().any(|name| locals.contains_key(name)) {
+            {
+                let mut sampler = self
+                    .animation
+                    .reactive
+                    .sampler(self.cursor)
+                    .map_err(|error| self.error("S140", error, value.span))?;
+                for (name, node) in names
+                    .iter()
+                    .filter_map(|name| locals.get(name).map(|node| (name, *node)))
+                {
+                    let sample = sampler
+                        .value(node)
+                        .map_err(|error| self.error("S140", error, value.span))?;
+                    scope.insert(name.clone(), Binding::Value(sample));
+                }
+            }
+            if let ExprKind::Call { args, .. } = &value.kind {
+                for (name, argument) in args.iter() {
+                    let mut dependencies_of_argument = BTreeSet::new();
+                    dependencies(argument, &mut dependencies_of_argument);
+                    if let Some(name) = name
+                        && dependencies_of_argument
+                            .iter()
+                            .any(|name| locals.contains_key(name))
+                    {
+                        live_inputs.insert(
+                            name.clone(),
+                            self.lower_expression(argument, env, locals, depth + 1)?,
+                        );
+                    }
+                }
+            }
+        }
+        let callback = self.expression(value, &scope)?;
+        let program = self.shader_program(&callback, value.span, target)?;
+        let mut arguments = BTreeMap::new();
+        for (name, setting) in std::iter::once(("wgsl", program.source)).chain(program.settings) {
+            arguments.insert(
+                name.into(),
+                self.graph_node(Node::Constant(setting), value.span)?,
+            );
+        }
+        let fields = program
+            .bound
+            .into_iter()
+            .map(|(name, input)| {
+                let node = match live_inputs.remove(&name) {
+                    Some(node) => Ok(node),
+                    None => self.lower_binding(&Binding::Value(input), value.span, depth + 1),
+                }?;
+                Ok((name, node))
+            })
+            .collect::<Result<BTreeMap<_, _>, Diagnostic>>()?;
+        if !live_inputs.is_empty() {
+            return Err(self.error(
+                "S140",
+                "bind live shader arguments directly on the shader function",
+                value.span,
+            ));
+        }
+        arguments.insert(
+            "inputs".into(),
+            self.graph_node(Node::Record { fields }, value.span)?,
+        );
+        Ok(arguments)
+    }
+
     fn lower_function(
         &mut self,
         key: &str,
@@ -791,6 +875,7 @@ pub(super) fn property_name(name: &str) -> Option<Property> {
         "overflow_x" => Property::OverflowX,
         "overflow_y" => Property::OverflowY,
         "rotation" => Property::Rotation,
+        "segments" => Property::PathSegments,
         "scale" => Property::Scale,
         "opacity" => Property::Opacity,
         "fill" => Property::Fill,

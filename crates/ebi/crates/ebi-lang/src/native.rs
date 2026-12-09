@@ -451,9 +451,27 @@ pub(crate) fn make_element(
             .ok_or_else(|| format!("missing argument '{name}'"))
     };
     let geometry = match name {
-        "Circle" => Geometry::Circle {
-            radius: positive(args, "radius", Fraction::from(32))?,
-        },
+        "Path" => {
+            let start = required("start")?.vec2()?;
+            let segments = math::path::parse(required("segments")?)?;
+            let closed = args
+                .get("closed")
+                .map(Value::boolean)
+                .transpose()?
+                .unwrap_or(false);
+            let bounds = math::path::bounds(&math::path::build(start, &segments, closed)?);
+            Geometry::Path {
+                start,
+                segments: Arc::new(segments),
+                closed,
+                bounds,
+                width: if closed && !args.contains_key("width") {
+                    None
+                } else {
+                    Some(positive(args, "width", Fraction::from(1))?)
+                },
+            }
+        }
         "Box" => Geometry::Box {
             children: args
                 .get("children")
@@ -473,53 +491,6 @@ pub(crate) fn make_element(
                 .unwrap_or_default(),
             radius: CornerRadius::default(),
         },
-        "Line" => {
-            let end = required("end")?.vec2()?;
-            if end.unit != ebi_core::Unit::Length {
-                return Err("Line end must be a parent-local pt offset".into());
-            }
-            Geometry::Line {
-                end,
-                width: positive(args, "width", Fraction::from(1))?,
-            }
-        }
-        "Polygon" | "Polyline" => {
-            let points = required("points")?
-                .list()?
-                .iter()
-                .map(Value::vec2)
-                .collect::<Result<Vec<_>, _>>()?;
-            if name == "Polyline" && points.len() > math::chart::plot::MAX_POINTS {
-                return Err(format!(
-                    "Polyline supports at most {} points",
-                    math::chart::plot::MAX_POINTS
-                ));
-            }
-            let minimum = if name == "Polyline" { 2 } else { 3 };
-            if points.len() < minimum {
-                return Err(format!("{name} requires at least {minimum} points"));
-            }
-            if points.iter().any(|p| p.unit != ebi_core::Unit::Length) {
-                return Err(format!("{name} vertices must be local pt offsets"));
-            }
-            if points
-                .iter()
-                .flat_map(|point| point.values)
-                .any(|value| !value.is_finite())
-            {
-                return Err(format!("{name} coordinates must be finite"));
-            }
-            if name == "Polyline" {
-                Geometry::Polyline {
-                    points: points.into(),
-                    width: positive(args, "width", Fraction::from(1))?,
-                }
-            } else {
-                Geometry::Polygon {
-                    points: points.into(),
-                }
-            }
-        }
         "Text" => {
             let Value::Font(font) = required("font")? else {
                 return Err(
@@ -686,7 +657,8 @@ pub(crate) fn make_element_with_geometry(
             .map(Value::boolean)
             .transpose()?
             .unwrap_or(false),
-        width: if matches!(name, "Line" | "Polyline") {
+        stroke_style: ebi_core::paint::StrokeStyle::from_values(args.get("cap"), args.get("join"))?,
+        width: if name == "Path" {
             None
         } else {
             args.get("width").map(Value::number).transpose()?

@@ -21,6 +21,75 @@ pub struct Stroke {
     pub paint: Paint,
     pub width: Fraction,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineJoin {
+    #[default]
+    Round,
+    Bevel,
+    Miter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrokeStyle {
+    pub cap: LineCap,
+    pub join: LineJoin,
+}
+
+impl StrokeStyle {
+    pub const CAPS: [(&'static str, LineCap); 3] = [
+        ("butt", LineCap::Butt),
+        ("round", LineCap::Round),
+        ("square", LineCap::Square),
+    ];
+    pub const JOINS: [(&'static str, LineJoin); 3] = [
+        ("round", LineJoin::Round),
+        ("bevel", LineJoin::Bevel),
+        ("miter", LineJoin::Miter),
+    ];
+
+    pub fn from_values(cap: Option<&Value>, join: Option<&Value>) -> Result<Self, String> {
+        fn parse<T: Copy + Default>(
+            value: Option<&Value>,
+            choices: &[(&str, T)],
+        ) -> Result<T, String> {
+            let Some(value) = value else {
+                return Ok(T::default());
+            };
+            let name = value.string()?;
+            choices
+                .iter()
+                .find_map(|(key, value)| (*key == name).then_some(*value))
+                .ok_or_else(|| format!("unknown stroke style {name:?}"))
+        }
+        Ok(Self {
+            cap: parse(cap, &Self::CAPS)?,
+            join: parse(join, &Self::JOINS)?,
+        })
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn outset(self, width: f64, joined: bool) -> f64 {
+        if joined && self.join == LineJoin::Miter {
+            width / 2. * f64::from(ika::draw::StrokeOptions::DEFAULT_MITER_LIMIT)
+        } else if self.cap == LineCap::Square {
+            width
+        } else {
+            width / 2.
+        }
+    }
+}
 impl From<Color> for Paint {
     fn from(color: Color) -> Self {
         Self::Solid(color)

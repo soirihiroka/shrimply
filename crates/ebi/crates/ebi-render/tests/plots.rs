@@ -9,7 +9,7 @@ fn batched_curves_render_and_reveal_without_closing_the_path() {
         "main.ebi",
         r#"
 bg(Color("transparent"))
-let p=Polyline(points=[[-30pt, 20pt],[0pt, -20pt],[30pt, 20pt]],width=3pt,fill=Color("blue3"))
+let p=Path(start=[-30pt, 20pt],segments=[{to=[0pt, -20pt]},{to=[30pt, 20pt]}],width=3pt,fill=Color("blue3"))
 p.create(duration=1s, ease="linear")
 wait(1s)
 "#,
@@ -24,7 +24,7 @@ wait(1s)
     .unwrap();
     assert!(matches!(
         prepared.animation.layers[0].element.geometry.as_ref(),
-        Geometry::Polyline { .. }
+        Geometry::Path { .. }
     ));
     let mut renderer = Renderer::default();
     let scene = renderer.prepare(prepared.animation).unwrap();

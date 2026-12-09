@@ -769,6 +769,25 @@ impl Checker<'_> {
                 self.validate_template(result, variables, depth + 1, span)?
             }
             TypeExpr::Named(name, args) => {
+                if name != "List"
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg.argument().1, TypeExpr::NumericArgument(_)))
+                {
+                    crate::ast::type_argument_slots(args, &["min", "max", "step"])
+                        .map_err(|message| self.error("S105", message, span))?;
+                    return if self.validate_template(
+                        &TypeExpr::Named(name.clone(), vec![]),
+                        variables,
+                        depth + 1,
+                        span,
+                    )? {
+                        Ok(true)
+                    } else {
+                        self.resolve(expr, variables, depth + 1, span)
+                            .map(|_| false)
+                    };
+                }
                 if matches!(
                     prelude::types()
                         .get(name.as_str())
@@ -969,7 +988,7 @@ impl Checker<'_> {
                     let [min, max, step] = slots.as_slice() else {
                         unreachable!("three numeric parameters")
                     };
-                    let bound = |arg| match arg {
+                    let bound = |arg: Option<&TypeExpr>| match arg {
                         Some(TypeExpr::NumericArgument(number)) => Ok(Some(*number)),
                         Some(_) => Err(self.error(
                             "S106",

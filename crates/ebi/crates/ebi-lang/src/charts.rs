@@ -293,6 +293,7 @@ impl<'a> Chart<'a> {
         name: &str,
         key: &str,
         values: impl IntoIterator<Item = (&'static str, Value)>,
+        geometry: Option<Geometry>,
     ) -> Result<(), String> {
         if self.children.len() + 1 >= self.max_elements {
             return Err(format!(
@@ -306,7 +307,18 @@ impl<'a> Chart<'a> {
             "id".into(),
             Value::String(format!("{}/{}", self.id, key).into()),
         );
-        let mut shape = native::make_element(name, &args, self.module, self.identity, self.span)?;
+        let mut shape = if let Some(geometry) = geometry {
+            native::make_element_with_geometry(
+                name,
+                &args,
+                geometry,
+                self.module,
+                self.identity,
+                self.span,
+            )?
+        } else {
+            native::make_element(name, &args, self.module, self.identity, self.span)?
+        };
         if name == "Box" {
             let Value::Element(element) = &mut shape else {
                 unreachable!()
@@ -328,15 +340,17 @@ impl<'a> Chart<'a> {
         opacity: f64,
     ) -> Result<(), String> {
         self.shape(
-            "Line",
+            "Path",
             key,
             [
                 ("position", vec2((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)?),
-                ("end", vec2(b[0] - a[0], b[1] - a[1])?),
-                ("width", scalar(width, Unit::Length)?),
                 ("fill", color.clone()),
                 ("opacity", scalar(opacity, Unit::Number)?),
             ],
+            Some(Geometry::Line {
+                end: vec2(b[0] - a[0], b[1] - a[1])?.vec2()?,
+                width: math::from_f64(positive(width, "width")?)?,
+            }),
         )
     }
     fn finish(self) -> Result<Value, String> {
@@ -482,7 +496,7 @@ pub(crate) fn evaluate(
                 ));
             }
             let radius = positive(num(args, "radius", 2.)?, "radius")?;
-            let radius = scalar(radius, Unit::Length)?;
+            let radius = math::from_f64(radius)?;
             let point_opacity = scalar(num(args, "point_opacity", 1.)?, Unit::Number)?;
             let keys = args.get("keys").map(Value::list).transpose()?;
             if keys.is_some_and(|v| v.len() != rows.len()) {
@@ -507,14 +521,14 @@ pub(crate) fn evaluate(
                 })()
                 .map_err(|e| format!("Scatter row {}: {e}", index + 1))?;
                 chart.shape(
-                    "Circle",
+                    "Path",
                     &format!("point/{key}"),
                     [
                         ("position", vec2(point[0], point[1])?),
-                        ("radius", radius.clone()),
                         ("opacity", point_opacity.clone()),
                         ("fill", ink.clone()),
                     ],
+                    Some(Geometry::Circle { radius }),
                 )?;
             }
         }
@@ -730,6 +744,7 @@ fn axis(
                 ("font_size", scalar(size, Unit::Length)?),
                 ("fill", ink.clone()),
             ],
+            None,
         )?;
         let Value::Element(last) = chart.children.last_mut().expect("label") else {
             unreachable!()
@@ -774,6 +789,7 @@ fn axis(
                 ("position", vec2(x, y)?),
                 ("fill", ink.clone()),
             ],
+            None,
         )?;
     }
     Ok(())

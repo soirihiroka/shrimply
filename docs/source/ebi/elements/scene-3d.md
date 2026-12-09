@@ -45,3 +45,22 @@ Solids and indexed meshes are shaded by default. Use `smooth=true` on `Sphere`, 
 `ThreeDAxes.frame()`, `ax.plot_surface(f)`, and `ax.plot_parametric_curve(f)` produce objects for the same `Scene3D`. Use `ax.c2p([x, y, z])` to place solids at data coordinates. See [3D plots](charts/3d-plots.md) for camera transitions, surfaces, streamlines, and vector fields.
 
 To make an upright label follow a point in the scene, use `project3d(point, camera, depth=depth)` for its 2D position. Place a label directly in the canvas to keep its position independent of the camera.
+
+## Mesh shaders
+
+```ebi-demo-open
+fn stretch(ctx: VertexContext): List<Length, 3> {
+    let p = ctx.position
+    return [p[0], p[1], p[2] * 1.4]
+}
+
+fn shade(ctx: FragmentContext): Color {
+    let light = 0.25 + 0.75 * max(0, ctx.normal[0] * 0.6 + ctx.normal[2] * 0.8)
+    return Rgb(0.3 * light, 0.7 * light, light)
+}
+
+let ball = Sphere(radius=54pt, smooth=true)
+<Scene3D>
+    {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
+</Scene3D>
+```
