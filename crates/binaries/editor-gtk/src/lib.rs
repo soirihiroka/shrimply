@@ -1113,38 +1113,29 @@ fn header_bar(
                 button.clone().upcast(),
                 session.property_clipboard.clone(),
             );
-            let toolbar = adw::ToolbarView::new();
             let pages = gtk::Stack::builder().vhomogeneous(false).build();
             let info = inspector::project_info(session.project.clone(), &session.player_state);
             pages.add_named(&content, Some(inspector::SETTINGS_PAGE.0));
             pages.add_named(&info, Some(inspector::INFO_PAGE.0));
-            let mut tabs = vec![inspector::SETTINGS_PAGE, inspector::INFO_PAGE];
-            if history_supported
-                && let Ok(Some(workspace)) =
+            let history = history_supported
+                && if let Ok(Some(workspace)) =
                     shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
-            {
-                let history =
-                    project_history::page(workspace, &window, session.preferences.clone());
-                pages.add_named(&history, Some("history"));
-                tabs.push(("history", "History"));
-            }
-            let toggles = tabs.into_iter().map(|(name, label)| {
-                adw::Toggle::builder()
-                    .name(name)
-                    .label(tr!(label).as_ref())
-                    .build()
-            });
-            let tabs = shrimply_components_gtk::ui::stack_tabs(&pages, toggles);
-            tabs.set_margin_top(0);
-            tabs.set_margin_bottom(0);
-            toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&tabs).build());
-            toolbar.set_content(Some(&pages));
-            let window_dialog = adw::Dialog::builder()
-                .title(tr!("Project").as_ref())
-                .content_width(480)
-                .content_height(560)
-                .child(&toolbar)
-                .build();
+                {
+                    let history =
+                        project_history::page(workspace, &window, session.preferences.clone());
+                    pages.add_named(&history, Some("history"));
+                    true
+                } else {
+                    false
+                };
+            let navigation = shrimply_preferences_gtk::project_navigation("", history);
+            let window_dialog = shrimply_preferences_gtk::page::CategoryDialog::new(
+                &navigation,
+                &pages,
+                move |query| shrimply_preferences_gtk::project_navigation(query, history),
+                |_, _| {},
+            )
+            .dialog;
             dialog.set(Some(&window_dialog));
             window_dialog.present(Some(&window));
         }

@@ -321,6 +321,255 @@ pub(crate) fn alert(parent: &adw::Dialog, title: &str, body: &str, close: &str) 
     alert.present(Some(parent));
 }
 
+/// The native navigation and search shell for application and project settings.
+pub struct CategoryDialog {
+    pub dialog: adw::Dialog,
+    pub header: adw::HeaderBar,
+    navigation: gtk::Stack,
+    results: gtk::ListBox,
+    current_results: Rc<RefCell<Value>>,
+}
+
+impl CategoryDialog {
+    pub fn new(
+        document: &Value,
+        pages: &gtk::Stack,
+        search: impl Fn(&str) -> Value + 'static,
+        reveal: impl Fn(usize, &Value) + 'static,
+    ) -> Self {
+        let title = text(&document["title"]);
+        let dialog = adw::Dialog::builder()
+            .title(title)
+            .content_width(880)
+            .content_height(620)
+            .width_request(360)
+            .height_request(240)
+            .build();
+        let categories = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        let results = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        let page_models = items(&document["controls"]);
+        for model in page_models {
+            let row = adw::ActionRow::builder()
+                .title(text(&model["label"]))
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name(text(&model["icon"])));
+            categories.append(&row);
+        }
+        categories.select_row(categories.row_at_index(0).as_ref());
+
+        let navigation = gtk::Stack::new();
+        for (name, list) in [("categories", &categories), ("results", &results)] {
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(list)
+                .build();
+            navigation.add_named(&scroll, Some(name));
+        }
+
+        let sidebar = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        sidebar.add_top_bar(&header);
+        sidebar.set_content(Some(&navigation));
+        let sidebar_page = adw::NavigationPage::builder()
+            .title(title)
+            .child(&sidebar)
+            .build();
+        let content = adw::ToolbarView::new();
+        let content_header = adw::HeaderBar::new();
+        content.add_top_bar(&content_header);
+        content.set_content(Some(pages));
+        let page = adw::NavigationPage::builder()
+            .title(text(&page_models[0]["label"]))
+            .child(&content)
+            .build();
+        let split = adw::NavigationSplitView::builder()
+            .sidebar(&sidebar_page)
+            .content(&page)
+            .min_sidebar_width(210.0)
+            .max_sidebar_width(244.0)
+            .build();
+
+        let models = page_models
+            .iter()
+            .map(|model| {
+                (
+                    text(&model["id"]).to_owned(),
+                    text(&model["label"]).to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let select = {
+            let split = split.downgrade();
+            let categories = categories.downgrade();
+            let pages = pages.clone();
+            move |index: usize| {
+                let (id, title) = &models[index];
+                pages.set_visible_child_name(id);
+                page.set_title(title);
+                if let Some(categories) = categories.upgrade() {
+                    categories.select_row(categories.row_at_index(index as i32).as_ref());
+                }
+                if let Some(split) = split.upgrade() {
+                    split.set_show_content(true);
+                }
+            }
+        };
+        categories.connect_row_activated({
+            let select = select.clone();
+            move |_, row| select(row.index() as usize)
+        });
+
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            550.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        dialog.add_breakpoint(narrow);
+        dialog.set_child(Some(&split));
+
+        let current_results = Rc::new(RefCell::new(Value::Null));
+        let ids = page_models
+            .iter()
+            .map(|page| page["id"].clone())
+            .collect::<Vec<_>>();
+        results.connect_row_activated({
+            let current = current_results.clone();
+            move |_, row| {
+                let result = current.borrow()[row.index() as usize].clone();
+                if let Some(index) = ids.iter().position(|id| *id == result["category"]) {
+                    select(index);
+                    reveal(index, &result);
+                }
+            }
+        });
+
+        let search_model = &document["search"];
+        let placeholder = text(&search_model["placeholder"]);
+        let entry = gtk::SearchEntry::builder()
+            .placeholder_text(placeholder)
+            .hexpand(true)
+            .build();
+        let search_bar = gtk::SearchBar::builder().child(&entry).build();
+        search_bar.connect_entry(&entry);
+        let button = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text(placeholder)
+            .css_classes(["flat"])
+            .build();
+        header.pack_start(&button);
+        search_bar
+            .bind_property("search-mode-enabled", &button, "active")
+            .bidirectional()
+            .build();
+        sidebar.add_top_bar(&search_bar);
+
+        let find = gtk::ShortcutController::new();
+        find.set_scope(gtk::ShortcutScope::Managed);
+        find.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>f"),
+            Some(gtk::CallbackAction::new({
+                let split = split.downgrade();
+                let search_bar = search_bar.downgrade();
+                let entry = entry.downgrade();
+                move |_, _| {
+                    if let (Some(split), Some(search_bar), Some(entry)) =
+                        (split.upgrade(), search_bar.upgrade(), entry.upgrade())
+                    {
+                        split.set_show_content(false);
+                        search_bar.set_search_mode(true);
+                        entry.grab_focus();
+                    }
+                    glib::Propagation::Stop
+                }
+            })),
+        ));
+        dialog.add_controller(find);
+
+        let shell = Self {
+            dialog,
+            header: content_header,
+            navigation,
+            results,
+            current_results,
+        };
+        entry.connect_search_changed({
+            let update = shell.search_update();
+            move |entry| update(&search(entry.text().as_str()))
+        });
+        entry.connect_activate({
+            let results = shell.results.downgrade();
+            move |_| {
+                if let Some(row) = results
+                    .upgrade()
+                    .and_then(|list| list.row_at_index(0))
+                    .filter(|row| row.is_activatable())
+                {
+                    row.activate();
+                }
+            }
+        });
+        shell
+    }
+
+    fn search_update(&self) -> impl Fn(&Value) + use<> {
+        let navigation = self.navigation.downgrade();
+        let results = self.results.downgrade();
+        let current = self.current_results.clone();
+        move |document| {
+            let next = &document["search_results"];
+            if *current.borrow() == *next {
+                return;
+            }
+            current.replace(next.clone());
+            let (Some(navigation), Some(results)) = (navigation.upgrade(), results.upgrade())
+            else {
+                return;
+            };
+            results.remove_all();
+            if let Some(matches) = next.as_array() {
+                for result in matches {
+                    let row = adw::ActionRow::builder()
+                        .title(text(&result["label"]))
+                        .subtitle(text(&result["context"]))
+                        .use_markup(false)
+                        .activatable(true)
+                        .build();
+                    row.add_prefix(&gtk::Image::from_icon_name(text(&result["icon"])));
+                    results.append(&row);
+                }
+                if matches.is_empty() {
+                    let label = gtk::Label::builder()
+                        .label(text(&document["search"]["empty"]))
+                        .wrap(true)
+                        .margin_top(16)
+                        .build();
+                    results.append(
+                        &gtk::ListBoxRow::builder()
+                            .activatable(false)
+                            .focusable(false)
+                            .child(&label)
+                            .build(),
+                    );
+                }
+            }
+            navigation.set_visible_child_name(if next.is_array() {
+                "results"
+            } else {
+                "categories"
+            });
+        }
+    }
+}
+
 pub fn show_settings(
     window: &adw::ApplicationWindow,
     preferences: SharedPreferences,
@@ -363,45 +612,17 @@ fn show_category_settings(
     mut state: Preferences,
 ) -> adw::Dialog {
     let document = state.snapshot(&preferences);
-    let settings = adw::Dialog::builder()
-        .title(text(&document["title"]))
-        .content_width(880)
-        .content_height(620)
-        .width_request(360)
-        .height_request(240)
-        .build();
     let bridge = Rc::new(Bridge {
         settings: RefCell::new(state),
         store: preferences,
-        dialog: settings.downgrade(),
+        dialog: glib::WeakRef::new(),
         config: RefCell::new(None),
         closed: Cell::new(false),
         copilot: Default::default(),
     });
-    let categories = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .css_classes(["navigation-sidebar"])
-        .build();
     let pages = gtk::Stack::new();
-    let page_models = items(&document["controls"]);
-    let mut sections = Vec::new();
-    for model in page_models {
-        let item = gtk::Box::builder()
-            .spacing(12)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(6)
-            .margin_end(6)
-            .build();
-        item.append(&gtk::Image::from_icon_name(text(&model["icon"])));
-        item.append(
-            &gtk::Label::builder()
-                .label(text(&model["label"]))
-                .wrap(true)
-                .build(),
-        );
-        categories.append(&gtk::ListBoxRow::builder().child(&item).build());
-
+    let sections = Rc::new(RefCell::new(Vec::new()));
+    for model in items(&document["controls"]) {
         let page = adw::PreferencesPage::new();
         let groups = items(&model["controls"])
             .iter()
@@ -412,94 +633,48 @@ fn show_category_settings(
                 group
             })
             .collect::<Vec<_>>();
-        sections.push(groups);
+        sections.borrow_mut().push(groups);
         pages.add_named(&page, model["id"].as_str());
     }
-
-    let sidebar = adw::ToolbarView::new();
-    sidebar.add_top_bar(&adw::HeaderBar::new());
-    sidebar.set_content(Some(
-        &gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&categories)
-            .build(),
-    ));
-    let sidebar = adw::NavigationPage::builder()
-        .title(text(&document["title"]))
-        .child(&sidebar)
-        .build();
-    let content = adw::ToolbarView::new();
-    content.add_top_bar(&adw::HeaderBar::new());
-    if let Some(placeholder) = document["search"]["placeholder"].as_str() {
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text(placeholder)
-            .margin_top(8)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
-        let bridge = Rc::downgrade(&bridge);
-        let command = document["search"]["command"].clone();
-        let results = page_models
-            .iter()
-            .position(|page| page["id"] == document["search"]["results_page"]);
-        let categories = categories.downgrade();
-        search.connect_search_changed(move |search| {
-            let Some(bridge) = bridge.upgrade() else {
-                return;
-            };
-            let mut request = command.clone();
-            request["query"] = json!(search.text().as_str());
-            bridge.send(&request);
-            if !search.text().is_empty()
-                && let Some(row) =
-                    results.and_then(|index| categories.upgrade()?.row_at_index(index as i32))
-            {
-                row.activate();
+    let command = document["search"]["command"].clone();
+    let shell = CategoryDialog::new(
+        &document,
+        &pages,
+        {
+            let bridge = Rc::downgrade(&bridge);
+            move |query| {
+                let mut request = command.clone();
+                request["query"] = json!(query);
+                bridge
+                    .upgrade()
+                    .and_then(|bridge| bridge.apply(&request).ok())
+                    .unwrap_or_default()
             }
-        });
-        content.add_top_bar(&search);
-    }
-    content.set_content(Some(&pages));
-    let page = adw::NavigationPage::builder()
-        .title(text(&page_models[0]["label"]))
-        .child(&content)
-        .build();
-    let split = adw::NavigationSplitView::builder()
-        .sidebar(&sidebar)
-        .content(&page)
-        .min_sidebar_width(168.0)
-        .max_sidebar_width(192.0)
-        .build();
-    categories.select_row(categories.row_at_index(0).as_ref());
-    categories.connect_row_activated({
-        let split = split.downgrade();
-        let models = page_models
-            .iter()
-            .map(|model| {
-                (
-                    text(&model["id"]).to_owned(),
-                    text(&model["label"]).to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        move |list, row| {
-            list.select_row(Some(row));
-            let (id, title) = &models[row.index() as usize];
-            pages.set_visible_child_name(id);
-            page.set_title(title);
-            if let Some(split) = split.upgrade() {
-                split.set_show_content(true);
+        },
+        {
+            let sections = sections.clone();
+            move |page, result| {
+                let Some(index) = result["section"].as_u64() else {
+                    return;
+                };
+                let target = sections.borrow()[page][index as usize].target(result["row"].as_u64());
+                if let Some(viewport) = target
+                    .ancestor(gtk::Viewport::static_type())
+                    .and_downcast::<gtk::Viewport>()
+                {
+                    viewport.scroll_to(&target, None);
+                }
             }
-        }
+        },
+    );
+    let update_search = shell.search_update();
+    let action = document["header_action"].as_object().map(|_| {
+        let button = render::action_button(&document["header_action"], &bridge);
+        shell.header.pack_end(&button);
+        button
     });
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        550.0,
-        adw::LengthUnit::Sp,
-    ));
-    narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-    settings.add_breakpoint(narrow);
-    settings.set_child(Some(&split));
+    let settings = shell.dialog;
+    bridge.dialog.set(Some(&settings));
 
     settings.connect_closed({
         let bridge = Rc::downgrade(&bridge);
@@ -519,7 +694,15 @@ fn show_category_settings(
             bridge
                 .copilot
                 .refresh(&dialog, &bridge, &next["copilot_login"]);
-            for (groups, page) in sections.iter_mut().zip(items(&next["controls"])) {
+            update_search(&next);
+            if let Some(button) = &action {
+                button.set_sensitive(next["header_action"]["enabled"] != false);
+            }
+            for (groups, page) in sections
+                .borrow_mut()
+                .iter_mut()
+                .zip(items(&next["controls"]))
+            {
                 for (group, model) in groups.iter_mut().zip(items(&page["controls"])) {
                     group.update(model, &bridge);
                 }

@@ -6,7 +6,7 @@ configured under **Settings → Integrations**:
 - **[Blender](integrations/blender.md)** — render `.blend` scenes directly on the timeline.
 - **[Manim](integrations/manim.md)** — run ManimGL Python scenes and expose parameters in the inspector.
 - **[Nonfree Codecs](integrations/nonfree-codecs.md)** — decode Blackmagic RAW (`.braw`) and RED (`.r3d`) clips and review nonfree GPU/codec terms.
-- **[GitHub Copilot](integrations/copilot.md)** — inline completion suggestions for property expressions.
+- **[GitHub Copilot](integrations/copilot.md)** — inline suggestions for property expressions and standalone Ebi files in the GTK Code tab.
 - **[CLI](cli.md)** — install `shrimply` and `ebi` commands onto your `PATH`.
 
 ## Source trust

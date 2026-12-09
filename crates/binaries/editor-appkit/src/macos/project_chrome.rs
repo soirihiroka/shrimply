@@ -8,10 +8,10 @@ use objc2_app_kit::{
     NSButton, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultHigh,
     NSLayoutPriorityDefaultLow, NSLineBreakMode, NSStackView, NSTextAlignment, NSTextField, NSView,
 };
-use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
-use shrimply_components_appkit::{ActionButton, Spinner, row_stack};
+use objc2_foundation::{NSRect, NSString, ns_string};
+use shrimply_components_appkit::{Spinner, row_stack};
 
-use super::{Editor, chrome};
+use super::{Editor, settings::SettingsWindow};
 
 pub struct Title {
     pub view: Retained<NSStackView>,
@@ -186,50 +186,25 @@ impl Editor {
         let mtm = self.mtm();
         let session = ivars.session.get().expect("project loaded");
         let parent = ivars.window.get().expect("window installed");
-        let sheet = chrome::window(
-            chrome::WindowRole::Sheet,
-            &shrimply_i18n::text("Project"),
-            NSSize::new(480.0, 560.0),
-            NSSize::new(360.0, 360.0),
-            mtm,
-        );
-        let close = ActionButton::symbol(
-            "xmark",
-            &shrimply_i18n::text("Close"),
-            {
-                let parent = Weak::new(&**parent);
-                let sheet = Weak::new(&*sheet);
-                move || {
-                    if let (Some(parent), Some(sheet)) = (parent.load(), sheet.load()) {
-                        parent.endSheet(&sheet);
-                    }
-                }
-            },
-            mtm,
-        );
-        close.view().setKeyEquivalent(ns_string!("\x1b"));
-        let close_view: &NSView = close.view();
+        if parent.attachedSheet().is_some() {
+            return;
+        }
         let inspector = shrimply_inspector_appkit::Inspector::new(
             session.project.clone(),
             session.player_state.clone(),
             session.selection_state.clone(),
             session.property_clipboard.clone(),
-            shrimply_inspector_appkit::InspectorScope::Project(close_view.into()),
+            shrimply_inspector_appkit::InspectorScope::Project,
             session.preferences.clone(),
             mtm,
         );
-        sheet.setContentView(Some(inspector.view()));
-        *ivars.project_settings.borrow_mut() = Some((sheet.clone(), inspector));
+        let sheet = SettingsWindow::new_project(mtm, session.preferences.clone(), inspector);
+        ivars.project_settings.replace(Some(sheet.clone()));
         let editor = Weak::new(self);
-        let sheet_to_hide = Weak::new(&*sheet);
-        let completed = block2::RcBlock::new(move |_| {
-            if let Some(sheet) = sheet_to_hide.load() {
-                sheet.orderOut(None);
-            }
+        sheet.present_from_launcher(parent, move || {
             if let Some(editor) = editor.load() {
                 editor.ivars().project_settings.borrow_mut().take();
             }
         });
-        parent.beginSheet_completionHandler(&sheet, Some(&completed));
     }
 }

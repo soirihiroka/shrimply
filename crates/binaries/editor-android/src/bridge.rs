@@ -313,21 +313,23 @@ fn run_project(
                         last_preview = None;
                         last_scope = None;
                     }
-                    let mutating = !matches!(
-                        request["op"].as_str(),
-                        Some(
-                            "status"
-                                | "settings_schema"
-                                | "preferences_schema"
-                                | "shortcut_settings"
-                                | "preview_copy_text"
-                                | "preview_scope_mode"
-                                | "performance"
-                                | "performance_copy"
-                                | "export_schema"
-                                | "export_destination"
-                        )
-                    );
+                    let mutating = request["action"] != "category_search"
+                        && !matches!(
+                            request["op"].as_str(),
+                            Some(
+                                "status"
+                                    | "settings_schema"
+                                    | "preferences_schema"
+                                    | "shortcut_settings"
+                                    | "project_settings_navigation"
+                                    | "preview_copy_text"
+                                    | "preview_scope_mode"
+                                    | "performance"
+                                    | "performance_copy"
+                                    | "export_schema"
+                                    | "export_destination"
+                            )
+                        );
                     if mutating {
                         mutating_request = true;
                         changed = true;

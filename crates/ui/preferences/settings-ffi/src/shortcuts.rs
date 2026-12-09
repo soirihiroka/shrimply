@@ -50,15 +50,13 @@ impl ShortcutSettings {
         Self { platform }
     }
 
-    pub fn snapshot(&self, store: &SharedPreferences, query: &str) -> Value {
+    pub fn snapshot(&self, store: &SharedPreferences) -> Value {
         let keymap = shortcuts::keymap(store);
         let platform = self.platform;
         let groups = Scope::ALL.map(|scope| {
-            let title = text(scope.label());
             let controls = Command::ALL.iter().copied()
                 .filter(|&command| command.scope() == scope && command.available(platform))
-                .filter_map(|command| {
-                    let label = text(command.label());
+                .map(|command| {
                     let bindings = keymap.bindings(command, platform).collect::<Vec<_>>();
                     let display = if bindings.is_empty() {
                         text("Unassigned").into_owned()
@@ -66,12 +64,11 @@ impl ShortcutSettings {
                         bindings.iter().map(|chord| chord.label(platform)).collect::<Vec<_>>().join(" / ")
                     };
                     let id = command.id();
-                    let entry = ShortcutEntry { command, bindings: &bindings };
-                    let row = entry.register(json!({
+                    ShortcutEntry { command, bindings: &bindings }.register(json!({
                         "widget":"editor",
                         "display":display,
                         "editor":{
-                            "title":label,
+                            "title":text(command.label()),
                             "shortcut":true,
                             "instruction":text("Press the keys you want to assign."),
                             "command":{"action":"shortcut_set","key":id},
@@ -80,51 +77,24 @@ impl ShortcutSettings {
                             "clear":{"label":text("Clear Shortcut"),"enabled":!bindings.is_empty(),"command":{"action":"shortcut_clear","key":id}},
                             "reset":{"label":text("Restore Default"),"enabled":keymap.customized(command),"command":{"action":"shortcut_reset","key":id}},
                         },
-                    }));
-                    (platform == Platform::AppKit || super::search::matches(query, &title, "", &row))
-                        .then_some(row)
+                    }))
                 }).collect::<Vec<_>>();
-            let controls = if controls.is_empty() {
-                vec![json!({"widget":"text", "label":text("No matching shortcuts"),"searchable":false})]
-            } else {
-                controls
-            };
-            json!({"widget":"group","label":title,"controls":controls})
+            json!({"widget":"group","label":text(scope.label()),"controls":controls})
         });
-        let mut all_groups = groups.to_vec();
-        let mut matches = false;
-        for group in &mut all_groups {
-            if group["controls"][0]["widget"] == "editor" {
-                matches = true;
-            } else {
-                group["controls"] = json!([]);
-            }
-        }
-        if !matches {
-            all_groups[0]["controls"] =
-                json!([{"widget":"text","label":text("No matching shortcuts"),"searchable":false}]);
-        }
-        if platform != Platform::AppKit {
-            all_groups.insert(0, json!({
-                "widget":"group",
-                "controls":[],
-                "header_action":{
-                    "widget":"button","label":text("Reset All Shortcuts"),
-                    "enabled":Command::ALL.iter().copied().any(|command| keymap.customized(command)),
-                    "choices":[{"label":text("Reset All"),"command":{"action":"shortcut_reset_all"}}],
-                    "title":text("Reset All Shortcuts"),
-                    "close_label":text("Cancel"),
-                    "body":text("Restore the default shortcuts for every command?"),
-                },
-            }));
-        }
-        // Keep category and group identities stable as search results change.
+        let reset = json!({
+            "widget":"button","label":text("Reset All Shortcuts"),
+            "enabled":Command::ALL.iter().copied().any(|command| keymap.customized(command)),
+            "choices":[{"label":text("Reset All"),"command":{"action":"shortcut_reset_all"}}],
+            "title":text("Reset All Shortcuts"),
+            "close_label":text("Cancel"),
+            "body":text("Restore the default shortcuts for every command?"),
+        });
         let mut all = category_page(
             "shortcuts:all",
             "All Shortcuts",
-            "preferences-desktop-keyboard-shortcuts-symbolic",
+            "keys-symbolic",
             "#7651A6",
-            all_groups,
+            groups.to_vec(),
         );
         all["searchable"] = json!(false);
         let categories = Scope::ALL.into_iter().zip(groups).map(|(scope, group)| {
@@ -142,9 +112,8 @@ impl ShortcutSettings {
                 vec![group],
             )
         });
-        let mut document =
-            category_document("Keyboard Shortcuts", std::iter::once(all).chain(categories));
-        document["search"] = json!({"placeholder":text("Search shortcuts"),"results_page":"shortcuts:all","command":{"action":"category_search"}});
+        let mut document = category_document("Shortcuts", std::iter::once(all).chain(categories));
+        document["header_action"] = reset;
         document
     }
 

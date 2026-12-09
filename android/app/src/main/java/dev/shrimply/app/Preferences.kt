@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -32,10 +35,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -164,10 +169,11 @@ open class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun openPage(category: String, fontPicker: Long = 0) {
+    private fun openPage(category: String, fontPicker: Long = 0, target: JSONObject? = null) {
         editor?.settingsCategory = category
         startActivity(Intent(this, SettingsDetailActivity::class.java)
-            .putExtra("category", category).putExtra("font_picker", fontPicker))
+            .putExtra("category", category).putExtra("font_picker", fontPicker)
+            .putExtra("search_target", target?.toString()))
     }
 
     override fun onDestroy() {
@@ -203,7 +209,7 @@ open class SettingsActivity : ComponentActivity() {
         var pendingSource by rememberSaveable { mutableStateOf<String?>(null) }
         var deliveredSource by rememberSaveable { mutableStateOf<String?>(null) }
         suspend fun request(command: JSONObject): JSONObject? {
-            val interactive = command.optString("action") !in listOf("font_visible", "font_search")
+            val interactive = command.optString("action") !in listOf("font_visible", "font_search", "category_search")
             if (interactive) busy = true
             return try {
                 if (command.optString("action") == "project_server_check") projectServerAccess()
@@ -260,6 +266,13 @@ open class SettingsActivity : ComponentActivity() {
         val pages = current?.getJSONArray("controls")?.objects().orEmpty()
         val category = if (home) null else pages.firstOrNull { it.getString("id") == categoryId }
             ?: pages.firstOrNull()
+        val searchModel = current?.optJSONObject("search").takeIf { home }
+        var query by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(query, searchModel != null) {
+            if (searchModel != null) request(searchModel.searchCommand(query))
+        }
+        BackHandler(query != null) { query = null }
+        val target = remember { intent.getStringExtra("search_target")?.let(::JSONObject) }
         val sections = category?.getJSONArray("controls")?.objects().orEmpty()
         val font = current?.optJSONObject("font_picker")?.takeIf {
             fontPage && it.getJSONObject("close").getLong("picker") == fontPicker
@@ -272,8 +285,9 @@ open class SettingsActivity : ComponentActivity() {
         val background = if (home && split) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer
         val enabled = !busy
         if (category != null && handlesPrompts) SideEffect { model.settingsCategory = category.getString("id") }
-        val controls: @Composable (List<JSONObject>) -> Unit = { entries ->
-            entries.forEach { control -> key(control.getString("id")) {
+        val controls: @Composable (List<JSONObject>, JSONObject?) -> Unit = { entries, position ->
+            entries.forEachIndexed { index, control -> key(control.getString("id")) {
+                SearchTarget(position?.optInt("section", -1) == index) {
                 InspectorControl(timeline, control, enabled, send,
                     { error("Preference file controls require a native picker command") }, settings = true,
                     submitEditor = { command ->
@@ -303,6 +317,7 @@ open class SettingsActivity : ComponentActivity() {
                             lock?.release()
                         }
                     })
+                }
             } }
         }
         PreferencesPage(
@@ -311,11 +326,20 @@ open class SettingsActivity : ComponentActivity() {
             back = if (split && categoryId == null) null else ::finish,
             scrollable = !fontPage,
             containerColor = background,
+            titleContent = if (searchModel == null) null else {
+                { CategorySearchHeader(title, searchModel, query, { query = it }) }
+            },
         ) {
             (failure ?: model.settings.failure)?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
             when {
                 current == null || fontPage && font == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 font != null -> FontPreferences(font, enabled, send)
+                home && !query.isNullOrBlank() -> {
+                    CategorySearchResults(current, enabled) { result ->
+                        openPage(result.getString("category"), target = result)
+                        query = null
+                    }
+                }
                 home -> {
                     SettingsGroup(modifier = Modifier.selectableGroup()) {
                         pages.forEach { page ->
@@ -337,7 +361,7 @@ open class SettingsActivity : ComponentActivity() {
                             leading = { SettingsIcon(about) })
                     }
                 }
-                else -> controls(sections)
+                else -> controls(sections, target)
             }
         }
         current?.optJSONObject("server_config").takeIf { handlesPrompts }?.let { config ->
@@ -346,7 +370,7 @@ open class SettingsActivity : ComponentActivity() {
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        controls(config.getJSONArray("controls").objects())
+                        controls(config.getJSONArray("controls").objects(), null)
                     }
                 },
                 confirmButton = { Button(onClick = close) { Text(config.getString("close_label")) } })
@@ -529,6 +553,7 @@ private fun PreferencesPage(
     back: (() -> Unit)? = null,
     scrollable: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    titleContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
@@ -537,7 +562,7 @@ private fun PreferencesPage(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = titleContent ?: { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (back != null) IconButton(onClick = back) {
                         Icon(iconVector("go-previous-symbolic"), backLabel, Modifier.size(24.dp))
@@ -592,24 +617,36 @@ internal fun KeyboardShortcutsDialog(timeline: TimelineSession, dismiss: () -> U
             }
         }
     }
-    CategorySettingsDialog(document, failure.takeIf { editor == null }, dismiss,
-        search = { query ->
-            scope.launch {
-                try {
-                    val command = document?.optJSONObject("search")?.getJSONObject("command") ?: return@launch
-                    request(JSONObject(command.toString()).put("query", query))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    failure = error.message
-                }
+    CategorySettingsDialog(
+        document, tr("Shortcuts"), failure.takeIf { editor == null }, dismiss,
+        search = { command ->
+            try {
+                request(command)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message
             }
         },
-        action = { confirmation = it }) { control ->
-        val shortcut = control.optJSONObject("editor")
-        SettingsRow(control.getString("label"),
-            modifier = if (shortcut == null) Modifier else Modifier.clickable(role = Role.Button) { editor = shortcut },
-            trailing = { control.optString("display").takeIf { it.isNotEmpty() }?.let { Text(it) } })
+        action = { confirmation = it },
+    ) { _, page, target, modifier ->
+        Column(modifier.verticalScroll(rememberScrollState())) {
+            page.getJSONArray("controls").objects().forEachIndexed { section, group ->
+                val selected = target?.takeIf { it.optInt("section", -1) == section }
+                SearchTarget(selected != null && selected.isNull("row")) {
+                    SettingsGroup(group.optString("label")) {
+                        group.getJSONArray("controls").objects().forEachIndexed { row, control ->
+                            SearchTarget(selected?.optInt("row", -1) == row) {
+                                val shortcut = control.getJSONObject("editor")
+                                SettingsRow(control.getString("label"),
+                                    modifier = Modifier.clickable(role = Role.Button) { editor = shortcut },
+                                    trailing = { Text(control.getString("display")) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     confirmation?.let { action ->
         AlertDialog(
@@ -628,70 +665,136 @@ internal fun KeyboardShortcutsDialog(timeline: TimelineSession, dismiss: () -> U
     }
 }
 
+private fun JSONObject.searchCommand(query: String?): JSONObject =
+    JSONObject(getJSONObject("command").toString()).put("query", query.orEmpty())
+
 @Composable
-private fun CategorySettingsDialog(
+private fun CategorySearchHeader(
+    title: String, model: JSONObject?, query: String?, onQuery: (String?) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (model != null && query == null) {
+            IconButton({ onQuery("") }) {
+                Icon(iconVector("system-search-symbolic"), model.getString("placeholder"))
+            }
+        }
+        if (model != null && query != null) {
+            val focus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            SearchInput(query, onQuery, true, model.getString("placeholder"), Modifier.weight(1f).focusRequester(focus))
+            IconButton({ onQuery(null) }) {
+                Icon(iconVector("window-close-symbolic"), tr("Close"))
+            }
+            LaunchedEffect(Unit) {
+                focus.requestFocus()
+                keyboard?.show()
+            }
+        } else {
+            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
+private fun CategorySearchResults(document: JSONObject, enabled: Boolean, open: (JSONObject) -> Unit) {
+    val results = document.optJSONArray("search_results")?.objects() ?: return
+    val pages = document.getJSONArray("controls").objects()
+    if (results.isEmpty()) {
+        Text(document.getJSONObject("search").getString("empty"), Modifier.padding(16.dp))
+        return
+    }
+    results.forEach { result ->
+        val page = pages.first { it.getString("id") == result.getString("category") }
+        SettingsRow(result.getString("label"), result.optString("context"), enabled = enabled,
+            modifier = Modifier.clickable(enabled = enabled, role = Role.Button) { open(result) },
+            leading = { SettingsIcon(page) })
+    }
+}
+
+@Composable
+private fun SearchTarget(active: Boolean, content: @Composable () -> Unit) {
+    if (!active) {
+        content()
+        return
+    }
+    val target = remember { BringIntoViewRequester() }
+    Box(Modifier.bringIntoViewRequester(target)) { content() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        target.bringIntoView()
+    }
+}
+
+@Composable
+internal fun CategorySettingsDialog(
     document: JSONObject?,
+    title: String,
     failure: String?,
     dismiss: () -> Unit,
-    search: (String) -> Unit,
-    action: (JSONObject) -> Unit,
-    control: @Composable (JSONObject) -> Unit,
+    search: suspend (JSONObject) -> Unit,
+    action: (JSONObject) -> Unit = {},
+    content: @Composable (String, JSONObject, JSONObject?, Modifier) -> Unit,
 ) {
     val pages = document?.optJSONArray("controls")?.objects().orEmpty()
     val searchModel = document?.optJSONObject("search")
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var target by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(query, searchModel != null) {
+        if (searchModel != null) search(searchModel.searchCommand(query))
+    }
     val current = pages.firstOrNull { it.optString("id") == selected } ?: pages.firstOrNull()
-    androidx.compose.ui.window.Dialog(dismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    val close = { if (query != null) query = null else dismiss() }
+    androidx.compose.ui.window.Dialog(close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.94f).widthIn(max = 900.dp).heightIn(max = 680.dp),
             shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(document?.optString("title") ?: tr("Keyboard Shortcuts"), Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge)
+                    Box(Modifier.weight(1f)) {
+                        CategorySearchHeader(document?.optString("title") ?: title, searchModel, query, { query = it })
+                    }
+                    document?.optJSONObject("header_action")?.let {
+                        TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) }
+                    }
                     IconButton(dismiss) {
                         Icon(iconVector("window-close-symbolic"), document?.optString("close_label") ?: tr("Close"))
                     }
                 }
-                if (searchModel != null) {
-                    OutlinedTextField(query, onValueChange = {
-                        query = it
-                        if (it.isNotEmpty()) selected = searchModel.optString("results_page")
-                        search(it)
-                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
-                        placeholder = { Text(searchModel.getString("placeholder")) })
-                }
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     val wide = maxWidth >= 520.dp
+                    val showingResults = !query.isNullOrBlank() && document != null
                     val navigation: @Composable (Modifier) -> Unit = { modifier ->
-                        Column(modifier.selectableGroup()) {
-                            pages.forEach { page ->
-                                val active = page == current
-                                SettingsRow(page.getString("label"),
-                                    modifier = Modifier.selectable(active, role = Role.Tab) { selected = page.getString("id") },
-                                    leading = { SettingsIcon(page) })
-                            }
-                        }
-                    }
-                    val details: @Composable (Modifier) -> Unit = { modifier ->
-                        key(current?.optString("id")) {
-                            Column(modifier.verticalScroll(rememberScrollState())) {
-                                current?.getJSONArray("controls")?.objects()?.forEach { group ->
-                                    val header = group.optJSONObject("header_action")
-                                    val controls = group.getJSONArray("controls").objects()
-                                    if (header != null || controls.isNotEmpty()) {
-                                        SettingsGroup(group.optString("label"), headerAction = header?.let {
-                                            { TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) } }
-                                        }) { controls.forEach { control(it) } }
-                                    }
+                        Column(modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                            if (showingResults && document != null) {
+                                CategorySearchResults(document, true) { result ->
+                                    selected = result.getString("category")
+                                    target = result
+                                    if (!wide) query = null
+                                }
+                            } else {
+                                pages.forEach { page ->
+                                    val active = page == current
+                                    SettingsRow(page.getString("label"),
+                                        modifier = Modifier.selectable(active, role = Role.Tab) {
+                                            selected = page.getString("id")
+                                            target = null
+                                        },
+                                        leading = { SettingsIcon(page) })
                                 }
                             }
                         }
                     }
+                    val details: @Composable (Modifier) -> Unit = { modifier ->
+                        if (current != null) key(current.getString("id")) {
+                            content(current.getString("id"), current, target, modifier)
+                        }
+                    }
                     if (wide) Row {
-                        navigation(Modifier.width(184.dp))
+                        navigation(Modifier.width(220.dp))
                         details(Modifier.weight(1f))
+                    } else if (showingResults) {
+                        navigation(Modifier.fillMaxWidth())
                     } else Column {
                         var categoriesOpen by remember { mutableStateOf(false) }
                         Box {
@@ -700,12 +803,13 @@ private fun CategorySettingsDialog(
                                 pages.forEach { page ->
                                     DropdownMenuItem(text = { Text(page.getString("label")) }, onClick = {
                                         selected = page.getString("id")
+                                        target = null
                                         categoriesOpen = false
                                     })
                                 }
                             }
                         }
-                        details(Modifier.weight(1f))
+                        details(Modifier.fillMaxWidth().weight(1f, fill = false))
                     }
                 }
             }

@@ -49,12 +49,14 @@ unsafe extern "C" {
         form: *const NSView,
         search: *const NSSearchField,
         done: *const NSButton,
+        reset: *const NSButton,
     );
     fn shrimply_settings_form_update(
         host: *const c_void,
         page: *const c_void,
         sections: *const c_void,
         section: isize,
+        row: isize,
         scroll_request: u64,
     );
     fn shrimply_settings_server_config(
@@ -77,6 +79,7 @@ struct Layout {
     window: Retained<NSWindow>,
     navigation: Retained<NSTableView>,
     form: Retained<NSView>,
+    reset: Option<Retained<NSButton>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,10 +146,12 @@ impl SettingsList {
 pub struct PreferencesIvars {
     store: SharedPreferences,
     settings: RefCell<Preferences>,
+    project: Option<shrimply_inspector_appkit::Inspector>,
+    project_query: RefCell<String>,
     layout: OnceCell<Layout>,
     categories: OnceCell<Vec<Value>>,
     search_results: RefCell<Value>,
-    target_section: Cell<Option<usize>>,
+    target_position: Cell<Option<(usize, Option<usize>)>>,
     scroll_request: Cell<u64>,
     selected: Cell<usize>,
     displayed: RefCell<Value>,
@@ -176,7 +181,7 @@ define_class!(
         fn number_of_rows(&self, table: &NSTableView) -> isize {
             if self.is_sidebar(table) {
                 let results = self.ivars().search_results.borrow();
-                return results.as_array().map_or(self.categories().len(), Vec::len) as isize;
+                return results.as_array().map_or(self.categories().len(), |results| results.len().max(1)) as isize;
             }
             self.ivars().lists.borrow().iter()
                 .find(|list| &*list.table == table)
@@ -191,8 +196,12 @@ define_class!(
                 if self.is_sidebar(table) {
                     let results = self.ivars().search_results.borrow();
                     let (category, label) = if let Some(results) = results.as_array() {
-                        let row = results.get(index)?;
-                        (self.category_index(row)?, Some(string(&row["label"])))
+                        let Some(row) = results.get(index) else {
+                            let label = settings_label(&text("No results found"), self.mtm());
+                            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                            return Some(label.into_super().into_super());
+                        };
+                        (self.category_index(row)?, Some(row))
                     } else {
                         (index, None)
                     };
@@ -234,6 +243,11 @@ define_class!(
             })
         }
 
+        #[unsafe(method(tableView:shouldSelectRow:))]
+        fn should_select_row(&self, table: &NSTableView, _row: isize) -> bool {
+            !self.is_sidebar(table) || !self.ivars().search_results.borrow().as_array().is_some_and(Vec::is_empty)
+        }
+
         #[unsafe(method(tableViewSelectionDidChange:))]
         fn table_selection_changed(&self, notification: &NSNotification) {
             let Some(table) = notification.object().and_then(|object| object.downcast::<NSTableView>().ok()) else {
@@ -245,17 +259,19 @@ define_class!(
                         let results = self.ivars().search_results.borrow();
                         if let Some(results) = results.as_array() {
                             results.get(index).and_then(|row| {
-                                let section = row["section"].as_u64().and_then(|index| usize::try_from(index).ok());
-                                Some((self.category_index(row)?, section))
+                                let position = row["section"].as_u64().map(|section| {
+                                    (section as usize, row["row"].as_u64().map(|row| row as usize))
+                                });
+                                Some((self.category_index(row)?, position))
                             })
                         } else {
                             Some((index, None))
                         }
                     };
-                    if let Some((category, section)) = selection {
+                    if let Some((category, position)) = selection {
                         let changed = self.ivars().selected.replace(category) != category;
-                        if changed || section.is_some() {
-                            self.ivars().target_section.set(section);
+                        if changed || position.is_some() {
+                            self.ivars().target_position.set(position);
                             self.refresh();
                         }
                     }
@@ -283,10 +299,13 @@ define_class!(
 
         #[unsafe(method(searchCategories:))]
         fn search_categories(&self, sender: &NSSearchField) {
-            self.apply(&json!({
-                "action": "category_search",
-                "query": sender.stringValue().to_string(),
-            }));
+            let query = sender.stringValue().to_string();
+            if self.ivars().project.is_some() {
+                self.ivars().project_query.replace(query);
+                self.refresh();
+            } else {
+                self.apply(&json!({"action":"category_search","query":query}));
+            }
         }
 
         #[unsafe(method(setSettingsNumber:))]
@@ -366,6 +385,7 @@ impl SettingsWindow {
             mtm,
             store.unwrap_or_else(preferences::open_with_defaults),
             Preferences::default(),
+            None,
         )
     }
 
@@ -374,21 +394,33 @@ impl SettingsWindow {
             mtm,
             store,
             Preferences::for_shortcuts(preferences::shortcuts::Platform::AppKit),
+            None,
         )
+    }
+
+    pub(super) fn new_project(
+        mtm: MainThreadMarker,
+        store: SharedPreferences,
+        inspector: shrimply_inspector_appkit::Inspector,
+    ) -> Retained<Self> {
+        Self::with_document(mtm, store, Preferences::default(), Some(inspector))
     }
 
     fn with_document(
         mtm: MainThreadMarker,
         store: SharedPreferences,
         settings: Preferences,
+        project: Option<shrimply_inspector_appkit::Inspector>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PreferencesIvars {
             store,
             settings: RefCell::new(settings),
+            project,
+            project_query: RefCell::new(String::new()),
             layout: OnceCell::new(),
             categories: OnceCell::new(),
             search_results: RefCell::new(Value::Null),
-            target_section: Cell::new(None),
+            target_position: Cell::new(None),
             scroll_request: Cell::new(0),
             selected: Cell::new(0),
             displayed: RefCell::new(Value::Null),
@@ -438,11 +470,13 @@ impl SettingsWindow {
         let completed = RcBlock::new(move |_| {
             if let Some(owner) = owner.load() {
                 owner.ivars().closing.set(true);
-                let _ = owner
-                    .ivars()
-                    .settings
-                    .borrow_mut()
-                    .apply(&owner.ivars().store, &json!({"action":"preferences_close"}));
+                if owner.ivars().project.is_none() {
+                    let _ = owner
+                        .ivars()
+                        .settings
+                        .borrow_mut()
+                        .apply(&owner.ivars().store, &json!({"action":"preferences_close"}));
+                }
                 owner.finish_closing();
             }
         });
@@ -497,17 +531,15 @@ impl SettingsWindow {
 
     fn build(&self, size: NSSize) -> Layout {
         let mtm = self.mtm();
-        let document = self
-            .ivars()
-            .settings
-            .borrow_mut()
-            .snapshot(&self.ivars().store);
+        let document = self.snapshot();
         self.ivars()
             .categories
             .set(items(&document["controls"]).to_vec())
             .expect("set settings categories once");
         let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);
-        search.setPlaceholderString(Some(&NSString::from_str(&text("Search"))));
+        search.setPlaceholderString(Some(&NSString::from_str(string(
+            &document["search"]["placeholder"],
+        ))));
         search.setSendsSearchStringImmediately(true);
         unsafe {
             search.setTarget(Some(self));
@@ -538,8 +570,12 @@ impl SettingsWindow {
         sidebar_scroll.setHasVerticalScroller(true);
         sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
-        let form = unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
-            .expect("create native Settings form");
+        let form = if let Some(project) = &self.ivars().project {
+            project.view().into()
+        } else {
+            unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
+                .expect("create native Settings form")
+        };
         let owner = Weak::new(self);
         let done = ActionButton::new(
             &text("Done"),
@@ -555,6 +591,21 @@ impl SettingsWindow {
             },
             mtm,
         );
+        let reset = document["header_action"].is_object().then(|| {
+            let owner = Weak::new(self);
+            let button = ActionButton::new(
+                string(&document["header_action"]["label"]),
+                move || {
+                    if let Some(owner) = owner.load() {
+                        owner.show_action_dialog(&owner.snapshot()["header_action"]);
+                    }
+                },
+                mtm,
+            );
+            let view = button.view();
+            view.setEnabled(document["header_action"]["enabled"] == true);
+            Retained::from(view)
+        });
         unsafe {
             shrimply_settings_layout(
                 Retained::as_ptr(&window),
@@ -562,12 +613,16 @@ impl SettingsWindow {
                 Retained::as_ptr(&form),
                 Retained::as_ptr(&search),
                 done.view(),
+                reset
+                    .as_deref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
             );
         }
         Layout {
             window,
             navigation,
             form,
+            reset,
         }
     }
 
@@ -607,13 +662,28 @@ impl SettingsWindow {
         }
     }
 
-    fn refresh(&self) {
-        let document = self
-            .ivars()
+    fn snapshot(&self) -> Value {
+        if self.ivars().project.is_some() {
+            return shrimply_settings_ffi::project_navigation(
+                &self.ivars().project_query.borrow(),
+                false,
+            );
+        }
+        self.ivars()
             .settings
             .borrow_mut()
-            .snapshot(&self.ivars().store);
+            .snapshot(&self.ivars().store)
+    }
+
+    fn refresh(&self) {
+        let document = self.snapshot();
         self.render(&document);
+        if let Some(project) = &self.ivars().project {
+            for error in project.poll(self.mtm()) {
+                error_alert::show(self.mtm(), &error);
+            }
+            return;
+        }
         self.show_action_dialog(&document["async_dialog"]);
         self.refresh_copilot(&document["copilot_login"]);
     }
@@ -780,6 +850,17 @@ impl SettingsWindow {
 
     fn render(&self, document: &Value) {
         let layout = self.ivars().layout.get().expect("settings layout");
+        let index = self.ivars().selected.get();
+        self.update_navigation(&layout.navigation, &document["search_results"], index);
+        let page = &items(&document["controls"])[index];
+        if let Some(project) = &self.ivars().project {
+            project.select_project_category(string(&page["id"]), self.mtm());
+            self.ivars().target_position.take();
+            return;
+        }
+        if let Some(reset) = &layout.reset {
+            reset.setEnabled(document["header_action"]["enabled"] == true);
+        }
         let discovery = NSString::from_str(&document["project_server_discovery"].to_string());
         unsafe {
             shrimply_settings_editor_discovery(
@@ -792,12 +873,9 @@ impl SettingsWindow {
             self.update_editor(false, status["error"].as_str());
         }
         self.render_server_config(&document["server_config"], &layout.form);
-        let index = self.ivars().selected.get();
-        self.update_navigation(&layout.navigation, &document["search_results"], index);
-        let page = &items(&document["controls"])[index];
         let id = string(&page["id"]);
-        let target_section = self.ivars().target_section.take();
-        if target_section.is_none() && *self.ivars().displayed.borrow() == *page {
+        let target_position = self.ivars().target_position.take();
+        if target_position.is_none() && *self.ivars().displayed.borrow() == *page {
             return;
         }
         layout
@@ -812,7 +890,8 @@ impl SettingsWindow {
                 .find(|list| list.table == table)
                 .map(|list| list.kind)
         });
-        let (sections, scroll_section) = self.form_sections(page, &previous_lists, target_section);
+        let (sections, scroll_section, scroll_row) =
+            self.form_sections(page, &previous_lists, target_position);
         let page = NSString::from_str(id);
         let scroll_request = self.ivars().scroll_request.get() + u64::from(scroll_section >= 0);
         self.ivars().scroll_request.set(scroll_request);
@@ -823,6 +902,7 @@ impl SettingsWindow {
                 Retained::as_ptr(&page).cast(),
                 Retained::as_ptr(&sections).cast(),
                 scroll_section,
+                scroll_row,
                 scroll_request,
             )
         }
@@ -845,7 +925,7 @@ impl SettingsWindow {
         self.ivars().server_config.replace(config.clone());
         let title = config["title"].as_str().map(NSString::from_str);
         let close = NSString::from_str(string(&config["close_label"]));
-        let (sections, _) = self.form_sections(config, &[], None);
+        let (sections, _, _) = self.form_sections(config, &[], None);
         unsafe {
             shrimply_settings_server_config(
                 std::ptr::from_ref(form).cast(),
@@ -863,9 +943,10 @@ impl SettingsWindow {
         &self,
         page: &Value,
         previous_lists: &[SettingsList],
-        target_section: Option<usize>,
-    ) -> (Retained<NSArray<FormParts>>, isize) {
+        target_position: Option<(usize, Option<usize>)>,
+    ) -> (Retained<NSArray<FormParts>>, isize, isize) {
         let mut scroll_section = -1;
+        let mut scroll_row = -1;
         let sections: Vec<Retained<FormParts>> = items(&page["controls"])
             .iter()
             .enumerate()
@@ -874,7 +955,7 @@ impl SettingsWindow {
             })
             .enumerate()
             .map(|(index, (source, section))| {
-                if target_section == Some(source) {
+                if target_position.is_some_and(|(section, _)| section == source) {
                     scroll_section = index as isize;
                 }
                 let title = NSString::from_str(if section["label"] == page["label"] {
@@ -884,7 +965,10 @@ impl SettingsWindow {
                 });
                 let controls = items(&section["controls"]);
                 let mut rows = Vec::new();
-                for control in controls {
+                for (row, control) in controls.iter().enumerate() {
+                    if target_position == Some((source, Some(row))) {
+                        scroll_row = rows.len() as isize;
+                    }
                     if control["widget"] == "settings_list" {
                         rows.push(self.settings_list(control, previous_lists));
                         if let Some(description) = control["add"]["body"].as_str() {
@@ -908,7 +992,7 @@ impl SettingsWindow {
             })
             .collect();
         let sections = NSArray::from_retained_slice(&sections);
-        (sections, scroll_section)
+        (sections, scroll_section, scroll_row)
     }
 
     fn list_menu(&self, anchor: &NSButton, choices: &[Value]) {
@@ -1544,7 +1628,7 @@ fn settings_table(
     table
 }
 
-fn sidebar_row(page: &Value, result: Option<&str>, mtm: MainThreadMarker) -> Retained<NSView> {
+fn sidebar_row(page: &Value, result: Option<&Value>, mtm: MainThreadMarker) -> Retained<NSView> {
     const TILE_SIZE: f64 = 20.0;
     const TILE_RADIUS: f64 = 5.0;
     const GLYPH_INSET: f64 = 3.0;
@@ -1618,10 +1702,10 @@ fn sidebar_row(page: &Value, result: Option<&str>, mtm: MainThreadMarker) -> Ret
         .setActive(true);
 
     let row = row_stack(8.0, mtm);
-    let label = settings_label(result.unwrap_or(title), mtm);
+    let label = settings_label(result.map_or(title, |row| string(&row["label"])), mtm);
     row.addArrangedSubview(&tile);
-    if result.is_some_and(|label| label != title) {
-        let subtitle = settings_label(title, mtm);
+    if let Some(context) = result.and_then(|row| row["context"].as_str()) {
+        let subtitle = settings_label(context, mtm);
         subtitle.setFont(Some(&NSFont::systemFontOfSize(
             NSFont::smallSystemFontSize(),
         )));

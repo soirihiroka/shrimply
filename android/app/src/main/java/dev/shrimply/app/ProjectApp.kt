@@ -1006,6 +1006,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     val inspectorState = rememberSaveableStateHolder()
     val projectScope = rememberCoroutineScope()
     var settingsDocument by remember(project.getString("path")) { mutableStateOf<JSONObject?>(null) }
+    var settingsNavigation by remember(project.getString("path")) { mutableStateOf<JSONObject?>(null) }
     var settingsOpen by remember(project.getString("path")) { mutableStateOf(false) }
     suspend fun requestSettings(request: JSONObject): JSONObject =
         timeline.request(request.put("op", "project_settings_dialog").put("project_path", project.getString("path")))
@@ -1054,30 +1055,40 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
         val close = {
             settingsOpen = false
             settingsDocument = null
+            settingsNavigation = null
             settingsRequest(JSONObject().put("close", true))
         }
-        AlertDialog(
-            onDismissRequest = close,
-            title = {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Project Settings"), modifier = Modifier.weight(1f))
-                    ActionIcon("window-close-symbolic", "Close", action = close)
+        LaunchedEffect(Unit) {
+            try {
+                settingsNavigation = timeline.request("project_settings_navigation", "query" to "")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onError(error.message.orEmpty())
+            }
+        }
+        CategorySettingsDialog(settingsNavigation, tr("Project Settings"), null, close,
+            search = { command ->
+                try {
+                    settingsNavigation = timeline.request("project_settings_navigation", "query" to command.getString("query"))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    onError(error.message.orEmpty())
                 }
             },
-            text = {
-                Inspector(timeline, document, enabled, { fields ->
-                    val payload = JSONObject()
-                    fields.forEach { (key, value) -> payload.put(key, value) }
-                    settingsRequest(JSONObject().put("command", payload))
-                }, Modifier.fillMaxWidth().heightIn(max = 480.dp), numericRequest = { payload ->
-                    val response = requestSettings(JSONObject().put("numeric", payload))
-                    response.optJSONObject("document")?.let { if (settingsOpen) settingsDocument = it }
-                    if (response.has("numeric_error")) error(response.getString("numeric_error"))
-                    response.getJSONObject("number_response")
-                }) {}
-            },
-            confirmButton = {},
-        )
+        ) { category, _, _, modifier ->
+            Inspector(timeline, document, enabled, { fields ->
+                val payload = JSONObject()
+                fields.forEach { (key, value) -> payload.put(key, value) }
+                settingsRequest(JSONObject().put("command", payload))
+            }, modifier.fillMaxWidth().heightIn(max = 480.dp), numericRequest = { payload ->
+                val response = requestSettings(JSONObject().put("numeric", payload))
+                response.optJSONObject("document")?.let { if (settingsOpen) settingsDocument = it }
+                if (response.has("numeric_error")) error(response.getString("numeric_error"))
+                response.getJSONObject("number_response")
+            }, externalCategory = category) {}
+        }
     }
     val divider = MaterialTheme.colorScheme.outlineVariant
     val caption = if (!fullscreen) windowCaption else WindowCaption()

@@ -16,6 +16,57 @@ use shrimply_i18n::text;
 use shrimply_preferences_core::{self as preferences, SharedPreferences};
 use std::path::{Path, PathBuf};
 
+pub fn project_navigation(query: &str, history: bool) -> Value {
+    use preferences::remote::{category_document, category_page};
+    let page = |id, label, icon, color, fields: &[(&str, &[&str])]| {
+        let controls: Vec<_> = fields
+            .iter()
+            .map(|(label, keywords)| json!({"label":text(label),"search_keywords":keywords}))
+            .collect();
+        category_page(id, label, icon, color, vec![json!({"controls":controls})])
+    };
+    let mut pages = vec![
+        page(
+            "project",
+            "Settings",
+            "sliders-symbolic",
+            "#455DA5",
+            &[
+                ("Tags", &[]),
+                ("Frame Rate", &["FPS"]),
+                ("Resolution", &["width", "height", "canvas"]),
+            ],
+        ),
+        page(
+            "info",
+            "Info",
+            "dialog-information-symbolic",
+            "#336AC6",
+            &[
+                ("Tracks", &[]),
+                ("Duration", &[]),
+                ("Project File", &["Host", "Location"]),
+            ],
+        ),
+    ];
+    if history {
+        pages.push(category_page(
+            "history",
+            "History",
+            "document-open-recent-symbolic",
+            "#7651A6",
+            vec![],
+        ));
+    }
+    let mut document = category_document("Project Settings", pages);
+    search::register(
+        &mut document,
+        &query.trim().to_lowercase(),
+        "Search settings",
+    );
+    document
+}
+
 pub fn probe_compute_server(
     input: &str,
 ) -> Result<async_channel::Receiver<Result<String, String>>, String> {
@@ -80,8 +131,8 @@ impl Preferences {
 
     pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
         if let Some(shortcuts) = &self.shortcuts {
-            let mut document = shortcuts.snapshot(store, &self.search_query);
-            search::register(&mut document, &self.search_query);
+            let mut document = shortcuts.snapshot(store);
+            search::register(&mut document, &self.search_query, "Search shortcuts");
             return document;
         }
         self.poll_fonts(store);
@@ -165,7 +216,7 @@ impl Preferences {
         self.desktop.decorate(store, &mut document);
         document["pending"] = json!(self.has_pending_changes());
         document["close_command"] = json!({"action":"preferences_close"});
-        search::register(&mut document, &self.search_query);
+        search::register(&mut document, &self.search_query, "Search settings");
         document
     }
 

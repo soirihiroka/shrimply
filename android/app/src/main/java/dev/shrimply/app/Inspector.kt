@@ -70,9 +70,11 @@ private fun JSONArray.stringSet(): Set<String> = (0 until length()).map(::getStr
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled: Boolean, command: (Array<out Pair<String, Any>>) -> Unit, modifier: Modifier, numericRequest: (suspend (JSONObject) -> JSONObject)? = null,
-    selectFile: (JSONObject) -> Unit) {
+    externalCategory: String? = null, selectFile: (JSONObject) -> Unit) {
     val categories = document?.optJSONArray("categories")?.objects().orEmpty()
-    val category = categories.firstOrNull { it.getBoolean("selected") }
+    val category = categories.firstOrNull {
+        if (externalCategory == null) it.getBoolean("selected") else it.getString("key") == externalCategory
+    }
     val send: (JSONObject) -> Unit = { payload -> command(payload.keys().asSequence().map { it to payload.get(it) }.toList().toTypedArray()) }
     val bin = document?.optJSONObject("media_bin")
     val fileActions = bin?.getJSONArray("file_actions")
@@ -130,7 +132,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                 }
             }
         }
-        if (categories.size > 1) {
+        if (externalCategory == null && categories.size > 1) {
             SingleChoiceSegmentedButtonRow(
                 Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 12.dp, vertical = 6.dp)
                     .horizontalScroll(rememberScrollState()).height(36.dp),

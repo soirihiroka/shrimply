@@ -23,6 +23,12 @@ impl Section {
         }
     }
 
+    pub(crate) fn target(&self, row: Option<u64>) -> gtk::Widget {
+        row.and_then(|row| self.children.get(row as usize))
+            .cloned()
+            .unwrap_or_else(|| self.widget.clone().upcast())
+    }
+
     pub(crate) fn update(&mut self, model: &Value, bridge: &Rc<Bridge>) {
         if self.model == *model {
             return;
@@ -98,7 +104,7 @@ fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .build()
 }
 
-fn action_button(control: &Value, bridge: &Rc<Bridge>) -> gtk::Button {
+pub(crate) fn action_button(control: &Value, bridge: &Rc<Bridge>) -> gtk::Button {
     let label = text(&control["label"]);
     let button = if let Some(icon) = control["icon"].as_str() {
         let button = gtk::Button::from_icon_name(icon);

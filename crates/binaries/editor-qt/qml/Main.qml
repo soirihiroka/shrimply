@@ -15,6 +15,7 @@ import dev.shrimply.preferences
 
 DesktopWindow {
     id: window
+    readonly property var settingsBackend: backend
 
     width: 1800
     height: 1100
@@ -222,57 +223,40 @@ DesktopWindow {
                     ToolTip.visible: hovered
                     ToolTip.text: text
                     onClicked: {
-                        projectSettingsWindow.show()
-                        projectSettingsWindow.raise()
-                        projectSettingsWindow.requestActivate()
+                        projectSettingsWindow.openPreferences()
                     }
                 }
             }
         }
     }
 
-    DesktopWindow {
+    PreferencesWindow {
         id: projectSettingsWindow
-        title: backend.translate("Project Settings")
-        width: 480
-        height: 560
-        minimumWidth: 360
-        minimumHeight: 360
-        transientParent: window
-        dialogWindow: true
-        modality: Qt.WindowModal
+        backend: window.settingsBackend
+        owner: window
+        documentProvider: () => projectSettingsWindow.backend.projectNavigation(projectSettingsWindow.categoryQuery)
+        commandHandler: command => projectSettingsWindow.backend.projectNavigation(JSON.parse(command).query || "")
+        customPage: InspectorView {
+            projectDialog: true
+            categoryBarParent: null
+            externalCategory: projectSettingsWindow.selected
+            onError: body => projectSettingsError.openError(body)
+        }
+
         Dialog {
             id: projectSettingsError
             anchors.centerIn: parent
-            title: backend.translate("Project Settings")
+            title: projectSettingsWindow.title
             modal: true
             standardButtons: Dialog.Ok
+            property string message
+            function openError(body) {
+                message = body
+                open()
+            }
             contentItem: Label {
                 text: projectSettingsError.message
                 wrapMode: Text.WordWrap
-            }
-            property string message
-        }
-        ColumnLayout {
-            anchors.fill: parent
-            Item {
-                id: projectCategories
-                Layout.alignment: Qt.AlignHCenter
-                implicitWidth: childrenRect.width
-                implicitHeight: childrenRect.height
-            }
-            Loader {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                active: projectSettingsWindow.visible
-                sourceComponent: InspectorView {
-                    projectDialog: true
-                    categoryBarParent: projectCategories
-                    onError: function(body) {
-                        projectSettingsError.message = body
-                        projectSettingsError.open()
-                    }
-                }
             }
         }
     }
