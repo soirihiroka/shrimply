@@ -10,5 +10,23 @@ Windows is currently community-supported.
 
 ## Install
 
+### WinGet
+
+Follow the [one-time WinGet setup](https://github.com/soirihiroka/shrimply-winget#install)
+in an administrator PowerShell window to trust the catalog certificate and add
+the Shrimply source. Then install Shrimply Dev from a regular terminal.
+
+```text
+winget install --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+```
+
+To upgrade Shrimply Dev, run the following command.
+
+```text
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
+```
+
+### Portable ZIP
+
 Download the Windows ZIP from [GitHub Releases](https://github.com/soirihiroka/shrimply/releases),
 extract it, and run `shrimply.exe`.

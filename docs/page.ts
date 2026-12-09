@@ -93,7 +93,7 @@ function Landing({ flatpak, homebrew, obtainium }: Installation) {
   const platforms = [
     { id: "linux", name: "Linux", steps: template`<pre><code class="language-bash">${ssr(highlightCode(flatpak, "bash"))}</code></pre>` },
     { id: "macos", name: "macOS", steps: template`<pre><code class="language-bash">${ssr(highlightCode(homebrew, "bash"))}</code></pre>` },
-    { id: "windows", name: "Windows", steps: template`<p>Get the Windows ZIP from <a href="${repository}/releases">GitHub Releases</a>, extract it, and run <code>shrimply.exe</code>.</p>` },
+    { id: "windows", name: "Windows", steps: template`<p>Install Shrimply Dev with <a href="${hostedDocsUrl("editor/windows.html#winget")}">WinGet</a> or use the <a href="${hostedDocsUrl("editor/windows.html#portable-zip")}">portable ZIP</a>.</p>` },
     { id: "android", name: "Android", steps: template`<p>Install <a href="https://obtainium.imranr.dev">Obtainium</a>, then <a href="${attr(obtainium)}">add Shrimply</a>.</p>` },
     { id: "ios", name: "iOS", steps: template`<p>Coming soon.</p>` },
   ];
