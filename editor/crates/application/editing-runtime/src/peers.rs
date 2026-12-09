@@ -97,10 +97,7 @@ impl Peers {
 
     pub(super) fn active(&mut self) -> Vec<Presence> {
         self.expire();
-        self.0
-            .values()
-            .map(|peer| peer.presence.clone())
-            .collect()
+        self.0.values().map(|peer| peer.presence.clone()).collect()
     }
 
     pub(super) fn performance(&mut self) -> Value {
