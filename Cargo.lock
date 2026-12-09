@@ -8023,6 +8023,7 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "ika",
  "panko",
  "panko-core",
  "panko-interpolation",
@@ -9695,7 +9696,6 @@ dependencies = [
 name = "shrimply-psd-parser"
 version = "0.1.0"
 dependencies = [
- "hashbrown 0.17.2",
  "psd",
  "rayon",
 ]
@@ -9906,10 +9906,12 @@ version = "0.1.0"
 dependencies = [
  "glow",
  "ika",
+ "ika-video-render",
  "libc",
  "panko",
  "shrimply-components-nori",
  "shrimply-cross-ui-theme",
+ "tracing",
  "windows 0.101.0",
 ]
 

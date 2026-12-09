@@ -1,5 +1,3 @@
-use hashbrown::HashMap;
-
 use rayon::prelude::*;
 
 pub struct Document {
@@ -85,20 +83,3 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
     })
 }
 
-pub fn parent_names(document: &Document, mut parent: Option<u32>) -> Vec<String> {
-    let groups = document
-        .groups
-        .iter()
-        .map(|group| (group.id, group))
-        .collect::<HashMap<_, _>>();
-    let mut names = Vec::new();
-    while let Some(id) = parent {
-        let Some(group) = groups.get(&id) else {
-            break;
-        };
-        names.push(group.name.clone());
-        parent = group.parent;
-    }
-    names.reverse();
-    names
-}

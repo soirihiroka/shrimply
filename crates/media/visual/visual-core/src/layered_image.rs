@@ -3,7 +3,39 @@ use shrimply_project_document::project::LayeredImageItem;
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
 use std::sync::Arc;
 
-pub use shrimply_layered_image_loader::LayerEntry;
+pub use shrimply_layered_image_loader::{LayerContent, LayerEntry};
+
+use crate::generated::{GeneratedFrame, GeneratedVisual, Source, VectorOperation};
+use shrimply_project_document::project::CanvasSize;
+
+struct SvgLayer(Option<Arc<ika::svg::Svg>>);
+
+impl GeneratedVisual for SvgLayer {
+    fn record(
+        &self,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        _: &[VectorOperation],
+    ) -> Result<ika::gpu::canvas::Canvas, String> {
+        let canvas = crate::generated::ika_canvas(render_size, canvas_size);
+        if let Some(svg) = &self.0 {
+            let bounds =
+                ika::draw::rect([0., 0., canvas_size.width as f32, canvas_size.height as f32]);
+            svg.draw(&canvas, bounds, 1.)?;
+        }
+        Ok(canvas)
+    }
+}
+
+pub fn svg_layer(svg: Option<Arc<ika::svg::Svg>>, size: CanvasSize) -> GeneratedFrame {
+    GeneratedFrame {
+        visual: Source::Canvas(Box::new(SvgLayer(svg))),
+        operations: Vec::new(),
+        render_size: size,
+        canvas_size: size,
+        viewport_raster: false,
+    }
+}
 
 /// Portable source hierarchy used by the inspector without a renderer dependency.
 pub fn entries(source: shrimply_asset::Asset) -> Result<Vec<LayerEntry>, String> {

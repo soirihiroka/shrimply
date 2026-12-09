@@ -103,6 +103,7 @@ enum FrameContent {
 struct RenderSlot {
     frame: Option<Frame>,
     visible: Option<bool>,
+    resize: Option<(u32, u32)>,
 }
 
 type RenderTargets = Arc<Mutex<std::collections::BTreeMap<usize, RenderTarget>>>;
@@ -1107,6 +1108,16 @@ struct RenderState {
 }
 
 impl RenderState {
+    fn resize(&mut self, width: u32, height: u32) {
+        (self.width, self.height) = (width, height);
+        if width == 0 || height == 0 {
+            self.presenter = None;
+            self.dirty = false;
+        } else if let Some(presenter) = self.presenter.as_mut() {
+            presenter.invalidate();
+        }
+    }
+
     fn new(role: usize, active: bool) -> Self {
         Self {
             role,
@@ -1289,6 +1300,7 @@ fn run_render(worker: RenderWorker) {
                         let mut slot = latest.lock().expect("Android frame slot poisoned");
                         slot.frame = None;
                         slot.visible = None;
+                        slot.resize = None;
                     }
                     // Release the old VkSurface before its retained native window.
                     drop(state.presenter.take());
@@ -1300,21 +1312,18 @@ fn run_render(worker: RenderWorker) {
                         state.dirty = false;
                     } else {
                         state.visible = visible;
-                        state.present_sync(&latest, &frame_ready);
+                        if role == crate::preview::SCOPE_SURFACE {
+                            state.ensure_renderer();
+                            state.dirty = state.presenter.is_some();
+                        } else {
+                            state.present_sync(&latest, &frame_ready);
+                        }
                     }
                     ack.send(()).expect("surface acknowledgment");
                 }
                 RenderCommand::Resize(w, h, ack) => {
-                    (state.width, state.height) = (w, h);
-                    if state.width == 0 || state.height == 0 {
-                        drop(state.presenter.take());
-                        state.dirty = false;
-                    } else {
-                        if let Some(presenter) = state.presenter.as_mut() {
-                            presenter.invalidate();
-                        }
-                        state.present_sync(&latest, &frame_ready);
-                    }
+                    state.resize(w, h);
+                    state.present_sync(&latest, &frame_ready);
                     ack.send(()).expect("resize acknowledgment");
                 }
                 RenderCommand::Active(next, ack) => {
@@ -1332,10 +1341,15 @@ fn run_render(worker: RenderWorker) {
             }
             command = receive.try_recv().ok();
         }
-        let (frame, visibility) = {
+        let (frame, visibility, resize) = {
             let mut slot = latest.lock().expect("Android frame slot poisoned");
-            (slot.frame.take(), slot.visible.take())
+            (slot.frame.take(), slot.visible.take(), slot.resize.take())
         };
+        if let Some((width, height)) = resize {
+            state.resize(width, height);
+            state.ensure_renderer();
+            state.dirty |= state.presenter.is_some();
+        }
         if let Some(next) = visibility {
             state.visible = next;
             state.ensure_renderer();
@@ -1356,7 +1370,9 @@ fn run_render(worker: RenderWorker) {
             state.dirty = false;
             continue;
         };
-        if role != PREVIEW_ROLE && frame.size != (0, 0) && frame.size != (state.width, state.height)
+        if !matches!(role, PREVIEW_ROLE | crate::preview::SCOPE_SURFACE)
+            && frame.size != (0, 0)
+            && frame.size != (state.width, state.height)
         {
             state.dirty = false;
             continue;
@@ -1951,6 +1967,7 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_resize(
     role: jint,
     width: jint,
     height: jint,
+    coalesce: jboolean,
 ) {
     assert!(width >= 0 && height >= 0);
     let current = unsafe { session(handle) };
@@ -1963,10 +1980,15 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_resize(
             .map(|target| {
                 target.width = width as u32;
                 target.height = height as u32;
-                (target.send.clone(), target.density, target.visible)
+                (
+                    target.send.clone(),
+                    target.latest.clone(),
+                    target.density,
+                    target.visible,
+                )
             })
     };
-    if let Some((target_send, density, visible)) = updated {
+    if let Some((target_send, latest, density, visible)) = updated {
         let active = current.active.load(Ordering::Acquire);
         sync_viewport(
             &current.input,
@@ -1978,6 +2000,14 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_resize(
             false,
         );
         let _ = current.project.try_send(ProjectCommand::Wake);
+        // Animation frames may arrive before a swapchain can resize. Publish
+        // the latest size without making Compose wait for GPU presentation.
+        latest.lock().expect("Android frame slot poisoned").resize =
+            coalesce.then_some((width as u32, height as u32));
+        if coalesce {
+            let _ = target_send.try_send(RenderCommand::Wake);
+            return;
+        }
         let (ack_send, ack_recv) = mpsc::sync_channel(0);
         if target_send
             .send(RenderCommand::Resize(width as u32, height as u32, ack_send))

@@ -497,7 +497,7 @@ void closest_hit(
         }
     }
 
-    uint bounce_limit = pbr_transport_bounce_limit(scene.pbr);
+    uint bounce_limit = uint(scene.sampling.transport_bounces);
     if (!toon
         && stochastic_transport
         && payload.path_bounce < bounce_limit)

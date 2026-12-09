@@ -34,8 +34,6 @@ pub(super) fn timeline_sidebar(
     };
     let magnet = button(TimelineTool::Magnet);
 
-    let beat_grid = button(TimelineTool::BeatGrid);
-
     let pointer = button(TimelineTool::Pointer);
 
     let cut = button(TimelineTool::Cut);
@@ -49,7 +47,6 @@ pub(super) fn timeline_sidebar(
     let tools = TimelineTools::new(preferences.clone());
     let state = tools.state();
     magnet.set_active(state.magnet);
-    beat_grid.set_active(state.beat_grid);
     pointer.set_active(state.cursor == CursorTool::Pointer);
     cut.set_active(state.cursor == CursorTool::Cut);
     overwrite.set_active(state.drag_collision == DragCollisionMode::Overwrite);
@@ -61,13 +58,6 @@ pub(super) fn timeline_sidebar(
     magnet.connect_toggled(move |button| {
         tools_for_magnet.set_magnet(button.is_active());
         area_for_magnet.queue_render();
-    });
-
-    let area_for_beat_grid = area.clone();
-    let tools_for_beat_grid = tools.clone();
-    beat_grid.connect_toggled(move |button| {
-        tools_for_beat_grid.set_beat_grid(button.is_active());
-        area_for_beat_grid.queue_render();
     });
 
     let area_for_pointer = area.clone();
@@ -144,7 +134,6 @@ pub(super) fn timeline_sidebar(
     });
 
     toolbar.append(&magnet);
-    toolbar.append(&beat_grid);
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     toolbar.append(&pointer);
     toolbar.append(&cut);

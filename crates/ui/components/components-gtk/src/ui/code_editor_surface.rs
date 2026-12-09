@@ -126,11 +126,9 @@ pub fn code_editor_surface(
             }
             let mut inline = inline.as_ref().map(|inline| inline.borrow_mut());
             let ghost = inline.as_mut().and_then(|inline| inline.ghost(&mut editor));
-            let result = editor.draw_with_inline(&canvas, ghost).and_then(|()| {
-                renderer
-                    .borrow_mut()
-                    .present(canvas.size(), &canvas.read_rgba(Color::TRANSPARENT)?)
-            });
+            let result = editor
+                .draw_with_inline(&canvas, ghost)
+                .and_then(|()| renderer.borrow_mut().present(&canvas, Color::TRANSPARENT));
             if let Err(error) = result {
                 tracing::error!(%error, "Could not render expression editor");
             }

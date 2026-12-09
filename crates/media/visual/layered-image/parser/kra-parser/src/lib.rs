@@ -1,4 +1,5 @@
 use std::io::{BufRead, Cursor, Read};
+use std::sync::Arc;
 
 use half::f16;
 use moxcms::{ColorProfile, Layout, TransformOptions};
@@ -24,10 +25,15 @@ pub struct Document {
 pub struct Layer {
     pub name: String,
     pub parent: Option<u32>,
-    pub rgba: Vec<u8>,
+    pub content: LayerContent,
     pub visible: bool,
     pub opacity: u8,
     pub blend_mode: String,
+}
+
+pub enum LayerContent {
+    Rgba(Vec<u8>),
+    Svg(Option<Arc<ika::svg::Svg>>),
 }
 
 pub struct Group {
@@ -158,9 +164,16 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
     let mut layers = Vec::with_capacity(xml.layers.len());
     for metadata in xml.layers {
         let base = format!("{}/layers/{}", xml.image_name, metadata.filename);
-        let rgba = if metadata.vector {
+        let content = if metadata.vector {
             let svg = read_entry(&mut archive, &format!("{base}.shapelayer/content.svg"))?;
-            render_vector_layer(&svg, xml.width, xml.height, pixels)?
+            if svg.iter().all(u8::is_ascii_whitespace) {
+                LayerContent::Svg(None)
+            } else {
+                use ika::image::codecs::{MAX_PIXELS, validate_size};
+                let svg = ika::svg::Svg::parse(&svg)?;
+                validate_size([xml.width, xml.height], MAX_PIXELS)?;
+                LayerContent::Svg(Some(Arc::new(svg)))
+            }
         } else {
             let spec = PixelSpec::parse(&metadata.color_space)?;
             let stream = read_entry(&mut archive, &base)?;
@@ -184,7 +197,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
             )?;
             let layer_profile = read_optional_entry(&mut archive, &format!("{base}.icc"))?;
             let profile = layer_profile.as_deref().or(document_profile.as_deref());
-            convert_to_rgba8(
+            LayerContent::Rgba(convert_to_rgba8(
                 &native,
                 spec,
                 profile,
@@ -192,12 +205,12 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
                     .profile_name
                     .as_deref()
                     .or(xml.profile_name.as_deref()),
-            )?
+            )?)
         };
         layers.push(Layer {
             name: metadata.name,
             parent: metadata.parent,
-            rgba,
+            content,
             visible: metadata.visible,
             opacity: metadata.opacity,
             blend_mode: metadata.blend_mode,
@@ -350,19 +363,6 @@ fn parse_layer(
         nodes.push(Node::Layer(index));
     }
     Ok(None)
-}
-
-fn render_vector_layer(
-    bytes: &[u8],
-    width: u32,
-    height: u32,
-    pixels: usize,
-) -> Result<Vec<u8>, String> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(vec![0; pixels * 4]);
-    }
-    let svg = ika::svg::Svg::parse(bytes)?;
-    Ok(svg.rasterize([width, height])?.rgba8()?.to_vec())
 }
 
 fn attribute(element: &BytesStart<'_>, key: &str) -> Result<Option<String>, String> {

@@ -1,10 +1,11 @@
 use panko_core::{Fraction, fraction_is_finite};
-use serde_json::Value;
+use serde_json::{Value, json};
 use shrimply_project_document::project::{
     COMMON_FRAME_RATES, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
-    MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, Time, VideoItem,
-    VideoItemContent, VisualMotionBlur, default_playback_speed, native_playback_fps,
+    MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, RepeatStrategy,
+    Time, VideoItem, VideoItemContent, VisualMotionBlur, default_playback_speed,
+    native_playback_fps,
 };
 
 use crate::{ControlKind, InspectorControl, InspectorSection, NumberSpec};
@@ -14,23 +15,12 @@ use super::{VideoCard, VideoReset};
 pub(super) fn card(item: &VideoItem) -> VideoCard {
     let mut section = InspectorSection::default();
     let mut fractions = Vec::new();
+    let mut values = Vec::new();
     if !(item.is_static_visual_media() || item.is_generated()) {
         let value =
             shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
-        let path = "/playback_speed";
-        section.add(
-            InspectorControl::new(ControlKind::Fraction, path, "Speed")
-                .components(fraction_components(value))
-                .number(NumberSpec {
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "x",
-                    ..NumberSpec::default()
-                })
-                .width_characters(9)
-                .live_commit("video-speed"),
-        );
-        fractions.push((path, default_playback_speed()));
+        section.add(speed_control(value).live_commit("video-speed"));
+        fractions.push(("/playback_speed", default_playback_speed()));
     }
     if !matches!(
         item.content,
@@ -40,15 +30,34 @@ pub(super) fn card(item: &VideoItem) -> VideoCard {
         section.add(frame_rate(path, item.playback_fps));
         fractions.push((path, native_playback_fps()));
     }
+    if !matches!(item.content, VideoItemContent::Ebi(_)) {
+        section.add(repeat_control(item.repeat_strategy).immediate_commit("video-repeat"));
+        values.push(("/repeat_strategy".into(), json!(RepeatStrategy::default())));
+    }
     let mut card = VideoCard::new("playback", "Playback", section);
     card.reset = Some(VideoReset {
-        values: Vec::new(),
+        values,
         fractions,
         commit_name: "reset-video-playback",
         cancel_stabilization: false,
         paint_palette: false,
     });
     card
+}
+
+pub fn speed_control(value: Fraction) -> InspectorControl {
+    InspectorControl::new(ControlKind::Fraction, "/playback_speed", "Speed")
+        .components(vec![
+            panko_core::fraction_numerator(value).to_string(),
+            panko_core::fraction_denominator(value).to_string(),
+        ])
+        .number(NumberSpec {
+            drag_step: 0.05,
+            digits: 2,
+            unit: "x",
+            ..NumberSpec::default()
+        })
+        .width_characters(9)
 }
 
 pub(super) fn set_fraction(
@@ -110,27 +119,19 @@ fn frame_rate(path: &str, fps: Fraction) -> InspectorControl {
         .immediate_commit("video-frame-rate")
 }
 
-pub fn repeat(item: &VideoItem) -> VideoCard {
-    let mut section = InspectorSection::default();
-    section.add(
-        crate::selector::selector(
-            "/repeat_strategy",
-            "Strategy",
-            enum_text(item.repeat_strategy),
-            [
-                ("repeat".to_string(), "Repeat".to_string()),
-                ("ping_pong".to_string(), "Ping Pong".to_string()),
-                ("hold".to_string(), "Hold".to_string()),
-                ("empty".to_string(), "Empty".to_string()),
-            ],
-        )
-        .immediate_commit("video-repeat"),
-    );
-    VideoCard::new("repeat", "Repeat", section).reset(
+pub fn repeat_control(strategy: RepeatStrategy) -> InspectorControl {
+    crate::selector::selector(
         "/repeat_strategy",
-        serde_json::to_value(shrimply_project_document::project::RepeatStrategy::default())
-            .expect("default repeat strategy must serialize"),
-        "reset-video-repeat",
+        "Repeat",
+        json!(strategy)
+            .as_str()
+            .expect("repeat strategy must serialize as text"),
+        [
+            ("repeat".to_string(), "Repeat".to_string()),
+            ("ping_pong".to_string(), "Ping Pong".to_string()),
+            ("hold".to_string(), "Hold".to_string()),
+            ("empty".to_string(), "Empty".to_string()),
+        ],
     )
 }
 
@@ -259,25 +260,10 @@ fn number(path: &str, label: &str, value: impl ToString) -> InspectorControl {
     InspectorControl::new(ControlKind::Number, path, label).value(value.to_string())
 }
 
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("video playback enum must serialize")
-        .as_str()
-        .expect("video playback enum must serialize as text")
-        .to_string()
-}
-
 fn fraction_text(value: panko_core::Fraction) -> String {
     format!(
         "{}/{}",
         panko_core::fraction_numerator(value),
         panko_core::fraction_denominator(value),
     )
-}
-
-fn fraction_components(value: panko_core::Fraction) -> Vec<String> {
-    vec![
-        panko_core::fraction_numerator(value).to_string(),
-        panko_core::fraction_denominator(value).to_string(),
-    ]
 }

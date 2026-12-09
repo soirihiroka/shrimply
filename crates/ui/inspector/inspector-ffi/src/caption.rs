@@ -17,15 +17,13 @@ pub(super) fn categories(value: &Value, details: &[InspectorDetail]) -> Vec<Insp
             icon: CategoryIcon::Text,
             items: vec![text_item(&caption).boxed()],
         },
-        InspectorCategory {
-            key: "visual",
-            label: "Options",
-            icon: CategoryIcon::Visual,
-            items: vec![
+        InspectorCategory::effect(
+            "visual",
+            vec![
                 layout_item(&caption).boxed(),
                 appearance_item(&caption).boxed(),
             ],
-        },
+        ),
         InspectorCategory {
             key: "info",
             label: "Info",

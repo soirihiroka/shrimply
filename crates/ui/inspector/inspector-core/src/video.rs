@@ -5,6 +5,7 @@ use shrimply_project_document::project::{
 };
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineBool, TimelineValue};
 use shrimply_visual_modifiers::VisualKind;
+use std::borrow::Cow;
 
 use crate::{
     ControlKind, GraphPoint, InspectorControl, InspectorControlAction, InspectorController,
@@ -201,70 +202,60 @@ impl InspectorController {
             return self.set_pdf_page(target, page, reset.commit_name);
         }
         let mut project = self.project.borrow_mut();
-        if !reset.fractions.is_empty() {
-            let item = project
-                .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?;
-            let mut updated = item.clone();
-            let mut changed = false;
-            let mut speed_changed = false;
-            for &(path, value) in &reset.fractions {
-                if playback::set_fraction(&mut updated, path, value)? {
-                    changed = true;
-                    speed_changed |= path == "/playback_speed";
-                }
-            }
-            if !changed {
-                return Ok(());
-            }
-            *item = updated;
-            let duration = speed_changed.then(|| project.duration());
-            shrimply_project_document::project::commit_edit(&project, reset.commit_name);
-            drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    duration,
-                    video: true,
-                    inspector: true,
-                    ..player_state::ProjectChange::default()
-                },
-            );
-            return Ok(());
-        }
         let item = project
             .video_item(address)
             .ok_or_else(|| "video item is no longer available".to_string())?;
-        let mut value = serde_json::to_value(item).expect("video inspector item must serialize");
-        let mut changed = false;
-        for (path, replacement) in &reset.values {
-            let current = value
-                .pointer_mut(path)
-                .ok_or_else(|| format!("video reset field is no longer available: {path}"))?;
-            if current != replacement {
-                *current = replacement.clone();
-                changed = true;
+        let mut updated = Cow::Borrowed(item);
+        let mut fractions_changed = false;
+        let mut speed_changed = false;
+        for &(path, value) in &reset.fractions {
+            if playback::set_fraction(updated.to_mut(), path, value)? {
+                fractions_changed = true;
+                speed_changed |= path == "/playback_speed";
             }
         }
-        if !changed {
+        let mut replacement = None;
+        if !reset.values.is_empty() {
+            let mut value = serde_json::to_value(updated.as_ref())
+                .expect("video inspector item must serialize");
+            let mut values_changed = false;
+            for (path, next) in &reset.values {
+                values_changed |=
+                    shrimply_editing_api::inspector::replace_field(&mut value, path, next.clone())?;
+            }
+            if values_changed {
+                if matches!(item.content, VideoItemContent::Paint(_)) {
+                    crate::paint::bump_serialized_revision(&mut value)?;
+                }
+                replacement = Some(value);
+            }
+        }
+        let live_preview = replacement.is_some();
+        if let Some(value) = replacement {
+            if reset.cancel_stabilization {
+                shrimply_visual_core::stabilization::cancel(item);
+            }
+            crate::model::replace_target(&mut project, target, value)?;
+        } else if fractions_changed {
+            let updated = updated.into_owned();
+            *project
+                .video_item_mut(address)
+                .expect("validated video item must remain available") = updated;
+        } else {
             return Ok(());
         }
-        if matches!(item.content, VideoItemContent::Paint(_)) {
-            crate::paint::bump_serialized_revision(&mut value)?;
-        }
-        if reset.cancel_stabilization {
-            shrimply_visual_core::stabilization::cancel(
-                project
-                    .video_item(address)
-                    .expect("validated video item must remain available"),
-            );
-        }
-        crate::model::replace_target(&mut project, target, value)?;
+        let duration = speed_changed.then(|| project.duration());
         shrimply_project_document::project::commit_edit(&project, reset.commit_name);
         drop(project);
         player_state::refresh_project(
             &self.player_state,
-            crate::refresh::target_change(target, None, true),
+            player_state::ProjectChange {
+                duration,
+                video: true,
+                inspector: true,
+                live_preview,
+                ..Default::default()
+            },
         );
         Ok(())
     }
@@ -863,10 +854,6 @@ pub fn presentation(
     ) {
         visual_items.push(playback::motion_blur(item));
     }
-    if !matches!(item.content, VideoItemContent::Ebi(_)) {
-        visual_items.push(playback::repeat(item));
-    }
-
     VideoPresentation {
         item_id: item.id,
         title: crate::model::video_title(item),

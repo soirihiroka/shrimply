@@ -10,11 +10,9 @@ pub(super) fn categories(
     details: &[InspectorDetail],
 ) -> Vec<InspectorCategory> {
     vec![
-        InspectorCategory {
-            key: "visual",
-            label: "Options",
-            icon: CategoryIcon::Visual,
-            items: std::iter::once(item(video.playback.clone()))
+        InspectorCategory::effect(
+            "visual",
+            std::iter::once(item(video.playback.clone()))
                 .chain(video.manim.as_ref().into_iter().flat_map(manim_items))
                 .chain(video.visual.iter().cloned().map(item))
                 .chain(video.modifiers.iter().map(super::modifiers::visual))
@@ -26,7 +24,7 @@ pub(super) fn categories(
                         .map(|c| (c.key.clone(), c.label.to_string(), c.search_text.clone())),
                 )))
                 .collect(),
-        },
+        ),
         InspectorCategory {
             key: "info",
             label: "Info",

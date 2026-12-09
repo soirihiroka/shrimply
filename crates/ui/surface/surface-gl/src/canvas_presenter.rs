@@ -1,7 +1,14 @@
 use glow::HasContext;
+use ika::gpu::canvas::Canvas;
+use panko::Color;
+
+#[cfg(any(target_os = "linux", windows))]
+use ika_video_render::{opengl::Presenter, preview::Composition};
 
 #[derive(Default)]
 pub struct CanvasPresenter {
+    #[cfg(any(target_os = "linux", windows))]
+    native: Option<(Composition, Presenter)>,
     resources: Option<Resources>,
 }
 
@@ -14,8 +21,42 @@ struct Resources {
 }
 
 impl CanvasPresenter {
+    pub fn present(&mut self, canvas: &Canvas, clear: Color) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", windows))]
+        if self.resources.is_none() {
+            match self.present_native(canvas, clear) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    if let Some((_, presenter)) = self.native.take() {
+                        presenter.destroy();
+                    }
+                    tracing::warn!(%error, "Ika canvas is using the OpenGL compatibility upload");
+                }
+            }
+        }
+        self.upload(canvas.size(), &canvas.read_rgba(clear)?)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn present_native(&mut self, canvas: &Canvas, clear: Color) -> Result<(), String> {
+        use crate::gl_loader;
+        if self.native.is_none() {
+            let presenter = Presenter::new(gl_loader::context(), gl_loader::proc_address)?;
+            let composition = match Composition::new() {
+                Ok(composition) => composition,
+                Err(error) => {
+                    presenter.destroy();
+                    return Err(error);
+                }
+            };
+            self.native = Some((composition, presenter));
+        }
+        let (composition, presenter) = self.native.as_mut().expect("initialized Ika GL surface");
+        presenter.present(&composition.render_canvas(canvas, clear)?)
+    }
+
     /// Present a finished RGBA frame into the toolkit's currently bound framebuffer.
-    pub fn present(&mut self, size: [u32; 2], pixels: &[u8]) -> Result<(), String> {
+    fn upload(&mut self, size: [u32; 2], pixels: &[u8]) -> Result<(), String> {
         let [width, height] = size;
         if size.contains(&0)
             || size.iter().any(|&side| i32::try_from(side).is_err())
@@ -36,6 +77,10 @@ impl CanvasPresenter {
 
     /// Release resources with their owning OpenGL context current.
     pub fn destroy(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some((_, presenter)) = self.native.take() {
+            presenter.destroy();
+        }
         if let Some(Resources {
             gl,
             program,

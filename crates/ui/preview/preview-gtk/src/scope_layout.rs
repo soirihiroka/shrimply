@@ -29,6 +29,7 @@ impl ScopeLayout {
         let widget = adw::BreakpointBin::builder()
             .child(&split)
             .width_request(MIN_PREVIEW_WIDTH as i32)
+            .height_request(preview.measure(gtk::Orientation::Vertical, -1).0.max(1))
             .hexpand(true)
             .vexpand(true)
             .build();
@@ -107,10 +108,30 @@ impl ScopeLayout {
         self.sync(false);
     }
 
-    fn set_orientation(&self, orientation: gtk::Orientation) {
-        self.remember_extent();
+    fn set_orientation(self: &Rc<Self>, orientation: gtk::Orientation) {
+        // The previous allocation belongs to the other axis. Keep the new
+        // divider position fixed until the split has been allocated again.
+        self.split.set_resize_start_child(false);
+        self.split.set_resize_end_child(true);
         self.split.set_orientation(orientation);
         self.sync(false);
+        let layout = Rc::downgrade(self);
+        self.widget.add_tick_callback(move |_, _| {
+            let Some(layout) = layout.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !layout.split.is_mapped() {
+                return glib::ControlFlow::Continue;
+            }
+            glib::idle_add_local_once(move || {
+                layout.split.set_resize_start_child(true);
+                layout.split.set_resize_end_child(false);
+                if layout.animation.state() != adw::AnimationState::Playing {
+                    layout.sync(false);
+                }
+            });
+            glib::ControlFlow::Break
+        });
     }
 
     fn shown(&self) -> bool {

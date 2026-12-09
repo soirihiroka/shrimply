@@ -264,15 +264,24 @@ pub struct InspectorCategory {
     pub items: Vec<InspectorListItem>,
 }
 
+impl InspectorCategory {
+    fn effect(key: &'static str, items: Vec<InspectorListItem>) -> Self {
+        Self {
+            key,
+            label: "Effect",
+            icon: CategoryIcon::Effect,
+            items,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CategoryIcon {
     Project,
     MediaBin,
     Track,
     Text,
-    Visual,
-    Audio,
-    Playback,
+    Effect,
     Info,
     Performance,
     Transition,
@@ -284,9 +293,7 @@ impl CategoryIcon {
             Self::Project | Self::Track => "sliders-symbolic",
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
-            Self::Visual => "applications-graphics-symbolic",
-            Self::Audio => "audio-volume-high-symbolic",
-            Self::Playback => "speedometer-symbolic",
+            Self::Effect => "layers-and-objects-symbolic",
             Self::Info => "info-outline-symbolic",
             Self::Performance => "speedometer-symbolic",
             Self::Transition => "edit-select-symbolic",

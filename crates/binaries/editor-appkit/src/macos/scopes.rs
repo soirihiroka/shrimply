@@ -6,24 +6,29 @@ use ika::gpu::{
 };
 use objc2::{MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState, NSMenu, NSMenuItem,
-    NSPressGestureRecognizer, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
+    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer,
+    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
-use shrimply_components_core::layout::{PANEL_DIVIDER_WIDTH, scopes_extent, scopes_stacked};
+use shrimply_components_core::layout::{
+    MIN_PREVIEW_WIDTH, SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked,
+};
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, RefCell};
 
 pub(super) struct Scopes {
     pub split: Retained<NSSplitViewController>,
+    video: Retained<NSSplitViewItem>,
     item: Retained<NSSplitViewItem>,
     view: Retained<NSView>,
     menu: Retained<NSMenu>,
     shown: Cell<bool>,
     fullscreen: Cell<bool>,
     saved_extent: Cell<[f32; 2]>,
+    layout_size: Cell<NSSize>,
     mode: Cell<Mode>,
     drawing: RefCell<Option<Drawing>>,
 }
@@ -78,18 +83,24 @@ impl Scopes {
         let video = layout::split_item(viewer, mtm);
         let item = layout::split_item(&view, mtm);
         item.setCanCollapse(true);
+        item.setHoldingPriority(NSLayoutPriorityDefaultHigh);
+        item.setCollapseBehavior(
+            NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView,
+        );
         split.addSplitViewItem(&video);
         split.addSplitViewItem(&item);
         item.setCollapsed(true);
 
         Self {
             split,
+            video,
             item,
             view,
             menu,
             shown: Cell::new(false),
             fullscreen: Cell::new(false),
             saved_extent: Cell::default(),
+            layout_size: Cell::new(NSSize::ZERO),
             mode: Cell::new(Mode::Waveform),
             drawing: RefCell::new(None),
         }
@@ -127,6 +138,9 @@ impl Scopes {
         } else {
             self.item.setCollapsed(!shown);
         }
+        if shown && let Some(drawing) = self.drawing.borrow_mut().as_mut() {
+            drawing.presented = None;
+        }
     }
 
     fn remember_extent(&self) {
@@ -157,17 +171,33 @@ impl Scopes {
 
     fn update_orientation(&self) {
         let split = self.split.splitView();
-        let stacked = scopes_stacked(split.bounds().size.width as f32);
-        if split.isVertical() == stacked {
+        let size = split.bounds().size;
+        if self.layout_size.replace(size) == size {
+            return;
+        }
+        let stacked = scopes_stacked(size.width as f32);
+        let changed = split.isVertical() == stacked;
+        if changed {
             self.remember_extent();
             split.setVertical(!stacked);
-            if !self.item.isCollapsed() {
-                let (total, extent) = self.set_preferred_extent();
-                split.setPosition_ofDividerAtIndex(
-                    (total - extent - f64::from(PANEL_DIVIDER_WIDTH)).max(0.0),
-                    0,
-                );
-            }
+        }
+        let total = if stacked { size.height } else { size.width };
+        let video_min = if stacked {
+            total / 2.0
+        } else {
+            f64::from(MIN_PREVIEW_WIDTH)
+        };
+        self.video.setMinimumThickness(video_min);
+        self.item.setMinimumThickness(
+            (total - video_min - split.dividerThickness()).clamp(0.0, f64::from(SCOPES_MIN_EXTENT)),
+        );
+        if changed && !self.item.isCollapsed() {
+            let (total, extent) = self.set_preferred_extent();
+            split.adjustSubviews();
+            split.setPosition_ofDividerAtIndex(
+                (total - extent - split.dividerThickness()).max(0.0),
+                0,
+            );
         }
     }
 

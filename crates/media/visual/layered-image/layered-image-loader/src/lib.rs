@@ -3,21 +3,22 @@ use std::sync::Arc;
 
 use shrimply_asset::Asset;
 
+pub use kra_parser::LayerContent;
 pub use shrimply_render_core::LayerBlendMode as BlendMode;
 
 pub struct LayeredImage {
     pub width: u32,
     pub height: u32,
-    pub layers: Vec<BitmapLayer>,
+    pub layers: Vec<ImageLayer>,
     pub groups: Vec<LayerGroup>,
     pub entries: Vec<LayerEntry>,
 }
 
-pub struct BitmapLayer {
+pub struct ImageLayer {
     pub path: String,
     pub name: String,
     pub parent: Option<u32>,
-    pub rgba: Vec<u8>,
+    pub content: LayerContent,
     pub visible: bool,
     pub opacity: u8,
     pub blend_mode: BlendMode,
@@ -66,22 +67,19 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
 }
 
 fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
+    let parents: Parents<'_> = document.groups.iter()
+        .map(|group| (group.id, (group.parent, group.name.as_str())))
+        .collect();
     let mut duplicates = HashMap::<String, u32>::new();
     let layers = document
         .layers
-        .iter()
+        .into_iter()
         .map(|layer| {
-            let mut names = psd_parser::parent_names(&document, layer.parent);
-            names.push(layer.name.clone());
-            let base = names.join("/");
-            let duplicate = duplicates.entry(base.clone()).or_default();
-            let path = format!("{base}#{duplicate}");
-            *duplicate += 1;
-            Ok(BitmapLayer {
-                path,
-                name: layer.name.clone(),
+            Ok(ImageLayer {
+                path: numbered_path(&parents, &mut duplicates, layer.parent, &layer.name, false),
+                name: layer.name,
                 parent: layer.parent,
-                rgba: layer.rgba.clone(),
+                content: LayerContent::Rgba(layer.rgba),
                 visible: layer.visible,
                 opacity: layer.opacity,
                 blend_mode: psd_blend_mode(&layer.blend_mode)?,
@@ -94,19 +92,9 @@ fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
         .groups
         .iter()
         .map(|group| {
-            let mut names = psd_parser::parent_names(&document, group.parent);
-            names.push(group.name.clone());
-            let base = format!("{}#group", names.join("/"));
-            let duplicate = duplicates.entry(base.clone()).or_default();
-            let path = if *duplicate == 0 {
-                base
-            } else {
-                format!("{base}#{duplicate}")
-            };
-            *duplicate += 1;
             LayerGroup {
                 id: group.id,
-                path,
+                path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
                 name: group.name.clone(),
                 parent: group.parent,
                 visible: group.visible,
@@ -142,39 +130,21 @@ fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
 }
 
 fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
-    let parser_groups = document
+    let parents: Parents<'_> = document
         .groups
         .iter()
-        .map(|group| (group.id, group))
-        .collect::<HashMap<_, _>>();
-    let parent_names = |mut parent: Option<u32>| {
-        let mut names = Vec::new();
-        while let Some(id) = parent {
-            let Some(group) = parser_groups.get(&id) else {
-                break;
-            };
-            names.push(group.name.clone());
-            parent = group.parent;
-        }
-        names.reverse();
-        names
-    };
+        .map(|group| (group.id, (group.parent, group.name.as_str())))
+        .collect();
     let mut duplicates = HashMap::<String, u32>::new();
     let layers = document
         .layers
-        .iter()
+        .into_iter()
         .map(|layer| {
-            let mut names = parent_names(layer.parent);
-            names.push(layer.name.clone());
-            let base = names.join("/");
-            let duplicate = duplicates.entry(base.clone()).or_default();
-            let path = format!("{base}#{duplicate}");
-            *duplicate += 1;
-            Ok(BitmapLayer {
-                path,
-                name: layer.name.clone(),
+            Ok(ImageLayer {
+                path: numbered_path(&parents, &mut duplicates, layer.parent, &layer.name, false),
+                name: layer.name,
                 parent: layer.parent,
-                rgba: layer.rgba.clone(),
+                content: layer.content,
                 visible: layer.visible,
                 opacity: layer.opacity,
                 blend_mode: kra_blend_mode(&layer.blend_mode)?,
@@ -187,19 +157,9 @@ fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
         .groups
         .iter()
         .map(|group| {
-            let mut names = parent_names(group.parent);
-            names.push(group.name.clone());
-            let base = format!("{}#group", names.join("/"));
-            let duplicate = duplicates.entry(base.clone()).or_default();
-            let path = if *duplicate == 0 {
-                base
-            } else {
-                format!("{base}#{duplicate}")
-            };
-            *duplicate += 1;
             LayerGroup {
                 id: group.id,
-                path,
+                path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
                 name: group.name.clone(),
                 parent: group.parent,
                 visible: group.visible,
@@ -240,6 +200,35 @@ fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
         groups,
         entries,
     })
+}
+
+type Parents<'a> = HashMap<u32, (Option<u32>, &'a str)>;
+
+fn numbered_path(
+    parents: &Parents<'_>,
+    duplicates: &mut HashMap<String, u32>,
+    mut parent: Option<u32>,
+    name: &str,
+    is_group: bool,
+) -> String {
+    let mut names = vec![name];
+    while let Some((next, name)) = parent.and_then(|id| parents.get(&id)) {
+        names.push(name);
+        parent = *next;
+    }
+    names.reverse();
+    let mut base = names.join("/");
+    if is_group {
+        base.push_str("#group");
+    }
+    let duplicate = duplicates.entry(base.clone()).or_default();
+    let path = if is_group && *duplicate == 0 {
+        base
+    } else {
+        format!("{base}#{duplicate}")
+    };
+    *duplicate += 1;
+    path
 }
 
 fn parent_depth(groups: &[LayerGroup], mut parent: Option<u32>) -> usize {

@@ -91,6 +91,7 @@ impl Scene {
             ContextMenuAction::ShowTools => Some(self.show_tools),
             ContextMenuAction::ShowTrackControls => Some(self.show_track_controls),
             ContextMenuAction::ShowAudioMonitor => Some(self.show_audio_monitor),
+            ContextMenuAction::ShowBeats => Some(self.beat_grid_enabled),
             _ => None,
         }
     }
@@ -176,20 +177,16 @@ impl Scene {
             TimelineContextTarget::Header => {
                 self.context.at_top = true;
                 self.context.menu = crate::empty_track_context_menu();
-                let visibility = [
-                    ContextMenuAction::ShowTools,
-                    ContextMenuAction::ShowTrackControls,
-                    ContextMenuAction::ShowAudioMonitor,
-                ]
-                .into_iter()
-                .map(|action| {
-                    ContextMenuEntry::Action(ContextMenuItem {
-                        action,
-                        enabled: true,
-                        checked: self.context_menu_checked(action),
+                let visibility = ContextMenuAction::VISIBILITY
+                    .into_iter()
+                    .map(|action| {
+                        ContextMenuEntry::Action(ContextMenuItem {
+                            action,
+                            enabled: true,
+                            checked: self.context_menu_checked(action),
+                        })
                     })
-                })
-                .collect();
+                    .collect();
                 self.context.menu.sections.push(visibility);
             }
             TimelineContextTarget::Playhead { position } => {
@@ -448,12 +445,7 @@ impl Scene {
             }
             return Ok(None);
         }
-        if !matches!(
-            action,
-            ContextMenuAction::ShowTools
-                | ContextMenuAction::ShowTrackControls
-                | ContextMenuAction::ShowAudioMonitor
-        ) {
+        if !ContextMenuAction::VISIBILITY.contains(&action) {
             self.validate_context()?;
         }
         self.dispatch_context_action(action)
@@ -463,24 +455,25 @@ impl Scene {
         &mut self,
         action: ContextMenuAction,
     ) -> Result<Option<ContextMenuRequest>, String> {
-        if matches!(
-            action,
-            ContextMenuAction::ShowTools
-                | ContextMenuAction::ShowTrackControls
-                | ContextMenuAction::ShowAudioMonitor
-        ) {
-            preferences::update_editor_layout(&self.preferences, |layout| match action {
-                ContextMenuAction::ShowTools => {
-                    layout.timeline_tools_visible = !layout.timeline_tools_visible
-                }
-                ContextMenuAction::ShowTrackControls => {
-                    layout.timeline_track_controls_visible = !layout.timeline_track_controls_visible
-                }
-                ContextMenuAction::ShowAudioMonitor => {
-                    layout.timeline_audio_monitor_visible = !layout.timeline_audio_monitor_visible
-                }
-                _ => unreachable!("timeline visibility action"),
-            })?;
+        if ContextMenuAction::VISIBILITY.contains(&action) {
+            if action == ContextMenuAction::ShowBeats {
+                preferences::set_timeline_beat_grid(&self.preferences, !self.beat_grid_enabled);
+            } else {
+                preferences::update_editor_layout(&self.preferences, |layout| match action {
+                    ContextMenuAction::ShowTools => {
+                        layout.timeline_tools_visible = !layout.timeline_tools_visible
+                    }
+                    ContextMenuAction::ShowTrackControls => {
+                        layout.timeline_track_controls_visible =
+                            !layout.timeline_track_controls_visible
+                    }
+                    ContextMenuAction::ShowAudioMonitor => {
+                        layout.timeline_audio_monitor_visible =
+                            !layout.timeline_audio_monitor_visible
+                    }
+                    _ => unreachable!("timeline layout visibility"),
+                })?;
+            }
             self.apply_preferences(&preferences::snapshot(&self.preferences));
             self.media_refresh.redraw.set(true);
             return Ok(None);

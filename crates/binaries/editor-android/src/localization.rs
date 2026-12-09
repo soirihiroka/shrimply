@@ -125,7 +125,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeLayout_scopesStacked(
     _class: jclass,
     width: f32,
 ) -> jni::sys::jboolean {
-    shrimply_components_core::layout::scopes_stacked(width) as jni::sys::jboolean
+    shrimply_components_core::layout::scopes_stacked(width)
 }
 
 #[unsafe(no_mangle)]
@@ -136,7 +136,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeLayout_scopesExtent(
     stacked: jni::sys::jboolean,
     preferred: f32,
 ) -> f32 {
-    shrimply_components_core::layout::scopes_extent(total, stacked != 0, preferred)
+    shrimply_components_core::layout::scopes_extent(total, stacked, preferred)
 }
 
 #[unsafe(no_mangle)]

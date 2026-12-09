@@ -11,7 +11,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
-#include <QPainter>
+#include <QOpenGLContext>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLFunctions>
+#include <QQuickOpenGLUtils>
 #include <QQuickWindow>
 #include <QTouchEvent>
 #include <QTimer>
@@ -24,10 +27,48 @@ namespace shrimply {
 
 struct CodeEditorState {
     rust::Box<QtCodeEditor> editor = new_code_editor();
+    std::shared_ptr<rust::Box<QtCodeCanvas>> canvas;
+    QSize size;
     std::optional<int> touch;
     std::optional<QPointF> hover;
     QTimer copilot;
     QTimer motion;
+};
+
+class CodeEditorRenderer final : public QQuickFramebufferObject::Renderer {
+public:
+    ~CodeEditorRenderer() override {
+        if (QOpenGLContext::currentContext()) presenter_->destroy();
+    }
+
+    void synchronize(QQuickFramebufferObject *item) override {
+        const auto &state = *static_cast<CodeEditorItem *>(item)->state_;
+        canvas_ = state.canvas;
+        if (size_ != state.size && state.size.isValid()) {
+            size_ = state.size;
+            invalidateFramebufferObject();
+        }
+    }
+
+    QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
+        return new QOpenGLFramebufferObject(size_.isValid() ? size_ : size);
+    }
+
+    void render() override {
+        if (!canvas_ || !presenter_->present(**canvas_)) {
+            auto *gl = QOpenGLContext::currentContext()->functions();
+            gl->glDisable(GL_SCISSOR_TEST);
+            gl->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            gl->glClearColor(0, 0, 0, 0);
+            gl->glClear(GL_COLOR_BUFFER_BIT);
+        }
+        QQuickOpenGLUtils::resetOpenGLState();
+    }
+
+private:
+    rust::Box<QtCodePresenter> presenter_ = new_code_presenter();
+    std::shared_ptr<rust::Box<QtCodeCanvas>> canvas_;
+    QSize size_;
 };
 
 static rust::Str utf8(const QByteArray &text) {
@@ -90,7 +131,9 @@ rust::String read_editor_clipboard() {
 }
 
 CodeEditorItem::CodeEditorItem(QQuickItem *parent)
-    : QQuickPaintedItem(parent), state_(std::make_unique<CodeEditorState>()) {
+    : QQuickFramebufferObject(parent), state_(std::make_unique<CodeEditorState>()) {
+    setMirrorVertically(true);
+    setTextureFollowsItemSize(false);
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptTouchEvents(true);
     setAcceptHoverEvents(true);
@@ -169,24 +212,28 @@ void CodeEditorItem::setDark(bool dark) {
     emit darkChanged();
 }
 
-void CodeEditorItem::paint(QPainter *painter) {
-    painter->drawImage(boundingRect(), image_);
+QQuickFramebufferObject::Renderer *CodeEditorItem::createRenderer() const {
+    return new CodeEditorRenderer;
 }
 
 void CodeEditorItem::geometryChange(const QRectF &geometry, const QRectF &old) {
-    QQuickPaintedItem::geometryChange(geometry, old);
+    QQuickFramebufferObject::geometryChange(geometry, old);
     if (geometry.size() != old.size()) refresh();
+}
+
+void CodeEditorItem::itemChange(ItemChange change, const ItemChangeData &data) {
+    QQuickFramebufferObject::itemChange(change, data);
+    if (change == ItemDevicePixelRatioHasChanged && state_) refresh();
 }
 
 void CodeEditorItem::refresh() {
     const auto scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     const auto size = QSize(std::ceil(width() * scale), std::ceil(height() * scale));
     if (size.isEmpty()) return;
-    if (image_.size() != size) image_ = QImage(size, QImage::Format_ARGB32_Premultiplied);
-    if (image_.isNull()) return;
     if (!state_->motion.isActive() && state_->editor->tick().pending) state_->motion.start();
-    state_->editor->draw({image_.bits(), static_cast<size_t>(image_.sizeInBytes())},
-        size.width(), size.height(), image_.bytesPerLine(), scale, dark_);
+    state_->canvas = std::make_shared<rust::Box<QtCodeCanvas>>(
+        state_->editor->record(size.width(), size.height(), scale, dark_));
+    state_->size = size;
     update();
     emit hoverTextChanged();
     if (hasActiveFocus()) QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
@@ -198,14 +245,14 @@ void CodeEditorItem::refresh() {
 }
 
 void CodeEditorItem::focusInEvent(QFocusEvent *event) {
-    QQuickPaintedItem::focusInEvent(event);
+    QQuickFramebufferObject::focusInEvent(event);
     state_->editor->focus(true);
     if (!copilotKind_.isEmpty()) state_->copilot.start();
     refresh();
 }
 
 void CodeEditorItem::focusOutEvent(QFocusEvent *event) {
-    QQuickPaintedItem::focusOutEvent(event);
+    QQuickFramebufferObject::focusOutEvent(event);
     const auto previous = source();
     state_->copilot.stop();
     state_->editor->focus(false);
@@ -229,7 +276,7 @@ bool CodeEditorItem::event(QEvent *event) {
             return true;
         }
     }
-    return QQuickPaintedItem::event(event);
+    return QQuickFramebufferObject::event(event);
 }
 
 void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
@@ -288,7 +335,7 @@ void CodeEditorItem::keyPressEvent(QKeyEvent *event) {
 
 void CodeEditorItem::keyReleaseEvent(QKeyEvent *event) {
     if (state_->editor->set_definition_control(definitionControl(event->modifiers()))) refresh();
-    QQuickPaintedItem::keyReleaseEvent(event);
+    QQuickFramebufferObject::keyReleaseEvent(event);
 }
 
 void CodeEditorItem::inputMethodEvent(QInputMethodEvent *event) {
@@ -322,7 +369,7 @@ QVariant CodeEditorItem::inputMethodQuery(Qt::InputMethodQuery query) const {
         const auto rect = state_->editor->caret();
         return QRectF(rect[0], rect[1], rect[2], rect[3]);
     }
-    default: return QQuickPaintedItem::inputMethodQuery(query);
+    default: return QQuickFramebufferObject::inputMethodQuery(query);
     }
 }
 

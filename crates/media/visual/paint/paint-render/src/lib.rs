@@ -39,6 +39,7 @@ pub struct PreparedTexture {
 
 #[derive(Clone, Debug)]
 pub struct PreparedPaintFrame {
+    pub revision: u64,
     pub geometry: Arc<PreparedGeometry>,
     pub outlines: Arc<PreparedOutlines>,
     stroke_options: ResolvedPaintStrokeOptions,
@@ -73,6 +74,7 @@ pub struct ResolvedPaintPaletteEntry {
 /// Paint revisions are item-local, so different items should not share this cache.
 #[derive(Default)]
 pub struct PaintCache {
+    frame_revision: u64,
     geometry: Option<(GeometryKey, Arc<PreparedGeometry>)>,
     outlines: Option<(OutlineKey, Arc<PreparedOutlines>)>,
     fill_paths: Option<(GeometryKey, Rc<Vec<Path>>)>,
@@ -110,6 +112,7 @@ pub fn prepare_frame(
     );
     let outlines = prepare_outlines(cache, stroke, &geometry);
     PreparedPaintFrame {
+        revision: cache.frame_revision,
         geometry,
         outlines,
         stroke_options: *stroke,
@@ -173,6 +176,8 @@ pub fn prepare_outlines(
         geometry.key.centerlines.clone(),
         stroke,
     ));
+    static NEXT_FRAME_REVISION: AtomicU64 = AtomicU64::new(1);
+    cache.frame_revision = NEXT_FRAME_REVISION.fetch_add(1, Ordering::Relaxed);
     cache.outlines = Some((key, Arc::clone(&outlines)));
     cache.stroke_paths = None;
     outlines

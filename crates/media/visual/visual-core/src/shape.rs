@@ -1,4 +1,6 @@
-use crate::generated::{self, GeneratedTransition, GeneratedVisual, VectorOperation};
+use crate::generated::{
+    self, CanvasContentKey, GeneratedTransition, GeneratedVisual, VectorOperation,
+};
 use crate::vector_effects as effects;
 use ika::draw::{self, FillRule, Path, StrokeOptions};
 use ika::gpu::canvas::Canvas;
@@ -15,7 +17,6 @@ use geometry::ShapeDraw;
 
 pub fn prepare(
     canvas_size: CanvasSize,
-    surface_size: CanvasSize,
     item: &shrimply_project_document::project::VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -68,9 +69,7 @@ pub fn prepare(
     let shape = resolve_shape_draw(shape, rotation_degrees, &evaluation, expressions);
     PreparedShape {
         canvas_size,
-        surface_size,
         content_offset: decoration_offset,
-        path: geometry::path(&shape),
         shape,
         evaluation,
         transition,
@@ -97,15 +96,73 @@ pub fn decoration_outset(
 
 pub struct PreparedShape {
     pub canvas_size: CanvasSize,
-    pub surface_size: CanvasSize,
     pub content_offset: panko::Vec2,
     shape: ShapeDraw,
-    path: Path,
     pub evaluation: shrimply_project_evaluation::VisualEvaluation,
     transition: Option<GeneratedTransition>,
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct RasterKey {
+    kind: u32,
+    rounding: u32,
+    star_points: u32,
+    geometry: [u32; 16],
+    colors: [u32; 3],
+}
+
 impl GeneratedVisual for PreparedShape {
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        if self.transition.is_some() {
+            return None;
+        }
+        let ShapeDraw {
+            shape,
+            size,
+            star_points,
+            star_inner_radius,
+            arrow_shaft_width,
+            arrow_head_length,
+            cross_arm_thickness,
+            ellipse_inner_radius,
+            ellipse_completion_degrees,
+            fill,
+            outline_color,
+            outline_width,
+            corner_radius,
+            rounding_strategy,
+            shadow_color,
+            shadow_offset,
+            shadow_width,
+            shadow_blur,
+        } = self.shape;
+        Some(CanvasContentKey::Shape(RasterKey {
+            kind: shape as u32,
+            rounding: rounding_strategy as u32,
+            star_points,
+            geometry: [
+                size.x,
+                size.y,
+                star_inner_radius,
+                arrow_shaft_width,
+                arrow_head_length,
+                cross_arm_thickness,
+                ellipse_inner_radius,
+                ellipse_completion_degrees,
+                outline_width,
+                corner_radius,
+                shadow_offset.x,
+                shadow_offset.y,
+                shadow_width,
+                shadow_blur,
+                self.content_offset.x,
+                self.content_offset.y,
+            ]
+            .map(f32::to_bits),
+            colors: [fill, outline_color, shadow_color].map(|color| color.to_rgba_u32()),
+        }))
+    }
+
     fn record(
         &self,
         render_size: CanvasSize,
@@ -114,7 +171,8 @@ impl GeneratedVisual for PreparedShape {
     ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         let mut work = 1_048_576;
-        let path = draw::shake(&self.path, &effects::shaky_paths(operations), &mut work)?;
+        let path = geometry::path(&self.shape);
+        let path = draw::shake(&path, &effects::shaky_paths(operations), &mut work)?;
         generated::draw_ika_operations(&canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
@@ -141,8 +199,10 @@ impl GeneratedVisual for PreparedShape {
 impl PreparedShape {
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let shape = &self.shape;
-        let mut path =
-            panko_geometry::morph_path(&self.path, panko_geometry::MorphFillType::Winding);
+        let mut path = panko_geometry::morph_path(
+            &geometry::path(shape),
+            panko_geometry::MorphFillType::Winding,
+        );
         for point in path
             .contours
             .iter_mut()

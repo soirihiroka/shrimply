@@ -2805,6 +2805,23 @@ id = "Edit hanya karakter yang berubah"
 pl = "Edytuj tylko znaki, które się zmieniły"
 ar = "تعديل الأحرف المغيرة فقط"
 
+["Effect"]
+en = "Effect"
+es = "Efecto"
+fr = "Effet"
+de = "Effekt"
+ja = "エフェクト"
+zh-CN = "效果"
+zh-TW = "效果"
+ko = "효과"
+ru = "Эффект"
+pt = "Efeito"
+tr = "Efekt"
+it = "Effetto"
+id = "Efek"
+pl = "Efekt"
+ar = "تأثير"
+
 ["Effect strength"]
 en = "Effect strength"
 es = "Intensidad del efecto"

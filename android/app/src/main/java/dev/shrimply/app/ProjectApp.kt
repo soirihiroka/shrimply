@@ -1169,12 +1169,14 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                                         paneDividerSize,
                                         divider,
                                         Modifier.weight(1f).fillMaxWidth(),
-                                        scopes = { ScopesPane(timeline, rgbParade, { rgbParade = it }, onError, Modifier.fillMaxSize()) },
-                                    ) {
+                                        scopes = { animating ->
+                                            ScopesPane(timeline, rgbParade, { rgbParade = it }, onError, Modifier.fillMaxSize(), animating)
+                                        },
+                                    ) { animating ->
                                         Row(Modifier.fillMaxSize()) {
                                             if (!fullscreen) PreviewControls(timeline, previewControls, toolRail, previewCompact, pendingOperation)
                                             Box(Modifier.weight(1f).fillMaxHeight()) {
-                                                NativePreview(timeline, Modifier.fillMaxSize())
+                                                NativePreview(timeline, Modifier.fillMaxSize(), animating)
                                                 PreviewContextMenu(timeline)
                                             }
                                         }

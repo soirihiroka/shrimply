@@ -28,12 +28,7 @@ pub trait GeneratedVisual {
         operations: &[VectorOperation],
     ) -> Result<ika::gpu::canvas::Canvas, String>;
 
-    fn text_key(
-        &self,
-        _render_size: CanvasSize,
-        _canvas_size: CanvasSize,
-        _operations: &[VectorOperation],
-    ) -> Option<crate::text::RasterKey> {
+    fn cache_key(&self) -> Option<CanvasContentKey> {
         None
     }
 }
@@ -48,9 +43,24 @@ pub struct GeneratedFrame {
     pub operations: Vec<VectorOperation>,
     pub render_size: CanvasSize,
     pub canvas_size: CanvasSize,
+    pub viewport_raster: bool,
 }
 
-pub type CanvasKey = (crate::text::RasterKey, bool);
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub enum CanvasContentKey {
+    Text(crate::text::RasterKey),
+    Shape(crate::shape::RasterKey),
+    Svg(u64, [u32; 2]),
+    Paint(u64, Box<[u32]>),
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct CanvasKey {
+    content: CanvasContentKey,
+    dimensions: [[u32; 2]; 2],
+    transform: [u32; 9],
+    bounded: bool,
+}
 
 pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
 
@@ -63,9 +73,17 @@ impl GeneratedFrame {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
-        visual
-            .text_key(self.render_size, self.canvas_size, &self.operations)
-            .map(|key| (key, bounded))
+        let transform = match self.operations.as_slice() {
+            [] => panko::Mat3::IDENTITY,
+            [VectorOperation::Canvas(Operation::Transform(matrix))] => *matrix,
+            _ => return None,
+        };
+        Some(CanvasKey {
+            content: visual.cache_key()?,
+            dimensions: [size(self.render_size), size(self.canvas_size)],
+            transform: transform.to_cols_array().map(f32::to_bits),
+            bounded,
+        })
     }
 
     pub fn record_canvas(&self, bounded: bool) -> Result<Option<(Canvas, Region)>, String> {

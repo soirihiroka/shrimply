@@ -1,9 +1,13 @@
 use serde_json::{Value, json};
-use shrimply_project_document::project::{AudioItem, AudioSource, ItemAddress, Time};
+use shrimply_project_document::project::{
+    AudioItem, AudioSource, AudioSpeedMethod, ItemAddress, RepeatStrategy, Time,
+    default_playback_speed,
+};
 
 use shrimply_inspector_core::{
     ControlKind, InspectorControl, InspectorDetail, InspectorRuntime, InspectorSection,
     LayeredState, NumberSpec,
+    video::playback::{repeat_control, speed_control},
 };
 
 use super::{
@@ -32,21 +36,9 @@ pub(super) fn categories(
     let output = InspectorItem::new("output", "Output", output)
         .reset(BasicInspectorAction::ResetAudioOutput)
         .boxed();
-    let mut categories = vec![InspectorCategory {
-        key: "audio",
-        label: "Audio",
-        icon: CategoryIcon::Audio,
-        items: vec![output],
-    }];
+    let mut items = vec![output];
     if let Some(card) = shrimply_inspector_core::live::audio_card(address, &audio, runtime) {
-        categories[0]
-            .items
-            .insert(0, super::video::inspector_item(card).boxed());
-    }
-    if let AudioSource::Generator(generator) = &audio.source {
-        categories[0]
-            .items
-            .push(super::audio_generator::item(generator, runtime).boxed());
+        items.insert(0, super::video::inspector_item(card).boxed());
     }
     if matches!(audio.source, AudioSource::Tts(_)) {
         let mut section = InspectorSection::default();
@@ -55,7 +47,7 @@ pub(super) fn categories(
             "/source",
             "Text to Speech",
         ));
-        categories[0].items.push(
+        items.push(
             InspectorItem::new("tts", "Text to Speech", section)
                 .reset(BasicInspectorAction::Reset {
                     path: "/source".into(),
@@ -65,25 +57,20 @@ pub(super) fn categories(
                 .boxed(),
         );
     }
-    categories[0]
-        .items
-        .extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
-            super::audio_modifiers::item(modifier, index, audio.modifiers.len(), runtime).boxed()
-        }));
-    categories[0].items.push(super::modifiers::menu(
+    if let AudioSource::Generator(generator) = &audio.source {
+        items.push(super::audio_generator::item(generator, runtime).boxed());
+    } else {
+        items.push(playback_item(&audio, value));
+    }
+    items.extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
+        super::audio_modifiers::item(modifier, index, audio.modifiers.len(), runtime).boxed()
+    }));
+    items.push(super::modifiers::menu(
         ControlKind::AudioModifierMenu,
         shrimply_inspector_core::audio_modifier_catalog()
             .into_iter()
             .map(|c| (c.key, c.label.to_string(), c.search_text)),
     ));
-    if !matches!(audio.source, AudioSource::Generator(_)) {
-        categories.push(InspectorCategory {
-            key: "playback",
-            label: "Playback",
-            icon: CategoryIcon::Playback,
-            items: playback_items(value),
-        });
-    }
     let mut info = Vec::new();
     if matches!(
         audio.source,
@@ -104,13 +91,15 @@ pub(super) fn categories(
         info.push(InspectorListItem::Flat(section));
     }
     info.push(detail_item(details));
-    categories.push(InspectorCategory {
-        key: "info",
-        label: "Info",
-        icon: CategoryIcon::Info,
-        items: info,
-    });
-    categories
+    vec![
+        InspectorCategory::effect("audio", items),
+        InspectorCategory {
+            key: "info",
+            label: "Info",
+            icon: CategoryIcon::Info,
+            items: info,
+        },
+    ]
 }
 
 fn gain_control(
@@ -135,75 +124,33 @@ fn gain_control(
         .live_commit("audio-gain")
 }
 
-fn playback_items(value: &Value) -> Vec<InspectorListItem> {
-    let fraction = value
-        .get("playback_speed")
-        .and_then(Value::as_object)
-        .expect("audio playback speed must be a fraction");
-    let mut speed = InspectorSection::default();
-    speed.add(
-        InspectorControl::new(ControlKind::Fraction, "/playback_speed", "Value")
-            .components(fraction_components(fraction))
-            .width_characters(9)
-            .number(NumberSpec {
-                drag_step: 0.05,
-                digits: 2,
-                unit: "x",
-                ..NumberSpec::default()
-            }),
-    );
-    let mut method = InspectorSection::default();
-    method.add(shrimply_inspector_core::selector::selector(
+fn playback_item(audio: &AudioItem, value: &Value) -> InspectorListItem {
+    let mut section = InspectorSection::default();
+    section.add(speed_control(audio.playback_speed));
+    section.add(shrimply_inspector_core::selector::selector(
         "/speed_method",
-        "Method",
+        "Speed method",
         text(value, "/speed_method"),
         [
             ("naive".to_string(), "Naive".to_string()),
             ("preserve_pitch".to_string(), "Preserve pitch".to_string()),
         ],
     ));
-    let mut repeat = InspectorSection::default();
-    repeat.add(shrimply_inspector_core::selector::selector(
-        "/repeat_strategy",
-        "Strategy",
-        text(value, "/repeat_strategy"),
-        [
-            ("repeat".to_string(), "Repeat".to_string()),
-            ("ping_pong".to_string(), "Ping Pong".to_string()),
-            ("hold".to_string(), "Hold".to_string()),
-            ("empty".to_string(), "Empty".to_string()),
-        ],
-    ));
-    vec![
-        InspectorItem::new("speed", "Speed", speed)
-            .reset(BasicInspectorAction::Reset {
-                path: "/playback_speed".to_string(),
-                value: json!({ "numerator": 1, "denominator": 1 }),
-            })
-            .boxed(),
-        InspectorItem::new("speed-method", "Speed method", method)
-            .reset(BasicInspectorAction::Reset {
-                path: "/speed_method".to_string(),
-                value: Value::String("preserve_pitch".to_string()),
-            })
-            .boxed(),
-        InspectorItem::new("repeat", "Repeat", repeat)
-            .reset(BasicInspectorAction::Reset {
-                path: "/repeat_strategy".to_string(),
-                value: Value::String("hold".to_string()),
-            })
-            .boxed(),
-    ]
-}
-
-fn fraction_components(fraction: &serde_json::Map<String, Value>) -> Vec<String> {
-    ["numerator", "denominator"]
-        .map(|component| {
-            fraction
-                .get(component)
-                .and_then(Value::as_i64)
-                .expect("fraction component must be an integer")
-                .to_string()
+    section.add(repeat_control(audio.repeat_strategy));
+    InspectorItem::new("playback", "Playback", section)
+        .reset(BasicInspectorAction::ResetFields {
+            values: vec![
+                (
+                    "/playback_speed".into(),
+                    panko_core::serialize_fraction(
+                        &default_playback_speed(),
+                        serde_json::value::Serializer,
+                    )
+                    .expect("default playback speed must serialize"),
+                ),
+                ("/speed_method".into(), json!(AudioSpeedMethod::default())),
+                ("/repeat_strategy".into(), json!(RepeatStrategy::default())),
+            ],
         })
-        .to_vec()
+        .boxed()
 }
