@@ -193,6 +193,7 @@ impl Scopes {
         );
         if changed && !self.item.isCollapsed() {
             let (total, extent) = self.set_preferred_extent();
+            split.adjustSubviews();
             split.setPosition_ofDividerAtIndex(
                 (total - extent - split.dividerThickness()).max(0.0),
                 0,
