@@ -57,11 +57,10 @@ final class ToolbarProbe: NSObject, NSToolbarDelegate, NSTextFieldDelegate {
         for control in [label, field] as [NSView] {
             control.widthAnchor.constraint(equalTo: name.widthAnchor).isActive = true
         }
+        for control in [leading, name, settings] as [NSView] { row.addArrangedSubview(control) }
         for parent in [leading, name] {
             parent.heightAnchor.constraint(equalTo: settings.heightAnchor).isActive = true
-            row.addArrangedSubview(parent)
         }
-        row.addArrangedSubview(settings)
         name.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
         name.widthAnchor.constraint(lessThanOrEqualToConstant: 240).isActive = true
         leading.widthAnchor.constraint(equalTo: settings.widthAnchor).isActive = true
