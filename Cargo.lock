@@ -7649,6 +7649,7 @@ name = "shrimply-3dgs-shaders"
 version = "0.1.0"
 dependencies = [
  "panko",
+ "serde",
  "serde_json",
  "shrimply-3dgs-core",
  "shrimply-slang-build",

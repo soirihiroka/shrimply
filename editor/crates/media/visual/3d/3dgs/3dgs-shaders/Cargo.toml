@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 panko.workspace = true
+serde = { workspace = true, features = ["derive"] }
 shrimply-3dgs-core.workspace = true
 
 [build-dependencies]
