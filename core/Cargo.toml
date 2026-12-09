@@ -74,6 +74,7 @@ pest = "2"
 pest_derive = "2"
 prost = "0.14.4"
 protoc-bin-vendored = "3.3"
+quick-xml = "0.42"
 rayon = "1"
 reqwest = { version = "0.13", default-features = false }
 rmp-serde = "1"

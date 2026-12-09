@@ -7,8 +7,8 @@ use objc2::rc::{Retained, Weak};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton,
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSEvent, NSFont, NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFont,
+    NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSPasteboard, NSPasteboardTypeString,
     NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
     NSSearchField, NSSegmentedControl, NSStackView, NSStackViewDistribution, NSSwitch,
@@ -223,7 +223,7 @@ pub fn control_row_with_suffix(
     // letting native divider/window sizing take precedence.
     fill.setPriority(objc2_app_kit::NSLayoutPriorityDragThatCannotResizeWindow - 1.0);
     fill.setActive(true);
-    for view in [label.as_ref(), &slot].into_iter().chain(suffix) {
+    for view in [label.as_ref(), &*slot].into_iter().chain(suffix) {
         view.setTranslatesAutoresizingMaskIntoConstraints(false);
         row.addSubview(view);
         view.centerYAnchor()

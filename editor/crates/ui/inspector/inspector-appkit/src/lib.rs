@@ -276,15 +276,15 @@ impl Inspector {
 
 impl Drop for Inspector {
     fn drop(&mut self) {
-        editing::deactivate_color_wells(self.view());
+        editing::cancel_color_pickers(self.view());
     }
 }
 
 impl State {
     fn rebuild(self: &Rc<Self>, mtm: MainThreadMarker) {
         // Live edits can change values, titles, and even reflected controls.
-        // Preserve the native editor (including marked text and the shared color
-        // panel connection) until it finishes. A new selection still replaces it.
+        // Preserve marked text and the color draft until editing finishes.
+        // A new inspector selection still replaces the editor.
         if !self.force_rebuild.get()
             && self
                 .visible_document
@@ -359,6 +359,7 @@ impl State {
     ) -> Retained<NSView> {
         use block2::RcBlock;
         use objc2::MainThreadOnly;
+        use objc2::runtime::Bool;
         use objc2_app_kit::{
             NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
             NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
@@ -422,10 +423,10 @@ impl State {
                 // native selection, keyboard and drag target.
                 let draw = RcBlock::new(move |bounds: NSRect| {
                     icon.drawInRect(NSRect::new(
-                        NSPoint::new(bounds.origin.x, bounds.mid_y() - size.height / 2.0),
+                        NSPoint::new(bounds.origin.x, bounds.mid().y - size.height / 2.0),
                         size,
                     ));
-                    true
+                    Bool::YES
                 });
                 let padded = NSImage::imageWithSize_flipped_drawingHandler(
                     NSSize::new(size.width + 8.0, size.height),
@@ -435,6 +436,7 @@ impl State {
                 padded.setTemplate(true);
                 button.setImage(Some(&padded));
                 button.setImagePosition(NSCellImagePosition::ImageLeading);
+                button.setImageHugsTitle(true);
             }
             button.setUsesSingleLineMode(true);
             button.setContentHuggingPriority_forOrientation(
@@ -462,10 +464,8 @@ impl State {
             }
             if let Some((icon, label)) = file.media_access {
                 let label = text(label);
-                let status = NSImageView::imageViewWithImage(
-                    &sized_symbol(icon, &label, 16.0),
-                    mtm,
-                );
+                let status =
+                    NSImageView::imageViewWithImage(&sized_symbol(icon, &label, 16.0), mtm);
                 status.setToolTip(Some(&NSString::from_str(&label)));
                 status.setContentHuggingPriority_forOrientation(
                     NSLayoutPriorityRequired,
@@ -566,19 +566,44 @@ impl State {
         glass.set_corner_radius(12.0);
         toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
         glass.set_content_view(Some(&toolbar));
-        let glass = Retained::from(glass.view());
-        let pane = inset(scroll.view(), NSEdgeInsets::default(), mtm);
+        let glass = glass.view();
+        let pane = inset(
+            scroll.view(),
+            NSEdgeInsets {
+                top: 0.0,
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+            },
+            mtm,
+        );
         glass.setTranslatesAutoresizingMaskIntoConstraints(false);
-        pane.addSubview(&glass);
+        pane.addSubview(glass);
         for constraint in [
-            toolbar.leadingAnchor().constraintEqualToAnchor(&glass.leadingAnchor()),
-            toolbar.trailingAnchor().constraintEqualToAnchor(&glass.trailingAnchor()),
-            toolbar.topAnchor().constraintEqualToAnchor(&glass.topAnchor()),
-            toolbar.bottomAnchor().constraintEqualToAnchor(&glass.bottomAnchor()),
-            glass.leadingAnchor().constraintEqualToAnchor_constant(&pane.leadingAnchor(), 6.0),
-            glass.trailingAnchor().constraintEqualToAnchor_constant(&pane.trailingAnchor(), -6.0),
-            glass.topAnchor().constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
-            top_space.heightAnchor().constraintEqualToAnchor_constant(&glass.heightAnchor(), 12.0),
+            toolbar
+                .leadingAnchor()
+                .constraintEqualToAnchor(&glass.leadingAnchor()),
+            toolbar
+                .trailingAnchor()
+                .constraintEqualToAnchor(&glass.trailingAnchor()),
+            toolbar
+                .topAnchor()
+                .constraintEqualToAnchor(&glass.topAnchor()),
+            toolbar
+                .bottomAnchor()
+                .constraintEqualToAnchor(&glass.bottomAnchor()),
+            glass
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 6.0),
+            glass
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&pane.trailingAnchor(), -6.0),
+            glass
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
+            top_space
+                .heightAnchor()
+                .constraintEqualToAnchor_constant(&glass.heightAnchor(), 12.0),
         ] {
             constraint.setActive(true);
         }

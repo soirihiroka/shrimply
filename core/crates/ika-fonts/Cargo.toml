@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 native = ["dep:pango", "dep:pangocairo", "dep:cairo", "dep:ttf-parser", "dep:tempfile"]
-fontconfig = ["native"]
+fontconfig = ["native", "dep:quick-xml"]
 catalog = ["native", "system", "cairo/freetype"]
 portable = ["dep:parley", "dep:skrifa"]
 system = ["portable", "parley/system"]
@@ -18,5 +18,6 @@ pangocairo = { workspace = true, optional = true }
 cairo = { workspace = true, optional = true }
 ttf-parser = { version = "0.25.1", optional = true }
 tempfile = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
 parley = { workspace = true, optional = true }
 skrifa = { version = "0.50", optional = true }

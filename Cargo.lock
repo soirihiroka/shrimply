@@ -3698,6 +3698,7 @@ dependencies = [
  "pango",
  "pangocairo",
  "parley",
+ "quick-xml 0.42.0",
  "serde",
  "shrimply-resource-pipeline",
  "skrifa",

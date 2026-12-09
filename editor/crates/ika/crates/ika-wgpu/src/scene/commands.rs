@@ -275,6 +275,7 @@ pub enum Image<'a> {
         size: [u32; 2],
         pixels: &'a [u8],
         sampling: ImageSampling,
+        premultiplied: bool,
     },
     /// Already initialized RGBA on the renderer's own WebGPU device.
     Texture {

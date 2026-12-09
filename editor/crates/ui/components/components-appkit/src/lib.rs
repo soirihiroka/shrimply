@@ -4,6 +4,7 @@ mod code_editor;
 pub use code_editor::CodeEditorView;
 
 mod action;
+mod color_picker;
 mod controls;
 mod effect;
 pub mod export_dialog;
@@ -20,9 +21,10 @@ mod spinner;
 mod text_input;
 
 pub use action::attach_menu;
+pub use color_picker::{ColorPicker, ColorPickerBuilder};
 pub use controls::{
-    ActionButton, ColorPicker, ProgressButton, ProgressButtonState, ReadOnlyField, SearchChoices,
-    StringChoice, StringSelector, Switch, Tab, Tabs, bundled_symbol, choice_menu, column_append,
+    ActionButton, ProgressButton, ProgressButtonState, ReadOnlyField, SearchChoices, StringChoice,
+    StringSelector, Switch, Tab, Tabs, bundled_symbol, choice_menu, column_append,
     column_append_intrinsic, column_stack, control_row, control_row_with_suffix, group_box, inset,
     live_performance, modifier_menu, playback_shortcuts, row_stack, show_searchable_menu_at,
     show_searchable_popover_at, sized_symbol, split_button, switch_row, symbol, table_cell,

@@ -18,8 +18,9 @@ pub(super) fn media_bin(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.set_vexpand(true);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    toolbar.set_margin_start(12);
-    toolbar.set_margin_end(12);
+    let horizontal_inset = 12;
+    toolbar.set_margin_start(horizontal_inset);
+    toolbar.set_margin_end(horizontal_inset);
     toolbar.set_margin_top(4);
     toolbar.set_margin_bottom(4);
     let search = gtk::SearchEntry::builder()
@@ -114,9 +115,9 @@ pub(super) fn media_bin(
     file_list.set_selection_mode(gtk::SelectionMode::Multiple);
     file_list.set_activate_on_single_click(false);
     file_list.add_css_class("navigation-sidebar");
-    file_list.set_margin_start(12);
-    file_list.set_margin_end(12);
     content.append(&file_list);
+    // The navigation-sidebar style already insets each row by 6 px.
+    let row_inset = horizontal_inset - 6;
     let payloads: Rc<[String]> = files.iter().map(|file| file.drag_payload.clone()).collect();
     let rows = files
         .iter()
@@ -124,6 +125,8 @@ pub(super) fn media_bin(
             let cells = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let row = gtk::ListBoxRow::builder()
                 .child(&cells)
+                .margin_start(row_inset)
+                .margin_end(row_inset)
                 .activatable(false)
                 .selectable(!file.path.is_empty())
                 .build();

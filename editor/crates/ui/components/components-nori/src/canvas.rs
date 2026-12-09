@@ -3,10 +3,11 @@ use std::{cell::RefCell, rc::Rc};
 use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{self, Corners, FillRule, Path, StrokeOptions},
-    fonts::{Font, native::shaping},
-    gpu::canvas::{Bitmap, Canvas},
+    fonts::native,
+    gpu::canvas::{Bitmap, Canvas, ImageSampling},
 };
 use lyon_path::{Winding, math::point};
+use pango::prelude::FontMapExt;
 
 use panko::Affine2;
 pub use panko::Color;
@@ -72,29 +73,34 @@ impl FontId {
 }
 
 enum Glyphs {
-    Outline(Path, f32),
-    Color {
-        paragraph: pango::Layout,
-        cache: RefCell<Option<(Color, Bitmap, Rect)>>,
+    Outline(Path),
+    Bitmap {
+        bitmap: Bitmap,
+        bounds: Rect,
+        reduced: bool,
     },
 }
 
 struct CachedText {
-    glyphs: Glyphs,
+    paragraph: pango::Layout,
+    glyphs: RefCell<GlyphCache>,
     size: Vec2,
     ink: Rect,
 }
 
 type TextCache = LruCache<(String, u32, Option<u32>), Rc<CachedText>>;
+type GlyphCache = LruCache<([u32; 4], [u32; 2]), Glyphs>;
 
 fn text_layout(text: &str, font: FontId, width: Option<f32>) -> Rc<CachedText> {
     thread_local! {
-        static TEXT: RefCell<(Option<ika::fonts::FontEpoch>, TextCache)> = RefCell::new((
+        static TEXT: RefCell<(Option<u32>, TextCache)> = RefCell::new((
             None,
             LruCache::builder().max_size(256).build().expect("valid Nori text cache"),
         ));
     }
-    let epoch = ika::fonts::native::system_font_epoch();
+    let map = native::PlatformFontMap::default();
+    let epoch = Some(map.serial());
+    let width = width.map(f32::floor);
     TEXT.with_borrow_mut(|(cached_epoch, cache)| {
         if *cached_epoch != epoch {
             cache.cache_clear();
@@ -107,21 +113,15 @@ fn text_layout(text: &str, font: FontId, width: Option<f32>) -> Rc<CachedText> {
                     font.size.to_bits(),
                     width.map(f32::to_bits),
                 ),
-                || Rc::new(prepare_text(text, font, width)),
+                || Rc::new(prepare_text(&map, text, font, width)),
             )
             .clone()
     })
 }
 
-fn prepare_text(text: &str, font: FontId, width: Option<f32>) -> CachedText {
-    let options = shaping::Options::new(f64::from(font.size.max(1.0)));
-    let native = shaping::layout(&Font::default(), text, &options).expect("shape Nori label");
-    let paragraph = native.layout().copy();
-    if let Some(width) = width {
-        paragraph.set_width((width.floor().max(1.0) * pango::SCALE as f32) as i32);
-        paragraph.set_height(-1);
-        paragraph.set_ellipsize(pango::EllipsizeMode::End);
-    }
+fn prepare_text(map: &pango::FontMap, text: &str, font: FontId, width: Option<f32>) -> CachedText {
+    let paragraph =
+        native::ui_layout(map, text, font.size.max(1.0), width).expect("shape Nori label");
     let (ink, logical) = paragraph.extents();
     let scale = pango::SCALE as f32;
     let ink = Rect::from_xywh(
@@ -131,20 +131,17 @@ fn prepare_text(text: &str, font: FontId, width: Option<f32>) -> CachedText {
         ink.height() as f32 / scale,
     );
     let size = vec2(logical.width() as f32, logical.height() as f32) / scale;
-    let glyphs = if native.metrics.color_glyphs {
-        Glyphs::Color {
-            paragraph,
-            cache: RefCell::default(),
-        }
-    } else if width.is_some() {
-        let outline =
-            shaping::paragraph_outline(&paragraph).expect("outline ellipsized Nori label");
-        Glyphs::Outline(draw::outline(&outline), 0.0)
-    } else {
-        let shaped = native.shaped().expect("outline Nori label");
-        Glyphs::Outline(draw::outline(&shaped.outline), -shaped.origin[1] as f32)
-    };
-    CachedText { glyphs, size, ink }
+    CachedText {
+        paragraph,
+        glyphs: RefCell::new(
+            LruCache::builder()
+                .max_size(2)
+                .build()
+                .expect("valid Ika label texture cache"),
+        ),
+        size,
+        ink,
+    }
 }
 
 pub struct TimelinePainter<'a> {
@@ -238,14 +235,18 @@ impl<'a> TimelinePainter<'a> {
             return;
         }
         let layout = text_layout(text, font, None);
-        let offset = align.origin(pos, &layout) - pos;
+        let origin = align.origin(pos, &layout);
+        if rotation_degrees == 0.0 {
+            self.draw_text(origin, &layout, color);
+            return;
+        }
         self.canvas.save();
         self.canvas.transform(Affine2::from_scale_angle_translation(
             Vec2::ONE,
             rotation_degrees.to_radians(),
             pos,
         ));
-        self.draw_text(offset, &layout, color);
+        self.draw_text(origin - pos, &layout, color);
         self.canvas.restore();
     }
 
@@ -272,31 +273,51 @@ impl<'a> TimelinePainter<'a> {
         self.draw_text(origin, &layout, color);
     }
 
-    fn draw_text(&self, origin: Vec2, layout: &CachedText, color: Color) {
-        self.canvas.save();
-        self.canvas.translate(origin);
-        match &layout.glyphs {
-            Glyphs::Outline(path, baseline) => {
-                self.canvas.translate(Vec2::Y * *baseline);
-                self.path_filled(path, color);
+    fn draw_text(&self, mut origin: Vec2, layout: &CachedText, color: Color) {
+        let scale = self.canvas.pixel_scale();
+        if layout.ink.size().min_element() <= 0.0
+            || !scale.is_finite()
+            || scale.min_element() <= 0.0
+        {
+            return;
+        }
+        let transform = self.canvas.local_to_device();
+        let axes = transform.matrix2;
+        let sampling = if axes.x_axis.y == 0.0 && axes.y_axis.x == 0.0 {
+            let device = transform.transform_point2(origin);
+            origin += (device.round() - device) / vec2(axes.x_axis.x, axes.y_axis.y);
+            ImageSampling::Nearest
+        } else {
+            ImageSampling::Linear
+        };
+        let ink = color.with_alpha(1.0);
+        let mut cache = layout.glyphs.borrow_mut();
+        let key = (
+            ink.to_array().map(f32::to_bits),
+            scale.to_array().map(f32::to_bits),
+        );
+        match cache.cache_get_or_set_with(key, || rasterize_label(layout, scale, ink)) {
+            Glyphs::Bitmap {
+                bitmap,
+                bounds,
+                reduced,
+            } => {
+                let bounds = bounds.translated(origin);
+                let sampling = if *reduced {
+                    ImageSampling::Linear
+                } else {
+                    sampling
+                };
+                self.canvas
+                    .image_sampled(ika_rect(bounds), bitmap, color.a, sampling);
             }
-            Glyphs::Color { paragraph, cache } => {
-                let mut cache = cache.borrow_mut();
-                let ink = color.with_alpha(1.0);
-                if cache.as_ref().is_none_or(|(cached, ..)| *cached != ink) {
-                    *cache = ika::fonts::native::rasterize(paragraph, ink.to_array())
-                        .expect("rasterize Nori color glyphs")
-                        .map(|raster| {
-                            let (bitmap, bounds) = glyph_bitmap(raster);
-                            (ink, bitmap, bounds)
-                        });
-                }
-                if let Some((_, bitmap, bounds)) = cache.as_ref() {
-                    self.canvas.image(ika_rect(*bounds), bitmap, color.a);
-                }
+            Glyphs::Outline(path) => {
+                self.canvas.save();
+                self.canvas.translate(origin);
+                self.path_filled(path, color);
+                self.canvas.restore();
             }
         }
-        self.canvas.restore();
     }
 
     pub fn line_segment(&self, segment: [Vec2; 2], stroke: Stroke) {
@@ -408,9 +429,57 @@ pub fn ika_rect(bounds: Rect) -> draw::Rect {
     draw::rect([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
 }
 
+fn rasterize_label(layout: &CachedText, scale: Vec2, color: Color) -> Glyphs {
+    const MAX_SIDE: f32 = 4096.0;
+    const MAX_PIXELS: f32 = 256.0 * 1024.0;
+    let extent = layout.ink.size() * scale;
+    let fit = (MAX_SIDE / extent.max_element())
+        .min((MAX_PIXELS / (extent.x * extent.y)).sqrt())
+        .min(1.0);
+    let reduced = fit < 1.0;
+    if reduced
+        && !layout
+            .paragraph
+            .lines_readonly()
+            .iter()
+            .flat_map(pango::LayoutLine::runs)
+            .any(|run| {
+                run.glyph_string()
+                    .glyph_info()
+                    .iter()
+                    .any(native::glyph_is_color)
+            })
+    {
+        // Large outlines stay sharp without requiring oversized textures.
+        let outline =
+            native::shaping::paragraph_outline(&layout.paragraph).expect("outline large Ika label");
+        return Glyphs::Outline(draw::outline(&outline));
+    }
+
+    let scale = scale * fit;
+    // Leave room for hinting and texture filtering beyond the measured ink.
+    let start = (layout.ink.min * scale).floor() - Vec2::ONE;
+    let end = (layout.ink.max * scale).ceil() + Vec2::ONE;
+    let size = end - start;
+    let raster = native::rasterize_region(
+        &layout.paragraph,
+        [start.x as i32, start.y as i32, size.x as i32, size.y as i32],
+        color.to_array(),
+        |cairo| cairo.scale(f64::from(scale.x), f64::from(scale.y)),
+    )
+    .expect("rasterize Ika label")
+    .expect("positive Ika label bitmap dimensions");
+    let (bitmap, bounds) = glyph_bitmap(raster);
+    Glyphs::Bitmap {
+        bitmap,
+        bounds: Rect::from_min_max(bounds.min / scale, bounds.max / scale),
+        reduced,
+    }
+}
+
 pub(crate) fn glyph_bitmap(raster: ika_fonts::native::RasterizedText) -> (Bitmap, Rect) {
     let bitmap =
-        Bitmap::from_premultiplied(raster.size, raster.pixels).expect("valid color glyph bitmap");
+        Bitmap::from_premultiplied(raster.size, raster.pixels).expect("valid glyph bitmap");
     let bounds = Rect::from_min_size(
         Vec2::from(raster.origin.map(|value| value as f32)),
         Vec2::from(raster.size.map(|value| value as f32)),

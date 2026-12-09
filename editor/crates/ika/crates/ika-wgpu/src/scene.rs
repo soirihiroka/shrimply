@@ -1016,9 +1016,10 @@ impl GpuRenderer {
                             size,
                             pixels,
                             sampling,
+                            premultiplied,
                         }) => (
                             self.image(revision, size, pixels, false, sampling)?,
-                            sampling.mode(),
+                            sampling.mode() | (u32::from(premultiplied) << 8),
                             None,
                         ),
                         Some(Image::Texture {

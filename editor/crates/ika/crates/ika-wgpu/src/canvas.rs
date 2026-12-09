@@ -20,17 +20,25 @@ const PATH_TOLERANCE_PX: f32 = 0.2;
 const MAX_PATH_WORK: usize = 1_048_576;
 static NEXT_BITMAP: AtomicU64 = AtomicU64::new(1);
 
-/// Immutable straight-alpha RGBA pixels. Clones share the GPU upload identity.
+/// Immutable RGBA pixels. Clones share the GPU upload identity.
 #[derive(Clone)]
 pub struct Bitmap {
     revision: u64,
     size: [u32; 2],
     pixels: Arc<[u8]>,
+    premultiplied: bool,
 }
 
 impl Bitmap {
     pub fn new(size: [u32; 2], pixels: impl Into<Arc<[u8]>>) -> Result<Self, String> {
-        let pixels = pixels.into();
+        Self::rgba(size, pixels.into(), false)
+    }
+
+    pub fn from_premultiplied(size: [u32; 2], pixels: Vec<u8>) -> Result<Self, String> {
+        Self::rgba(size, pixels.into(), true)
+    }
+
+    fn rgba(size: [u32; 2], pixels: Arc<[u8]>, premultiplied: bool) -> Result<Self, String> {
         let bytes = (size[0] as usize)
             .checked_mul(size[1] as usize)
             .and_then(|area| area.checked_mul(4));
@@ -41,14 +49,8 @@ impl Bitmap {
             revision: NEXT_BITMAP.fetch_add(1, Ordering::Relaxed),
             size,
             pixels,
+            premultiplied,
         })
-    }
-
-    pub fn from_premultiplied(size: [u32; 2], mut pixels: Vec<u8>) -> Result<Self, String> {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            *pixel = Color::from(*pixel).unpremultiply().to_array();
-        }
-        Self::new(size, pixels)
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -253,6 +255,7 @@ impl DrawCommand for Item {
                     size: bitmap.size,
                     pixels: &bitmap.pixels,
                     sampling: *sampling,
+                    premultiplied: bitmap.premultiplied,
                 }),
             },
             Self::Texture(geometry, view, sampling, premultiplied) => Command::Draw {
