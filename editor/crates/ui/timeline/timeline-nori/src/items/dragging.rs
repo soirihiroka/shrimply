@@ -84,7 +84,15 @@ pub fn update_dragged_group(
             // An inserted row can shift the track beneath a stationary pointer.
             group
                 .hover_track
-                .filter(|(previous, _)| *previous == row)
+                .filter(|(previous, track)| {
+                    *previous == row
+                        && match track {
+                            DragTrackRow::Original(_) => true,
+                            DragTrackRow::Provisional(key) => {
+                                group.new_tracks.contains(&(key.kind, key.track_index))
+                            }
+                        }
+                })
                 .unwrap_or_else(|| (row, drag_track_row(project, &group.new_tracks, row)))
         });
     group.hover_track = hover_track;
