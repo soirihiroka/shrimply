@@ -8,7 +8,11 @@ use lyon_path::{
 pub fn circular_arc(center: Point, radius: f32, start: f32, sweep: f32) -> Path {
     let mut path = Path::builder();
     if sweep.abs() >= std::f32::consts::TAU {
-        let winding = if sweep < 0. { Winding::Negative } else { Winding::Positive };
+        let winding = if sweep < 0. {
+            Winding::Negative
+        } else {
+            Winding::Positive
+        };
         path.add_circle(center, radius, winding);
     } else if sweep != 0. {
         let arc = Arc {
