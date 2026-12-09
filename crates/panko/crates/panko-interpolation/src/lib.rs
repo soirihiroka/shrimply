@@ -139,13 +139,12 @@ impl Interpolation {
         self,
         progress: fraction::Fraction,
     ) -> Result<fraction::Fraction, String> {
-        use rational::*;
         match self {
             Self::Linear => Ok(progress),
-            Self::Spring => spring(progress),
-            Self::CubicIn => visual_polynomial(progress, &[0, 0, 0, 1]),
-            Self::CubicOut => visual_polynomial(progress, &[0, 3, -3, 1]),
-            _ => approximate(self.value(to_f64(progress)?)),
+            Self::Spring => rational::spring(progress),
+            Self::CubicIn => rational::visual_polynomial(progress, &[0, 0, 0, 1]),
+            Self::CubicOut => rational::visual_polynomial(progress, &[0, 3, -3, 1]),
+            _ => rational::approximate(self.value(rational::to_f64(progress)?)),
         }
     }
 
