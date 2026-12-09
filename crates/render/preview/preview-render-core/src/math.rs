@@ -47,6 +47,7 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
     if (plan.width <= width && plan.height <= height)
         || !plan.accuracy.continuous_playback()
         || plan.accuracy.content_accurate()
+        || can_use_layer_buffer(plan, 0)
         || !plan.external_layers.is_empty()
         || !plan.layers.iter().all(|layer| {
             !layer.has_effects()

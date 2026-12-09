@@ -58,6 +58,7 @@ impl State {
             presented_revision: None,
             surface: Surface::new(&session.selection_state),
             guides_visible: false,
+            scopes_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
             text_selection,
@@ -127,10 +128,14 @@ impl CanvasView {
         &self,
         visible: bool,
     ) -> Option<shrimply_preview_render_metal::PreviewTexture> {
-        let content = self.ivars().content.borrow();
-        let Content::Preview(preview) = &*content else {
+        let mut content = self.ivars().content.borrow_mut();
+        let Content::Preview(preview) = &mut *content else {
             return None;
         };
+        preview.scopes_visible = visible;
+        if visible {
+            preview.media.set_preview_extent(None);
+        }
         preview
             .media
             .sync_scope_selection(visible.then_some(&self.ivars().session.selection_state));

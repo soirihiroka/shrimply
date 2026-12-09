@@ -51,6 +51,7 @@ pub(super) struct Pending {
     scope: Option<ScopeTexture>,
     width: u32,
     height: u32,
+    authored_size: (u32, u32),
     revision: u64,
     effect_submissions: Vec<shrimply_render_metal::Submission>,
 }
@@ -86,6 +87,7 @@ impl Pending {
                 texture: self.texture.expect("Metal preview frame texture"),
                 scope: self.scope,
                 size: (self.width, self.height),
+                authored_size: self.authored_size,
                 contains_live_input: self.contains_live_input,
             },
             self.audio_analysis,
@@ -521,6 +523,7 @@ impl Compositor {
             scope,
             width: output_size.0,
             height: output_size.1,
+            authored_size,
             revision: self.revision,
             effect_submissions,
         }))

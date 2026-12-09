@@ -73,6 +73,7 @@ pub struct Frame {
     pub(crate) texture: PreviewTexture,
     scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
     pub size: (u32, u32),
+    pub(crate) authored_size: (u32, u32),
     contains_live_input: bool,
 }
 
@@ -111,6 +112,20 @@ impl Presenter {
 
     pub fn has_frame(&self) -> bool {
         self.frame.is_some()
+    }
+
+    pub fn authored_size(&self) -> Option<(u32, u32)> {
+        self.frame
+            .as_ref()?
+            .image()
+            .map(|frame| frame.authored_size)
+    }
+
+    pub fn scaled_preview(&self) -> bool {
+        self.frame
+            .as_ref()
+            .and_then(PresentedFrame::image)
+            .is_some_and(|frame| frame.size != frame.authored_size)
     }
 
     /// Read CPU pixels only when the user explicitly captures the displayed frame.

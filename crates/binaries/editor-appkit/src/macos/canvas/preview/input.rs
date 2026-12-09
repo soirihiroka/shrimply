@@ -71,9 +71,9 @@ impl CanvasView {
                 .viewport
                 .content_rect;
             let extent = content.size() * window.backingScaleFactor() as f32;
-            state
-                .media
-                .set_preview_extent(Some([extent.x.ceil() as u32, extent.y.ceil() as u32]));
+            let extent =
+                (!state.scopes_visible).then(|| [extent.x.ceil() as u32, extent.y.ceil() as u32]);
+            state.media.set_preview_extent(extent);
             if had_provider != state.surface.provider().is_some() || invalidated {
                 self.ivars().surface_dirty.set(true);
             }

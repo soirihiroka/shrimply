@@ -1078,13 +1078,23 @@ impl CanvasView {
                                 pixel_scale: scale as f32,
                             },
                         );
+                        let image_size = preview
+                            .presenter
+                            .authored_size()
+                            .unwrap_or((frame.width, frame.height));
                         if let Some(view) = preview.texture_view(&renderer)? {
-                            let drawn = Rect::from_min_size(content.min, content.size());
+                            let authored = panko::vec2(frame.width as f32, frame.height as f32);
+                            let image_size = panko::vec2(image_size.0 as f32, image_size.1 as f32);
+                            let drawn = Rect::from_min_size(
+                                content.min,
+                                content.size() * image_size / authored,
+                            );
+                            let source = view.texture().size();
                             let sampling =
                                 shrimply_preview_interaction_nori::surface::video_sampling(
                                     content.size(),
                                     scale as f32,
-                                    [frame.width, frame.height],
+                                    [source.width, source.height],
                                     prefs.preview_upsample_method,
                                     prefs.preview_downsample_method,
                                 );
