@@ -359,7 +359,7 @@ impl InspectorItem {
             .controls
             .extend(mask.section.controls.iter().cloned());
         self.button_toggle = Some(shrimply_inspector_core::item::HeaderButtonToggle {
-            icon: "edit-select-symbolic",
+            icon: "edit-select-all-symbolic",
             active: mask.active,
             tooltip: "Mask",
             activate: shrimply_inspector_core::document::InspectorToggleAction::AlphaMask(target),
