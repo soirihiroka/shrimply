@@ -229,6 +229,7 @@ fn run_project(
     let mut timeline_dirty = true;
     let mut audio_meter = shrimply_components_nori::audio_meter::AudioMeter::default();
     let mut meter_animating = false;
+    let mut meter_dirty = false;
     let mut benchmark_frames = 0;
     let mut input_at = None;
     let mut last_preview = None;
@@ -252,7 +253,7 @@ fn run_project(
                 timeline_dirty
                     || scene.wants_frame()
                     || benchmark_running
-                    || (meter_animating && scene.audio_monitor_progress() > 0.0)
+                    || ((meter_dirty || meter_animating) && scene.audio_monitor_progress() > 0.0)
             });
         let graph_frame = graph_viewports.iter().any(|(surface, viewport)| {
             viewport.drawable()
@@ -699,13 +700,13 @@ fn run_project(
         }
         changed |= runtime.poll_preview_input();
         meter_animating = audio_meter.update(runtime.take_audio_peaks(), Instant::now());
+        meter_dirty |= meter_animating;
         if let Some(scene) = runtime.timeline.as_mut() {
             if runtime.foreground {
                 changed |= scene.poll_external_content();
             }
             drop(scene.drain_external_import_events());
-            timeline_dirty |=
-                frame_ready && meter_animating && scene.audio_monitor_progress() > 0.0;
+            timeline_dirty |= frame_ready && meter_dirty && scene.audio_monitor_progress() > 0.0;
             if runtime.foreground && viewport.drawable() {
                 let size = shrimply_components_nori::canvas::vec2(
                     viewport.width as f32 / viewport.density,
@@ -760,6 +761,7 @@ fn run_project(
                         );
                         audio_meter.draw(&canvas, meter_width, size.y);
                         canvas.restore();
+                        meter_dirty = false;
                     }
                     publish_frame(
                         &targets,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{AudioSource, ItemAddress};
+use crate::project::ItemAddress;
 use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
 
 const UNPLAYED_OVERLAY_ALPHA: f64 = 0.48;

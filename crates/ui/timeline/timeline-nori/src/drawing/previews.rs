@@ -161,14 +161,13 @@ pub(super) struct ProjectedClip {
 }
 
 impl ProjectedClip {
-    fn appearance(&self) -> (ItemRef<'_>, Option<&[uuid::Uuid]>, Option<(Time, Time)>) {
-        let item = match &self.item {
+    fn source(&self) -> ItemRef<'_> {
+        match &self.item {
             ProjectItem::Video(item) => ItemRef::Video(item),
             ProjectItem::Audio(item) => ItemRef::Audio(item),
             ProjectItem::Comment(item) => ItemRef::Comment(item),
             ProjectItem::Caption(item) => ItemRef::Caption(item),
-        };
-        (item, self.sequence_path.as_deref(), self.played_range)
+        }
     }
 }
 
@@ -408,19 +407,21 @@ fn draw_preview_item(
     y: f64,
     projected: Option<&ProjectedClip>,
 ) {
-    let Some((source, path, played_range)) = projected
-        .map(ProjectedClip::appearance)
-        .or_else(|| project.item(address).map(|item| (item, None, None)))
+    let Some(source) = projected
+        .map(ProjectedClip::source)
+        .or_else(|| project.item(address))
     else {
         return;
     };
-    let folder_icon = path.map(|path| {
-        if folded_sequence::expanded(project, path) {
-            Icon("folder-open-symbolic")
-        } else {
-            Icon("folder-symbolic")
-        }
-    });
+    let folder_icon = projected
+        .and_then(|clip| clip.sequence_path.as_deref())
+        .map(|path| {
+            if folded_sequence::expanded(project, path) {
+                Icon("folder-open-symbolic")
+            } else {
+                Icon("folder-symbolic")
+            }
+        });
     let color = match source {
         ItemRef::Comment(source) => {
             let mut item = source.clone();
@@ -483,12 +484,12 @@ fn draw_preview_item(
             Color::GREEN1
         }
     };
-    if projected.is_some() {
+    if let Some(clip) = projected {
         super::folded::draw_unplayed_item_ranges(
             draw.painter,
             start,
             end,
-            played_range,
+            clip.played_range,
             y,
             draw.timeline_x,
             draw.view,
