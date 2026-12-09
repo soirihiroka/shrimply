@@ -127,9 +127,13 @@ pub(super) fn code(context: &InspectorContext, source: Source) -> gtk::Widget {
                 pending.set(Some((timer, text)));
             }
         });
-        let copilot = matches!(&source, Source::External(_)).then(Inline::script);
-        let surface =
-            code_editor_surface(draft.editor.clone(), changed, flush.clone(), -1, copilot);
+        let surface = code_editor_surface(
+            draft.editor.clone(),
+            changed,
+            flush.clone(),
+            -1,
+            Some(Inline::script()),
+        );
         let actions = gio::SimpleActionGroup::new();
         let action = gio::SimpleAction::new("save", None);
         action.connect_activate({
