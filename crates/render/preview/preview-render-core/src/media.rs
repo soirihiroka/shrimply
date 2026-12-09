@@ -81,9 +81,11 @@ impl Request {
     }
 
     fn matches_decode(&self, other: &Self) -> bool {
-        self.matches_source(other)
-            && self.time == other.time
-            && decode_equivalent(self.accuracy, other.accuracy)
+        self.matches_source(other) && self.matches_sample(other)
+    }
+
+    fn matches_sample(&self, other: &Self) -> bool {
+        self.time == other.time && decode_equivalent(self.accuracy, other.accuracy)
     }
 }
 
@@ -323,10 +325,7 @@ impl Media {
             || requests
                 .iter()
                 .zip(&self.requested)
-                .any(|(next, previous)| {
-                    next.time != previous.time
-                        || !decode_equivalent(next.accuracy, previous.accuracy)
-                });
+                .any(|(next, previous)| !next.matches_sample(previous));
         let continuous = requests
             .iter()
             .all(|request| request.accuracy.continuous_playback());
