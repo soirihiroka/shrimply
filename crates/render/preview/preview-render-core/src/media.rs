@@ -397,6 +397,7 @@ impl Media {
         });
         let retry_progress = !changed
             && continuous
+            && self.error.is_none()
             && slots.pending.is_none()
             && !slots.working
             && self
