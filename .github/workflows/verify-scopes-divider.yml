@@ -13,6 +13,5 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          xcrun swiftc -parse-as-library -target x86_64-apple-macos15.0 .ci/scope-probe/ScopeProbe.swift -o "$RUNNER_TEMP/scope-probe"
-          "$RUNNER_TEMP/scope-probe" baseline
-          "$RUNNER_TEMP/scope-probe" fixed
+          xcrun swiftc -parse-as-library -target x86_64-apple-macos15.0 .ci/scope-probe/RawScopeProbe.swift -o "$RUNNER_TEMP/scope-probe"
+          "$RUNNER_TEMP/scope-probe"
