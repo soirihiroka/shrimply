@@ -76,10 +76,6 @@ impl TimelineTools {
         preferences::set_timeline_magnet(&self.preferences, enabled);
     }
 
-    pub fn set_beat_grid(&self, enabled: bool) {
-        preferences::set_timeline_beat_grid(&self.preferences, enabled);
-    }
-
     pub fn set_cursor(&self, cursor: CursorTool) {
         preferences::set_timeline_cursor(
             &self.preferences,
@@ -106,7 +102,6 @@ impl TimelineTools {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimelineTool {
     Magnet,
-    BeatGrid,
     Pointer,
     Cut,
     Overwrite,
@@ -122,9 +117,8 @@ pub struct ToolDescription {
 }
 
 impl TimelineTool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Magnet,
-        Self::BeatGrid,
         Self::Pointer,
         Self::Cut,
         Self::Overwrite,
@@ -135,7 +129,6 @@ impl TimelineTool {
     pub fn description(self) -> ToolDescription {
         let (id, icon, label, section) = match self {
             Self::Magnet => ("magnet", "magnet-45-symbolic", "Magnet", 0),
-            Self::BeatGrid => ("beat-grid", "metronome-symbolic", "Beat Grid", 0),
             Self::Pointer => ("pointer", "pointer-left-symbolic", "Pointer", 1),
             Self::Cut => ("cut", "edit-cut-symbolic", "Cut", 1),
             Self::Overwrite => ("overwrite", "track-insert-symbolic", "Overwrite/Insert", 2),
@@ -153,7 +146,6 @@ impl TimelineTool {
     pub fn active(self, state: ToolState) -> bool {
         match self {
             Self::Magnet => state.magnet,
-            Self::BeatGrid => state.beat_grid,
             Self::Pointer => state.cursor == CursorTool::Pointer,
             Self::Cut => state.cursor == CursorTool::Cut,
             Self::Overwrite => state.drag_collision == DragCollisionMode::Overwrite,
@@ -165,7 +157,6 @@ impl TimelineTool {
     pub fn activate(self, tools: &TimelineTools) {
         match self {
             Self::Magnet => tools.set_magnet(!tools.state().magnet),
-            Self::BeatGrid => tools.set_beat_grid(!tools.state().beat_grid),
             Self::Pointer => tools.set_cursor(CursorTool::Pointer),
             Self::Cut => tools.set_cursor(CursorTool::Cut),
             Self::Overwrite => tools.set_drag_collision(DragCollisionMode::Overwrite),

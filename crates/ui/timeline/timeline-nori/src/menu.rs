@@ -3,6 +3,7 @@ pub enum ContextMenuAction {
     ShowTools,
     ShowTrackControls,
     ShowAudioMonitor,
+    ShowBeats,
     SplitSelected,
     SplitAll,
     AddToTrack,
@@ -65,6 +66,13 @@ pub enum ContextMenuRequest {
 pub const TIMELINE_CLIPBOARD_MARKER: &str = "shrimply timeline items";
 
 impl ContextMenuAction {
+    pub(crate) const VISIBILITY: [Self; 4] = [
+        Self::ShowTools,
+        Self::ShowTrackControls,
+        Self::ShowAudioMonitor,
+        Self::ShowBeats,
+    ];
+
     pub fn text(self) -> std::borrow::Cow<'static, str> {
         shrimply_i18n::text(self.label())
     }
@@ -83,6 +91,7 @@ impl ContextMenuAction {
             Self::ShowTools => "show-tools",
             Self::ShowTrackControls => "show-track-controls",
             Self::ShowAudioMonitor => "show-audio-monitor",
+            Self::ShowBeats => "show-beats",
             Self::SplitSelected => "split-selected",
             Self::SplitAll => "split-all",
             Self::AddToTrack => "add-to-track",
@@ -125,6 +134,7 @@ impl ContextMenuAction {
             Self::ShowTools => "Show tools",
             Self::ShowTrackControls => "Show track controls",
             Self::ShowAudioMonitor => "Show audio monitor",
+            Self::ShowBeats => "Show beats",
             Self::SplitSelected => "Cut selected",
             Self::SplitAll => "Cut all",
             Self::AddToTrack => "Add clip…",
