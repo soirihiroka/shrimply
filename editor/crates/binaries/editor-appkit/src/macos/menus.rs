@@ -209,12 +209,14 @@ pub(super) fn selected_action(item: &NSMenuItem) -> Action {
 }
 
 pub fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
+    let space = unsafe { NSToolbarFlexibleSpaceItemIdentifier };
     NSArray::from_slice(&[
         ns_string!("inspector"),
         ns_string!("timeline"),
         ns_string!("scopes"),
+        space,
         ns_string!("project-title"),
-        unsafe { NSToolbarFlexibleSpaceItemIdentifier },
+        space,
         ns_string!("export"),
         ns_string!("project-options"),
     ])
@@ -230,6 +232,7 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
         let item =
             NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(editor.mtm()), identifier);
         item.setView(Some(&title.view));
+        item.setBordered(false);
         item.setVisibilityPriority(objc2_app_kit::NSToolbarItemVisibilityPriorityHigh);
         item.setLabel(ns_string!("Project"));
         return Some(item);

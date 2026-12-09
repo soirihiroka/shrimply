@@ -5,13 +5,16 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSButton, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultHigh,
-    NSLayoutPriorityDefaultLow, NSLineBreakMode, NSStackView, NSTextAlignment, NSTextField, NSView,
+    NSButton, NSLayoutConstraintOrientation, NSLayoutPriorityFittingSizeCompression,
+    NSLineBreakMode, NSStackView, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{NSRect, NSString, ns_string};
 use shrimply_components_appkit::{Spinner, row_stack};
 
 use super::{Editor, settings::SettingsWindow};
+
+const MIN_NAME_WIDTH: f64 = 80.0;
+const MAX_NAME_WIDTH: f64 = 240.0;
 
 pub struct Title {
     pub view: Retained<NSStackView>,
@@ -35,15 +38,18 @@ impl Title {
         label.setBordered(false);
         label.setAlignment(NSTextAlignment::Center);
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        label.setContentCompressionResistancePriority_forOrientation(
-            NSLayoutPriorityDefaultHigh,
-            NSLayoutConstraintOrientation::Horizontal,
-        );
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), NSRect::ZERO);
         field.setAlignment(NSTextAlignment::Center);
+        field.setFont(label.font().as_deref());
         field.setUsesSingleLineMode(true);
+        field.cell().expect("title field cell").setScrollable(true);
+        // The label determines the preferred width in both display and edit mode.
+        field.setContentHuggingPriority_forOrientation(
+            NSLayoutPriorityFittingSizeCompression,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         field.setContentCompressionResistancePriority_forOrientation(
-            NSLayoutPriorityDefaultLow,
+            NSLayoutPriorityFittingSizeCompression,
             NSLayoutConstraintOrientation::Horizontal,
         );
         field.setHidden(true);
@@ -61,40 +67,8 @@ impl Title {
         }
         let view = row_stack(4.0, mtm);
         let name = NSView::new(mtm);
-        let controls: [&NSView; 2] = [&label, &field];
-        for control in controls {
-            control.setTranslatesAutoresizingMaskIntoConstraints(false);
-            name.addSubview(control);
-            control
-                .widthAnchor()
-                .constraintEqualToAnchor(&name.widthAnchor())
-                .setActive(true);
-            control
-                .centerXAnchor()
-                .constraintEqualToAnchor(&name.centerXAnchor())
-                .setActive(true);
-            control
-                .centerYAnchor()
-                .constraintEqualToAnchor(&name.centerYAnchor())
-                .setActive(true);
-        }
-        view.addArrangedSubview(&name);
         let leading = NSView::new(mtm);
         let saving = Spinner::new(mtm);
-        saving
-            .view()
-            .setTranslatesAutoresizingMaskIntoConstraints(false);
-        leading.addSubview(saving.view());
-        saving
-            .view()
-            .centerXAnchor()
-            .constraintEqualToAnchor(&leading.centerXAnchor())
-            .setActive(true);
-        saving
-            .view()
-            .centerYAnchor()
-            .constraintEqualToAnchor(&leading.centerYAnchor())
-            .setActive(true);
         let error = super::layout::button("exclamationmark.circle", "Save failed", mtm);
         error.setBordered(false);
         error.setEnabled(true);
@@ -102,20 +76,43 @@ impl Title {
             error.setTarget(Some(editor));
             error.setAction(Some(sel!(projectSaveError:)));
         }
-        error.setTranslatesAutoresizingMaskIntoConstraints(false);
-        leading.addSubview(&error);
-        error
-            .centerXAnchor()
-            .constraintEqualToAnchor(&leading.centerXAnchor())
-            .setActive(true);
-        error
-            .centerYAnchor()
-            .constraintEqualToAnchor(&leading.centerYAnchor())
-            .setActive(true);
-        view.insertArrangedSubview_atIndex(&leading, 0);
+        let overlays: [(&NSView, &NSView); 4] = [
+            (&leading, saving.view()),
+            (&leading, &error),
+            (&name, &label),
+            (&name, &field),
+        ];
+        for (container, control) in overlays {
+            control.setTranslatesAutoresizingMaskIntoConstraints(false);
+            container.addSubview(control);
+            control
+                .centerXAnchor()
+                .constraintEqualToAnchor(&container.centerXAnchor())
+                .setActive(true);
+            control
+                .centerYAnchor()
+                .constraintEqualToAnchor(&container.centerYAnchor())
+                .setActive(true);
+        }
+        for control in [&*label as &NSView, &field] {
+            control
+                .widthAnchor()
+                .constraintEqualToAnchor(&name.widthAnchor())
+                .setActive(true);
+        }
+        for container in [&leading, &name] {
+            container
+                .heightAnchor()
+                .constraintEqualToAnchor(&settings.heightAnchor())
+                .setActive(true);
+            view.addArrangedSubview(container);
+        }
         view.addArrangedSubview(&settings);
-        name.heightAnchor()
-            .constraintEqualToAnchor(&settings.heightAnchor())
+        name.widthAnchor()
+            .constraintGreaterThanOrEqualToConstant(MIN_NAME_WIDTH)
+            .setActive(true);
+        name.widthAnchor()
+            .constraintLessThanOrEqualToConstant(MAX_NAME_WIDTH)
             .setActive(true);
         leading
             .widthAnchor()
@@ -150,29 +147,36 @@ impl Title {
         unsafe { self.field.selectText(None) };
     }
 
-    fn finish(&self) -> Option<String> {
+    fn finish(&self, commit: bool) -> Option<String> {
         if self.field.isHidden() {
             return None;
         }
-        let value = self.field.stringValue().to_string();
+        let value = commit.then(|| self.field.stringValue().to_string());
         self.field.setHidden(true);
+        if !commit {
+            self.field.abortEditing();
+        }
         self.label.setHidden(false);
-        Some(value)
+        value
     }
 }
 
 impl Editor {
     pub(super) fn finish_project_title(&self, commit: bool) {
-        let Some(value) = self.ivars().project_title.get().and_then(Title::finish) else {
+        let Some(value) = self
+            .ivars()
+            .project_title
+            .get()
+            .and_then(|title| title.finish(commit))
+        else {
             return;
         };
-        if commit
-            && let Err(error) = self
-                .ivars()
-                .session
-                .get()
-                .expect("project loaded")
-                .rename_project(&value)
+        if let Err(error) = self
+            .ivars()
+            .session
+            .get()
+            .expect("project loaded")
+            .rename_project(&value)
         {
             self.show_error(&error);
         }
