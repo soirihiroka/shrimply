@@ -345,18 +345,12 @@ impl Media {
             self.frames.clear();
             self.revision += 1;
         }
-        if rewound || changed && (sources_changed || !continuous || !was_continuous) {
-            // The decoder cache survives a cut, but results from its previous
-            // source set must not fail or replace the new scene.
-            self.shared.generation.fetch_add(1, Ordering::Relaxed);
-            self.error = None;
-        }
         let generation = self.shared.generation.load(Ordering::Relaxed);
-        if let Some(completed) = slots
-            .completed
-            .take()
-            .filter(|result| result.epoch == epoch && result.generation == generation)
-        {
+        // A frame from the same source can finish between interactive seeks.
+        // Across cuts or rewinds, discard both frames and failures from the old set.
+        if let Some(completed) = slots.completed.take().filter(|result| {
+            !rewound && !sources_changed && result.epoch == epoch && result.generation == generation
+        }) {
             match completed.frames {
                 Ok(frames) => {
                     self.frames = frames;
@@ -367,8 +361,13 @@ impl Media {
             }
         }
         if changed {
+            if rewound || sources_changed || !continuous || !was_continuous {
+                self.shared.generation.fetch_add(1, Ordering::Relaxed);
+                self.error = None;
+            }
             self.requested.clone_from(&requests);
         }
+        let generation = self.shared.generation.load(Ordering::Relaxed);
         self.frames.retain(|id, (completed, _)| {
             requests
                 .iter()
