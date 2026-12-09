@@ -42,7 +42,7 @@ impl Frame {
                 .as_ref()
                 .filter(|frame| frame.target.as_ref() == target)
                 .map(|frame| (&frame.buffer, frame.size)),
-            None => Some((&self.rendered, [self.width, self.height])),
+            None => (!self.scaled_preview).then_some((&self.rendered, [self.width, self.height])),
         }
     }
 

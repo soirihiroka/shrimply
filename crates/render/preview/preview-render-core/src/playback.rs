@@ -653,10 +653,12 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         }
     }
 
-    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {
-        if self.inner.preview_extent.replace(extent) != extent {
-            send(&self.inner.video_tx, VideoCommand::SetPreviewExtent(extent));
+    pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) -> bool {
+        if self.inner.preview_extent.replace(extent) == extent {
+            return false;
         }
+        send(&self.inner.video_tx, VideoCommand::SetPreviewExtent(extent));
+        true
     }
 
     /// Hidden native surfaces can retain the player clock without rendering frames.
