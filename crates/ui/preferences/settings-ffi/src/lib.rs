@@ -281,17 +281,12 @@ impl Preferences {
                 return Ok(document);
             }
             _ => {
-                let document = self.preferences.apply(store, request)?;
-                if action == "server_edit"
+                if let Some(updated_url) = self.preferences.apply(store, request)?
                     && let Some(ServerConfig::Inference(url)) = &mut self.server_config
                     && request["url"] == *url
                 {
-                    *url = preferences::normalize_server_url(
-                        request["values"][0].as_str().expect("validated URL"),
-                    )
-                    .expect("validated URL");
+                    *url = updated_url;
                 }
-                return Ok(self.document(store, document));
             }
         }
         Ok(self.snapshot(store))

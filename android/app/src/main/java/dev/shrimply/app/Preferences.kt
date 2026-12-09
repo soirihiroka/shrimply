@@ -206,9 +206,7 @@ open class SettingsActivity : ComponentActivity() {
             val interactive = command.optString("action") !in listOf("font_visible", "font_search")
             if (interactive) busy = true
             return try {
-                if (command.optString("action") == "project_server_check" ||
-                    command.optString("action") == "server_config" && command.optString("kind") == "project")
-                    projectServerAccess()
+                if (command.optString("action") == "project_server_check") projectServerAccess()
                 val result = model.settings.request(command)
                 if (result.has("show_in_files")) files.showInFiles(result.getString("show_in_files"))
                 if (interactive) failure = null
@@ -279,7 +277,7 @@ open class SettingsActivity : ComponentActivity() {
                 InspectorControl(timeline, control, enabled, send,
                     { error("Preference file controls require a native picker command") }, settings = true,
                     submitEditor = { command ->
-                        if (command.optString("action") != "project_server_sign_in") send(command)
+                        if (command.optString("action") != "project_server_sign_in") model.settings.request(command)
                         else {
                             projectServerAccess()
                             val initial = model.settings.request(command).getJSONObject("project_server_sign_in")

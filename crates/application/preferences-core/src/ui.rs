@@ -684,7 +684,7 @@ pub fn edit_compute_server(
     store: &SharedPreferences,
     previous: &str,
     value: &str,
-) -> Result<(), &'static str> {
+) -> Result<String, &'static str> {
     let url = normalize_server_url(value)?;
     let snapshot = snapshot(store);
     if !snapshot
@@ -706,7 +706,7 @@ pub fn edit_compute_server(
     if selected {
         set_compute_server_url(store, &url);
     }
-    Ok(())
+    Ok(url)
 }
 
 pub fn remove_compute_server(store: &SharedPreferences, url: &str) {

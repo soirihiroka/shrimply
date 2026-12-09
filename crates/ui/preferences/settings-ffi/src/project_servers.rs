@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
+use shrimply_components_core::presentation::format_bytes;
 use shrimply_i18n::{text, text_args};
 use shrimply_preferences_core::{
     self as preferences, SharedPreferences,
-    remote::{server_connection, server_info_row},
+    remote::{server_connection, server_info_row, server_url_row},
 };
 use shrimply_project_service::discovery::DiscoveredServer;
 use shrimply_project_service::{self as service, ProjectClient, ServerVersion, StorageInfoReply};
@@ -92,17 +93,6 @@ impl Config {
     pub(super) fn storage_pending(&self) -> bool {
         self.storage.is_none()
     }
-}
-
-fn storage_size(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
-        if size < 1024.0 {
-            return format!("{size:.1} {unit}");
-        }
-        size /= 1024.0;
-    }
-    unreachable!("u64 storage size fits in EiB")
 }
 
 #[derive(Default)]
@@ -224,10 +214,10 @@ impl Settings {
 
     pub(super) fn config(&self, config: &mut Config) -> Vec<Value> {
         let url = &config.url;
-        let mut connection = vec![json!({
-            "widget":"action_row","label":text("Server URL"),"subtitle":url,
-            "actions":[editor("Sign In", Some(url), !self.pending())],
-        })];
+        let mut connection = vec![server_url_row(
+            url,
+            editor("Sign In", Some(url), !self.pending()),
+        )];
         let status = self
             .versions
             .iter()
@@ -259,13 +249,13 @@ impl Settings {
         }
         let storage = match &config.storage {
             Some(Ok(Some(info))) => vec![
-                server_info_row("Database size", &storage_size(info.database_bytes)),
-                server_info_row("Blob storage size", &storage_size(info.blob_bytes)),
+                server_info_row("Database size", &format_bytes(info.database_bytes)),
+                server_info_row("Blob storage size", &format_bytes(info.blob_bytes)),
                 server_info_row(
                     "Disk space available",
-                    &storage_size(info.disk_available_bytes),
+                    &format_bytes(info.disk_available_bytes),
                 ),
-                server_info_row("Disk capacity", &storage_size(info.disk_total_bytes)),
+                server_info_row("Disk capacity", &format_bytes(info.disk_total_bytes)),
             ],
             Some(Ok(None)) => vec![server_info_row(
                 "Status",

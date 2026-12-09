@@ -479,6 +479,10 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
     val widget = control.getString("widget")
     var editor by remember { mutableStateOf<JSONObject?>(null) }
     var confirmation by remember { mutableStateOf<JSONObject?>(null) }
+    val activateAction: (JSONObject) -> Unit = { action ->
+        val form = action.optJSONObject("editor")
+        if (form != null) editor = form else send(action.getJSONObject("command"))
+    }
     val toggles = control.optJSONArray("toggles")?.objects().orEmpty()
     val wide = control.optBoolean("wide")
     val renderToggles: @Composable () -> Unit = {
@@ -521,17 +525,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                 if (settings) {
                     val headerAction = control.optJSONObject("header_action")
                     SettingsGroup(label, headerAction = headerAction?.let { action ->
-                        {
-                            FilledTonalButton(
-                                onClick = { send(action.getJSONObject("command")) },
-                                enabled = active && action.optBoolean("enabled", true),
-                            ) {
-                                val icon = action.optString("icon")
-                                val actionLabel = action.getString("label")
-                                if (icon.isEmpty()) Text(actionLabel)
-                                else Icon(iconVector(icon), actionLabel, Modifier.size(16.dp))
-                            }
-                        }
+                        { SettingsActionButton(action, active, activateAction) }
                     }, content = children)
                 }
                 else {
@@ -557,11 +551,7 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             "settings_list" -> SettingsList(control, active, send) { editor = it }
             "action_row" -> SettingsRow(label, summary, active, trailing = {
                 control.getJSONArray("actions").objects().forEach { action ->
-                    FilledTonalButton(enabled = active && action.optBoolean("enabled", true),
-                        onClick = {
-                            val form = action.optJSONObject("editor")
-                            if (form != null) editor = form else send(action.getJSONObject("command"))
-                        }) { Text(action.getString("label")) }
+                    SettingsActionButton(action, active, activateAction)
                 }
             })
             "action_list" -> {
@@ -709,6 +699,16 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             title = { Text(dialog.getString("title")) }, text = { Text(dialog.getString("message")) },
             confirmButton = { TextButton(onClick = { send(action.getJSONObject("command")); confirmation = null }) { Text(dialog.getString("confirm_label")) } },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text(dialog.getString("cancel_label")) } })
+    }
+}
+
+@Composable
+private fun SettingsActionButton(action: JSONObject, enabled: Boolean, activate: (JSONObject) -> Unit) {
+    FilledTonalButton(onClick = { activate(action) }, enabled = enabled && action.optBoolean("enabled", true)) {
+        val icon = action.optString("icon")
+        val label = action.getString("label")
+        if (icon.isEmpty()) Text(label)
+        else Icon(iconVector(icon), label, Modifier.size(16.dp))
     }
 }
 
