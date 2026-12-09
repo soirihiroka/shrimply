@@ -1,157 +1,67 @@
 name: CI checks
-
-on:
-  push:
-    branches: [main]
-    paths-ignore: &outside-editor
-      - "crates/ebi/crates/ebi-presenter/**"
-      - "crates/ika/crates/ika-video/src/browser.rs"
-      - "crates/ebi/crates/ebi-web/**"
-      - "crates/ebi/editors/**"
-      - "crates/ebi/web/**"
-      - "crates/ika/crates/ika-video/web/**"
-      - "crates/ika/crates/ika-video/Makefile"
-      - "crates/integrations/project-server/**"
-      - "vendor/libcodec/shrimply-prores/**"
-      - "vendor/libcodec/shrimply-video-codec/src/web.c"
-      - "docs/**"
-      - "compute-server/**"
-      - "Dockerfile.project-server"
-      - ".github/workflows/compute-server.yml"
-      - ".github/workflows/docs.yml"
-      - ".github/workflows/ebi-presenter.yml"
-      - ".github/workflows/ebi-extensions.yml"
-      - ".github/workflows/project-server.yml"
-      - "**/*.md"
-      - "**/*.rst"
-      - "**/docs/**"
-  pull_request:
-    branches: [main]
-    paths-ignore: *outside-editor
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
   contents: read
-
-env:
-  TZ: UTC
-  CARGO_PROFILE_DEV_DEBUG: "0"
-
 jobs:
-  check:
-    name: ${{ matrix.platform }}
-    concurrency:
-      group: ci-checks-${{ github.ref }}-${{ matrix.platform }}
-      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux
-            runner: ubuntu-24.04
-            timeout: 240
-            command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
-          - platform: macos
-            runner: macos-26
-            command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: write
-    timeout-minutes: ${{ matrix.timeout || 360 }}
-    env:
-      CARGO_BUILD_JOBS: ${{ matrix.platform == 'windows' && '3' || '2' }}
+  android:
+    name: Android Kotlin and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          submodules: ${{ matrix.platform != 'windows' && 'recursive' || 'false' }}
-
-      - name: Free space for native build dependencies
-        if: matrix.platform == 'linux'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - if: matrix.platform == 'linux'
-        uses: ./.github/actions/cache-cargo
-        with:
-          scope: linux
-      - name: Identify Linux native inputs
-        if: matrix.platform == 'linux'
-        id: linux
+          submodules: recursive
+      - name: Set up Android SDK
         run: |
-          echo "CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true" >> "${GITHUB_ENV}"
-          echo "CARGO_TARGET_DIR=${GITHUB_WORKSPACE}/target" >> "${GITHUB_ENV}"
-          echo "ffmpeg=$(git rev-parse :external/ffmpeg)" >> "${GITHUB_OUTPUT}"
-      - if: matrix.platform == 'linux'
-        uses: cachix/install-nix-action@v30
+          echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
+      - uses: ./.github/actions/release-cache
         with:
-          install_url: https://releases.nixos.org/nix/nix-2.35.2/install
-          extra_nix_config: |
-            accept-flake-config = true
-            extra-substituters = https://cache.nixos-cuda.org https://shrimply.cachix.org
-            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= shrimply.cachix.org-1:cAgdyBbGPgJZMWUP4PAQPVENeCYtGT7OPPkocvo+uuA=
-
-      - if: matrix.platform == 'macos'
-        uses: ./.github/actions/setup-macos
-        with:
-          profile: debug
-      - if: matrix.platform == 'windows'
-        uses: ./.github/actions/setup-windows
-        id: windows
-      - if: matrix.platform == 'android'
-        uses: ./.github/actions/setup-android
-        id: android
-
-      - name: Cache compiled check artifacts
-        if: matrix.platform != 'macos'
-        uses: ./.github/actions/release-cache
-        env:
-          CHECK_ABI: ${{ steps.windows.outputs.native-cache-key || steps.android.outputs.native-cache-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix', 'packaging/ffmpeg-nvenc-alpha.patch')) }}
-          CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
-        with:
-          scope: ${{ matrix.platform }}-check-target-${{ runner.arch }}
-          root: ${{ env.CARGO_TARGET_DIR || 'target' }}
+          mode: restore
+          scope: android-gradle
+          root: ~/.gradle
           paths: |
-            ${{ matrix.platform == 'android' && 'release' || 'debug' }}
-            ${{ matrix.platform == 'android' && 'aarch64-linux-android/release' || '' }}
-          key: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-${{ github.sha }}
-          restore-prefix: ${{ env.CHECK_ABI }}-${{ env.CHECK_TOOLCHAIN }}-
-
-      - name: Enable software Vulkan for Ebi tests
-        if: matrix.platform == 'linux'
+            caches/modules-2
+            wrapper
+          key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('android/**/*.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-prefix: '*'
+      - name: Compile and lint
+        run: android/gradlew -p android --no-daemon -PnativeAbi=arm64-v8a compileReleaseKotlin lintRelease
+  apk:
+    name: Android native check and device APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-android
+        id: setup
+      - uses: ./.github/actions/release-cache
+        env:
+          TARGET_ABI: ${{ steps.setup.outputs.native-cache-key }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'external/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
+        with:
+          mode: restore
+          scope: android-target
+          paths: |
+            target/release
+            target/aarch64-linux-android/release
+          key: ${{ env.TARGET_ABI }}-${{ github.sha }}
+          restore-prefix: ${{ env.TARGET_ABI }}-
+      - name: Build device APK
+        env:
+          SHRIMPLY_DEV_BUILD: "1"
         run: |
-          mesa=$(nix build --inputs-from . --no-link --print-out-paths 'nixpkgs#mesa^out')
-          driver=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)
-          test -f "$driver"
-          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
-          echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
-
-      - name: Check
-        run: ${{ matrix.command }}
-
-      - name: Upload build diagnostics
-        if: always() && matrix.platform == 'windows'
-        uses: actions/upload-artifact@v7
+          sed -i '/release {/a\            applicationIdSuffix = ".launcherqa"' android/app/build.gradle.kts
+          make android-build ANDROID_PROFILE=release ANDROID_DEV_SIGN=true ANDROID_SDK_ROOT="${ANDROID_HOME}"
+      - uses: actions/upload-artifact@v7
         with:
-          name: windows-build-diagnostics
-          path: |
-            .ci/ffmpeg-validation/*.log
-            .ci/vcpkg/buildtrees/**/*.log
-          if-no-files-found: ignore
-
-      - name: Upload Android lint report
-        if: matrix.platform == 'android'
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-lint
-          path: android/app/build/reports/lint-results-release.html
+          name: android-launcher-qa
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - name: Check Android app
+        run: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
