@@ -276,14 +276,6 @@ impl Compositor {
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
         let source_frame =
             shrimply_preview_render_core::math::unmodified_video(&plan).map(|video| video.id());
-        #[cfg(target_os = "android")]
-        if self
-            .display
-            .as_ref()
-            .is_some_and(|(source, ..)| Some(*source) != source_frame)
-        {
-            self.display = None;
-        }
         let direct_video = source_frame.is_some();
         let mut submissions = Vec::new();
         self.begin_frame();

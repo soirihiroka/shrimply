@@ -354,6 +354,8 @@ DesktopWindow {
 
     property var shortcutCommands: []
     property var shortcutSequences: ({})
+    readonly property string shortcutFocus: previewLoader.item?.activeFocus ? "preview"
+        : timelineLoader.item?.activeFocus ? "timeline" : "editor"
     function refreshShortcuts() {
         if (!backend.ready)
             return
@@ -374,8 +376,7 @@ DesktopWindow {
             Shortcut {
                 sequences: window.shortcutSequences[binding.modelData.id] || []
                 enabled: backend.ready && !shortcutsWindow.visible && !preferencesWindow.visible
-                    && (binding.modelData.scope === "editor"
-                    || previewLoader.item?.activeFocus || timelineLoader.item?.activeFocus)
+                    && binding.modelData.focus.includes(window.shortcutFocus)
                 autoRepeat: binding.modelData.scope === "playback"
                 onActivated: {
                     const id = binding.modelData.id

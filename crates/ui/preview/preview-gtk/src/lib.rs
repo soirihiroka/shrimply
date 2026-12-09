@@ -290,7 +290,7 @@ fn player(
     layout.set_vexpand(true);
     layout.append(&controls_host);
     layout.append(&playbar_controls);
-    playback_shortcuts::attach(&layout, Some(preferences.clone()), {
+    playback_shortcuts::attach(video_surface.widget(), Some(preferences.clone()), {
         let player = player_state.clone();
         move |command| shrimply_editor_state::shortcuts::playback(&player, command)
     });

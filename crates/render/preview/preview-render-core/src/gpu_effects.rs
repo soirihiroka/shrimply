@@ -282,11 +282,11 @@ fn apply_modifiers(
     submissions: &mut Vec<Submission>,
 ) -> Result<(SpatialState, Buffer), String> {
     let LayerResources {
+        sources,
         external_masks,
         canvas_size,
         sam2_target,
         sam2_proxy,
-        ..
     } = resources;
     let size = layer.render_size;
     let external_masks = ExternalMasks {

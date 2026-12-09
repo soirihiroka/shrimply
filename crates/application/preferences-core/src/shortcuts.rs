@@ -47,11 +47,41 @@ impl Scope {
     }
 
     fn overlaps(self, other: Self) -> bool {
-        self == other
-            || self == Self::Editor
-            || other == Self::Editor
-            || self == Self::Playback
-            || other == Self::Playback
+        Focus::ALL
+            .into_iter()
+            .any(|focus| focus.accepts(self) && focus.accepts(other))
+    }
+}
+
+/// The editor surface that currently receives keyboard input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Editor,
+    Timeline,
+    Preview,
+}
+
+impl Focus {
+    pub const ALL: [Self; 3] = [Self::Editor, Self::Timeline, Self::Preview];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Editor => Scope::Editor.id(),
+            Self::Timeline => Scope::Timeline.id(),
+            Self::Preview => Scope::Preview.id(),
+        }
+    }
+
+    fn scopes(self) -> &'static [Scope] {
+        match self {
+            Self::Editor => &[Scope::Editor],
+            Self::Timeline => &[Scope::Timeline, Scope::Playback, Scope::Editor],
+            Self::Preview => &[Scope::Preview, Scope::Playback, Scope::Editor],
+        }
+    }
+
+    pub fn accepts(self, scope: Scope) -> bool {
+        self.scopes().contains(&scope)
     }
 }
 
@@ -349,6 +379,13 @@ impl Keymap {
             .find(|&command| command.scope() == scope && self.matches(command, platform, chord))
     }
 
+    pub fn find_in_focus(&self, focus: Focus, platform: Platform, chord: Chord) -> Option<Command> {
+        focus
+            .scopes()
+            .iter()
+            .find_map(|scope| self.find(*scope, platform, chord))
+    }
+
     fn conflict(&self, command: Command, chord: Chord) -> Option<Command> {
         Command::ALL.iter().copied().find(|&other| {
             other != command
@@ -371,6 +408,18 @@ pub fn resolve(
     chord: Chord,
 ) -> Option<Command> {
     store.borrow().shortcuts.find(scope, platform, chord)
+}
+
+pub fn resolve_in_focus(
+    store: &SharedPreferences,
+    focus: Focus,
+    platform: Platform,
+    chord: Chord,
+) -> Option<Command> {
+    store
+        .borrow()
+        .shortcuts
+        .find_in_focus(focus, platform, chord)
 }
 
 pub fn change(store: &SharedPreferences, change: Change) -> Result<(), String> {

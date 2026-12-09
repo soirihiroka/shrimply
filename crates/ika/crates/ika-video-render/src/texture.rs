@@ -229,9 +229,6 @@ impl Texture {
     pub(crate) fn kind(&self) -> TextureKind {
         self.0.kind
     }
-    pub(crate) fn mipmapped(&self) -> bool {
-        self.0.kind.mipmapped()
-    }
     #[cfg(any(target_os = "linux", windows))]
     pub fn export(&self) -> Result<(SharedHandle, u64, SharedHandle), String> {
         #[cfg(target_os = "linux")]
