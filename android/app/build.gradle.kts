@@ -36,7 +36,7 @@ android {
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "dev.shrimply.app"
+        applicationId = "dev.shrimply.app.scopes"
         minSdk = 33
         targetSdk = 37
         versionCode = 3
@@ -47,6 +47,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = true
             if (providers.gradleProperty("devSigning").orNull == "true") {
                 signingConfig = signingConfigs.getByName("debug")
             }
