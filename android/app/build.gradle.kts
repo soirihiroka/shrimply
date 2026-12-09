@@ -7,8 +7,9 @@ val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file
     Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(workspacePackage)?.groupValues?.get(1)
         ?: error("Workspace package version is missing from Cargo.toml")
 }
-val licenseAssetsDirectory = layout.buildDirectory.dir("generated/licenseAssets")
-val licenseAssets = tasks.register<Sync>("licenseAssets") {
+val bundledAssetsDirectory = layout.buildDirectory.dir("generated/bundledAssets")
+val bundledAssets = tasks.register<Sync>("bundledAssets") {
+    from(rootProject.file("../assets/loading-shrimp.gif"))
     mapOf(
         "vendor/pocketsphinx/LICENSE" to "PocketSphinx-code.txt",
         "vendor/pocketsphinx/MODEL-LICENSE" to "PocketSphinx-model.txt",
@@ -28,7 +29,7 @@ val licenseAssets = tasks.register<Sync>("licenseAssets") {
             rename { name }
         }
     }
-    into(licenseAssetsDirectory)
+    into(bundledAssetsDirectory)
 }
 android {
     namespace = "dev.shrimply.app"
@@ -52,9 +53,9 @@ android {
         }
     }
     packaging { jniLibs.useLegacyPackaging = false }
-    sourceSets["main"].assets.directories.add(licenseAssetsDirectory.get().asFile.path)
+    sourceSets["main"].assets.directories.add(bundledAssetsDirectory.get().asFile.path)
 }
-tasks.named("preBuild") { dependsOn(licenseAssets) }
+tasks.named("preBuild") { dependsOn(bundledAssets) }
 dependencies {
     // The existing Rust TLS verifier requires its matching Android component.
     val verifierVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.lock")).asText.map { lock ->
