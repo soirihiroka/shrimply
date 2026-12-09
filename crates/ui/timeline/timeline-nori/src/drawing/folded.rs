@@ -22,6 +22,28 @@ pub fn draw_expanded_video_tracks(
     let focused_transition = input.focused_transition;
     let (first_visible_row, last_visible_row) = rows;
     let tracks = folded_sequence::projected_video_tracks(project, track_index, parent_row);
+    if let Some(drag) =
+        folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+    {
+        input
+            .move_preview
+            .capture_projected(drag, TrackKind::Video, |address| {
+                let clip = tracks
+                    .iter()
+                    .find(|track| {
+                        track.sequence_path == address.sequence_path()
+                            && track.track_id == address.track_id()
+                    })?
+                    .items
+                    .iter()
+                    .find(|clip| clip.item.id == address.item_id())?;
+                Some(ProjectedClip {
+                    item: project::ProjectItem::Video(Box::new(clip.item.clone())),
+                    sequence_path: clip.sequence_path.clone(),
+                    played_range: clip.played_range,
+                })
+            });
+    }
     for track in tracks {
         if track.row < first_visible_row || track.row >= last_visible_row {
             continue;
@@ -191,6 +213,28 @@ pub fn draw_expanded_audio_tracks(
     let focused_transition = input.focused_transition;
     let (first_visible_row, last_visible_row) = rows;
     let tracks = folded_sequence::projected_audio_tracks(project, track_index, parent_row);
+    if let Some(drag) =
+        folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+    {
+        input
+            .move_preview
+            .capture_projected(drag, TrackKind::Audio, |address| {
+                let clip = tracks
+                    .iter()
+                    .find(|track| {
+                        track.sequence_path == address.sequence_path()
+                            && track.track_id == address.track_id()
+                    })?
+                    .items
+                    .iter()
+                    .find(|clip| clip.item.id == address.item_id())?;
+                Some(ProjectedClip {
+                    item: project::ProjectItem::Audio(Box::new(clip.item.clone())),
+                    sequence_path: clip.sequence_path.clone(),
+                    played_range: clip.played_range,
+                })
+            });
+    }
     for track in tracks {
         if track.row < first_visible_row || track.row >= last_visible_row {
             continue;

@@ -458,16 +458,21 @@ impl Scene {
 
     /// Whether an on-demand host should request another native display frame.
     pub fn wants_frame(&self) -> bool {
-        self.media_refresh.redraw.get()
+        self.redraw_pending()
             || self.media_refresh.beats.get()
             || self.source_events.pending()
-            || self.animating()
-            || self.active_audio_recording.is_some()
-            || self.active_video_recording.is_some()
-            || shrimply_editor_state::live_state::is_recording()
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty()
+    }
+
+    fn redraw_pending(&self) -> bool {
+        self.media_refresh.redraw.get()
+            || self.suspended
+            || self.active_audio_recording.is_some()
+            || self.active_video_recording.is_some()
+            || shrimply_editor_state::live_state::is_recording()
+            || self.animating()
     }
 
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {

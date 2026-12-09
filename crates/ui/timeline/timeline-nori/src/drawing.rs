@@ -197,6 +197,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             selected_items,
             selected_nested_items,
             folded_drag,
+            move_preview,
             selected_tracks,
             dragged_group,
             resize_drag,

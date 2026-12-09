@@ -247,7 +247,7 @@ fn run_project(
         let playback_delay = (runtime.foreground || runtime.recording_clock_active())
             .then(|| player::next_update(&runtime.player, frame_interval))
             .flatten();
-        let timeline_frame = viewport.visible
+        let timeline_frame = viewport.drawable()
             && runtime.timeline.as_ref().is_some_and(|scene| {
                 timeline_dirty
                     || scene.wants_frame()
@@ -255,7 +255,7 @@ fn run_project(
                     || (meter_animating && scene.audio_monitor_progress() > 0.0)
             });
         let graph_frame = graph_viewports.iter().any(|(surface, viewport)| {
-            viewport.visible
+            viewport.drawable()
                 && runtime
                     .framegraphs
                     .sessions
@@ -706,7 +706,7 @@ fn run_project(
             drop(scene.drain_external_import_events());
             timeline_dirty |=
                 frame_ready && meter_animating && scene.audio_monitor_progress() > 0.0;
-            if runtime.foreground && viewport.visible && viewport.width > 0 && viewport.height > 0 {
+            if runtime.foreground && viewport.drawable() {
                 let size = shrimply_components_nori::canvas::vec2(
                     viewport.width as f32 / viewport.density,
                     viewport.height as f32 / viewport.density,
@@ -848,10 +848,7 @@ fn run_project(
         }
         if runtime.foreground {
             for (surface, graph_viewport) in &graph_viewports {
-                if !graph_viewport.visible
-                    || graph_viewport.width == 0
-                    || graph_viewport.height == 0
-                {
+                if !graph_viewport.drawable() {
                     continue;
                 }
                 let size = shrimply_components_nori::canvas::vec2(

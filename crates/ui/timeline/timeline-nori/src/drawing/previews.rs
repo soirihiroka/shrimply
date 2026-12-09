@@ -2,7 +2,7 @@ use super::*;
 use crate::project::{ItemKind, ItemRef, ProjectItem};
 use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_cubic};
 use shrimply_i18n::{text, text_args};
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 
 pub fn draw_import_preview(
     draw: &TimelineDraw<'_>,
@@ -151,60 +151,16 @@ pub(crate) struct MovePreview {
     items: HashMap<usize, [Transition; 2]>,
     pointer: Option<panko::DVec2>,
     pointer_delta: panko::DVec2,
-    projected_items: HashMap<usize, Option<ProjectedClip>>,
+    projected_items: RefCell<HashMap<usize, ProjectedClip>>,
 }
 
-struct ProjectedClip {
-    item: ProjectItem,
-    sequence_path: Option<Vec<uuid::Uuid>>,
-    played_range: Option<(Time, Time)>,
+pub(super) struct ProjectedClip {
+    pub item: ProjectItem,
+    pub sequence_path: Option<Vec<uuid::Uuid>>,
+    pub played_range: Option<(Time, Time)>,
 }
 
 impl ProjectedClip {
-    fn find(project: &Project, address: &project::ItemAddress) -> Option<Self> {
-        let root = *address.sequence_path().first()?;
-        let path = address.sequence_path();
-        let track_id = address.track_id();
-        let item_id = address.item_id();
-        match address.kind() {
-            ItemKind::Video => {
-                let index = project
-                    .video_tracks
-                    .iter()
-                    .position(|track| track.items.iter().any(|item| item.id == root))?;
-                folded_sequence::projected_video_tracks(project, index, 0)
-                    .into_iter()
-                    .find(|track| track.sequence_path == path && track.track_id == track_id)?
-                    .items
-                    .into_iter()
-                    .find(|item| item.item.id == item_id)
-                    .map(|item| Self {
-                        item: ProjectItem::Video(item.item),
-                        sequence_path: item.sequence_path,
-                        played_range: item.played_range,
-                    })
-            }
-            ItemKind::Audio => {
-                let index = project
-                    .audio_tracks
-                    .iter()
-                    .position(|track| track.items.iter().any(|item| item.id == root))?;
-                folded_sequence::projected_audio_tracks(project, index, 0)
-                    .into_iter()
-                    .find(|track| track.sequence_path == path && track.track_id == track_id)?
-                    .items
-                    .into_iter()
-                    .find(|item| item.item.id == item_id)
-                    .map(|item| Self {
-                        item: ProjectItem::Audio(item.item),
-                        sequence_path: item.sequence_path,
-                        played_range: item.played_range,
-                    })
-            }
-            ItemKind::Comment | ItemKind::Caption => None,
-        }
-    }
-
     fn appearance(&self) -> (ItemRef<'_>, Option<&[uuid::Uuid]>, Option<(Time, Time)>) {
         let item = match &self.item {
             ProjectItem::Video(item) => ItemRef::Video(item),
@@ -232,9 +188,33 @@ impl MovePreview {
 
     pub fn clear(&mut self) {
         self.items.clear();
-        self.projected_items.clear();
+        self.projected_items.get_mut().clear();
         self.pointer = None;
         self.pointer_delta = panko::DVec2::ZERO;
+    }
+
+    pub(super) fn capture_projected(
+        &self,
+        drag: &folded_sequence::FoldedDrag,
+        kind: ItemKind,
+        mut find: impl FnMut(&project::ItemAddress) -> Option<ProjectedClip>,
+    ) {
+        let mut projected = self.projected_items.borrow_mut();
+        if projected.len() == drag.items.len() {
+            return;
+        }
+        for (index, item) in drag
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.key.kind() == kind)
+        {
+            if let hashbrown::hash_map::Entry::Vacant(entry) = projected.entry(index)
+                && let Some(clip) = find(&item.key)
+            {
+                entry.insert(clip);
+            }
+        }
     }
 
     pub fn update_pointer(&mut self, pointer: Option<Vec2>, view: TimelineViewState) {
@@ -295,14 +275,7 @@ impl MovePreview {
         let mut draw = *draw;
         draw.view.scroll_seconds += (target_x - horizontal.value()) * drag_scale;
         let y = vertical.value() - draw.view.scroll_y;
-        let projected = if placement.address.is_root() {
-            None
-        } else {
-            self.projected_items
-                .entry(index)
-                .or_insert_with(|| ProjectedClip::find(project, placement.address))
-                .as_ref()
-        };
+        let projected = self.projected_items.get_mut().get(&index);
         draw_preview_item(
             &draw,
             project,

@@ -510,14 +510,9 @@ impl Scene {
         if self.update_media() {
             self.media_refresh.redraw.set(true);
         }
-        self.media_refresh.redraw.get()
-            || self.suspended
+        self.redraw_pending()
             || self.viewport.size() != size
-            || self.active_audio_recording.is_some()
-            || self.active_video_recording.is_some()
-            || shrimply_editor_state::live_state::is_recording()
             || (self.waveforms.loading() && self.wake.is_none())
-            || self.animating()
     }
 
     /// Detach from a native surface while retaining view state for a later realization.

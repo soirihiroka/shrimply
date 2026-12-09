@@ -170,6 +170,7 @@ internal class TimelineSession(context: Context, stress: Boolean, benchmark: Boo
         InputRecordingService.releaseOwner(identity)
         latest.set(null)
         main.removeCallbacks(update)
+        main.post { Choreographer.getInstance().removeFrameCallback(displayFrame) }
         val closing = handle.getAndSet(0)
         if (closing == 0L) return
         // Surface release acknowledges on the Vulkan worker, independently of queued imports.
