@@ -146,7 +146,7 @@ impl SettingsList {
 pub struct PreferencesIvars {
     store: SharedPreferences,
     settings: RefCell<Preferences>,
-    project: Option<shrimply_inspector_appkit::Inspector>,
+    project: Option<(shrimply_inspector_appkit::Inspector, &'static str)>,
     project_query: RefCell<String>,
     layout: OnceCell<Layout>,
     categories: OnceCell<Vec<Value>>,
@@ -415,7 +415,14 @@ impl SettingsWindow {
         let this = Self::alloc(mtm).set_ivars(PreferencesIvars {
             store,
             settings: RefCell::new(settings),
-            project,
+            project: project.map(|project| {
+                (
+                    project,
+                    shrimply_settings_ffi::project_location_label(
+                        &shrimply_project_document::project::active_project_path(),
+                    ),
+                )
+            }),
             project_query: RefCell::new(String::new()),
             layout: OnceCell::new(),
             categories: OnceCell::new(),
@@ -570,7 +577,7 @@ impl SettingsWindow {
         sidebar_scroll.setHasVerticalScroller(true);
         sidebar_scroll.setAutohidesScrollers(true);
         sidebar_scroll.setDocumentView(Some(&navigation));
-        let form = if let Some(project) = &self.ivars().project {
+        let form = if let Some((project, _)) = &self.ivars().project {
             project.view().into()
         } else {
             unsafe { Retained::from_raw(shrimply_settings_form_create().cast::<NSView>()) }
@@ -663,9 +670,10 @@ impl SettingsWindow {
     }
 
     fn snapshot(&self) -> Value {
-        if self.ivars().project.is_some() {
+        if let Some((_, location)) = &self.ivars().project {
             return shrimply_settings_ffi::project_navigation(
                 &self.ivars().project_query.borrow(),
+                location,
                 false,
             );
         }
@@ -678,7 +686,7 @@ impl SettingsWindow {
     fn refresh(&self) {
         let document = self.snapshot();
         self.render(&document);
-        if let Some(project) = &self.ivars().project {
+        if let Some((project, _)) = &self.ivars().project {
             for error in project.poll(self.mtm()) {
                 error_alert::show(self.mtm(), &error);
             }
@@ -853,7 +861,7 @@ impl SettingsWindow {
         let index = self.ivars().selected.get();
         self.update_navigation(&layout.navigation, &document["search_results"], index);
         let page = &items(&document["controls"])[index];
-        if let Some(project) = &self.ivars().project {
+        if let Some((project, _)) = &self.ivars().project {
             project.select_project_category(string(&page["id"]), self.mtm());
             self.ivars().target_position.take();
             return;

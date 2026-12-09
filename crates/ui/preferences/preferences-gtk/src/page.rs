@@ -324,7 +324,7 @@ pub(crate) fn alert(parent: &adw::Dialog, title: &str, body: &str, close: &str) 
 /// The native navigation and search shell for application and project settings.
 pub struct CategoryDialog {
     pub dialog: adw::Dialog,
-    pub header: adw::HeaderBar,
+    header: adw::HeaderBar,
     navigation: gtk::Stack,
     results: gtk::ListBox,
     current_results: Rc<RefCell<Value>>,
@@ -456,9 +456,13 @@ impl CategoryDialog {
         let placeholder = text(&search_model["placeholder"]);
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(placeholder)
+            .width_chars(9)
             .hexpand(true)
             .build();
-        let search_bar = gtk::SearchBar::builder().child(&entry).build();
+        let search_bar = gtk::SearchBar::builder()
+            .child(&entry)
+            .show_close_button(true)
+            .build();
         search_bar.connect_entry(&entry);
         let button = gtk::ToggleButton::builder()
             .icon_name("system-search-symbolic")
@@ -470,7 +474,35 @@ impl CategoryDialog {
             .bind_property("search-mode-enabled", &button, "active")
             .bidirectional()
             .build();
-        sidebar.add_top_bar(&search_bar);
+        let titles = gtk::Stack::builder().hhomogeneous(false).build();
+        titles.add_named(
+            &gtk::Label::builder()
+                .label(title)
+                .css_classes(["title"])
+                .build(),
+            Some("title"),
+        );
+        titles.add_named(&search_bar, Some("search"));
+        header.set_title_widget(Some(&titles));
+        search_bar.connect_search_mode_enabled_notify({
+            let titles = titles.downgrade();
+            let button = button.downgrade();
+            let entry = entry.downgrade();
+            move |bar| {
+                let active = bar.is_search_mode();
+                if let Some(titles) = titles.upgrade() {
+                    titles.set_visible_child_name(if active { "search" } else { "title" });
+                }
+                if let Some(button) = button.upgrade() {
+                    button.set_visible(!active);
+                }
+                if let Some(entry) = entry.upgrade()
+                    && active
+                {
+                    entry.grab_focus();
+                }
+            }
+        });
 
         let find = gtk::ShortcutController::new();
         find.set_scope(gtk::ShortcutScope::Managed);
@@ -508,12 +540,10 @@ impl CategoryDialog {
         entry.connect_activate({
             let results = shell.results.downgrade();
             move |_| {
-                if let Some(row) = results
-                    .upgrade()
-                    .and_then(|list| list.row_at_index(0))
-                    .filter(|row| row.is_activatable())
+                if let Some(list) = results.upgrade()
+                    && let Some(row) = list.row_at_index(0).filter(|row| row.is_activatable())
                 {
-                    row.activate();
+                    list.emit_by_name::<()>("row-activated", &[&row]);
                 }
             }
         });

@@ -1117,22 +1117,27 @@ fn header_bar(
             let info = inspector::project_info(session.project.clone(), &session.player_state);
             pages.add_named(&content, Some(inspector::SETTINGS_PAGE.0));
             pages.add_named(&info, Some(inspector::INFO_PAGE.0));
-            let history = history_supported
-                && if let Ok(Some(workspace)) =
-                    shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
-                {
-                    let history =
-                        project_history::page(workspace, &window, session.preferences.clone());
-                    pages.add_named(&history, Some("history"));
-                    true
-                } else {
-                    false
-                };
-            let navigation = shrimply_preferences_gtk::project_navigation("", history);
+            let workspace =
+                shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
+                    .ok()
+                    .flatten();
+            let location = if workspace.is_some() {
+                "Host"
+            } else {
+                "Project File"
+            };
+            let history = workspace.filter(|_| history_supported).map(|workspace| {
+                project_history::page(workspace, &window, session.preferences.clone())
+            });
+            if let Some(history) = &history {
+                pages.add_named(history, Some("history"));
+            }
+            let history = history.is_some();
+            let navigation = shrimply_preferences_gtk::project_navigation("", location, history);
             let window_dialog = shrimply_preferences_gtk::page::CategoryDialog::new(
                 &navigation,
                 &pages,
-                move |query| shrimply_preferences_gtk::project_navigation(query, history),
+                move |query| shrimply_preferences_gtk::project_navigation(query, location, history),
                 |_, _| {},
             )
             .dialog;

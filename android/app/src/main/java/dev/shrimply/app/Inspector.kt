@@ -441,7 +441,7 @@ private fun InspectorItemHeader(item: JSONObject, enabled: Boolean, send: (JSONO
 }
 
 @Composable
-internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null, discover: (suspend (JSONObject) -> JSONObject)? = null, numericRequest: (suspend (JSONObject) -> JSONObject)? = null) {
+internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, enabled: Boolean, send: (JSONObject) -> Unit, selectFile: (JSONObject) -> Unit, settings: Boolean = false, submitEditor: (suspend (JSONObject) -> Unit)? = null, discover: (suspend (JSONObject) -> JSONObject)? = null, numericRequest: (suspend (JSONObject) -> JSONObject)? = null, searchRow: Int = -1) {
     val title = control.getString("label")
     val label = if (control.optBoolean("wide")) "" else title
     val summary = control.getString("subtitle")
@@ -490,8 +490,12 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
             }
             "group" -> {
                 val children: @Composable ColumnScope.() -> Unit = {
-                    control.getJSONArray("controls").objects().forEach { child ->
-                        key(child.getString("id")) { InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover, numericRequest) }
+                    control.getJSONArray("controls").objects().forEachIndexed { index, child ->
+                        key(child.getString("id")) {
+                            SearchTarget(index == searchRow) {
+                                InspectorControl(timeline, child, active, send, selectFile, settings, submitEditor, discover, numericRequest)
+                            }
+                        }
                     }
                 }
                 if (settings) {

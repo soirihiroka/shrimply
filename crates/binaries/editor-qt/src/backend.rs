@@ -887,7 +887,12 @@ impl qobject::EditorBackend {
 
     pub fn project_navigation(&self, query: &QString) -> QString {
         QString::from(
-            shrimply_settings_ffi::project_navigation(&query.to_string(), false).to_string(),
+            shrimply_settings_ffi::project_navigation(
+                &query.to_string(),
+                shrimply_settings_ffi::project_location_label(&project::active_project_path()),
+                false,
+            )
+            .to_string(),
         )
     }
 

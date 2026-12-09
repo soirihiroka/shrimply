@@ -461,6 +461,9 @@ impl Runtime {
             }
             "project_settings_navigation" => Ok(shrimply_settings_ffi::project_navigation(
                 request["query"].as_str().unwrap_or_default(),
+                shrimply_settings_ffi::project_location_label(
+                    &shrimply_project_document::project::active_project_path(),
+                ),
                 false,
             )),
             "project_settings_dialog" => self.project_settings_dialog(request),
