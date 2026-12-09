@@ -117,12 +117,14 @@ pub(super) async fn view_frame(
                 })
                 .map(|frame| frame.pixels);
             #[cfg(target_os = "macos")]
-            let result = shrimply_preview_render_metal::render_png_cancelable(
+            let result = shrimply_preview_render_metal::render_target_rgba(
                 &project,
                 position,
+                None,
                 FRAME_RENDER_DECODER_LIMIT,
                 &render_canceled,
-            );
+            )
+            .and_then(|frame| frame.png());
             let _ = sender.send_blocking(result);
         })
         .map_err(|error| format!("could not start editing API frame renderer: {error}"))?;

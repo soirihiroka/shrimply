@@ -109,7 +109,7 @@ impl qobject::InspectorBackend {
         let playhead_dirty = crate::take_playhead_dirty();
         let transform_dirty = crate::take_transform_dirty();
         let focus_dirty = crate::take_focus_dirty();
-        let Some(document) = document else {
+        let Some(mut document) = document else {
             if cache_dirty {
                 let revision = self.cache_revision().wrapping_add(1);
                 self.as_mut().set_cache_revision(revision);
@@ -182,6 +182,9 @@ impl qobject::InspectorBackend {
         if !*self.project_dialog() {
             let _ = crate::with_controller(|controller| {
                 controller.set_preview_visible(&document.target, preview);
+                if preview {
+                    document.preview = Some(controller.inspector_preview(&document.target));
+                }
                 Ok(())
             });
         }

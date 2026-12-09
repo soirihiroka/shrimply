@@ -203,3 +203,33 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         height.max(0.0) as f32,
     )
 }
+
+// Match libadwaita's top undershoot gradient and inset edge.
+pub(crate) fn draw_scroll_shadow(painter: &TimelinePainter, width: f64, shade: Color) {
+    use ika::{
+        draw::{Corners, FillRule, box_path},
+        gpu::scene::{Brush, Spread},
+    };
+
+    const SHADOW_DEPTH: f32 = 4.0;
+    const SHADE_OPACITY: f32 = 0.75;
+    let top = super::RULER_HEIGHT as f32;
+    let shade = shade.alpha_multiply(SHADE_OPACITY);
+    let [r, g, b, a] = shade.to_array();
+    let canvas = painter.canvas();
+    let path = box_path(
+        ika::draw::rect([0.0, top, width as f32, top + SHADOW_DEPTH]),
+        Corners::Round(0.0),
+    );
+    let gradient = Brush::linear(
+        vec![[r, g, b, a, 0.0], [r, g, b, 0.0, 1.0]],
+        Brush::linear_axis(
+            vec2(0.0, top),
+            vec2(0.0, top + SHADOW_DEPTH),
+            panko::Affine2::IDENTITY,
+        ),
+        Spread::Pad,
+    );
+    canvas.fill_brush(&path, gradient, FillRule::NonZero, None);
+    painter.rect_filled(rect(0.0, f64::from(top), width, 1.0), 0, shade);
+}

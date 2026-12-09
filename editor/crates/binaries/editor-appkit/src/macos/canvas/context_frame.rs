@@ -168,12 +168,14 @@ impl CanvasView {
                 }
                 let png = match source {
                     Source::Selected { project, position } => {
-                        shrimply_preview_render_metal::render_png_cancelable(
+                        shrimply_preview_render_metal::render_target_rgba(
                             &project,
                             position,
+                            None,
                             maximum_decoders,
                             &cancelled,
                         )?
+                        .png()?
                     }
                     Source::Presented(frame) => frame.png()?,
                 };

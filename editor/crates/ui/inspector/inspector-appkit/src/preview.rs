@@ -30,7 +30,7 @@ impl InfoSheet {
             .content
             .view()
             .subviews()
-            .first()
+            .firstObject()
             .and_then(|view| view.downcast::<objc2_app_kit::NSScrollView>().ok())
             .map(|view| view.contentView().bounds().origin.y);
         self.content.set_content(scroll.view().as_super().into());

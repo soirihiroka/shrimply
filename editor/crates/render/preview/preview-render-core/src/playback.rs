@@ -620,20 +620,18 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     player.playback_speed,
                 ),
             );
-        let delivery = match update.visual.as_ref() {
-            Some(VideoEvent::Frame {
-                render_generation,
-                position,
-                settled: true,
-                accuracy,
-                ..
-            }) if accuracy.continuous_playback() => Some((*render_generation, *position)),
+        let render_elapsed = match update.visual.as_ref() {
+            Some(
+                VideoEvent::Frame { render_elapsed, .. } | VideoEvent::Clear { render_elapsed, .. },
+            ) => Some(*render_elapsed),
             _ => None,
         };
-        let mut toolbar = self.inner.toolbar.borrow_mut();
-        update.toolbar_changed = toolbar.update(render_loading, lagging)
-            | toolbar.update_delivery(player.playing, delivery, now)
-            | text_changed;
+        update.toolbar_changed =
+            self.inner
+                .toolbar
+                .borrow_mut()
+                .update(render_loading, render_elapsed, lagging)
+                || text_changed;
         update
     }
 

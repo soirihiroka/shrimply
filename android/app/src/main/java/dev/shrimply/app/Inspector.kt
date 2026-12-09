@@ -210,7 +210,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                         Icon(iconVector("info-outline-symbolic"), tr("Info"), Modifier.size(16.dp))
                     }
                 }
-                if (showInfo) SettingsDialog({ showInfo = false }, maxWidth = 540.dp, heading = {
+                if (showInfo) SettingsDialog({ showInfo = false }, modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(.94f), heading = {
                     Text(tr("Info"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 }) {
                     rows(Modifier.fillMaxWidth().weight(1f, fill = false))
@@ -584,7 +584,11 @@ internal fun InspectorControl(timeline: TimelineSession, control: JSONObject, en
                     Text(add.getString("label"))
                 }
             }
-            "image" -> InspectorImage(control)
+            "image" -> {
+                Text(label, style = MaterialTheme.typography.labelMedium)
+                InspectorThumbnail(control.getString("thumbnail"), label, control.getString("error"),
+                    Modifier.fillMaxWidth().height(control.getInt("height").dp))
+            }
             "toggle" -> {
                 val checked = control.getBoolean("selected")
                 val busy = control.optBoolean("busy")
@@ -841,15 +845,6 @@ private fun InspectorExpression(timeline: TimelineSession, editor: JSONObject, e
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     }
-}
-
-/** Display the bounded thumbnail prepared by the shared Rust metadata worker. */
-@Composable
-private fun InspectorImage(control: JSONObject) {
-    val label = control.getString("label")
-    Text(label, style = MaterialTheme.typography.labelMedium)
-    InspectorThumbnail(control.getString("thumbnail"), label, control.getString("error"),
-        Modifier.fillMaxWidth().height(control.getInt("height").dp))
 }
 
 @Composable

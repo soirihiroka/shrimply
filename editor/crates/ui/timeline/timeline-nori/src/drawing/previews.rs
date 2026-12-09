@@ -148,9 +148,8 @@ pub fn draw_text_drop_preview(
 
 #[derive(Default)]
 pub(crate) struct MovePreview {
-    items: HashMap<usize, [Transition; 2]>,
-    pointer: Option<panko::DVec2>,
-    pointer_delta: panko::DVec2,
+    ghosts: HashMap<usize, [Transition; 3]>,
+    pointer: Option<Vec2>,
     projected_items: RefCell<HashMap<usize, ProjectedClip>>,
 }
 
@@ -171,9 +170,10 @@ impl ProjectedClip {
     }
 }
 
-struct MovePlacement<'a> {
-    address: &'a project::ItemAddress,
-    source: (Time, usize),
+struct MovePlacement {
+    index: usize,
+    address: project::ItemAddress,
+    source: ((Time, Time), usize),
     destination: ((Time, Time), usize),
     status: DragPreviewStatus,
     valid: bool,
@@ -182,14 +182,16 @@ struct MovePlacement<'a> {
 
 impl MovePreview {
     pub fn animating(&self) -> bool {
-        self.items.values().flatten().any(|motion| motion.pending())
+        self.ghosts
+            .values()
+            .flatten()
+            .any(|motion| motion.pending())
     }
 
     pub fn clear(&mut self) {
-        self.items.clear();
+        self.ghosts.clear();
         self.projected_items.get_mut().clear();
         self.pointer = None;
-        self.pointer_delta = panko::DVec2::ZERO;
     }
 
     pub(super) fn capture_projected(
@@ -216,83 +218,106 @@ impl MovePreview {
         }
     }
 
-    pub fn update_pointer(&mut self, pointer: Option<Vec2>, view: TimelineViewState) {
-        self.pointer_delta = pointer.map_or(panko::DVec2::ZERO, |pointer| {
-            let scale = view.drag_start_seconds_per_pixel;
-            let current = panko::DVec2::new(
-                x_to_time(f64::from(pointer.x), view) / scale,
-                f64::from(pointer.y) + view.scroll_y,
-            );
-            let previous = self.pointer.replace(current).unwrap_or_else(|| {
-                panko::DVec2::new(
-                    view.drag_start_scroll_seconds / scale + view.drag_start_x - timeline_x(view),
-                    view.drag_start_y + view.drag_start_scroll_y,
-                )
-            });
-            current - previous
-        });
+    pub(super) fn update_pointer(&mut self, pointer: Option<Vec2>) {
+        self.pointer = pointer.or(self.pointer);
     }
 
-    fn draw_item(
+    fn draw(
         &mut self,
-        index: usize,
         draw: &TimelineDraw<'_>,
         project: &Project,
-        placement: MovePlacement<'_>,
+        placements: impl IntoIterator<Item = MovePlacement>,
     ) {
         const SNAP_TIMING: Timing = Timing {
-            duration: Duration::from_millis(72),
+            duration: Duration::from_millis(80),
             easing: ease_out_cubic,
         };
-        let (range, target_row) = placement.destination;
-        let (source_start, source_row) = placement.source;
-        let drag_scale = draw.view.drag_start_seconds_per_pixel;
-        // Keep interpolation in content coordinates so scrolling moves the in-flight clip with its row.
-        let [horizontal, vertical] = self.items.entry(index).or_insert_with(|| {
-            [
-                Transition::new(source_start.as_secs_f64() / drag_scale),
-                Transition::new(row_y(source_row)),
-            ]
-        });
-        let target_x = range.0.as_secs_f64() / drag_scale;
+        const IMMEDIATE: Timing = Timing {
+            duration: Duration::ZERO,
+            ..SNAP_TIMING
+        };
+
+        let placements = placements.into_iter().collect::<Vec<_>>();
         let now = AnimationInstant::now();
-        horizontal.translate(self.pointer_delta.x);
-        vertical.translate(self.pointer_delta.y);
-        horizontal.advance(
-            now,
-            target_x,
-            if placement.snap_time {
+        for placement in &placements {
+            if !placement.valid {
+                self.ghosts.remove(&placement.index);
+                continue;
+            }
+            let ((start, end), row) = placement.destination;
+            let scale = draw.view.drag_start_seconds_per_pixel;
+            let target = [
+                start.as_secs_f64() / scale,
+                end.as_secs_f64() / scale,
+                row_y(row),
+            ];
+            let [left, right, top] = self
+                .ghosts
+                .entry(placement.index)
+                .or_insert_with(|| target.map(Transition::new));
+            let horizontal_timing = if placement.snap_time {
                 SNAP_TIMING
             } else {
-                Timing {
-                    duration: Duration::ZERO,
-                    ..SNAP_TIMING
-                }
-            },
-        );
-        vertical.advance(now, row_y(target_row), SNAP_TIMING);
+                IMMEDIATE
+            };
+            left.advance(now, target[0], horizontal_timing);
+            right.advance(now, target[1], horizontal_timing);
+            top.advance(now, target[2], SNAP_TIMING);
+            let x = time_to_x(left.value() * scale, draw.timeline_x, draw.view);
+            let width = ((right.value() - left.value()) * scale / draw.view.seconds_per_pixel)
+                .max(crate::paint::MIN_ITEM_PIXEL_WIDTH);
+            let y = top.value() - draw.view.scroll_y;
+            let bounds = rect(x - 1.0, y, width + 2.0, TRACK_HEIGHT - 1.0);
+            let color = drag_status_color(true, placement.status);
+            draw.painter
+                .rect_filled(bounds, 1, color.alpha_multiply(0.19));
+            draw.painter.rect_stroke(
+                bounds,
+                1,
+                Stroke::new(1.0, color.alpha_multiply(0.72)),
+                StrokeKind::Inside,
+            );
+        }
+
+        let view = draw.view;
+        let pointer = self
+            .pointer
+            .unwrap_or_else(|| vec2(view.drag_start_x as f32, view.drag_start_y as f32));
+        let start_view = TimelineViewState {
+            scroll_seconds: view.drag_start_scroll_seconds,
+            seconds_per_pixel: view.drag_start_seconds_per_pixel,
+            ..view
+        };
+        let time_delta =
+            x_to_time(f64::from(pointer.x), view) - x_to_time(view.drag_start_x, start_view);
+        let row_delta = f64::from(pointer.y) - view.drag_start_y - view.drag_start_scroll_y;
         let mut draw = *draw;
-        draw.view.scroll_seconds += (target_x - horizontal.value()) * drag_scale;
-        let y = vertical.value() - draw.view.scroll_y;
-        let projected = self.projected_items.get_mut().get(&index);
-        draw_preview_item(
-            &draw,
-            project,
-            placement.address,
-            range,
-            PreviewTimeMode::Move,
-            y,
-            projected,
-        );
-        draw_item_drag_status_outline(
-            draw.painter,
-            range,
-            draw.timeline_x,
-            y,
-            draw.view,
-            placement.valid,
-            placement.status,
-        );
+        draw.view.scroll_seconds -= time_delta;
+
+        for placement in placements {
+            let (range, row) = placement.source;
+            let y = row_y(row) + row_delta;
+            draw_preview_item(
+                &draw,
+                project,
+                &placement.address,
+                range,
+                PreviewTimeMode::Move,
+                y,
+                self.projected_items.get_mut().get(&placement.index),
+            );
+            if !placement.valid {
+                draw_item_drag_status_outline(
+                    draw.painter,
+                    range,
+                    draw.timeline_x,
+                    y,
+                    draw.view,
+                    false,
+                    placement.status,
+                );
+            }
+        }
     }
 }
 
@@ -313,19 +338,12 @@ pub(super) fn draw_dragged_group(
         }
         status => status,
     };
-    for (index, item) in group.items.iter().enumerate() {
-        let Some(address) = crate::selection_state::item_address(project, item.key) else {
-            continue;
-        };
-        let Some(source_row) = row_for_track(project, item.key.kind, item.key.track_index) else {
-            continue;
-        };
-        let Some(range) = group
+    let placements = group.items.iter().enumerate().filter_map(|(index, item)| {
+        let address = crate::selection_state::item_address(project, item.key)?;
+        let source_row = row_for_track(project, item.key.kind, item.key.track_index)?;
+        let range = group
             .preview_range
-            .or_else(|| target_item_times(group, item))
-        else {
-            continue;
-        };
+            .or_else(|| target_item_times(group, item))?;
         let destination_row = group
             .cross_scope_preview_row
             .or_else(|| {
@@ -337,20 +355,16 @@ pub(super) fn draw_dragged_group(
                 )
             })
             .unwrap_or(source_row);
-        motion.draw_item(
+        Some(MovePlacement {
             index,
-            draw,
-            project,
-            MovePlacement {
-                address: &address,
-                source: (item.start, source_row),
-                destination: (range, destination_row),
-                status,
-                valid: group.valid_drop,
-                snap_time: snap_time || group.preview_range.is_some(),
-            },
-        );
-    }
+            address,
+            source: ((item.start, item.end), source_row),
+            destination: (range, destination_row),
+            status,
+            valid: group.valid_drop,
+            snap_time: snap_time || group.preview_range.is_some(),
+        })
+    });
     draw_collision_indicators(
         draw,
         project,
@@ -358,6 +372,7 @@ pub(super) fn draw_dragged_group(
         &group.overwrite_indicators,
         &group.blocked_indicators,
     );
+    motion.draw(draw, project, placements);
 }
 
 pub(super) fn draw_dragged_folded_items(
@@ -370,10 +385,8 @@ pub(super) fn draw_dragged_folded_items(
     let rows = items::track_rows(project);
     let row_for =
         |address: &project::TrackAddress| rows.iter().position(|row| &row.address == address);
-    for (index, item) in drag.items.iter().enumerate() {
-        let Some(source_row) = row_for(&item.key.track()) else {
-            continue;
-        };
+    let placements = drag.items.iter().enumerate().filter_map(|(index, item)| {
+        let source_row = row_for(&item.key.track())?;
         let destination_row = drag
             .cross_scope_preview_row
             .or_else(|| row_for(&item.target_track))
@@ -382,20 +395,17 @@ pub(super) fn draw_dragged_folded_items(
         let track_times = (drag.cross_scope_preview_row.is_none() && drag.valid_drop)
             .then(|| crate::drop_area::track_preview_range(project, &item.target_track, range))
             .flatten();
-        motion.draw_item(
+        Some(MovePlacement {
             index,
-            draw,
-            project,
-            MovePlacement {
-                address: &item.key,
-                source: (item.start, source_row),
-                destination: (track_times.unwrap_or(range), destination_row),
-                status: drag.preview_status,
-                valid: drag.valid_drop,
-                snap_time: snap_time || track_times.is_some(),
-            },
-        );
-    }
+            address: item.key.clone(),
+            source: ((item.start, item.end), source_row),
+            destination: (track_times.unwrap_or(range), destination_row),
+            status: drag.preview_status,
+            valid: drag.valid_drop,
+            snap_time: snap_time || track_times.is_some(),
+        })
+    });
+    motion.draw(draw, project, placements);
 }
 
 fn draw_preview_item(
@@ -741,11 +751,13 @@ pub fn preview_row_for_track(
     kind: TrackKind,
     track_index: usize,
 ) -> Option<usize> {
-    let virtual_track = (kind, track_index);
-    if virtual_tracks.contains(&virtual_track) {
-        return visual_row_for_virtual_track(project, virtual_tracks, virtual_track);
+    let inserted = virtual_tracks
+        .iter()
+        .filter_map(|&(track_kind, index)| (track_kind == kind).then_some(index));
+    match items::original_track_index(track_index, inserted) {
+        Some(index) => visual_row_for_track(project, kind, index, virtual_tracks),
+        None => visual_row_for_virtual_track(project, virtual_tracks, (kind, track_index)),
     }
-    visual_row_for_track(project, kind, track_index, virtual_tracks)
 }
 
 pub fn active_virtual_tracks(
@@ -827,13 +839,6 @@ pub fn draw_item_drag_status_outline(
     if item_width <= 0.0 || TRACK_HEIGHT <= 0.0 {
         return;
     }
-    let color = match (valid_drop, status) {
-        (false, _) | (_, DragPreviewStatus::Blocked) => Color::new(1.0, 0.32, 0.28, 1.0),
-        (_, DragPreviewStatus::Overwrite) => Color::new(1.0, 0.68, 0.20, 1.0),
-        (_, DragPreviewStatus::NewTrack | DragPreviewStatus::Clear) => {
-            Color::new(0.78, 0.88, 1.0, 1.0)
-        }
-    };
     painter.rect_stroke(
         rect(
             item_x + 0.5,
@@ -842,7 +847,17 @@ pub fn draw_item_drag_status_outline(
             TRACK_HEIGHT - 2.0,
         ),
         0,
-        Stroke::new(2.0, color),
+        Stroke::new(2.0, drag_status_color(valid_drop, status)),
         StrokeKind::Inside,
     );
+}
+
+fn drag_status_color(valid_drop: bool, status: DragPreviewStatus) -> Color {
+    match (valid_drop, status) {
+        (false, _) | (_, DragPreviewStatus::Blocked) => Color::new(1.0, 0.32, 0.28, 1.0),
+        (_, DragPreviewStatus::Overwrite) => Color::new(1.0, 0.68, 0.20, 1.0),
+        (_, DragPreviewStatus::NewTrack | DragPreviewStatus::Clear) => {
+            Color::new(0.78, 0.88, 1.0, 1.0)
+        }
+    }
 }

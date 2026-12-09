@@ -264,7 +264,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         selected_tracks: &selected_tracks,
         selected_gap,
         track_control_draw: &mut track_control_draw,
-        blur_ruler_backdrop: runtime.options.blur_ruler_backdrop,
+        ruler_backdrop: runtime.options.ruler_backdrop,
         dragged_group: runtime
             .dragged_group
             .as_ref()

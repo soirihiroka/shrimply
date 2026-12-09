@@ -52,15 +52,6 @@ impl Transition {
         self.motion.is_some()
     }
 
-    /// Apply direct motion to the value and its in-flight transition.
-    pub fn translate(&mut self, delta: f64) {
-        self.value += delta;
-        if let Some(motion) = &mut self.motion {
-            motion.from += delta;
-            motion.to += delta;
-        }
-    }
-
     /// Sample at `now`, continuing from that value if the target changed.
     pub fn advance(&mut self, now: Instant, target: f64, timing: Timing) -> bool {
         if timing.duration.is_zero() {

@@ -35,6 +35,7 @@ pub use dragging::*;
 pub use grouping::*;
 pub use hit_testing::*;
 pub use mutation::*;
+pub(crate) use placement::original_track_index;
 use placement::{
     ItemPlacement, add_collision_tracks, can_place_dragged_group, dragged_group_placements,
     insert_new_tracks, new_track_indices, overwrite_indicators, placement_indicators,
@@ -47,7 +48,8 @@ pub use placement::{
 };
 pub use resize::*;
 pub use ripple::*;
-use tracks::active_new_track_at_y;
+pub(crate) use tracks::DragTrackRow;
+use tracks::drag_track_row;
 pub use tracks::{
     TrackRow, color as track_color, projected_row_for_track, projected_row_for_virtual_track,
     row_for_address, row_for_track, rows as track_rows, target_track_at_y, track_count,
@@ -221,6 +223,7 @@ pub struct DraggedGroup {
     pub items: Vec<DraggedGroupItem>,
     pub cross_scope_preview_row: Option<usize>,
     pub preview_range: Option<(Time, Time)>,
+    pub(crate) hover_track: Option<(usize, DragTrackRow)>,
 }
 
 #[derive(Clone, Copy)]

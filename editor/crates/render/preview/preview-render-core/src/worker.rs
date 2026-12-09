@@ -474,6 +474,7 @@ struct PendingSubmission<P> {
     revision: u64,
     size: CanvasSize,
     exclusion: Option<Uuid>,
+    render_started: Instant,
     submitted: Instant,
 }
 
@@ -620,7 +621,8 @@ pub fn run_gpu_worker<C, F>(
             if channels.cancel_generation.load(Ordering::Acquire) == current.generation
                 && submission.exclusion == exclusion
             {
-                let elapsed = current.started.elapsed();
+                let completed = Instant::now();
+                let render_elapsed = completed.duration_since(submission.render_started);
                 let (event, loading) = match submission.output {
                     PreviewSubmission::Frame(frame) => {
                         shrimply_profiling::increment("GPU compositor / GPU frames completed");
@@ -637,7 +639,7 @@ pub fn run_gpu_worker<C, F>(
                                 accuracy: current.accuracy,
                                 settled,
                                 loading,
-                                render_elapsed: elapsed,
+                                render_elapsed,
                                 render_generation: current.generation,
                             },
                             loading,
@@ -650,7 +652,7 @@ pub fn run_gpu_worker<C, F>(
                             position: current.position,
                             revision: submission.revision,
                             excluded_item_id: exclusion,
-                            render_elapsed: elapsed,
+                            render_elapsed,
                             render_generation: current.generation,
                         },
                         false,
@@ -662,7 +664,7 @@ pub fn run_gpu_worker<C, F>(
                     observer(PlaybackRenderEvent::Completed {
                         request_id: current.id,
                         position: current.position,
-                        elapsed,
+                        elapsed: completed.duration_since(current.started),
                         project_fps: project.fps,
                     });
                 }
@@ -695,6 +697,7 @@ pub fn run_gpu_worker<C, F>(
             request = None;
             continue;
         }
+        let render_started = Instant::now();
         let rendered = compositor.render(&project, current.position, current.accuracy);
         for error in compositor.scene().take_ebi_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
@@ -732,6 +735,7 @@ pub fn run_gpu_worker<C, F>(
                     revision,
                     size: project.canvas_size,
                     exclusion,
+                    render_started,
                     submitted: Instant::now(),
                 });
             }

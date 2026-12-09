@@ -2293,6 +2293,7 @@ dependencies = [
  "lyon_path",
  "panko",
  "panko-geometry",
+ "shrimply-resource-pipeline",
  "usvg",
  "wgpu",
 ]

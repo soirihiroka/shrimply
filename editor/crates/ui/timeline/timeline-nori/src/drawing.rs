@@ -37,7 +37,7 @@ pub struct TimelineInput<'a, 'b> {
     pub selected_item_addresses: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
-    pub blur_ruler_backdrop: bool,
+    pub ruler_backdrop: crate::scene::RulerBackdrop,
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
     pub dragged_group: Option<&'a DraggedGroup>,
     pub folded_drag: Option<&'a folded_sequence::FoldedDrag>,
@@ -85,7 +85,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         selected_tracks,
         selected_gap,
         track_control_draw,
-        blur_ruler_backdrop,
+        ruler_backdrop,
         dragged_group,
         folded_drag,
         move_preview,
@@ -125,7 +125,9 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
     );
 
     let theme = crate::theme::current();
-    let blur_ruler = blur_ruler_backdrop && view.scroll_y > 0.0;
+    use crate::scene::RulerBackdrop;
+    let scrolled = view.scroll_y > 0.0;
+    let blur_ruler = matches!(ruler_backdrop, RulerBackdrop::GaussianBlur) && scrolled;
     let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
     Background::Fill(theme.view_bg).draw(
         painter.canvas(),
@@ -165,7 +167,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
     draw_track_label_pane(
         painter,
         project,
-        &items::track_rows(project),
+        virtual_tracks,
         selected_tracks,
         track_control_draw,
         view,
@@ -261,7 +263,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         if dragged_group.is_some()
             || folded_drag.is_some_and(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
         {
-            move_preview.update_pointer(drag_pointer, view);
+            move_preview.update_pointer(drag_pointer);
         }
         if let Some(group) = dragged_group {
             draw_dragged_group(
@@ -322,6 +324,10 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         timeline_x,
         timeline_width,
     );
+
+    if scrolled && matches!(ruler_backdrop, RulerBackdrop::ScrollShadow) {
+        ruler::draw_scroll_shadow(painter, width, theme.shade);
+    }
 
     let playhead_x = time_to_x(current_time.as_secs_f64(), timeline_x, view);
     let playhead_clip = rect(timeline_x, 0.0, timeline_width, content_height);

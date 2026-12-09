@@ -252,25 +252,32 @@ pub fn track_count(project: &Project, kind: TrackKind) -> usize {
     }
 }
 
-pub fn active_new_track_at_y(
-    project: &Project,
-    kind: TrackKind,
-    new_tracks: &[(TrackKind, usize)],
-    y: f64,
-) -> Option<(usize, Option<usize>)> {
-    if y < RULER_HEIGHT {
-        return None;
-    }
+#[derive(Clone, Copy)]
+pub(crate) enum DragTrackRow {
+    Provisional(TrackKey),
+    Original(usize),
+}
 
-    let row = ((y - RULER_HEIGHT) / TRACK_HEIGHT).floor() as usize;
-    new_tracks
-        .iter()
-        .copied()
-        .filter(|(track_kind, index)| *track_kind == kind && *index <= track_count(project, kind))
-        .find_map(|(_, index)| {
-            (row == projected_row_for_virtual_track(project, new_tracks, (kind, index))?)
-                .then_some((index, Some(index)))
-        })
+pub(crate) fn drag_track_row(
+    project: &Project,
+    virtual_tracks: &[(TrackKind, usize)],
+    row: usize,
+) -> DragTrackRow {
+    let mut inserted_before = 0;
+    for &track in virtual_tracks {
+        let Some(virtual_row) = projected_row_for_virtual_track(project, virtual_tracks, track)
+        else {
+            continue;
+        };
+        if virtual_row == row {
+            return DragTrackRow::Provisional(TrackKey {
+                kind: track.0,
+                track_index: track.1,
+            });
+        }
+        inserted_before += usize::from(virtual_row < row);
+    }
+    DragTrackRow::Original(row.saturating_sub(inserted_before))
 }
 
 pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> Option<usize> {
@@ -303,7 +310,7 @@ pub fn projected_row_for_track(
 ) -> Option<usize> {
     let row = row_for_track(project, kind, track_index)?;
     let new_indices = virtual_indices(virtual_tracks, kind);
-    let final_index = final_track_index(track_index, &new_indices);
+    let final_index = final_track_index(track_index, new_indices.iter().copied());
     let prior_kinds = virtual_tracks
         .iter()
         .filter(|(virtual_kind, _)| kind_order(*virtual_kind) < kind_order(kind))
@@ -337,7 +344,7 @@ pub fn projected_row_for_virtual_track(
         .filter(|track_index| {
             displayed_before(
                 kind,
-                final_track_index(*track_index, &new_indices),
+                final_track_index(*track_index, new_indices.iter().copied()),
                 virtual_index,
             )
         })
@@ -356,9 +363,18 @@ fn virtual_indices(virtual_tracks: &[(TrackKind, usize)], kind: TrackKind) -> Ve
     indices
 }
 
-fn final_track_index(track_index: usize, new_indices: &[usize]) -> usize {
-    new_indices.iter().fold(track_index, |index, insertion| {
-        index + usize::from(*insertion <= index)
+pub fn projected_track_index(key: TrackKey, virtual_tracks: &[(TrackKind, usize)]) -> usize {
+    final_track_index(
+        key.track_index,
+        virtual_tracks
+            .iter()
+            .filter_map(|&(kind, index)| (kind == key.kind).then_some(index)),
+    )
+}
+
+fn final_track_index(track_index: usize, new_indices: impl Iterator<Item = usize>) -> usize {
+    new_indices.fold(track_index, |index, insertion| {
+        index + usize::from(insertion <= index)
     })
 }
 

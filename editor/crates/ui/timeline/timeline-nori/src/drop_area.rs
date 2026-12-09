@@ -1,5 +1,5 @@
-use crate::items::DragCollisionMode;
 use crate::items::hit_item_at;
+use crate::items::{DragCollisionMode, DragTrackRow};
 use crate::metrics::{RULER_HEIGHT, TRACK_HEIGHT};
 use crate::project::{AudioSource, ItemAddress, TrackAddress, VideoItemContent};
 use crate::project::{Project, Time};
@@ -22,20 +22,46 @@ pub struct DragDropContext<'a> {
 }
 
 pub fn root_item_drop(
-    context: DragDropContext<'_>,
+    mut context: DragDropContext<'_>,
     group: &crate::items::DraggedGroup,
 ) -> Option<ItemDrop> {
     if group.items.len() != 1 {
         return None;
     }
+    let (row, DragTrackRow::Original(original_row)) = group.hover_track? else {
+        return None;
+    };
+    context.view.scroll_y += crate::drawing::row_y(original_row) - crate::drawing::row_y(row);
     let item = &group.items[0];
     let source = selection_state::item_address(context.project, item.key)?;
-    ItemDrop::at(
+    let drop = ItemDrop::at(
         context,
         &crate::timeline_operation::SequenceTimeline::root(),
         &source,
         crate::items::target_item_times(group, item)?,
-    )
+    )?;
+    // A normal single-item drop may use the address-based path only when it
+    // agrees with the track already chosen by the group placement resolver.
+    if !drop.is_nested() {
+        if !group.valid_drop
+            || !group.new_tracks.is_empty()
+            || context.collision_mode == DragCollisionMode::NewTrack
+        {
+            return None;
+        }
+        let index = crate::items::target_track_index(group, item)?;
+        let resolved = selection_state::track_address(
+            context.project,
+            shrimply_timeline_edit::TrackKey {
+                kind: item.key.kind,
+                track_index: index,
+            },
+        )?;
+        if drop.target_track() != Some(&resolved) {
+            return None;
+        }
+    }
+    Some(drop)
 }
 
 pub fn update_root_preview(context: DragDropContext<'_>, group: &mut crate::items::DraggedGroup) {
@@ -56,9 +82,10 @@ pub fn update_root_preview(context: DragDropContext<'_>, group: &mut crate::item
                 DragCollisionMode::NewTrack => crate::items::DragPreviewStatus::NewTrack,
             }
         };
-        let content_y = context.position.y + context.view.scroll_y - RULER_HEIGHT;
-        group.cross_scope_preview_row =
-            (content_y >= 0.0).then(|| (content_y / TRACK_HEIGHT).floor() as usize);
+        group.cross_scope_preview_row = match group.hover_track {
+            Some((_, DragTrackRow::Original(row))) => Some(row),
+            _ => None,
+        };
         group.new_tracks.clear();
         group.blocked_indicators.clear();
         group.overwrite_indicators.clear();
