@@ -147,11 +147,21 @@ struct Main {
         app.finishLaunching()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 480), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         let pane = ScopePane(fixed: CommandLine.arguments.contains("fixed"))
-        window.contentViewController = pane.controller
+        let host = window.contentView!
+        let splitView = pane.controller.view
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(splitView)
+        NSLayoutConstraint.activate([
+            splitView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: host.topAnchor),
+            splitView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
         window.center()
         window.makeKeyAndOrderFront(nil)
         app.activate()
         wait()
+        host.layoutSubtreeIfNeeded()
         pane.setOpen(true)
         wait()
         pane.log("open")
@@ -162,6 +172,7 @@ struct Main {
         for width in [720.0, 960, 600, 960] {
             window.setContentSize(NSSize(width: width, height: 480))
             wait()
+            host.layoutSubtreeIfNeeded()
             pane.updateOrientation()
             wait()
             pane.log("window \(width)")
