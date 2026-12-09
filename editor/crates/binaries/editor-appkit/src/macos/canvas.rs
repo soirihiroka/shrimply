@@ -1109,6 +1109,7 @@ impl CanvasView {
                                 &project,
                             )
                             .filter(|address| project.caption_item(address).is_some());
+                        let highlight = preview.scope_highlight;
                         preview.surface.draw_overlay(
                             &canvas,
                             &project,
@@ -1121,7 +1122,14 @@ impl CanvasView {
                                 preview.caption_bottom_inset,
                             ),
                             focused_caption.as_ref().zip(preview.caption_split_hover),
-                            |_| {},
+                            |canvas| {
+                                shrimply_preview_render_core::scopes::draw_highlight(
+                                    canvas,
+                                    highlight,
+                                    layout.viewport.canvas_to_screen,
+                                    layout.clip_rect,
+                                );
+                            },
                         )?;
                     }
                 }

@@ -20,7 +20,7 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLTexture;
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FrameAudioAnalysis, Scene,
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, Scene,
     capture::{PresentedFrame, RgbaFrame},
     worker::*,
 };
@@ -252,13 +252,40 @@ pub fn spawn_worker(
     EventReceiver<VideoEvent<Frame>>,
     Startup,
 ) {
-    let (sender, events, channels) = channels(observer, wake);
+    spawn(project, config, observer, wake, None)
+}
+
+pub fn spawn_inspection_worker(
+    project: Project,
+    config: RenderResourceConfig,
+    target: CaptureTarget,
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
+    let (sender, events, _) = spawn(project, config, None, None, Some(target));
+    (sender, events)
+}
+
+fn spawn(
+    project: Project,
+    config: RenderResourceConfig,
+    observer: Option<PlaybackRenderObserver>,
+    wake: Option<Wake>,
+    target: Option<CaptureTarget>,
+) -> (
+    VideoCommandSender,
+    EventReceiver<VideoEvent<Frame>>,
+    Startup,
+) {
+    let (sender, events, mut channels) = channels(observer, wake);
+    channels.live_inputs = target.is_none();
     let startup = Startup::default();
     let warmup = startup.warmup.clone();
     thread::Builder::new()
         .name("preview-metal".into())
         .spawn(move || {
             let mut compositor = compositor::Compositor::default();
+            if let Some(target) = target {
+                compositor.set_capture_target(target);
+            }
             let result = objc2::rc::autoreleasepool(|_| compositor.warmup());
             *warmup.lock().expect("Metal preview warmup state poisoned") = Some(result.clone());
             if let Err(error) = result {

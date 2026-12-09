@@ -25,6 +25,8 @@ pub use video::inspector_item as video_item;
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub trait InspectorHost {
+    const INLINE_PROPERTIES: bool = true;
+
     fn format_date(seconds: i64) -> Option<String>;
 
     fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend;
@@ -45,6 +47,7 @@ pub trait InspectorHost {
             Self::format_date,
             &preferences.compute_server_url,
             &preferences.last_tts_model,
+            Self::INLINE_PROPERTIES,
         )
     }
 }
@@ -278,7 +281,7 @@ impl InspectorCategory {
     fn preview(items: Vec<InspectorListItem>) -> Self {
         Self {
             key: shrimply_inspector_core::preview::CATEGORY,
-            label: "Preview",
+            label: "Inspect",
             icon: CategoryIcon::Preview,
             items,
         }
@@ -293,6 +296,7 @@ pub enum CategoryIcon {
     Text,
     Effect,
     Info,
+    File,
     Preview,
     Performance,
     Transition,
@@ -305,8 +309,9 @@ impl CategoryIcon {
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
             Self::Effect => "layers-and-objects-symbolic",
-            Self::Info => "info-outline-symbolic",
-            Self::Preview => "image-x-generic-symbolic",
+            Self::Info => "dialog-information-symbolic",
+            Self::File => "text-x-generic-symbolic",
+            Self::Preview => "object-properties-symbolic",
             Self::Performance => "speedometer-symbolic",
             Self::Transition => "edit-select-symbolic",
         }
@@ -486,41 +491,25 @@ fn document(
     format_date: fn(i64) -> Option<String>,
     server_url: &str,
     remembered_tts_model: &str,
+    inline_properties: bool,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
-    let media = if snapshot.target == InspectorTarget::Project {
-        None
-    } else {
-        controller.document_metadata(snapshot.media.as_ref(), format_date)
-    };
-    let source = snapshot.media.as_ref().map_or(
-        shrimply_inspector_core::info::SourceMetadata::None,
-        |media| media.selected,
-    );
-    let alpha_mask = snapshot
-        .value
-        .get("alpha_mask_video")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok());
+    let metadata = inline_properties
+        .then(|| media_metadata(controller, &snapshot, format_date))
+        .flatten();
     let mut document = basic(snapshot);
     document.server_url = server_url.into();
-    if let Some(media) = media
-        && let Some(category) = document
-            .categories
-            .iter_mut()
-            .find(|category| category.icon == CategoryIcon::Preview)
-    {
-        category
-            .items
-            .push(InspectorListItem::Flat(metadata::section(
-                &media, source, alpha_mask,
-            )));
-    }
-    if document
+    if let Some(category) = document
         .categories
-        .iter()
-        .any(|category| category.icon == CategoryIcon::Preview)
+        .iter_mut()
+        .find(|category| category.icon == CategoryIcon::Preview)
     {
+        if !inline_properties {
+            category.items.clear();
+        }
+        if let Some(section) = metadata {
+            category.items.push(InspectorListItem::Flat(section));
+        }
         document.preview = Some(controller.inspector_preview(&document.target));
     }
     for category in &mut document.categories {
@@ -569,6 +558,95 @@ fn document(
         }
     }
     document
+}
+
+pub fn properties(
+    controller: &InspectorController,
+    target: InspectorTarget,
+    format_date: fn(i64) -> Option<String>,
+) -> Vec<InspectorCategory> {
+    let snapshot = controller.snapshot_for(target, None);
+    let metadata = media_metadata(controller, &snapshot, format_date);
+    let mut categories = if let Some(track) = &snapshot.track {
+        track::categories(track)
+    } else {
+        vec![InspectorCategory::preview(vec![detail_item(
+            &snapshot.details,
+        )])]
+    };
+    let info = categories.last_mut().expect("properties information page");
+    info.key = "info";
+    info.label = "Info";
+    info.icon = CategoryIcon::Info;
+    if let Some(section) = metadata {
+        categories.push(InspectorCategory {
+            key: "file",
+            label: "File",
+            icon: CategoryIcon::File,
+            items: vec![InspectorListItem::Flat(section)],
+        });
+    }
+    categories
+}
+
+pub fn property_section(category: &InspectorCategory) -> &InspectorSection {
+    let [InspectorListItem::Flat(section)] = category.items.as_slice() else {
+        unreachable!("properties categories contain flat sections");
+    };
+    section
+}
+
+pub fn property_navigation(model: &[InspectorCategory], target: &InspectorTarget) -> Value {
+    use serde_json::json;
+    use shrimply_preferences_core::remote::{category_document, category_page};
+    use shrimply_project_document::project::ItemKind;
+
+    category_document(
+        "Properties",
+        model.iter().map(|category| {
+            let icon = match (category.key, target) {
+                ("track", InspectorTarget::Track(track)) => match track.kind() {
+                    ItemKind::Video => "video-x-generic-symbolic",
+                    ItemKind::Audio => "audio-x-generic-symbolic",
+                    _ => "rich-text-symbolic",
+                },
+                _ => category.icon.symbolic_name(),
+            };
+            let controls = property_section(category)
+                .controls
+                .iter()
+                .filter(|control| control.visible)
+                .map(|control| {
+                    json!({"label":shrimply_i18n::text(&control.label),"display":control.value,"subtitle":control.subtitle})
+                })
+                .collect::<Vec<_>>();
+            category_page(
+                category.key,
+                category.label,
+                icon,
+                "#336AC6",
+                vec![json!({"controls":controls})],
+            )
+        }),
+    )
+}
+
+fn media_metadata(
+    controller: &InspectorController,
+    snapshot: &InspectorSnapshot,
+    format_date: fn(i64) -> Option<String>,
+) -> Option<InspectorSection> {
+    if snapshot.target == InspectorTarget::Project {
+        return None;
+    }
+    let source = snapshot.media.as_ref()?;
+    let media = controller.document_metadata(Some(source), format_date)?;
+    let alpha_mask = snapshot
+        .value
+        .get("alpha_mask_video")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    Some(metadata::section(&media, source.selected, alpha_mask))
 }
 
 fn detail_item(details: &[InspectorDetail]) -> InspectorListItem {

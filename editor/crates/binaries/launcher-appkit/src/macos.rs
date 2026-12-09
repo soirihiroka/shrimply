@@ -31,7 +31,6 @@ const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(560.0, 420.0);
 const SIDEBAR_WIDTH: f64 = 212.0;
 const CONTENT_MARGIN: f64 = 12.0;
 const TITLEBAR_HEIGHT: f64 = 52.0;
-const SEARCH_HEIGHT: f64 = 32.0;
 const MENU_SIZE: f64 = 32.0;
 const SIDEBAR_ICON_SIZE: f64 = 56.0;
 
@@ -152,7 +151,6 @@ define_class!(
             sidebar.addSubview(&source_scroll);
 
             let x = CONTENT_MARGIN;
-            let width = content_width - 2.0 * CONTENT_MARGIN;
             let title = NSTextField::labelWithString(ns_string!("Projects"), mtm);
             title.setFont(Some(&NSFont::titleBarFontOfSize(0.0)));
             title.sizeToFit();
@@ -187,23 +185,15 @@ define_class!(
                 }
             }
 
-            let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::new(
-                NSPoint::new(x, WINDOW_SIZE.height - TITLEBAR_HEIGHT - SEARCH_HEIGHT),
-                NSSize::new(width, SEARCH_HEIGHT),
-            ));
+            let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);
             search.setPlaceholderString(Some(ns_string!("Search Projects")));
-            search.setContinuous(true);
-            search.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin
-                | NSAutoresizingMaskOptions::ViewWidthSizable);
+            search.setSendsSearchStringImmediately(true);
             unsafe {
                 search.setTarget(Some(self));
                 search.setAction(Some(sel!(searchChanged:)));
             }
-            content.addSubview(&search);
-
-            let scroll = chrome::launcher_project_scroll(self, NSSize::new(
-                content_width, WINDOW_SIZE.height - TITLEBAR_HEIGHT - SEARCH_HEIGHT - CONTENT_MARGIN,
-            ));
+            let size = NSSize::new(content_width, WINDOW_SIZE.height - TITLEBAR_HEIGHT);
+            let scroll = chrome::launcher_project_scroll(self, size);
             let list_size = scroll.contentSize();
             let table = NSTableView::initWithFrame(NSTableView::alloc(mtm),
                 NSRect::new(NSPoint::new(0.0, 0.0), list_size));
@@ -223,7 +213,11 @@ define_class!(
                 table.setDelegate(Some(ProtocolObject::from_ref(self)));
             }
             scroll.setDocumentView(Some(&table));
-            content.addSubview(&scroll);
+            let projects = chrome::launcher_search_pane(&scroll, &search);
+            projects.setFrame(NSRect::new(NSPoint::ZERO, size));
+            projects.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable
+                | NSAutoresizingMaskOptions::ViewWidthSizable);
+            content.addSubview(&projects);
             self.ivars().projects.set(table).expect("project list must only be created once");
 
             let sidebar_controller = NSViewController::new(mtm);

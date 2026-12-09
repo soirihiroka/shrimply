@@ -45,6 +45,32 @@ pub(crate) fn show_timeline_item_context_menu(
                     .borrow_mut()
                     .scene
                     .activate_context_menu_action(item.action);
+                if item.action == crate::ContextMenuAction::InspectProperties && result.is_ok() {
+                    use shrimply_inspector_core::InspectorTarget;
+                    let (target, menu) = {
+                        let mut runtime = runtime.borrow_mut();
+                        let target = runtime
+                            .scene
+                            .context_item()
+                            .cloned()
+                            .map(InspectorTarget::Item)
+                            .or_else(|| {
+                                runtime
+                                    .scene
+                                    .context_track()
+                                    .cloned()
+                                    .map(InspectorTarget::Track)
+                            });
+                        (target, runtime.active_context_menu.take())
+                    };
+                    if let Some(menu) = menu {
+                        menu.close();
+                    }
+                    if let Some(target) = target {
+                        (runtime.borrow().show_properties)(area.upcast_ref(), target);
+                    }
+                    return None;
+                }
                 let checked = runtime.borrow().scene.context_menu_checked(item.action);
                 handle_action_result(
                     &area,

@@ -13,6 +13,7 @@ pub struct State {
     startup: shrimply_preview_render_metal::Startup,
     presented_revision: Option<u64>,
     pub surface: Surface,
+    pub scope_highlight: Option<[[f32; 2]; 4]>,
     pub guides_visible: bool,
     pub fullscreen: bool,
     pub caption_bottom_inset: f32,
@@ -40,7 +41,7 @@ impl State {
         let media = PreviewMedia::new(
             session.project.clone(),
             session.player_state.clone(),
-            session.playback_performance.clone(),
+            Some(session.playback_performance.clone()),
             session.preferences.clone(),
             false,
             |project, config, observer| {
@@ -57,6 +58,7 @@ impl State {
             startup: startup.expect("Metal preview worker spawned"),
             presented_revision: None,
             surface: Surface::new(&session.selection_state),
+            scope_highlight: None,
             guides_visible: false,
             fullscreen: false,
             caption_bottom_inset: 0.0,
@@ -125,6 +127,15 @@ impl CanvasView {
         match &*self.ivars().content.borrow() {
             Content::Preview(preview) => preview.presenter.ebi_sources().cloned(),
             _ => None,
+        }
+    }
+
+    pub(in crate::macos) fn set_scope_highlight(&self, next: Option<[[f32; 2]; 4]>) {
+        if let Content::Preview(preview) = &mut *self.ivars().content.borrow_mut()
+            && preview.scope_highlight != next
+        {
+            preview.scope_highlight = next;
+            self.ivars().surface_dirty.set(true);
         }
     }
 

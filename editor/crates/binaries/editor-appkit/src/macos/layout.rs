@@ -248,7 +248,6 @@ pub fn build(editor: &Editor) -> Layout {
         session.property_clipboard.clone(),
         shrimply_inspector_appkit::InspectorScope::Editor {
             preview_focus: session.preview_focus.clone(),
-            present_properties: super::settings::SettingsWindow::present_properties,
         },
         session.preferences.clone(),
         mtm,

@@ -171,6 +171,8 @@ public:
     Q_INVOKABLE void toggleElement(float y);
 
 protected:
+    void hoverMoveEvent(QHoverEvent *event) override;
+    void hoverLeaveEvent(QHoverEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 };
 

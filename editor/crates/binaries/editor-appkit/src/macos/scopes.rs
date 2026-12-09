@@ -337,6 +337,7 @@ impl Scopes {
         let mut scope = view.scope.borrow_mut();
         let Some(window) = window else {
             scope.suspend();
+            preview.set_scope_highlight(None);
             if let Some(drawing) = self.drawing.borrow_mut().as_mut()
                 && drawing.input.take().is_some()
             {
@@ -377,6 +378,13 @@ impl Scopes {
             player_state::snapshot(&session.player_state),
             sources.as_deref(),
         );
+        let mouse = self
+            .view
+            .convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        let hovered =
+            window.isKeyWindow() && objc2_foundation::NSPointInRect(mouse, self.view.visibleRect());
+        let hover_changed = scope.hover(hovered.then_some(mouse.y as f32), bounds.height as f32);
+        preview.set_scope_highlight(scope.highlight(sources.as_deref(), bounds.height as f32));
         let interaction_changed = view.changed.replace(false);
         let dark_changed = drawing.dark != dark;
         drawing.dark = dark;
@@ -414,7 +422,7 @@ impl Scopes {
             drawing.presented = None;
         }
         drawing.mode = rgb;
-        if menu_changed || interaction_changed || dark_changed {
+        if menu_changed || hover_changed || interaction_changed || dark_changed {
             drawing.presented = None;
         }
         if drawing.presented != Some(size) {

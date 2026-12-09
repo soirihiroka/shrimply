@@ -25,6 +25,7 @@ pub struct ToolkitPreview {
     scopes_visible: bool,
     scopes: Pane,
     scopes_changed: bool,
+    scope_height: f32,
     provider_invalidated: Rc<Cell<bool>>,
 }
 
@@ -41,7 +42,7 @@ impl ToolkitPreview {
         let media = PreviewMedia::new(
             project.clone(),
             player_state.clone(),
-            playback_performance,
+            Some(playback_performance),
             preferences.clone(),
             false,
             shrimply_preview_runtime::spawn_worker,
@@ -73,6 +74,7 @@ impl ToolkitPreview {
             scopes_visible: false,
             scopes: Pane::default(),
             scopes_changed: false,
+            scope_height: 0.0,
             provider_invalidated,
         })
     }
@@ -186,6 +188,14 @@ impl ToolkitPreview {
             background_color: preferences.caption_background_color,
             bottom_inset: 0.0,
         };
+        let highlight = if scopes_visible {
+            self.scopes.highlight(
+                self.frame.as_ref().map(|frame| frame.ebi_sources.as_ref()),
+                self.scope_height,
+            )
+        } else {
+            None
+        };
         let mut draw_result = Ok(());
         let Self {
             renderer,
@@ -210,7 +220,14 @@ impl ToolkitPreview {
                         configuration,
                         captions,
                         None,
-                        |_| {},
+                        |canvas| {
+                            shrimply_preview_runtime::scopes::draw_highlight(
+                                canvas,
+                                highlight,
+                                layout.viewport.canvas_to_screen,
+                                layout.clip_rect,
+                            );
+                        },
                     );
                 },
             )?;
@@ -281,6 +298,13 @@ impl ToolkitPreview {
         self.scopes_changed = true;
     }
 
+    pub(crate) fn scope_hover(&mut self, offset: Option<f32>, height: f32) -> bool {
+        self.scope_height = height;
+        let changed = self.scopes.hover(offset, height);
+        self.scopes_changed |= changed;
+        changed
+    }
+
     pub(crate) fn scope_input(&mut self, offset: f32, height: f32, click: bool) -> bool {
         let handled = if click {
             self.scopes.toggle(offset, height)
@@ -308,6 +332,7 @@ impl ToolkitPreview {
             self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
         }
         self.sync_scopes();
+        self.scope_height = viewport.size[1] as f32 / viewport.scale.max(1.0);
         self.scopes_changed = false;
         self.renderer
             .as_mut()

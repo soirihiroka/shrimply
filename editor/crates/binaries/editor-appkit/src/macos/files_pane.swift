@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class SearchPane: NSView {
     private var splitController: NSSplitViewController?
+    private var toolbarWidth: NSLayoutConstraint?
 
     init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         super.init(frame: .zero)
@@ -11,11 +12,15 @@ final class SearchPane: NSView {
         if add == nil { search.controlSize = .large }
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
-            glass.cornerRadius = (add?.fittingSize.height ?? search.intrinsicContentSize.height) / 2
             let searchRow = NSStackView(views: [search])
             searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
             search.drawsBackground = false
             glass.contentView = searchRow
+            let height = add?.fittingSize.height ?? search.intrinsicContentSize.height
+            glass.cornerRadius = height / 2
+            if add == nil {
+                glass.heightAnchor.constraint(equalToConstant: height).isActive = true
+            }
             searchControl = glass
             add?.bezelStyle = .glass
             add?.borderShape = .capsule
@@ -42,7 +47,6 @@ final class SearchPane: NSView {
             let item = NSSplitViewItem(viewController: list)
             let accessory = NSSplitViewItemAccessoryViewController()
             accessory.view = toolbar
-            accessory.automaticallyAppliesContentInsets = false
             if #available(macOS 26.1, *) {
                 accessory.preferredScrollEdgeEffectStyle = .soft
             }
@@ -51,6 +55,10 @@ final class SearchPane: NSView {
             scroll.automaticallyAdjustsContentInsets = true
             splitController = split
             content = split.view
+            let width = toolbar.widthAnchor.constraint(equalToConstant: toolbar.fittingSize.width)
+            width.priority = .defaultHigh
+            width.isActive = true
+            toolbarWidth = width
         } else {
             let stack = NSStackView(views: [toolbar, scroll])
             stack.orientation = .vertical
@@ -71,15 +79,22 @@ final class SearchPane: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
+
+    override func layout() {
+        if bounds.width > 0, let toolbarWidth, toolbarWidth.constant != bounds.width {
+            toolbarWidth.constant = bounds.width
+        }
+        super.layout()
+    }
 }
 
 @MainActor
-@_cdecl("shrimply_files_pane")
-public func makeFilesPane(
-    _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ addPointer: UnsafeRawPointer
+@_cdecl("shrimply_search_pane")
+public func makeSearchPane(
+    _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ addPointer: UnsafeRawPointer?
 ) -> UnsafeMutableRawPointer {
     let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
     let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
-    let add = Unmanaged<NSButton>.fromOpaque(addPointer).takeUnretainedValue()
+    let add = addPointer.map { Unmanaged<NSButton>.fromOpaque($0).takeUnretainedValue() }
     return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add)).toOpaque()
 }

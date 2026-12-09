@@ -30,35 +30,39 @@ pub(crate) fn resolve(project: &Project, selection: &SharedSelectionState) -> In
     } else {
         InspectorTarget::MediaBin
     };
-    if available(project, &target) {
+    if target.available(project) {
         target
     } else {
         InspectorTarget::MediaBin
     }
 }
 
-fn available(project: &Project, target: &InspectorTarget) -> bool {
-    match target {
-        InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => true,
-        InspectorTarget::Item(address) => project.item(address).is_some(),
-        InspectorTarget::Track(address) => project.track(address).is_some(),
-        InspectorTarget::Transition { item, side } => match project.item(item) {
-            Some(ItemRef::Video(item)) => {
-                (*side == TransitionSide::Outro && item.transitions.to_next.is_some())
-                    || match side {
-                        TransitionSide::Intro => item.transitions.intro.is_some(),
-                        TransitionSide::Outro => item.transitions.outro.is_some(),
-                    }
+impl InspectorTarget {
+    pub fn available(&self, project: &Project) -> bool {
+        match self {
+            InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
+                true
             }
-            Some(ItemRef::Audio(item)) => {
-                (*side == TransitionSide::Outro && item.transitions.to_next.is_some())
-                    || match side {
-                        TransitionSide::Intro => item.transitions.intro.is_some(),
-                        TransitionSide::Outro => item.transitions.outro.is_some(),
-                    }
-            }
-            Some(ItemRef::Comment(_)) | Some(ItemRef::Caption(_)) | None => false,
-        },
+            InspectorTarget::Item(address) => project.item(address).is_some(),
+            InspectorTarget::Track(address) => project.track(address).is_some(),
+            InspectorTarget::Transition { item, side } => match project.item(item) {
+                Some(ItemRef::Video(item)) => {
+                    (*side == TransitionSide::Outro && item.transitions.to_next.is_some())
+                        || match side {
+                            TransitionSide::Intro => item.transitions.intro.is_some(),
+                            TransitionSide::Outro => item.transitions.outro.is_some(),
+                        }
+                }
+                Some(ItemRef::Audio(item)) => {
+                    (*side == TransitionSide::Outro && item.transitions.to_next.is_some())
+                        || match side {
+                            TransitionSide::Intro => item.transitions.intro.is_some(),
+                            TransitionSide::Outro => item.transitions.outro.is_some(),
+                        }
+                }
+                Some(ItemRef::Comment(_)) | Some(ItemRef::Caption(_)) | None => false,
+            },
+        }
     }
 }
 

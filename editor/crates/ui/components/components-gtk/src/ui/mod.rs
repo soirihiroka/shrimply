@@ -1,3 +1,6 @@
+mod category_dialog;
+pub use category_dialog::CategoryDialog;
+
 mod activity_indicator;
 mod code_editor_surface;
 mod color_picker;

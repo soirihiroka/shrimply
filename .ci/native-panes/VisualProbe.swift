@@ -86,7 +86,7 @@ struct Main {
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add to Media Bin")!, target: nil, action: nil)
         add.widthAnchor.constraint(equalToConstant: 28).isActive = true
         add.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let pane = Unmanaged<NSView>.fromOpaque(makeFilesPane(pointer(scroll), pointer(field), pointer(add))).takeRetainedValue()
+        let pane = Unmanaged<NSView>.fromOpaque(makeSearchPane(pointer(scroll), pointer(field), pointer(add))).takeRetainedValue()
         files.contentView = pane
         files.center()
         files.makeKeyAndOrderFront(nil)
@@ -96,7 +96,8 @@ struct Main {
         let scroller = scroll.verticalScroller!
         let header = field.convert(field.bounds, to: pane)
         let track = scroller.convert(scroller.bounds, to: pane)
-        print("Files header \(header), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
+        try capture(files, "files-initial")
+        log("Files header \(header), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
         precondition(header.height > 20 && header.width > 250)
         precondition(track.maxY <= header.minY + 1, "Scroll track overlaps the header")
         func go(_ y: Double) {
@@ -107,14 +108,14 @@ struct Main {
             wait()
         }
         go(-rows.bounds.height)
-        print("Top endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
+        log("Top endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue < 0.01)
         try capture(files, "files-top")
         go(180)
         precondition(scroller.doubleValue > 0 && scroller.doubleValue < 1)
         try capture(files, "files-scrolled")
         go(rows.bounds.height)
-        print("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
+        log("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue > 0.99)
         precondition(abs(scroll.documentVisibleRect.maxY - rows.bounds.maxY) <= 1, "The range must finish after the final file")
 
@@ -136,16 +137,17 @@ struct Main {
             let raw = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)!
             raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
             let event = NSEvent(cgEvent: raw)!
-            print("Launcher wheel \(event.phase.rawValue), \(event.scrollingDeltaY), precise \(event.hasPreciseScrollingDeltas)")
+            log("Launcher wheel \(event.phase.rawValue), \(event.scrollingDeltaY), precise \(event.hasPreciseScrollingDeltas)")
             projectScroll.scrollWheel(with: event)
         }
         wheel(25, 1)
         wheel(30, 2)
         wheel(30, 2)
         wheel(0, 4)
-        print("Launcher refresh actions \(launcher.refreshes)")
+        log("Launcher refresh actions \(launcher.refreshes)")
     }
 
+    static func log(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
     static func pointer(_ object: AnyObject) -> UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()) }
     static func wait() { RunLoop.current.run(until: .now.addingTimeInterval(0.5)) }
     static func capture(_ window: NSWindow, _ name: String) throws {

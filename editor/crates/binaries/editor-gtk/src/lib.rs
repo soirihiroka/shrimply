@@ -174,24 +174,40 @@ fn build_ui(
     let audio_levels = session.audio_levels.clone();
     let audio_player = session.audio_player.clone();
 
-    let (timeline, timeline_area) = timeline::new(
-        project.clone(),
-        player_state.clone(),
-        playback_performance.clone(),
-        selection_state.clone(),
-        preferences.clone(),
-        audio_levels,
-        property_clipboard.clone(),
-    );
     let (video_player, scope_action) = video_player::new(
         project.clone(),
         player_state.clone(),
-        playback_performance,
+        playback_performance.clone(),
         selection_state.clone(),
         preview_focus.clone(),
         preferences.clone(),
         audio_player,
     );
+    let inspector = inspector::new(
+        project.clone(),
+        player_state.clone(),
+        selection_state.clone(),
+        Some(preview_focus),
+        preferences.clone(),
+        video_player.clone(),
+        property_clipboard.clone(),
+    );
+    let inspector_widget = inspector.widget.clone();
+    let (timeline, timeline_area) = timeline::new(
+        project.clone(),
+        player_state.clone(),
+        playback_performance,
+        selection_state.clone(),
+        preferences.clone(),
+        timeline::TimelineServices {
+            audio_levels,
+            property_clipboard: property_clipboard.clone(),
+            show_properties: Box::new(move |anchor, target| {
+                inspector.show_properties(anchor, target)
+            }),
+        },
+    );
+    let inspector = inspector_widget;
     let timeline_press = gtk::GestureClick::new();
     timeline_press.set_button(0);
     timeline_press.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -202,15 +218,6 @@ fn build_ui(
         }
     });
     timeline.add_controller(timeline_press);
-    let inspector = inspector::new(
-        project.clone(),
-        player_state.clone(),
-        selection_state.clone(),
-        Some(preview_focus),
-        preferences.clone(),
-        video_player.clone(),
-        property_clipboard.clone(),
-    );
     let inspector_width = editor_layout.inspector_width.round() as i32;
     let inspector_pane = panel_pane(&inspector, PanelSide::Start);
     let overlay_mode = Rc::new(Cell::new(false));
@@ -1121,7 +1128,7 @@ fn header_bar(
             );
             let pages = gtk::Stack::builder().vhomogeneous(false).build();
             let info = inspector::project_info(session.project.clone(), &session.player_state);
-            pages.add_named(&content, Some(inspector::SETTINGS_PAGE.0));
+            pages.add_named(&content.widget, Some(inspector::SETTINGS_PAGE.0));
             pages.add_named(&info, Some(inspector::INFO_PAGE.0));
             let workspace =
                 shrimply_project_service::SharedWorkspace::open(&project::active_project_path())

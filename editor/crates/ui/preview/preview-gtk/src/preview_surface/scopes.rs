@@ -19,10 +19,12 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     content.append(&area);
     content.set_visible(false);
     let scopes = Rc::new(RefCell::new(Pane::default()));
-    let mode = attach_mode_menu(&content, &area, &scopes);
+    let viewer = preview.widget().downgrade();
+    let mode = attach_mode_menu(&content, &area, &scopes, viewer.clone());
 
     let state = preview.state.clone();
     state.borrow().scope_area.set(Some(&area));
+    state.borrow_mut().scope_pane = Rc::downgrade(&scopes);
 
     let presenter = Rc::new(RefCell::new(None::<Presenter>));
     let draw_presenter = presenter.clone();
@@ -32,6 +34,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     let selection = preview.selection_state.clone();
     let player = preview.player_state.clone();
     let polling = Rc::new(Cell::new(false));
+    let draw_viewer = viewer.clone();
     area.connect_render(move |area, _| {
         if let Some(error) = area.error() {
             tracing::error!(%error, "Could not initialize scopes surface");
@@ -51,15 +54,23 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
             ..
         } = &mut *draw_state.borrow_mut();
         let mut scopes = draw_scopes.borrow_mut();
+        let sources = frame
+            .as_ref()
+            .and_then(PresentedFrame::image)
+            .map(|frame| frame.ebi_sources.as_ref());
+        let height = area.height() as f32;
+        let before = scopes.highlight(sources, height);
         scopes.sync(
             &preview_project.borrow(),
             &selection,
             player_state::snapshot(&player),
-            frame
-                .as_ref()
-                .and_then(PresentedFrame::image)
-                .map(|frame| frame.ebi_sources.as_ref()),
+            sources,
         );
+        if before != scopes.highlight(sources, height)
+            && let Some(viewer) = draw_viewer.upgrade()
+        {
+            viewer.queue_render();
+        }
         let (context, active) = scopes.menu();
         let label = active.label(context).unwrap_or("RGB color scope");
         area.update_property(&[gtk::accessible::Property::Label(tr!(label).as_ref())]);
@@ -108,9 +119,13 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     });
     area.connect_unmap({
         let scopes = scopes.clone();
+        let viewer = viewer.clone();
         move |_| {
             scopes.borrow_mut().suspend();
             state.borrow().media.sync_scope_selection(None);
+            if let Some(viewer) = viewer.upgrade() {
+                viewer.queue_render();
+            }
         }
     });
     area.connect_unrealize(move |area| {
@@ -135,15 +150,34 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
             }
         },
     );
+    let motion = gtk::EventControllerMotion::new();
+    let hover = {
+        let scopes = scopes.clone();
+        let viewer = viewer.clone();
+        move |motion: &gtk::EventControllerMotion, y| {
+            if let Some(area) = motion.widget().and_downcast::<gtk::GLArea>()
+                && scopes.borrow_mut().hover(y, area.height() as f32)
+            {
+                redraw(&area, &viewer);
+            }
+        }
+    };
+    let enter = hover.clone();
+    let move_pointer = hover.clone();
+    motion.connect_enter(move |motion, _, y| enter(motion, Some(y as f32)));
+    motion.connect_motion(move |motion, _, y| move_pointer(motion, Some(y as f32)));
+    motion.connect_leave(move |motion| hover(motion, None));
+    area.add_controller(motion);
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_PRIMARY);
     click.connect_released({
         let scopes = scopes.clone();
+        let viewer = viewer.clone();
         move |click, _, _, y| {
             if let Some(area) = click.widget().and_downcast::<gtk::GLArea>()
                 && scopes.borrow_mut().toggle(y as f32, area.height() as f32)
             {
-                area.queue_render();
+                redraw(&area, &viewer);
             }
         }
     });
@@ -155,7 +189,7 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
                 .borrow_mut()
                 .scroll(delta as f32 * ROW_HEIGHT, area.height() as f32)
         {
-            area.queue_render();
+            redraw(&area, &viewer);
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
@@ -169,6 +203,7 @@ fn attach_mode_menu(
     content: &gtk::Box,
     area: &gtk::GLArea,
     scopes: &Rc<RefCell<Pane>>,
+    viewer: glib::WeakRef<gtk::GLArea>,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(
         "mode",
@@ -184,7 +219,7 @@ fn attach_mode_menu(
             selection.borrow_mut().select(active);
             action.set_state(value);
             if let Some(area) = plot.upgrade() {
-                area.queue_render();
+                redraw(&area, &viewer);
             }
         }
     });
@@ -221,4 +256,11 @@ fn attach_mode_menu(
     press.connect_pressed(move |gesture, x, y| popup(gesture.upcast_ref(), x, y));
     area.add_controller(press);
     action
+}
+
+fn redraw(area: &gtk::GLArea, viewer: &glib::WeakRef<gtk::GLArea>) {
+    area.queue_render();
+    if let Some(viewer) = viewer.upgrade() {
+        viewer.queue_render();
+    }
 }

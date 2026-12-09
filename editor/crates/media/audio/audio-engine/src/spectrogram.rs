@@ -1,3 +1,5 @@
+use std::sync::mpsc;
+
 use shrimply_project_document::project::{AudioItem, Time};
 
 use crate::streaming::OfflineAudioRenderer;
@@ -11,41 +13,57 @@ pub struct Window {
 }
 
 impl Window {
-    /// Clip-relative window. Overlapping windows keep the plot steady during playback.
-    pub fn near(item: &AudioItem, sequence_position: Time) -> Self {
-        const SPAN: i64 = 6;
-        const STEP: u64 = 3;
-        let duration = item.end.saturating_sub(item.start).max(Time::ZERO);
-        let span = duration.min(Time::from_seconds(SPAN));
-        let position = sequence_position.saturating_sub(item.start).min(duration);
-        let chunk = position.as_sample_frame(1) / STEP * STEP;
-        let start =
-            Time::from_seconds(chunk.saturating_sub(1) as i64).min(duration.saturating_sub(span));
+    /// Convert the projected frame interval to the clip's local audio time.
+    pub fn in_clip(item: &AudioItem, [start, end]: [Time; 2]) -> Self {
+        let duration = item.end.saturating_sub(item.start);
         Self {
-            start,
-            end: start.saturating_add(span),
+            start: start.min(end).saturating_sub(item.start).min(duration),
+            end: start.max(end).saturating_sub(item.start).min(duration),
         }
     }
+}
 
-    pub fn render(
-        self,
-        item: &AudioItem,
-        cancelled: impl Fn() -> bool + Clone + Send + 'static,
-    ) -> Result<Option<Vec<[f32; 2]>>, String> {
-        if cancelled() || self.start >= self.end || !crate::waveform::supports(item) {
+pub type Samples = Result<Option<Vec<[f32; 2]>>, String>;
+
+/// Serve the moving window from one decoder and one modifier session per selected clip.
+pub fn render_windows(
+    item: &AudioItem,
+    windows: mpsc::Receiver<Window>,
+    output: mpsc::Sender<(Window, Samples)>,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
+) {
+    let open = || {
+        if !crate::waveform::supports(item) {
             return Ok(None);
         }
-        let source = if item.uses_file_asset() {
-            Some(item.file.snapshot()?)
-        } else {
-            None
-        };
-        let mut renderer =
+        let source = item
+            .uses_file_asset()
+            .then(|| item.file.snapshot())
+            .transpose()?;
+        let renderer =
             OfflineAudioRenderer::new_with_interrupt(item, SAMPLE_RATE, cancelled.clone())?;
-        let samples = renderer.render(item, self.start, self.end.saturating_sub(self.start))?;
-        if let Some(source) = source {
-            source.ensure_current()?;
+        Ok::<_, String>(Some((renderer, source)))
+    };
+    let mut sampler = open();
+    while let Ok(first) = windows.recv() {
+        let window = windows.try_iter().last().unwrap_or(first);
+        if cancelled() {
+            break;
         }
-        Ok((!samples.is_empty() && !cancelled()).then(|| samples.as_chunks().0.to_vec()))
+        let result = match &mut sampler {
+            Ok(Some((renderer, source))) if window.start < window.end => (|| {
+                let samples =
+                    renderer.render(item, window.start, window.end.saturating_sub(window.start))?;
+                if let Some(source) = source {
+                    source.ensure_current()?;
+                }
+                Ok((!samples.is_empty()).then(|| samples.as_chunks().0.to_vec()))
+            })(),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error.clone()),
+        };
+        if output.send((window, result)).is_err() {
+            break;
+        }
     }
 }
