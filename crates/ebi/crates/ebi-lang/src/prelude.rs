@@ -336,16 +336,18 @@ fn build_builtins() -> Vec<Builtin> {
         Execution::Native(native::element),
         native_types::fixed,
     );
-    let mut params = common();
+    use ebi_core::{math::path, paint::StrokeStyle};
+    let mut params = vec![
+        p("start", path::point_type(), true),
+        p("segments", path::segments_type(), true),
+    ];
+    params.extend(common());
     params
         .iter_mut()
         .find(|parameter| parameter.name == "width")
         .expect("element width")
         .ty = length.clone();
-    use ebi_core::{math::path, paint::StrokeStyle};
     params.extend([
-        p("start", path::point_type(), true),
-        p("segments", path::segments_type(), true),
         p("closed", Bool, false),
         p(
             "cap",

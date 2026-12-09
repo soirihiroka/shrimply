@@ -988,8 +988,8 @@ impl Checker<'_> {
                     let [min, max, step] = slots.as_slice() else {
                         unreachable!("three numeric parameters")
                     };
-                    let bound = |arg| match arg {
-                        Some(TypeExpr::NumericArgument(number)) => Ok(Some(number)),
+                    let bound = |arg: Option<&TypeExpr>| match arg {
+                        Some(TypeExpr::NumericArgument(number)) => Ok(Some(*number)),
                         Some(_) => Err(self.error(
                             "S106",
                             "numeric range arguments require fixed numeric literals",

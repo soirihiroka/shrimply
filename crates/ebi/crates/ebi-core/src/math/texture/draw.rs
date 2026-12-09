@@ -57,7 +57,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
             .checked_add(1)
             .ok_or("Texture.draw model work overflow")?;
         let mut icon_layers = 0;
-        match element.geometry.as_ref() {
+        let path_points = match element.geometry.as_ref() {
             Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
                 family |= matches!(
                     element.geometry.as_ref(),
@@ -120,17 +120,18 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                 media_work = media_work
                     .checked_add(pixels)
                     .ok_or("Texture.draw image work overflow")?;
+                0
             }
             Geometry::Polygon { points: vertices }
             | Geometry::Polyline {
                 points: vertices, ..
-            } => {
-                points = points
-                    .checked_add(vertices.len())
-                    .ok_or("Texture.draw path work overflow")?;
-            }
-            _ => {}
-        }
+            } => vertices.len(),
+            Geometry::Path { segments, .. } => crate::math::path::curve_count(segments),
+            _ => 0,
+        };
+        points = points
+            .checked_add(path_points)
+            .ok_or("Texture.draw path work overflow")?;
         if nodes.saturating_add(points) > crate::reactive::MAX_REACTIVE_NODES {
             return Err("Texture.draw content exceeds the element/path work budget".into());
         }
@@ -170,6 +171,7 @@ fn inspect(root: &Element) -> Result<Summary, String> {
         media_work,
     })
 }
+
 pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
     backend()?;
     let source = texture(args, "texture")?;

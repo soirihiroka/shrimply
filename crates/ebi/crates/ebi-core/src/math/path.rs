@@ -10,6 +10,16 @@ pub enum Segment {
     Arc { center: Vec2, sweep: Fraction },
 }
 
+pub(crate) fn curve_count(segments: &[Segment]) -> usize {
+    segments
+        .iter()
+        .map(|segment| match segment {
+            Segment::Line(_) => 1,
+            Segment::Arc { .. } => 8, // Lyon approximates a full circle with eight quadratics.
+        })
+        .sum()
+}
+
 pub fn point_type() -> Type {
     Type::List(Box::new(Type::Numeric(Unit::Length)), ListLength::Exact(2))
 }
@@ -68,11 +78,13 @@ pub fn value(segments: &[Segment]) -> Result<Value, String> {
         .iter()
         .map(|segment| {
             let record = match *segment {
-                Segment::Line(to) => [("to".into(), point_value(to)?)].into_iter().collect(),
+                Segment::Line(to) => [(String::from("to"), point_value(to)?)]
+                    .into_iter()
+                    .collect(),
                 Segment::Arc { center, sweep } => [
-                    ("center".into(), point_value(center)?),
+                    (String::from("center"), point_value(center)?),
                     (
-                        "sweep".into(),
+                        String::from("sweep"),
                         Value::Number(Number {
                             value: sweep,
                             unit: Unit::Angle,
@@ -84,11 +96,11 @@ pub fn value(segments: &[Segment]) -> Result<Value, String> {
             };
             Ok(Value::Record(record))
         })
-        .collect::<Result<_, String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     Ok(Value::List(List::typed(segment_type(), items)))
 }
 
-pub fn point_value(point: Vec2) -> Result<Value, String> {
+fn point_value(point: Vec2) -> Result<Value, String> {
     Value::from_vector(point.values.to_vec(), point.unit)
 }
 

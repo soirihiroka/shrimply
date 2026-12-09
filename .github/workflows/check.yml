@@ -144,11 +144,11 @@ jobs:
           fn pair<Left = Length, Right = String>(left: Left, right: Right): Pair<Left, Right> {
               return {left = left, right = right}
           }
-          let size: Length<step=1pt> = reflect(120pt, key="size")
+          let size: Length<step=1pt>=reflect(120pt, key="size")
           let bounded: Length<5pt, step=0.25pt> = reflect(5.5pt)
           let speed: Number<max=5, step=0.1> = reflect(2)
-          let a: Pair<Right=Bool> = {left=size, right=True}
-          let b = pair<Right=Bool>(size, True)
+          let a: Pair<Right=Bool> = {left=size, right=true}
+          let b = pair<Right=Bool>(size, true)
           let c: List<length=2, T=Length> = [2pt, 4pt]
           let old_range: Length<12pt,48pt,1pt> = 24pt
           let old_list: List<Number < 2, 1> = [1]
@@ -179,7 +179,7 @@ jobs:
               {to=[24pt, 32pt]},
           ], width=6pt, cap="round", fill="blue2")
           Path(position=[95pt, 0pt], start=[24pt, 0pt],
-              segments=[{center=[0pt, 0pt], sweep=360deg}], closed=True, fill="purple3")
+              segments=[{center=[0pt, 0pt], sweep=360deg}], closed=true, fill="purple3")
           animate(sweep, to=120deg, duration=1s, ease="linear")
           EBI
           ebi check "$PWD/path.ebi" --json | rg -F '"ok":true'

@@ -997,26 +997,22 @@ impl Drawing<'_> {
         if let Some(surface) = background {
             self.paint_surface(context, &surface_shape, surface, hit.clone())?;
         }
-        match element.geometry.as_ref() {
-            Geometry::Line { width, .. }
-            | Geometry::Polyline { width, .. }
-            | Geometry::Path {
-                width: Some(width), ..
-            } => {
+        match element.geometry.stroke_width() {
+            Some(width) => {
                 self.path(
                     context,
                     Shape::new(
                         bounds,
                         path,
                         &element.fill,
-                        Some(to_f64(*width)? as f32),
+                        Some(to_f64(width)? as f32),
                         opacity,
                     )
                     .with_stroke_style(element.layout.stroke_style),
                     Some(hit.clone()),
                 )?;
             }
-            _ if progress >= 1. => {
+            None if progress >= 1. => {
                 let mut shape = Shape::new(bounds, path, &element.fill, None, opacity);
                 if element.layout.projected_anchor
                     && let Geometry::Circle { radius } = element.geometry.as_ref()

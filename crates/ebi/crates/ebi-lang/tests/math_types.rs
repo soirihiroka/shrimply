@@ -237,8 +237,8 @@ fn lowercase_constructor_aliases_are_not_defined() {
 #[test]
 fn local_geometry_vertices_require_length_vectors() {
     for text in [
-        "let edge=Line(end= [1s, 2s])\n",
-        "let shape=Polygon(points= [[0, 0],[1, 0],[0, 1]])\n",
+        "let edge=Path(start=[0pt, 0pt], segments=[{to=[1s, 2s]}])\n",
+        "let shape=Path(start=[0, 0], segments=[{to=[1pt, 0pt]}])\n",
     ] {
         assert_eq!(run(text).unwrap_err().code, "S106");
     }

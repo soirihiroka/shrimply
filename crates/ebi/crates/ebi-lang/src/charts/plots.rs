@@ -325,26 +325,27 @@ impl Chart<'_> {
                 vec2(
                     math::float_arithmetic("-", point[0], center[0])?,
                     math::float_arithmetic("-", point[1], center[1])?,
-                )
+                )?
+                .vec2()
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut values = vec![
-            ("points", Value::List(vertices.into())),
-            ("position", vec2(center[0], center[1])?),
-            ("fill", ink.clone()),
-            ("opacity", scalar(opacity, Unit::Number)?),
-        ];
-        if let Some(width) = width {
-            values.push(("width", scalar(width, Unit::Length)?));
-        }
-        self.shape(
-            if width.is_some() {
-                "Polyline"
-            } else {
-                "Polygon"
+        let points = Arc::new(vertices);
+        let geometry = match width {
+            Some(width) => Geometry::Polyline {
+                points,
+                width: math::from_f64(positive(width, "width")?)?,
             },
+            None => Geometry::Polygon { points },
+        };
+        self.shape(
+            "Path",
             key,
-            values,
+            [
+                ("position", vec2(center[0], center[1])?),
+                ("fill", ink.clone()),
+                ("opacity", scalar(opacity, Unit::Number)?),
+            ],
+            Some(geometry),
         )
     }
 }
@@ -543,6 +544,7 @@ fn evaluate(
                         ("height", scalar((top - baseline).abs(), Unit::Length)?),
                         ("fill", ink.clone()),
                     ],
+                    None,
                 )?;
             }
         }
@@ -650,6 +652,7 @@ fn legend(chart: &mut Chart<'_>, args: &OrdMap<String, Value>) -> Result<(), Str
                 ("font_size", scalar(size, Unit::Length)?),
                 ("fill", color(args, "fill", "light2")?),
             ],
+            None,
         )?;
         let Value::Element(element) = chart.children.last_mut().expect("legend label") else {
             unreachable!()

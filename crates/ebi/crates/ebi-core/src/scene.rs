@@ -127,6 +127,14 @@ impl CornerRadius {
     }
 }
 impl Geometry {
+    pub fn stroke_width(&self) -> Option<Fraction> {
+        match self {
+            Self::Line { width, .. } | Self::Polyline { width, .. } => Some(*width),
+            Self::Path { width, .. } => *width,
+            _ => None,
+        }
+    }
+
     pub fn children(&self) -> Option<&Vector<Element>> {
         match self {
             Self::Box { children, .. } | Self::Code { children, .. } => Some(children),
@@ -477,7 +485,6 @@ pub enum Property {
     Ripple,
     CornerStyle,
     Effects,
-    PathStart,
     PathSegments,
 }
 
@@ -798,18 +805,11 @@ impl Element {
                 value: self.rotation,
                 unit: crate::Unit::Angle,
             }),
-            Property::PathStart | Property::PathSegments => {
-                let Geometry::Path {
-                    start, segments, ..
-                } = self.geometry.as_ref()
-                else {
+            Property::PathSegments => {
+                let Geometry::Path { segments, .. } = self.geometry.as_ref() else {
                     return Err(format!("{} has no path geometry", self.id));
                 };
-                if property == Property::PathStart {
-                    math::path::point_value(*start)?
-                } else {
-                    math::path::value(segments)?
-                }
+                math::path::value(segments)?
             }
             Property::Scale => Value::Number(crate::Number {
                 value: self.scale,
@@ -1137,7 +1137,7 @@ impl Element {
                 self.layout.scroll = Some(offset);
             }
             Property::Position => self.position = value.vec2()?,
-            Property::PathStart | Property::PathSegments => {
+            Property::PathSegments => {
                 let Geometry::Path {
                     start,
                     segments,
@@ -1148,18 +1148,10 @@ impl Element {
                 else {
                     return Err(format!("{} has no path geometry", self.id));
                 };
-                if property == Property::PathStart {
-                    let next = value.vec2()?;
-                    if next != *start {
-                        *bounds = math::path::bounds(&math::path::build(next, segments, *closed)?);
-                        *start = next;
-                    }
-                } else {
-                    let next = math::path::parse(&value)?;
-                    if next != **segments {
-                        *bounds = math::path::bounds(&math::path::build(*start, &next, *closed)?);
-                        *segments = Arc::new(next);
-                    }
+                let next = math::path::parse(&value)?;
+                if next != **segments {
+                    *bounds = math::path::bounds(&math::path::build(*start, &next, *closed)?);
+                    *segments = Arc::new(next);
                 }
             }
             Property::Rotation => {

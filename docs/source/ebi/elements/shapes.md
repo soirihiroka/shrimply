@@ -11,7 +11,7 @@ Path(start = [-52pt, -24pt], segments = [
 
 Path(position = [95pt, 0pt], start = [24pt, 0pt],
     segments = [{center = [0pt, 0pt], sweep = 360deg}],
-    closed = True, fill = "purple3")
+    closed = true, fill = "purple3")
 ```
 
 An open path uses a 1pt stroke by default. Set `width` to change it. A closed path joins its first and last points and fills the enclosed area unless you set a stroke width. `cap` accepts `"butt"` (default), `"round"`, or `"square"`. `join` accepts `"round"` (default), `"bevel"`, or `"miter"`.
