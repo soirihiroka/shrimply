@@ -35,9 +35,13 @@ impl AndroidOutput {
         frame: &GeneratedFrame,
         extent: CanvasExtent,
         premultiplied: bool,
+        recording: Option<(ika::gpu::canvas::Canvas, Region)>,
         mut upload: impl FnMut(&VideoFrame, &HardwareInput, Option<SyncFd>) -> Result<SyncFd, String>,
     ) -> Result<(&HardwareOutput, Region, SyncFd), String> {
-        let recording = frame.record_canvas(extent)?;
+        let recording = match recording {
+            Some(recording) => Some(recording),
+            None => frame.record_canvas(extent)?,
+        };
         let region = recording.as_ref().map_or_else(
             || Region::full(generated::size(frame.render_size)),
             |(_, region)| *region,

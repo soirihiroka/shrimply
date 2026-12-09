@@ -444,6 +444,7 @@ impl Compositor {
                 continue;
             }
             let mut generated_region = None;
+            let mut generated_sampling = None;
             #[cfg(target_os = "android")]
             let mut opaque_live = false;
             let buffer = match &layer.source {
@@ -491,7 +492,7 @@ impl Compositor {
                         viewport_canvases.is_none_or(|canvases| canvases[index])
                             && frame.canvas_bounds_supported(),
                     );
-                    let (buffer, region) = ebi::render_generated(
+                    let (buffer, region, sampling) = ebi::render_generated(
                         &mut self.renderer,
                         &mut self.ebi_gpu,
                         frame,
@@ -499,6 +500,7 @@ impl Compositor {
                         submissions,
                     )?;
                     generated_region = (extent != CanvasExtent::Full).then_some(region);
+                    generated_sampling = sampling;
                     buffer
                 }
                 Source::Background(uniforms) => {
@@ -529,7 +531,7 @@ impl Compositor {
                     &mut self.used_layered_sources,
                     submissions,
                     |renderer, frame, submissions| {
-                        let (buffer, region) = ebi::render_generated(
+                        let (buffer, region, _) = ebi::render_generated(
                             renderer,
                             &mut self.ebi_gpu,
                             frame,
@@ -572,6 +574,10 @@ impl Compositor {
             let rendered = if let Some(region) = generated_region {
                 let mut parameters = layer.parameters;
                 shrimply_render_core::place_canvas_region(&mut parameters, region);
+                if let Some(inverse) = generated_sampling {
+                    parameters.inverse *= inverse;
+                    parameters.sample_method = shrimply_render_core::VideoSampleMethod::Bilinear;
+                }
                 parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
                 (parameters, buffer)
             } else {

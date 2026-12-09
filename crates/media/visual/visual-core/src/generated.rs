@@ -68,6 +68,7 @@ pub enum CanvasExtent {
     Full,
     Tight,
     Tiled,
+    LocalRaster,
 }
 
 pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
@@ -78,20 +79,67 @@ impl GeneratedFrame {
     }
 
     pub fn canvas_key(&self, extent: CanvasExtent) -> Option<CanvasKey> {
+        let transform = self.canvas_transform()?;
+        self.canvas_key_at(extent, transform)
+    }
+
+    pub fn canvas_transform(&self) -> Option<panko::Mat3> {
+        match self.operations.as_slice() {
+            [] => Some(panko::Mat3::IDENTITY),
+            [VectorOperation::Canvas(Operation::Transform(matrix))] => Some(*matrix),
+            _ => None,
+        }
+    }
+
+    pub fn canvas_key_at(&self, extent: CanvasExtent, transform: panko::Mat3) -> Option<CanvasKey> {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
-        let transform = match self.operations.as_slice() {
-            [] => panko::Mat3::IDENTITY,
-            [VectorOperation::Canvas(Operation::Transform(matrix))] => *matrix,
-            _ => return None,
-        };
+        let content = visual.cache_key()?;
+        if extent == CanvasExtent::LocalRaster
+            && !matches!(
+                &content,
+                CanvasContentKey::Shape(_) | CanvasContentKey::Text(_)
+            )
+        {
+            return None;
+        }
         Some(CanvasKey {
-            content: visual.cache_key()?,
+            content,
             dimensions: [size(self.render_size), size(self.canvas_size)],
             transform: transform.to_cols_array().map(f32::to_bits),
             extent,
         })
+    }
+
+    pub fn record_local_canvas(
+        &self,
+        transform: panko::Mat3,
+    ) -> Result<Option<(Canvas, Region)>, String> {
+        let Source::Canvas(visual) = &self.visual else {
+            return Ok(None);
+        };
+        let canvas = visual.record(
+            self.render_size,
+            self.canvas_size,
+            &[Operation::Transform(transform).into()],
+        )?;
+        let Some(region) = canvas.content_region()? else {
+            return Ok(None);
+        };
+        let size = canvas.size();
+        // A transparent texel around the complete source protects filtering.
+        // Fall back to the original vector when the local raster would crop it.
+        if (0..2).any(|axis| {
+            region.origin[axis] == 0 || region.origin[axis] + region.size[axis] >= size[axis]
+        }) {
+            return Ok(None);
+        }
+        let region = Region {
+            origin: region.origin.map(|value| value - 1),
+            size: region.size.map(|value| value + 2),
+        };
+        Ok(Some((canvas, region)))
     }
 
     pub fn record_canvas(&self, extent: CanvasExtent) -> Result<Option<(Canvas, Region)>, String> {

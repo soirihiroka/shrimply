@@ -98,6 +98,38 @@ pub fn resize_playback_canvas(
     true
 }
 
+/// Map a preview pixel back into a reusable local raster for rigid rotation.
+pub fn rigid_preview_sampling(
+    transform: panko::Mat3,
+    authored: [u32; 2],
+    preview: [u32; 2],
+) -> Option<(panko::Mat3, panko::Mat3)> {
+    use panko::{Mat3, Vec2};
+    let x = transform.x_axis.truncate();
+    let y = transform.y_axis.truncate();
+    const RIGID_TOLERANCE: f32 = 0.001;
+    if !transform.is_finite()
+        || authored.contains(&0)
+        || preview.contains(&0)
+        || transform.z_axis.z != 1.
+        || transform.x_axis.z != 0.
+        || transform.y_axis.z != 0.
+        || x.y.abs() < RIGID_TOLERANCE
+        || (x.length_squared() - 1.).abs() > RIGID_TOLERANCE
+        || (y.length_squared() - 1.).abs() > RIGID_TOLERANCE
+        || x.dot(y).abs() > RIGID_TOLERANCE
+        || x.perp_dot(y) <= 0.
+    {
+        return None;
+    }
+    let viewport_scale = Vec2::from_array(preview.map(|side| side as f32))
+        / Vec2::from_array(authored.map(|side| side as f32));
+    let local = Mat3::from_translation(Vec2::splat(4.) / viewport_scale);
+    let viewport = Mat3::from_scale(viewport_scale);
+    let inverse = viewport * local * transform.inverse() * viewport.inverse();
+    Some((local, inverse))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +140,24 @@ mod tests {
     };
     use shrimply_property_model::timeline_value::TimelineValue;
     use shrimply_visual_core::generated::CanvasExtent;
+
+    #[test]
+    fn playback_rigid_vectors_sample_the_retained_raster_in_viewport_coordinates() {
+        use panko::{Mat3, Vec2};
+        let transform = Mat3::from_translation(Vec2::new(530., 220.)) * Mat3::from_angle(0.16);
+        let preview_scale = Mat3::from_scale(Vec2::new(0.5, 0.25));
+        let (base, inverse) = rigid_preview_sampling(transform, [1920, 1080], [960, 270]).unwrap();
+        let point = Vec2::new(27., 45.);
+        let expected = (preview_scale * base).transform_point2(point);
+        let destination = (preview_scale * transform).transform_point2(point);
+        assert!(
+            inverse
+                .transform_point2(destination)
+                .abs_diff_eq(expected, 0.0001)
+        );
+        let scaled = transform * Mat3::from_scale(Vec2::new(1.5, 1.));
+        assert!(rigid_preview_sampling(scaled, [1920, 1080], [960, 270]).is_none());
+    }
 
     #[test]
     fn playback_retains_static_shapes_and_replaces_them_at_a_cut() {
