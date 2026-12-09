@@ -188,14 +188,14 @@ struct Main {
             close(frame(probe.row).width, idle.width, "typing preserves toolbar width")
             close(frame(probe.row).midX, idle.midX, "typing preserves toolbar position")
             close(frame(probe.field).midY, frame(probe.settings).midY, "field and settings vertical center")
-            close(frame(probe.field).width, idleName.width, "editor fills title slot")
+            close(probe.field.alignmentRect(forFrame: probe.field.frame).width, idleName.width, "editor fits the title slot")
         }
+        try capture(window, "editing")
         let manager = editor.layoutManager!
         manager.ensureLayout(for: editor.textContainer!)
         var lines = 0
         manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, _, _, _, _ in lines += 1 }
         precondition(lines == 1, "Field editor wrapped to \(lines) lines")
-        try capture(window, "editing")
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         wait()
         precondition(probe.committed.isEmpty && probe.label.title == "Minecraft")
