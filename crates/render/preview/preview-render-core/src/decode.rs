@@ -261,7 +261,7 @@ fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBack
     }
     #[cfg(any(target_os = "linux", windows))]
     {
-        ika_video_render::decoder_backend(_parameters)
+        ika_video_render::decoder_backend(Some(_parameters))
     }
     #[cfg(target_os = "macos")]
     {

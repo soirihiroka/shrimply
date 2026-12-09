@@ -21,7 +21,7 @@ impl Drop for FrameLock {
 }
 
 pub fn decoder_backend(
-    parameters: &ffmpeg::codec::Parameters,
+    parameters: Option<&ffmpeg::codec::Parameters>,
 ) -> Result<ika_video::DecoderBackend, String> {
     let device = Device::get()?;
     if let Some(nvdec) = &device.nvdec {
@@ -31,10 +31,10 @@ pub fn decoder_backend(
         let retained = unsafe { ika_video::HardwareDevice::retain(device.va) }?;
         return Ok(ika_video::DecoderBackend::Hardware(retained));
     }
-    let operation = match parameters.id() {
-        ffmpeg::codec::Id::H264 => vk::VideoCodecOperationFlagsKHR::DECODE_H264,
-        ffmpeg::codec::Id::HEVC => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
-        ffmpeg::codec::Id::AV1 => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
+    let operation = match parameters.map(ffmpeg::codec::Parameters::id) {
+        Some(ffmpeg::codec::Id::H264) => vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+        Some(ffmpeg::codec::Id::HEVC) => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+        Some(ffmpeg::codec::Id::AV1) => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
         _ => return Ok(ika_video::DecoderBackend::Software),
     };
     let device_context = unsafe { &*(*device.vulkan).data.cast::<sys::AVHWDeviceContext>() };
