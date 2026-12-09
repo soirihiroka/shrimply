@@ -118,7 +118,7 @@ internal fun ScopesPane(timeline: TimelineSession, parade: Boolean, onMode: (Boo
         }
     }
     val label = tr("RGB color scope")
-    Box(modifier.semantics { contentDescription = label }
+    Box(modifier.background(Color.Black).semantics { contentDescription = label }
         .contextClick(PointerEventPass.Initial) { menu = it to false }
         .pointerInput(inputSource) {
             detectTapGestures(onLongPress = { menu = it to NativeLayout.menuUsesBottomSheet(inputSource.value) })

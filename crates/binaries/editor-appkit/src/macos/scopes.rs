@@ -6,10 +6,10 @@ use ika::gpu::{
 };
 use objc2::{MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
-    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer,
-    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSView,
+    NSBox, NSBoxType, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSGestureRecognizerState, NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem,
+    NSPressGestureRecognizer, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSTitlePosition, NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
 use shrimply_components_core::layout::{
@@ -38,7 +38,7 @@ struct Drawing {
     plot: Waveform,
     input: Option<(PreviewTexture, TextureView)>,
     mode: Option<Mode>,
-    presented: Option<([u32; 2], panko::Color)>,
+    presented: Option<[u32; 2]>,
 }
 
 impl Scopes {
@@ -81,7 +81,14 @@ impl Scopes {
             .splitView()
             .setDividerStyle(NSSplitViewDividerStyle::Thin);
         let video = layout::split_item(viewer, mtm);
-        let item = layout::split_item(&view, mtm);
+        let background = NSBox::new(mtm);
+        background.setBoxType(NSBoxType::Custom);
+        background.setTitlePosition(NSTitlePosition::NoTitle);
+        background.setBorderWidth(0.0);
+        background.setContentViewMargins(NSSize::ZERO);
+        background.setFillColor(&NSColor::blackColor());
+        background.setContentView(Some(&view));
+        let item = layout::split_item(&background, mtm);
         item.setCanCollapse(true);
         item.setHoldingPriority(NSLayoutPriorityDefaultHigh);
         item.setCollapseBehavior(
@@ -293,15 +300,14 @@ impl Scopes {
             drawing.mode = Some(mode);
             drawing.presented = None;
         }
-        let background = shrimply_cross_ui_theme::current().view_bg;
-        if drawing.presented != Some((size, background)) {
+        if drawing.presented != Some(size) {
             let layer = drawing.renderer.layer();
             layer.setContentsScale(scale);
             layer.setDrawableSize(NSSize::new(size[0].into(), size[1].into()));
             let canvas = Canvas::new(size);
             drawing.plot.draw(&canvas);
-            if drawing.renderer.present(&canvas, background)? {
-                drawing.presented = Some((size, background));
+            if drawing.renderer.present(&canvas, Waveform::BACKGROUND)? {
+                drawing.presented = Some(size);
             }
         }
         Ok(())

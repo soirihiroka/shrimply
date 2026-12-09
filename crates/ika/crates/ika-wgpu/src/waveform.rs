@@ -42,6 +42,8 @@ pub struct Waveform {
 }
 
 impl Waveform {
+    pub const BACKGROUND: panko::Color = panko::Color::BLACK;
+
     const COLUMNS: u32 = 768;
     const LEVELS: u32 = 256;
 
@@ -180,7 +182,7 @@ impl Waveform {
         Ok(())
     }
 
-    /// Premultiplied traces and grid, ready to composite over a themed panel.
+    /// Premultiplied traces and grid for compositing over the scope background.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.output
     }
