@@ -12,7 +12,7 @@ use shrimply_project_document::project::{
     Project, default_playback_speed, fraction_denominator, fraction_numerator,
 };
 
-use super::output::{self, OutputState, PlaybackWindow};
+use super::output::{self, OutputState, PlaybackWindow, Transport};
 use super::streaming::{self, AudioRenderSession, AudioSourceKey};
 
 const CHUNK_MS: u64 = 80;
@@ -26,12 +26,11 @@ pub(super) enum AudioCommand {
     PlayFrom {
         frame: u64,
         speed: Fraction,
-        generation: u64,
+        transport: Arc<Transport>,
     },
     Preview {
         frame: u64,
-        frames: usize,
-        generation: u64,
+        transport: Arc<Transport>,
     },
     Pause,
     Stop,
@@ -46,14 +45,13 @@ enum FillMode {
     },
     Preview {
         frame: u64,
-        frames: usize,
     },
 }
 
 struct WorkerState {
     project: Project,
     sessions: HashMap<AudioSourceKey, AudioRenderSession>,
-    generation: u64,
+    transport: Option<Arc<Transport>>,
     mode: FillMode,
     sample_rate: u32,
     playback_speed: Fraction,
@@ -79,7 +77,7 @@ fn worker_loop(
     let mut state = WorkerState {
         project,
         sessions: HashMap::new(),
-        generation: 0,
+        transport: None,
         mode: FillMode::Idle,
         sample_rate,
         playback_speed: default_playback_speed(),
@@ -90,7 +88,7 @@ fn worker_loop(
         if matches!(state.mode, FillMode::Idle) {
             match command_rx.recv() {
                 Ok(command) => {
-                    if handle_command(command, &mut state, &shared) {
+                    if handle_command(command, &mut state) {
                         return;
                     }
                 }
@@ -99,19 +97,17 @@ fn worker_loop(
         }
 
         while let Ok(command) = command_rx.try_recv() {
-            if handle_command(command, &mut state, &shared) {
+            if handle_command(command, &mut state) {
                 return;
             }
         }
 
         match state.mode {
             FillMode::Idle => {}
-            FillMode::Preview { frame, frames } => {
-                match fill_preview(&mut state, &shared, frame, frames) {
-                    Ok(()) => state.mode = FillMode::Idle,
-                    Err(error) => fail_playback(&mut state, &shared, error),
-                }
-            }
+            FillMode::Preview { frame } => match fill_preview(&mut state, &shared, frame) {
+                Ok(()) => state.mode = FillMode::Idle,
+                Err(error) => fail_playback(&mut state, &shared, error),
+            },
             FillMode::Play {
                 next_output_frame,
                 next_timeline_frame,
@@ -132,11 +128,12 @@ fn worker_loop(
     }
 }
 
-fn handle_command(command: AudioCommand, state: &mut WorkerState, shared: &OutputState) -> bool {
+fn handle_command(command: AudioCommand, state: &mut WorkerState) -> bool {
     match command {
         AudioCommand::SetProject(project) => {
             state.project = *project;
             streaming::retain_project_sessions(&state.project, &mut state.sessions);
+            state.transport = None;
             state.tempo = None;
             state.mode = FillMode::Idle;
             false
@@ -144,30 +141,25 @@ fn handle_command(command: AudioCommand, state: &mut WorkerState, shared: &Outpu
         AudioCommand::PlayFrom {
             frame,
             speed,
-            generation,
+            transport,
         } => {
-            clear_window(state, shared, generation);
+            state.transport = Some(transport);
+            state.tempo = None;
             state.playback_speed = speed;
-            state.mode = if shared.playing.load(Ordering::SeqCst) {
-                FillMode::Play {
-                    next_output_frame: frame,
-                    next_timeline_frame: frame,
-                }
-            } else {
-                FillMode::Idle
+            state.mode = FillMode::Play {
+                next_output_frame: frame,
+                next_timeline_frame: frame,
             };
             false
         }
-        AudioCommand::Preview {
-            frame,
-            frames,
-            generation,
-        } => {
-            clear_window(state, shared, generation);
-            state.mode = FillMode::Preview { frame, frames };
+        AudioCommand::Preview { frame, transport } => {
+            state.transport = Some(transport);
+            state.tempo = None;
+            state.mode = FillMode::Preview { frame };
             false
         }
         AudioCommand::Pause => {
+            state.transport = None;
             state.tempo = None;
             state.mode = FillMode::Idle;
             false
@@ -176,32 +168,19 @@ fn handle_command(command: AudioCommand, state: &mut WorkerState, shared: &Outpu
     }
 }
 
-fn fill_preview(
-    state: &mut WorkerState,
-    shared: &OutputState,
-    frame: u64,
-    frames: usize,
-) -> Result<(), String> {
-    let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
-    if frame >= duration_frames
-        || frames == 0
-        || state.generation != shared.generation.load(Ordering::SeqCst)
-    {
+fn fill_preview(state: &mut WorkerState, shared: &OutputState, frame: u64) -> Result<(), String> {
+    let transport = state.transport.as_ref().expect("active audio preview");
+    if !transport.active.load(Ordering::Acquire) {
         return Ok(());
     }
-    let frames = frames.min(duration_frames.saturating_sub(frame) as usize);
     let samples = streaming::mix_project_range_result(
         &state.project,
         &mut state.sessions,
         frame,
-        frames,
+        transport.end_frame.saturating_sub(frame) as usize,
         state.sample_rate,
     )?;
-    store_chunk(state, shared, frame, samples);
-
-    if state.generation == shared.generation.load(Ordering::SeqCst) {
-        shared.previewing.store(true, Ordering::SeqCst);
-    }
+    store_chunk(state.sample_rate, shared, transport, frame, samples);
     Ok(())
 }
 
@@ -212,32 +191,20 @@ fn fill_play(
     next_timeline_frame: u64,
     command_rx: &Receiver<AudioCommand>,
 ) -> Result<ControlFlow<(), FillMode>, String> {
-    if !shared.playing.load(Ordering::SeqCst)
-        || state.generation != shared.generation.load(Ordering::SeqCst)
-    {
+    let transport = state.transport.as_ref().expect("active audio playback");
+    if !transport.active.load(Ordering::Acquire) {
         return Ok(ControlFlow::Continue(FillMode::Idle));
     }
 
-    let cursor = shared.cursor_frame.load(Ordering::SeqCst);
+    let cursor = transport.cursor_frame.load(Ordering::Acquire);
     let lookahead_frames = frames_for_ms(state.sample_rate, LOOKAHEAD_MS) as u64;
-    let playback_end = shared.playback_end_frame.load(Ordering::SeqCst);
+    let playback_end = transport.end_frame;
     let fill_until = cursor.saturating_add(lookahead_frames).min(playback_end);
-    let (next_output_frame, next_timeline_frame) = if cursor > next_output_frame {
-        (
-            cursor,
-            next_timeline_frame.saturating_add(scaled_frame_count(
-                cursor.saturating_sub(next_output_frame) as usize,
-                state.playback_speed,
-            ) as u64),
-        )
-    } else {
-        (next_output_frame, next_timeline_frame)
-    };
     let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
     if next_output_frame >= fill_until || next_timeline_frame >= duration_frames {
         match command_rx.recv_timeout(Duration::from_millis(IDLE_WAIT_MS)) {
             Ok(command) => {
-                if handle_command(command, state, shared) {
+                if handle_command(command, state) {
                     return Ok(ControlFlow::Break(()));
                 }
             }
@@ -283,7 +250,13 @@ fn fill_play(
         state.tempo = None;
     }
     let delivered = (samples.len() / super::CHANNELS) as u64;
-    store_chunk(state, shared, next_output_frame, samples);
+    store_chunk(
+        state.sample_rate,
+        shared,
+        transport,
+        next_output_frame,
+        samples,
+    );
 
     Ok(ControlFlow::Continue(FillMode::Play {
         next_output_frame: next_output_frame.saturating_add(delivered),
@@ -291,33 +264,25 @@ fn fill_play(
     }))
 }
 
-fn clear_window(state: &mut WorkerState, shared: &OutputState, generation: u64) {
-    state.tempo = None;
-    state.generation = generation;
-    let mut next = PlaybackWindow::new();
-    next.clear(state.generation);
-    match shared.window.write() {
-        Ok(mut window) => *window = Arc::new(next),
-        Err(error) => *error.into_inner() = Arc::new(next),
+fn store_chunk(
+    sample_rate: u32,
+    shared: &OutputState,
+    transport: &Arc<Transport>,
+    start_frame: u64,
+    samples: Vec<f32>,
+) {
+    if samples.is_empty() || !transport.active.load(Ordering::Acquire) {
+        return;
     }
-}
-
-fn store_chunk(state: &WorkerState, shared: &OutputState, start_frame: u64, samples: Vec<f32>) {
-    let cursor = shared.cursor_frame.load(Ordering::SeqCst);
-    let keep_before = cursor.saturating_sub(frames_for_ms(state.sample_rate, LOOKBEHIND_MS) as u64);
-    let max_frames = frames_for_ms(state.sample_rate, MAX_WINDOW_MS);
+    let cursor = transport.cursor_frame.load(Ordering::Acquire);
+    let keep_before = cursor.saturating_sub(frames_for_ms(sample_rate, LOOKBEHIND_MS) as u64);
+    let max_frames = frames_for_ms(sample_rate, MAX_WINDOW_MS);
     let current = match shared.window.read() {
         Ok(window) => window.clone(),
         Err(error) => error.into_inner().clone(),
     };
     let mut next = (*current).clone();
-    next.store_chunk(
-        state.generation,
-        start_frame,
-        samples,
-        keep_before,
-        max_frames,
-    );
+    next.store_chunk(transport, start_frame, samples, keep_before, max_frames);
     match shared.window.write() {
         Ok(mut window) => *window = Arc::new(next),
         Err(error) => *error.into_inner() = Arc::new(next),
@@ -325,8 +290,14 @@ fn store_chunk(state: &WorkerState, shared: &OutputState, start_frame: u64, samp
 }
 
 fn fail_playback(state: &mut WorkerState, shared: &OutputState, error: String) {
-    let message = format!("Audio rendering failed: {error}");
-    output::fail_output(message, shared);
+    if let Some(transport) = state.transport.take() {
+        output::fail_output(
+            format!("Audio rendering failed: {error}"),
+            shared,
+            Some(&transport),
+        );
+    }
+    state.tempo = None;
     state.mode = FillMode::Idle;
 }
 

@@ -12,7 +12,7 @@ const STREAM_INIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct PlaybackWindow {
-    generation: u64,
+    transport: Option<Arc<Transport>>,
     start_frame: u64,
     samples: Vec<f32>,
 }
@@ -29,46 +29,63 @@ pub(super) struct PlaybackFailure {
 pub(super) struct OutputState {
     pub(super) window: SharedPlaybackWindow,
     pub(super) shutting_down: Arc<AtomicBool>,
-    pub(super) requested: Arc<AtomicBool>,
-    pub(super) playing: Arc<AtomicBool>,
-    pub(super) previewing: Arc<AtomicBool>,
-    pub(super) cursor_frame: Arc<AtomicU64>,
-    pub(super) preview_end_frame: Arc<AtomicU64>,
+    pub(super) transport: Arc<Mutex<Option<Arc<Transport>>>>,
     pub(super) duration_frames: Arc<AtomicU64>,
-    pub(super) playback_end_frame: Arc<AtomicU64>,
-    pub(super) generation: Arc<AtomicU64>,
     pub(super) output_channels: usize,
     pub(super) levels: SharedAudioLevels,
     pub(super) failure: Arc<Mutex<Option<PlaybackFailure>>>,
     pub(super) recoverable_error_log: Arc<Mutex<Option<Instant>>>,
 }
 
+/// Each playback or audition owns its output cursor. A callback from a
+/// previous window can only advance or stop that window's transport.
+pub(super) struct Transport {
+    pub(super) active: AtomicBool,
+    pub(super) cursor_frame: AtomicU64,
+    pub(super) end_frame: u64,
+}
+
 impl OutputState {
-    pub(super) fn begin_transport(&self) -> u64 {
-        self.requested.store(false, Ordering::SeqCst);
-        self.generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1)
+    pub(super) fn begin_transport(&self, start_frame: u64, end_frame: u64) -> Arc<Transport> {
+        let transport = Arc::new(Transport {
+            active: AtomicBool::new(true),
+            cursor_frame: AtomicU64::new(start_frame),
+            end_frame,
+        });
+        let mut current = self
+            .transport
+            .lock()
+            .expect("audio transport lock poisoned");
+        if let Some(old) = current.replace(transport.clone()) {
+            old.active.store(false, Ordering::Release);
+        }
+        transport
+    }
+
+    pub(super) fn stop_transport(&self) {
+        if let Some(transport) = self
+            .transport
+            .lock()
+            .expect("audio transport lock poisoned")
+            .take()
+        {
+            transport.active.store(false, Ordering::Release);
+        }
     }
 }
 
 impl PlaybackWindow {
     pub(super) fn new() -> Self {
         Self {
-            generation: 0,
+            transport: None,
             start_frame: 0,
             samples: Vec::new(),
         }
     }
 
-    pub(super) fn clear(&mut self, generation: u64) {
-        self.generation = generation;
-        self.samples.clear();
-    }
-
     pub(super) fn store_chunk(
         &mut self,
-        generation: u64,
+        transport: &Arc<Transport>,
         start_frame: u64,
         samples: Vec<f32>,
         keep_before_frame: u64,
@@ -78,8 +95,12 @@ impl PlaybackWindow {
             return;
         }
 
-        if self.generation != generation || self.samples.is_empty() {
-            self.generation = generation;
+        if self
+            .transport
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, transport))
+        {
+            self.transport = Some(transport.clone());
             self.start_frame = start_frame;
             self.samples = samples;
         } else {
@@ -197,15 +218,25 @@ pub(super) fn build_stream(
 
 fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: impl Fn(f32) -> T) {
     let window = playback_window(output_state);
+    let transport = window.transport.as_deref();
+    let mut cursor = transport.map_or(0, |transport| {
+        transport.cursor_frame.load(Ordering::Acquire)
+    });
     let mut peaks = [0.; CHANNELS];
     for frame in output.chunks_mut(output_state.output_channels) {
-        let (left, right) = next_frame(output_state, &window);
+        let (left, right) = next_frame(&window, &mut cursor);
         write_frame(frame, left, right, &convert);
         for (peak, sample) in peaks.iter_mut().zip([left, right]) {
             let sample = sample.abs();
             if sample.is_finite() && sample > *peak {
                 *peak = sample;
             }
+        }
+    }
+    if let Some(transport) = transport {
+        transport.cursor_frame.store(cursor, Ordering::Release);
+        if cursor >= transport.end_frame {
+            transport.active.store(false, Ordering::Release);
         }
     }
     output_state.levels.record(peaks);
@@ -218,42 +249,17 @@ fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
     }
 }
 
-fn next_frame(output_state: &OutputState, window: &PlaybackWindow) -> (f32, f32) {
-    if !output_state.requested.load(Ordering::SeqCst)
-        || window.generation != output_state.generation.load(Ordering::SeqCst)
+fn next_frame(window: &PlaybackWindow, cursor: &mut u64) -> (f32, f32) {
+    if let Some(transport) = &window.transport
+        && transport.active.load(Ordering::Acquire)
+        && *cursor < transport.end_frame
+        && let Some(samples) = window.sample_at(*cursor)
     {
-        return (0.0, 0.0);
-    }
-    let playing = output_state.playing.load(Ordering::SeqCst);
-    let previewing = output_state.previewing.load(Ordering::SeqCst);
-    if !playing && !previewing {
-        return (0.0, 0.0);
-    }
-
-    let frame = output_state.cursor_frame.load(Ordering::SeqCst);
-    let end_frame = if playing {
-        output_state.playback_end_frame.load(Ordering::SeqCst)
+        *cursor += 1;
+        samples
     } else {
-        output_state.preview_end_frame.load(Ordering::SeqCst)
-    };
-    if frame >= end_frame {
-        output_state.requested.store(false, Ordering::SeqCst);
-        output_state.playing.store(false, Ordering::SeqCst);
-        output_state.previewing.store(false, Ordering::SeqCst);
-        return (0.0, 0.0);
+        (0.0, 0.0)
     }
-
-    let Some(samples) = window.sample_at(frame) else {
-        return (0.0, 0.0);
-    };
-    if output_state
-        .cursor_frame
-        .compare_exchange(frame, frame + 1, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return (0.0, 0.0);
-    }
-    samples
 }
 
 fn write_frame<T: Copy>(frame: &mut [T], left: f32, right: f32, convert: impl Fn(f32) -> T) {
@@ -288,21 +294,36 @@ fn handle_output_error(error: cpal::Error, output_state: &OutputState) {
         }
         return;
     }
-    fail_output(format!("Audio output failed: {error}"), output_state);
+    fail_output(format!("Audio output failed: {error}"), output_state, None);
 }
 
-pub(super) fn fail_output(message: String, output_state: &OutputState) {
+pub(super) fn fail_output(
+    message: String,
+    output_state: &OutputState,
+    expected: Option<&Arc<Transport>>,
+) {
     let mut failure = output_state
         .failure
         .lock()
         .expect("audio failure lock poisoned");
-    if failure.is_some() || output_state.shutting_down.load(Ordering::SeqCst) {
+    if failure.is_some() || output_state.shutting_down.load(Ordering::Acquire) {
+        return;
+    }
+    let mut current = output_state
+        .transport
+        .lock()
+        .expect("audio transport lock poisoned");
+    if let Some(expected) = expected
+        && current
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(expected, active))
+    {
         return;
     }
     tracing::error!("{message}");
-    let requested = output_state.requested.swap(false, Ordering::SeqCst);
-    output_state.playing.store(false, Ordering::SeqCst);
-    output_state.previewing.store(false, Ordering::SeqCst);
+    let requested = current
+        .take()
+        .is_some_and(|transport| transport.active.swap(false, Ordering::AcqRel));
     *failure = Some(PlaybackFailure { message, requested });
 }
 
@@ -313,36 +334,39 @@ mod tests {
     #[test]
     fn playback_output_stops_at_its_own_endpoint_and_discards_old_audio() {
         for end in [3, 12] {
-            let mut window = PlaybackWindow::new();
             let state = OutputState {
-                window: Arc::new(RwLock::new(Arc::new(window.clone()))),
+                window: Arc::new(RwLock::new(Arc::new(PlaybackWindow::new()))),
                 shutting_down: Arc::default(),
-                requested: Arc::new(AtomicBool::new(true)),
-                playing: Arc::new(AtomicBool::new(true)),
-                previewing: Arc::default(),
-                cursor_frame: Arc::default(),
-                preview_end_frame: Arc::default(),
+                transport: Arc::default(),
                 duration_frames: Arc::new(AtomicU64::new(6)),
-                playback_end_frame: Arc::new(AtomicU64::new(end)),
-                generation: Arc::default(),
                 output_channels: 2,
                 levels: Arc::default(),
                 failure: Arc::default(),
                 recoverable_error_log: Arc::default(),
             };
-            window.store_chunk(0, 0, vec![1.0; end as usize * CHANNELS], 0, 12);
-            let generation = state.begin_transport();
-            state.requested.store(true, Ordering::SeqCst);
-            assert_eq!(next_frame(&state, &window), (0.0, 0.0));
-            assert_eq!(state.cursor_frame.load(Ordering::SeqCst), 0);
+            let old = state.begin_transport(0, 3);
+            let mut window = PlaybackWindow::new();
+            window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
+            let active = state.begin_transport(0, end);
+            fail_output("stale worker error".into(), &state, Some(&old));
+            assert!(state.failure.lock().unwrap().is_none());
+            let mut cursor = 0;
+            assert_eq!(next_frame(&window, &mut cursor), (0.0, 0.0));
+            assert_eq!(cursor, 0);
+            assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
 
-            window.store_chunk(generation, 0, vec![0.5; end as usize * CHANNELS], 0, 12);
-            for _ in 0..end {
-                assert_eq!(next_frame(&state, &window), (0.5, 0.5));
-            }
-            assert_eq!(next_frame(&state, &window), (0.0, 0.0));
-            assert_eq!(state.cursor_frame.load(Ordering::SeqCst), end);
-            assert!(!state.playing.load(Ordering::SeqCst));
+            window.store_chunk(&active, 0, vec![0.5; end as usize * CHANNELS], 0, 12);
+            *state.window.write().unwrap() = Arc::new(window);
+            let mut hardware = vec![f32::NAN; (end as usize + 1) * CHANNELS];
+            write_output(&mut hardware, &state, |sample| sample);
+            assert_eq!(hardware[end as usize * CHANNELS..], [0.0, 0.0]);
+            assert!(
+                hardware[..end as usize * CHANNELS]
+                    .iter()
+                    .all(|sample| *sample == 0.5)
+            );
+            assert_eq!(active.cursor_frame.load(Ordering::Acquire), end);
+            assert!(!active.active.load(Ordering::Acquire));
         }
     }
 }
