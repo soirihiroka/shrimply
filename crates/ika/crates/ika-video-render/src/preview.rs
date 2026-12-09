@@ -76,7 +76,7 @@ impl SharedImage {
             &self.native,
             buffer,
             ready,
-            Some(done),
+            done,
         )?);
         self.acquire(device, queue)
     }
@@ -86,8 +86,7 @@ impl SharedImage {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(u64, u64), String> {
-        let ready = self.webgpu.release_after_rendering(device, queue)?;
-        let done = self.webgpu.reserve_transfer_completion()?;
+        let (ready, done) = self.webgpu.release_for_transfer(device, queue)?;
         self.available = Some(done);
         Ok((ready, done))
     }

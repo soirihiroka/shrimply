@@ -8,7 +8,7 @@ use shrimply_gpu_vulkan::ExportedFrame;
 use std::os::fd::{AsRawFd, IntoRawFd};
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 /// A persistent import of a WGPU render target on the same physical GPU.
 pub struct ExternalImage {
@@ -256,24 +256,54 @@ impl Renderer {
 
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
+        let (output, transfer) = self.read_external(source, value, None)?;
+        transfer.wait()?;
+        Ok(output)
+    }
+
+    pub fn copy_external_async(
+        &mut self,
+        source: &Rc<ExternalImage>,
+        ready: u64,
+        done: u64,
+    ) -> Result<Buffer, String> {
+        self.retire_native_transfers()?;
+        let (output, mut transfer) = self.read_external(source, ready, Some(done))?;
+        transfer._external_image = Some(source.clone());
+        self.native_transfers.push_back(transfer);
+        Ok(output)
+    }
+
+    fn read_external(
+        &self,
+        source: &ExternalImage,
+        ready: u64,
+        done: Option<u64>,
+    ) -> Result<(Buffer, Submission), String> {
         let length = (source.width as usize)
             .checked_mul(source.height as usize)
             .and_then(|count| count.checked_mul(4))
             .ok_or("External frame size overflow")?;
         let output = self.allocate(length)?;
-        self.transfer_external(source, &output, value, None, false)?
-            .wait()?;
-        Ok(output)
+        let transfer = self.transfer_external(source, &output, ready, done, false)?;
+        Ok((output, transfer))
     }
 
-    pub fn copy_to_external(
-        &self,
-        image: &ExternalImage,
-        input: &Buffer,
-        value: u64,
+    pub fn copy_video_to_external(
+        &mut self,
+        source: &Arc<shrimply_visual_frame::VideoFrame>,
+        target: &Rc<ExternalImage>,
+        ready: u64,
+        done: u64,
     ) -> Result<(), String> {
-        self.copy_to_external_async(image, input, value, None)?
-            .wait()
+        self.retire_native_transfers()?;
+        let (buffer, import) = self.import_video(source)?;
+        let mut transfer = self.copy_to_external_async(target, &buffer, ready, done)?;
+        transfer._prior.push(import);
+        transfer._external_image = Some(target.clone());
+        transfer._video_source = Some(source.clone());
+        self.native_transfers.push_back(transfer);
+        Ok(())
     }
 
     pub(crate) fn copy_to_external_async(
@@ -281,13 +311,13 @@ impl Renderer {
         image: &ExternalImage,
         input: &Buffer,
         ready: u64,
-        done: Option<u64>,
+        done: u64,
     ) -> Result<Submission, String> {
         let required = image.width as u64 * image.height as u64 * 4;
         if (input.len() as u64) < required {
             return Err("external Vulkan image input is smaller than its dimensions".into());
         }
-        self.transfer_external(image, input, ready, done, true)
+        self.transfer_external(image, input, ready, Some(done), true)
     }
 
     fn transfer_external(

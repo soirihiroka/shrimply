@@ -176,16 +176,6 @@ impl Drop for HardwareImage {
 }
 
 impl Renderer {
-    fn retire_native_transfers(&mut self) -> Result<(), String> {
-        while let Some(transfer) = self.native_transfers.front() {
-            if !transfer.completed()? {
-                break;
-            }
-            self.native_transfers.pop_front();
-        }
-        Ok(())
-    }
-
     pub fn import_rgba_hardware(
         &mut self,
         buffer: &HardwareBuffer,

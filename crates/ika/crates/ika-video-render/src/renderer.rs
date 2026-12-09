@@ -119,6 +119,10 @@ pub struct Submission {
     _resources: Vec<Buffer>,
     #[cfg(any(target_os = "linux", windows))]
     _video: Option<video_surface::MappedVideo>,
+    #[cfg(any(target_os = "linux", windows))]
+    _external_image: Option<Rc<ExternalImage>>,
+    #[cfg(any(target_os = "linux", windows))]
+    _video_source: Option<Arc<shrimply_visual_frame::VideoFrame>>,
     _prior: Vec<Submission>,
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
@@ -172,7 +176,7 @@ pub struct Renderer {
     native_samplers: HashMap<android_image::SamplerKey, Rc<android_image::Sampler>>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     native_images: VecDeque<(u64, Rc<android_image::HardwareImage>)>,
-    #[cfg(all(target_os = "android", feature = "android-media"))]
+    #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
     native_transfers: VecDeque<Submission>,
     gaussian: Option<shrimply_3dgs_vulkan::Renderer>,
     object: Option<obj::Uploaded>,
@@ -230,7 +234,7 @@ impl Renderer {
             native_samplers: HashMap::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             native_images: VecDeque::new(),
-            #[cfg(all(target_os = "android", feature = "android-media"))]
+            #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
             native_transfers: VecDeque::new(),
             gaussian: None,
             object: None,
@@ -264,6 +268,16 @@ impl Renderer {
         self.video_contexts.clear();
         #[cfg(all(target_os = "android", feature = "android-media"))]
         self.native_images.clear();
+    }
+    #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
+    fn retire_native_transfers(&mut self) -> Result<(), String> {
+        while let Some(transfer) = self.native_transfers.front() {
+            if !transfer.completed()? {
+                break;
+            }
+            self.native_transfers.pop_front();
+        }
+        Ok(())
     }
     pub fn warmup(&mut self) -> Result<(), String> {
         use shrimply_render_core::VideoSampleMethod;
@@ -468,6 +482,10 @@ impl Renderer {
             _resources: resources,
             #[cfg(any(target_os = "linux", windows))]
             _video: None,
+            #[cfg(any(target_os = "linux", windows))]
+            _external_image: None,
+            #[cfg(any(target_os = "linux", windows))]
+            _video_source: None,
             _prior: Vec::new(),
             _textures: Vec::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]

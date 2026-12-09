@@ -47,8 +47,12 @@ pub(super) struct Output {
 
 impl Output {
     fn new(uuid: [u8; 16]) -> Result<Self, String> {
+        #[cfg(target_os = "android")]
+        let native = NativeOutput::new(uuid)?;
+        #[cfg(any(target_os = "linux", windows))]
+        let native = NativeOutput::new(uuid, super::gpu::ExternalImage::new)?;
         Ok(Self {
-            native: NativeOutput::new(uuid)?,
+            native,
             canvases: CanvasCache::default(),
         })
     }
@@ -88,20 +92,7 @@ fn render_native(
 }
 
 #[cfg(any(target_os = "linux", windows))]
-struct NativeOutput {
-    renderer: shrimply_visual_core::ebi::gpu::VulkanOutput<super::gpu::ExternalImage>,
-    image: Option<super::gpu::ExternalImage>,
-}
-
-#[cfg(any(target_os = "linux", windows))]
-impl NativeOutput {
-    fn new(uuid: [u8; 16]) -> Result<Self, String> {
-        Ok(Self {
-            renderer: shrimply_visual_core::ebi::gpu::VulkanOutput::new(uuid)?,
-            image: None,
-        })
-    }
-}
+type NativeOutput = shrimply_visual_core::ebi::gpu::VulkanOutput<super::gpu::ExternalImage>;
 
 #[cfg(any(target_os = "linux", windows))]
 fn render_native(
@@ -110,30 +101,19 @@ fn render_native(
     frame: &GeneratedFrame,
     bounded: bool,
 ) -> Result<(Buffer, Region), String> {
-    use super::gpu::{ExternalImage, ImportedFrame};
-    use shrimply_visual_frame::GpuFrame;
-
-    let ((semaphore, exported), region) = match &frame.visual {
+    let ((image, ready, done), region) = match &frame.visual {
         Source::Canvas(_) => {
             let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
-            (
-                output.renderer.render_canvas_region(&canvas, region)?,
-                region,
-            )
+            (output.render_canvas_region(&canvas, region)?, region)
         }
         Source::Ebi(visual) => {
             let mut video = Vec::new();
             for input in visual.video_frames() {
-                video.push(output.renderer.import_video(
-                    input,
-                    ExternalImage::new,
-                    |target, semaphore| {
-                        let source = ImportedFrame::import(native, input.frame.clone())?;
-                        native.copy_to_external(target, &source.output, semaphore)
-                    },
-                )?);
+                video.push(output.import_video(input, |target, ready, done| {
+                    native.copy_video_to_external(&input.frame, target, ready, done)
+                })?);
             }
-            let exported = output.renderer.render(
+            let target = output.render(
                 visual,
                 frame.render_size,
                 frame.canvas_size,
@@ -142,17 +122,11 @@ fn render_native(
             )?;
             let size = frame.render_size;
             (
-                exported,
+                target,
                 Region::full([size.width.max(1), size.height.max(1)]),
             )
         }
     };
-    if let Some(exported) = exported {
-        output.image = Some(ExternalImage::new(exported)?);
-    }
-    let buffer = native.copy_external(
-        output.image.as_ref().ok_or("missing Ebi Vulkan image")?,
-        semaphore,
-    )?;
+    let buffer = native.copy_external_async(&image, ready, done)?;
     Ok((buffer, region))
 }

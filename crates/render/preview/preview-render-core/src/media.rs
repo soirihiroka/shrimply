@@ -75,9 +75,12 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
 }
 
 impl Request {
+    fn matches_source(&self, other: &Self) -> bool {
+        self.id == other.id && self.source == other.source
+    }
+
     fn matches_decode(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.source == other.source
+        self.matches_source(other)
             && self.time == other.time
             && decode_equivalent(self.accuracy, other.accuracy)
     }
@@ -311,20 +314,30 @@ impl Media {
                 .iter()
                 .zip(&self.requested)
                 .any(|(left, right)| !left.matches_decode(right));
+        let continuous = requests
+            .iter()
+            .all(|request| request.accuracy.continuous_playback());
         if changed {
-            self.error = None;
             // Continuous playback may finish its active frame. Interactive
             // seeks and quality changes supersede stale decode work immediately,
             // without dropping decoder contexts or immutable source caches.
-            if !requests
+            let was_continuous = self
+                .requested
                 .iter()
-                .all(|request| request.accuracy.continuous_playback())
-                || !self
-                    .requested
-                    .iter()
-                    .all(|request| request.accuracy.continuous_playback())
-            {
+                .all(|request| request.accuracy.continuous_playback());
+            if !continuous || !was_continuous {
                 self.shared.generation.fetch_add(1, Ordering::Relaxed);
+            }
+            // A playback clock step may be the first poll after decoding fails.
+            if !continuous
+                || !was_continuous
+                || requests.len() != self.requested.len()
+                || requests
+                    .iter()
+                    .zip(&self.requested)
+                    .any(|(next, previous)| !next.matches_source(previous))
+            {
+                self.error = None;
             }
             self.requested.clone_from(&requests);
         }
@@ -345,11 +358,7 @@ impl Media {
             })
         });
         if changed {
-            if !requests.is_empty()
-                && requests
-                    .iter()
-                    .all(|request| request.accuracy.continuous_playback())
-            {
+            if continuous && !requests.is_empty() {
                 shrimply_profiling::increment("Video media / Playback batches requested");
                 if slots.pending.is_some() {
                     shrimply_profiling::increment(

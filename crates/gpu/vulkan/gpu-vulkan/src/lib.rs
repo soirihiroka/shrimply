@@ -275,18 +275,20 @@ impl ExternalImage {
         self.acquire_after_transfer(device, queue, None)
     }
 
-    /// Reserve the timeline value the native consumer signals after releasing the image.
-    pub fn reserve_transfer_completion(&self) -> Result<u64, String> {
-        if !self.external_owner.get() {
-            return Err("Shared Vulkan image has no external transfer".into());
-        }
-        let value = self
+    /// Release the image to native Vulkan and reserve its return timeline signal.
+    pub fn release_for_transfer(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(u64, u64), String> {
+        let ready = self.release_after_rendering(device, queue)?;
+        let done = self
             .next_semaphore_value
             .get()
             .checked_add(1)
             .ok_or("Vulkan timeline semaphore overflowed")?;
-        self.next_semaphore_value.set(value);
-        Ok(value)
+        self.next_semaphore_value.set(done);
+        Ok((ready, done))
     }
 
     pub fn acquire_after_transfer(
