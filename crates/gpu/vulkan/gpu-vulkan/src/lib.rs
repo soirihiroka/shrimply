@@ -14,7 +14,7 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{HardwareInput, HardwareOutput};
+pub use android::{HardwareInput, HardwareOutput, SyncFd, SyncSemaphore};
 
 pub struct SharedContext {
     pub instance: wgpu::Instance,
@@ -126,6 +126,7 @@ fn create_context(device_uuid: [u8; vk::UUID_SIZE]) -> Result<SharedContext, Str
                     let external = [
                         ash_wgpu::android::external_memory_android_hardware_buffer::NAME,
                         ash_wgpu::ext::queue_family_foreign::NAME,
+                        ash_wgpu::khr::external_semaphore_fd::NAME,
                     ];
                     for extension in external {
                         if !args.extensions.contains(&extension) {

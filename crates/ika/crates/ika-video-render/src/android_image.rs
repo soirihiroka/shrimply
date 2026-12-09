@@ -3,8 +3,9 @@
 use super::{Buffer, DispatchBindings, Renderer, Submission, device::Device};
 use ash::vk;
 use ndk::hardware_buffer::HardwareBuffer;
+use shrimply_gpu_vulkan::{SyncFd, SyncSemaphore};
 use shrimply_visual_frame::{VideoFrame, android::AndroidFramePool};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, os::fd::OwnedFd, rc::Rc, sync::Arc};
 
 pub fn decoder_backend(
     width: u32,
@@ -177,6 +178,7 @@ impl Renderer {
             buffer,
             size,
             [0, 0, size.0 as i32, size.1 as i32],
+            None,
             // The imported Vulkan allocation retains the buffer; no ImageReader slot is involved.
             Arc::new(()),
         )?;
@@ -192,7 +194,8 @@ impl Renderer {
         &mut self,
         source: &Buffer,
         target: &HardwareBuffer,
-    ) -> Result<Submission, String> {
+        ready: Option<SyncFd>,
+    ) -> Result<(Submission, SyncFd), String> {
         let description = target.describe();
         let (width, height) = (description.width, description.height);
         if (width as usize)
@@ -206,6 +209,16 @@ impl Renderer {
         if !imported.transfer_dst {
             return Err("Android hardware buffer does not support TRANSFER_DST on this GPU".into());
         }
+        let written = SyncSemaphore::new(&self.device.instance, &self.device.raw, true)?;
+        let reused = ready.is_some();
+        let read = match ready {
+            Some(SyncFd(Some(fd))) => {
+                let semaphore = SyncSemaphore::new(&self.device.instance, &self.device.raw, false)?;
+                semaphore.import(fd)?;
+                Some(semaphore)
+            }
+            _ => None,
+        };
         let command = self.command()?;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -240,6 +253,23 @@ impl Renderer {
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
         unsafe {
             let gpu = &self.device.raw;
+            if reused {
+                gpu.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[vk::ImageMemoryBarrier::default()
+                        .image(imported.image)
+                        .subresource_range(range)
+                        .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                        .dst_queue_family_index(self.device.family)],
+                );
+            }
             gpu.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
@@ -289,12 +319,21 @@ impl Renderer {
                 &release,
             );
         }
-        let mut submission = self.submit(command, vec![source.clone()])?;
+        let wait = read.as_ref().map(|semaphore| (semaphore.raw(), 0));
+        let mut submission = self.submit_with_semaphores(
+            command,
+            vec![source.clone()],
+            wait.as_slice(),
+            &[(written.raw(), 0)],
+        )?;
         submission._native_images.push(ImportedImage {
             _allocation: imported,
             _source: Arc::new(()),
         });
-        Ok(submission)
+        let ready = written.export();
+        submission._native_semaphores.push(written);
+        submission._native_semaphores.extend(read);
+        Ok((submission, ready?))
     }
 
     pub(super) fn import_video(
@@ -308,6 +347,7 @@ impl Renderer {
             native.buffer(),
             (source.native().width(), source.native().height()),
             native.crop_rect()?,
+            native.ready_fence()?,
             source.clone(),
         )
     }
@@ -322,7 +362,7 @@ impl Renderer {
             let description = buffer.describe();
             [0, 0, description.width as i32, description.height as i32]
         });
-        self.import_hardware_image(buffer, size, crop, native.clone())
+        self.import_hardware_image(buffer, size, crop, native.ready_fence()?, native.clone())
     }
 
     fn import_hardware_image(
@@ -330,6 +370,7 @@ impl Renderer {
         buffer: &HardwareBuffer,
         size: (u32, u32),
         crop: [i32; 4],
+        ready: Option<OwnedFd>,
         source: Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<(Buffer, Submission), String> {
         let description = buffer.describe();
@@ -382,6 +423,14 @@ impl Renderer {
             .set("height", &size.1.to_ne_bytes())?
             .set("crop", &crop.map(f32::to_ne_bytes).concat())?
             .set("source_size", &dimensions.map(f32::to_ne_bytes).concat())?;
+        let ready = if let Some(fd) = ready {
+            let semaphore = SyncSemaphore::new(&self.device.instance, &self.device.raw, false)?;
+            semaphore.import(fd)?;
+            Some(semaphore)
+        } else {
+            None
+        };
+        let wait = ready.as_ref().map(|semaphore| (semaphore.raw(), 0));
         let mut submission = unsafe {
             self.dispatch_bound(
                 arguments,
@@ -392,6 +441,7 @@ impl Renderer {
                     sets: &[imported.set],
                     acquire: &acquire,
                     release: &release,
+                    waits: wait.as_slice(),
                 },
             )
         }?;
@@ -399,6 +449,7 @@ impl Renderer {
             _allocation: imported,
             _source: source,
         });
+        submission._native_semaphores.extend(ready);
         Ok((output, submission))
     }
 

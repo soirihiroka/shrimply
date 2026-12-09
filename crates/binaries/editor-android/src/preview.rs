@@ -13,6 +13,7 @@ use shrimply_preview_interaction_nori::{captions, guides, surface};
 use shrimply_preview_provider_nori::{Color, Rect, drawing::path_rect, math};
 use shrimply_preview_render_core::capture::PresentedFrame;
 use shrimply_project_document::{CaptionItem, Time};
+use std::collections::VecDeque;
 
 #[derive(Clone)]
 struct VideoBuffer {
@@ -95,6 +96,7 @@ pub(crate) struct Preview {
     slots: [Option<HardwareInput>; 2],
     active_slot: usize,
     uploaded: Option<VideoBuffer>,
+    transfers: VecDeque<ika_video_render::Submission>,
 }
 
 impl Preview {
@@ -107,6 +109,12 @@ impl Preview {
         density: f32,
         overlay_valid: bool,
     ) -> Result<bool, String> {
+        while let Some(transfer) = self.transfers.front() {
+            if !transfer.completed()? {
+                break;
+            }
+            self.transfers.pop_front();
+        }
         let [width, height] = pixels;
         let overlay = frame
             .overlay
@@ -218,13 +226,14 @@ impl Preview {
                 slot.as_mut().expect("allocated Android video input")
             }
         };
-        slot.release(gpu.device(), gpu.queue())?;
-        self.native
+        let ready = slot.release(gpu.device(), gpu.queue())?;
+        let (transfer, ready) = self
+            .native
             .as_mut()
             .expect("initialized Android Vulkan transfer")
-            .copy_buffer_to_hardware(&video.buffer, &slot.buffer)?
-            .wait()?;
-        slot.acquire(gpu.device(), gpu.queue())?;
+            .copy_buffer_to_hardware(&video.buffer, &slot.buffer, ready)?;
+        self.transfers.push_back(transfer);
+        slot.acquire(gpu.device(), gpu.queue(), ready)?;
         self.active_slot = next;
         self.uploaded = Some(video.clone());
         Ok(())

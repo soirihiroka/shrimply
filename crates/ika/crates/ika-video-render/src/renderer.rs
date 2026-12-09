@@ -94,6 +94,7 @@ struct DispatchBindings<'a> {
     sets: &'a [vk::DescriptorSet],
     acquire: &'a [vk::ImageMemoryBarrier<'a>],
     release: &'a [vk::ImageMemoryBarrier<'a>],
+    waits: &'a [(vk::Semaphore, u64)],
 }
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
@@ -121,6 +122,8 @@ pub struct Submission {
     _textures: Vec<Texture>,
     #[cfg(all(target_os = "android", feature = "android-media"))]
     _native_images: Vec<android_image::ImportedImage>,
+    #[cfg(all(target_os = "android", feature = "android-media"))]
+    _native_semaphores: Vec<shrimply_gpu_vulkan::SyncSemaphore>,
 }
 impl Submission {
     pub fn completed(&self) -> Result<bool, String> {
@@ -463,6 +466,8 @@ impl Renderer {
             _textures: Vec::new(),
             #[cfg(all(target_os = "android", feature = "android-media"))]
             _native_images: Vec::new(),
+            #[cfg(all(target_os = "android", feature = "android-media"))]
+            _native_semaphores: Vec::new(),
         };
         if !self.device.timeline_semaphores
             && waits.iter().chain(signals).any(|(_, value)| *value != 0)
@@ -526,6 +531,7 @@ impl Renderer {
                     sets: &[],
                     acquire: &[],
                     release: &[],
+                    waits: &[],
                 },
             )
         }
@@ -539,6 +545,7 @@ impl Renderer {
         bindings: DispatchBindings<'_>,
     ) -> Result<Submission, String> {
         let command = self.command()?;
+        let waits = bindings.waits;
         if let Err(error) =
             unsafe { self.record_dispatch(command, &arguments, &mut resources, extent, bindings) }
         {
@@ -549,7 +556,7 @@ impl Renderer {
             }
             return Err(error);
         }
-        self.submit(command, resources)
+        self.submit_with_semaphores(command, resources, waits, &[])
     }
 
     /// Record dependent compute stages once, retaining their buffers through completion.
@@ -590,6 +597,7 @@ impl Renderer {
                         sets: &[],
                         acquire: &[],
                         release: &[],
+                        waits: &[],
                     },
                 )
             } {

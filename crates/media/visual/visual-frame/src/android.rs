@@ -8,6 +8,7 @@ use ndk::{
     native_window::NativeWindow,
 };
 use std::{
+    os::fd::OwnedFd,
     ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -180,18 +181,18 @@ impl AndroidFramePool {
             let observed = *generation
                 .lock()
                 .expect("Decoder image notification poisoned");
-            let next = self
-                .reader
-                .lock()
-                .expect("Decoder image reader poisoned")
-                .0
-                .acquire_next_image()
+            let reader = self.reader.lock().expect("Decoder image reader poisoned");
+            // We only query metadata here. The GPU waits on the acquire fence
+            // before sampling from the underlying hardware buffer.
+            let next = unsafe { reader.0.acquire_next_image_async() }
                 .map_err(|error| format!("Acquire decoder image: {error}"))?;
+            drop(reader);
             match next {
-                AcquireResult::Image(image) => {
-                    let actual = image.timestamp().map_err(|error| format!("Read decoder image timestamp: {error}"))?;
+                AcquireResult::Image((image, ready)) => {
+                    let image = ImageLease { image: Some(image), ready };
+                    let actual = image.get().timestamp().map_err(|error| format!("Read decoder image timestamp: {error}"))?;
                     if actual != timestamp { continue; }
-                    let buffer = image.hardware_buffer().map_err(|error| format!("Get decoder hardware buffer: {error}"))?.acquire();
+                    let buffer = image.get().hardware_buffer().map_err(|error| format!("Get decoder hardware buffer: {error}"))?.acquire();
                     let bytes = (self.allocation_size)(&buffer)?;
                     if bytes == 0 { return Err("Decoder hardware buffer has no allocation".into()); }
                     return Ok(Some(AndroidImage {
@@ -222,9 +223,33 @@ impl AndroidFramePool {
     }
 }
 
+struct ImageLease {
+    image: Option<Image>,
+    ready: Option<OwnedFd>,
+}
+
+impl ImageLease {
+    fn get(&self) -> &Image {
+        self.image.as_ref().expect("leased Android image")
+    }
+}
+
+impl Drop for ImageLease {
+    fn drop(&mut self) {
+        if let Some(ready) = self.ready.take() {
+            // A stale or cancelled image can be returned before the producer
+            // finishes writing. Transfer the fence back with the image.
+            self.image
+                .take()
+                .expect("leased Android image")
+                .delete_async(ready);
+        }
+    }
+}
+
 pub struct AndroidImage {
     // Field order matters: return the acquired image before deleting its reader.
-    _image: Image,
+    _image: ImageLease,
     buffer: HardwareBufferRef,
     _owner: Arc<dyn std::any::Any + Send + Sync>,
     bytes: u64,
@@ -237,6 +262,14 @@ unsafe impl Sync for AndroidImage {}
 impl AndroidImage {
     pub fn buffer(&self) -> &HardwareBuffer {
         &self.buffer
+    }
+    pub fn ready_fence(&self) -> Result<Option<OwnedFd>, String> {
+        self._image
+            .ready
+            .as_ref()
+            .map(OwnedFd::try_clone)
+            .transpose()
+            .map_err(|error| format!("Share decoder image fence: {error}"))
     }
     pub fn has_alpha(&self) -> bool {
         use ndk::hardware_buffer_format::HardwareBufferFormat::*;
@@ -251,6 +284,7 @@ impl AndroidImage {
     pub fn crop_rect(&self) -> Result<[i32; 4], String> {
         let crop = self
             ._image
+            .get()
             .crop_rect()
             .map_err(|error| format!("Read decoder crop: {error}"))?;
         Ok([crop.left, crop.top, crop.right, crop.bottom])
@@ -344,7 +378,10 @@ impl AndroidLiveSurface {
                     return;
                 };
                 on_frame(Arc::new(AndroidImage {
-                    _image: image,
+                    _image: ImageLease {
+                        image: Some(image),
+                        ready: None,
+                    },
                     buffer,
                     _owner: owner,
                     bytes: 0,
