@@ -1,0 +1,21 @@
+name: Verify dark AppKit scopes
+on:
+  push:
+    branches: ['verify/dark-scopes-appkit-*']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 55
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - run: make check
