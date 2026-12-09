@@ -234,7 +234,7 @@ struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, Arc<wgpu::BindGroup>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
-    tiles: HashMap<usize, Arc<wgpu::BindGroup>>,
+    tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -243,6 +243,8 @@ struct FrameData {
     clips: Vec<PackedClip>,
     passes: Vec<Pass>,
 }
+
+type TileKey = (u64, TileSampling);
 
 impl FrameData {
     fn clear(&mut self) {
@@ -324,6 +326,7 @@ pub struct GpuRenderer {
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, bool), CachedImage>,
+    sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     video_uploads: Cache<([u32; 2], usize), VideoUpload, std::rc::Rc<VideoUpload>>,
@@ -445,6 +448,7 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
+            sampled_tiles: Cache::new(16 * 1024 * 1024, 128),
             input_textures: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
@@ -572,6 +576,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         if submission.is_none() {
             self.shader_targets.clear();
+            self.sampled_tiles.clear();
             return Err("WebGPU scene submission failed".into());
         }
         Ok(submission)
@@ -612,6 +617,7 @@ impl GpuRenderer {
         if result.is_err() {
             // Encoded dispatches never reach the queue on failure.
             self.shader_targets.clear();
+            self.sampled_tiles.clear();
         }
         result
     }
@@ -944,6 +950,7 @@ impl GpuRenderer {
             Ok(readback) => readback,
             Err(error) => {
                 self.shader_targets.clear();
+                self.sampled_tiles.clear();
                 return Err(error);
             }
         };
@@ -1151,9 +1158,16 @@ impl GpuRenderer {
                     size,
                     identity,
                     uv,
+                    sampling,
                 } => {
-                    let image = if let Some(image) = frame.tiles.get(&identity) {
-                        image.clone()
+                    let key = (identity, sampling);
+                    let image = if let Some(image) = frame
+                        .tiles
+                        .get(&key)
+                        .cloned()
+                        .or_else(|| self.sampled_tiles.get(&key))
+                    {
+                        image
                     } else {
                         const TILE_PIXEL_BUDGET: usize = 16_777_216;
                         let area = (size[0] as usize).saturating_mul(size[1] as usize);
@@ -1167,18 +1181,43 @@ impl GpuRenderer {
                             origin: [0; 2],
                             size,
                         };
-                        let (_, view) =
+                        let (pass, mut view) =
                             self.collect_layer(commands, tile, false, None, frame, encoder)?;
-                        let image = Arc::new(bind_image(
-                            &self.device,
-                            &self.image_layout,
-                            &self.repeat_sampler,
-                            &view,
-                        ));
-                        frame.tiles.insert(identity, image.clone());
+                        let retain =
+                            sampling == TileSampling::CachedResolve4x && area <= 256 * 1024;
+                        if retain {
+                            view = texture_2d(
+                                &self.device,
+                                "Ika cached vector raster",
+                                size,
+                                self.format,
+                                1,
+                                wgpu::TextureUsages::RENDER_ATTACHMENT
+                                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                            )
+                            .create_view(&Default::default());
+                            frame.passes[pass].target = view.clone();
+                        }
+                        let sampler = if sampling == TileSampling::Repeat {
+                            &self.repeat_sampler
+                        } else {
+                            &self.linear_sampler
+                        };
+                        let image =
+                            Arc::new(bind_image(&self.device, &self.image_layout, sampler, &view));
+                        if retain {
+                            let pixel_bytes = self.format.block_copy_size(None).unwrap_or(4);
+                            self.sampled_tiles.insert(
+                                key,
+                                image.clone(),
+                                area * pixel_bytes as usize,
+                            );
+                        }
+                        frame.tiles.insert(key, image.clone());
                         image
                     };
-                    let indices = frame.push(geometry, None, region, 2, Some(uv))?;
+                    let mode = if sampling.scale() == 4 { 6 } else { 2 };
+                    let indices = frame.push(geometry, None, region, mode, uv)?;
                     append_draw(draws, indices, image, Coverage::Translucent);
                 }
                 Command::Material { geometry, material } => {

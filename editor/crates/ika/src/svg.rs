@@ -185,10 +185,31 @@ impl Svg {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn rasterize(&self, size: [u32; 2]) -> Result<crate::image::Raster, String> {
+        use crate::gpu::canvas::TileSampling;
+
         codecs::validate_size(size, codecs::MAX_PIXELS)?;
         let canvas = Canvas::new(size);
         let [width, height] = size.map(|side| side as f32);
-        self.draw(&canvas, crate::draw::rect([0., 0., width, height]), 1.)?;
+        let bounds = draw::rect([0., 0., width, height]);
+        // Leave the tile budget to repeating patterns and limit export intermediates.
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        let sampling = [TileSampling::Resolve4x, TileSampling::Resolve2x]
+            .into_iter()
+            .find(|sampling| {
+                let scale = sampling.scale();
+                self.patterns.is_empty()
+                    && pixels * u64::from(scale * scale) <= 4_194_304
+                    && size.iter().all(|side| *side <= 4096 / scale)
+            });
+        if let Some(sampling) = sampling {
+            let scale = sampling.scale();
+            let high_resolution = Canvas::new(size.map(|side| side * scale));
+            high_resolution.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
+            self.draw(&high_resolution, bounds, 1.)?;
+            canvas.image_tile(bounds, &high_resolution.into_tile(), sampling, 1.);
+        } else {
+            self.draw(&canvas, bounds, 1.)?;
+        }
         let rgba = canvas.read_straight_rgba(panko::Color::TRANSPARENT)?;
         crate::image::Raster::from_rgba8(size, rgba)
     }

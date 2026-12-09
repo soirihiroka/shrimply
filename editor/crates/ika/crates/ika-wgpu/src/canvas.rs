@@ -1,10 +1,10 @@
 mod operations;
 pub use operations::{Operation, repeat_offsets};
 
-pub use crate::scene::ImageSampling;
 use crate::scene::{
     Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, Material, Region,
 };
+pub use crate::scene::{ImageSampling, TileSampling};
 use ika_2d::{self as draw, Corners, FillRule, Mesh, Path, Rect, StrokeOptions};
 use panko::{Affine2, Color, Mat3, Vec2};
 use std::{
@@ -18,7 +18,7 @@ use std::{
 
 const PATH_TOLERANCE_PX: f32 = 0.2;
 const MAX_PATH_WORK: usize = 1_048_576;
-static NEXT_BITMAP: AtomicU64 = AtomicU64::new(1);
+static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
 
 /// Immutable RGBA pixels. Clones share the GPU upload identity.
 #[derive(Clone)]
@@ -46,7 +46,7 @@ impl Bitmap {
             return Err("Ika bitmap dimensions do not match its RGBA pixels".into());
         }
         Ok(Self {
-            revision: NEXT_BITMAP.fetch_add(1, Ordering::Relaxed),
+            revision: NEXT_IMAGE.fetch_add(1, Ordering::Relaxed),
             size,
             pixels,
             premultiplied,
@@ -71,13 +71,17 @@ pub struct AlphaPattern {
     pub uv: Affine2,
 }
 
-/// Immutable, independently recorded vector content to repeat in a path fill.
+/// Immutable, independently recorded vector content rasterized on the destination device.
 #[derive(Clone)]
-pub struct VectorTile(Arc<DisplayList>);
+pub struct VectorTile(Arc<DisplayList>, u64);
 
 impl VectorTile {
     pub fn is_valid(&self) -> bool {
         self.0.error.is_none()
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.0.bytes
     }
 }
 
@@ -130,7 +134,7 @@ pub(crate) enum Item {
         bool,
     ),
     AlphaPattern(Geometry, AlphaPattern),
-    Tile(Geometry, VectorTile, Affine2),
+    Tile(Geometry, VectorTile, Option<Affine2>, TileSampling),
     Material(Geometry, Material<'static>),
     Layer(Box<RecordedResource<[Item]>>, f32, Region, LayerEffect),
 }
@@ -188,7 +192,7 @@ impl Item {
                 g.retained_bytes().saturating_add(match self {
                     Self::Image(_, bitmap, _) => bitmap.pixels.len(),
                     Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
-                    Self::Tile(_, tile, _) => tile.0.bytes,
+                    Self::Tile(_, tile, ..) => tile.0.bytes,
                     _ => 0,
                 })
             }
@@ -277,12 +281,13 @@ impl DrawCommand for Item {
                     uv: pattern.uv,
                 }),
             },
-            Self::Tile(geometry, tile, uv) => Command::Tile {
+            Self::Tile(geometry, tile, uv, sampling) => Command::Tile {
                 geometry,
                 commands: tile.0.items(),
                 size: tile.0.size,
-                identity: Arc::as_ptr(&tile.0) as usize,
+                identity: tile.1,
                 uv: *uv,
+                sampling: *sampling,
             },
             Self::Material(geometry, material) => Command::Material {
                 geometry,
@@ -661,7 +666,10 @@ impl Canvas {
 
     /// Finish an independent recording. Tile pixels are produced on the destination device.
     pub fn into_tile(self) -> VectorTile {
-        VectorTile(Arc::new(self.finish().0))
+        VectorTile(
+            Arc::new(self.finish().0),
+            NEXT_IMAGE.fetch_add(1, Ordering::Relaxed),
+        )
     }
 
     pub fn into_display_list(self) -> Result<(DisplayList, usize), String> {
@@ -716,18 +724,7 @@ impl Canvas {
         uv: Affine2,
         opacity: f32,
     ) {
-        if let Some(error) = &tile.0.error {
-            let _ = self
-                .recording
-                .borrow_mut()
-                .error
-                .get_or_insert_with(|| error.clone());
-            return;
-        }
-        if tile.0.items().is_empty() {
-            return;
-        }
-        if !self.recording.borrow_mut().charge(tile.0.work) {
+        if !self.record_tile(tile) {
             return;
         }
         self.draw(
@@ -737,9 +734,36 @@ impl Canvas {
             Brush::solid(Color::WHITE),
             |mut geometry| {
                 geometry.opacity = opacity;
-                Item::Tile(geometry, tile.clone(), uv)
+                Item::Tile(geometry, tile.clone(), Some(uv), TileSampling::Repeat)
             },
         );
+    }
+
+    /// Composite vector artwork recorded at the sampling scale into device-sized bounds.
+    pub fn image_tile(
+        &self,
+        bounds: Rect,
+        tile: &VectorTile,
+        sampling: TileSampling,
+        opacity: f32,
+    ) {
+        if self.record_tile(tile) {
+            self.image_quad(bounds, opacity, |geometry| {
+                Item::Tile(geometry, tile.clone(), None, sampling)
+            });
+        }
+    }
+
+    fn record_tile(&self, tile: &VectorTile) -> bool {
+        if let Some(error) = &tile.0.error {
+            let _ = self
+                .recording
+                .borrow_mut()
+                .error
+                .get_or_insert_with(|| error.clone());
+            return false;
+        }
+        !tile.0.items().is_empty() && self.recording.borrow_mut().charge(tile.0.work)
     }
 
     /// Fill the device clip outside a local path's ordinary fill coverage.
