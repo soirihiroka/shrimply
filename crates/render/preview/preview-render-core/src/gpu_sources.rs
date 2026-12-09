@@ -2,12 +2,13 @@ use crate::gpu::{Buffer, ImportedFrame, Renderer};
 use shrimply_preview_render_core::{DecodedImage, Raster};
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 #[derive(Default)]
 pub(super) struct Sources {
     images: HashMap<u64, Buffer>,
-    videos: HashMap<usize, ImportedFrame>,
+    videos: HashMap<usize, Rc<ImportedFrame>>,
     live_rgba: HashMap<u64, Buffer>,
     luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
     used_images: HashSet<u64>,
@@ -94,8 +95,13 @@ impl Sources {
         }
         let imported = ImportedFrame::import(renderer, video.clone())?;
         let buffer = imported.output.clone();
-        self.videos.insert(key, imported);
+        self.videos.insert(key, Rc::new(imported));
         Ok(buffer)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn video_import(&self, video: &Arc<VideoFrame>) -> Rc<ImportedFrame> {
+        self.videos[&(Arc::as_ptr(video) as usize)].clone()
     }
 
     pub(super) fn decoded(

@@ -375,6 +375,7 @@ struct FfmpegSession {
     seek_started_at: Option<Instant>,
     seek_target: Option<Time>,
     seek_first_frame_received: bool,
+    indexed_catch_up: bool,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
 }
@@ -551,6 +552,8 @@ impl FfmpegSession {
             .ok_or("opened video decoder has no codec")?
             .name()
             .to_owned();
+        let indexed_catch_up = unsafe { (*input.as_ptr()).pb.as_ref() }
+            .is_some_and(|io| i64::from(io.seekable) & i64::from(sys::AVIO_SEEKABLE_NORMAL) != 0);
         Ok(Self {
             source: source.clone(),
             media_track_id,
@@ -580,6 +583,7 @@ impl FfmpegSession {
             seek_started_at: None,
             seek_target: None,
             seek_first_frame_received: false,
+            indexed_catch_up,
             active_request: None,
             nonadvancing_frames: 0,
         })
@@ -936,21 +940,36 @@ impl FfmpegSession {
             } else {
                 Time::ZERO
             };
-        let catch_up = mode == DecodeMode::Continuous && self.has_later_keyframe(position);
-        if !continuing_active_seek
-            && (catch_up
-                || !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap))
-        {
-            if catch_up {
-                shrimply_profiling::increment("Video decode / Playback catch-up seeks");
+        if !continuing_active_seek {
+            let must_seek =
+                !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap);
+            let seeked = if must_seek {
+                self.seek(position)?;
+                true
+            } else if mode == DecodeMode::Continuous
+                && self.indexed_catch_up
+                && self.has_later_keyframe(position)
+            {
+                match self.seek(position) {
+                    Ok(()) => {
+                        shrimply_profiling::increment("Video decode / Playback catch-up seeks");
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "Continue decoding after a failed catch-up seek");
+                        self.indexed_catch_up = false;
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            if !seeked {
+                self.active_request = Some(DecodeRequestState {
+                    target: position,
+                    best_before: candidate.clone(),
+                });
             }
-            self.seek(position)?;
-            candidate = candidate.filter(|frame| frame.0 <= position);
-        } else if !continuing_active_seek {
-            self.active_request = Some(DecodeRequestState {
-                target: position,
-                best_before: candidate.clone(),
-            });
         }
 
         let _fill = shrimply_profiling::measure("Video decode / Exact fill");
@@ -1444,7 +1463,16 @@ mod tests {
             (300, 60, sys::AVINDEX_KEYFRAME),
         ] {
             assert!(
-                unsafe { sys::av_add_index_entry(stream, position, timestamp, 1, 0, flags) } >= 0
+                unsafe {
+                    sys::av_add_index_entry(
+                        stream,
+                        position,
+                        timestamp,
+                        1,
+                        0,
+                        i64::from(flags) as i32,
+                    )
+                } >= 0
             );
         }
         let stream = input.stream(0).unwrap();

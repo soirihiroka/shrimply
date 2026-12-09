@@ -20,13 +20,14 @@ mod sources;
 pub mod worker;
 pub use sam2::Sam2ProxyFrameSource;
 
-use gpu::{Buffer, Renderer, Submission};
+use gpu::{Buffer, ImportedFrame, Renderer, Submission};
 use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -46,14 +47,20 @@ pub struct Rendered {
     contains_live_input: bool,
     pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
     _submissions: Vec<Submission>,
+    video_producer: Option<Rc<ImportedFrame>>,
 }
 
 impl Rendered {
     pub fn wait(&self) -> Result<(), String> {
-        if let Some(last) = self._submissions.last() {
-            last.wait()?;
-        }
-        Ok(())
+        self.end_submission().map_or(Ok(()), Submission::wait)
+    }
+
+    fn end_submission(&self) -> Option<&Submission> {
+        self._submissions.last().or_else(|| {
+            self.video_producer
+                .as_ref()
+                .map(|source| &source.submission)
+        })
     }
 }
 
@@ -64,8 +71,7 @@ pub struct PreviewFrame {
 impl PreviewFrame {
     pub fn completed(&self) -> Result<bool, String> {
         self.rendered
-            ._submissions
-            .last()
+            .end_submission()
             .map_or(Ok(true), Submission::completed)
     }
 }
@@ -314,6 +320,10 @@ impl Compositor {
             submissions.push(composite);
             buffer
         };
+        let video_producer = match plan.layers.first().map(|layer| &layer.source) {
+            Some(Source::Video(video)) if direct => Some(self.sources.video_import(video)),
+            _ => None,
+        };
         self.retain_used_sources();
         Ok(Rendered {
             ebi_sources: plan.ebi_sources,
@@ -334,6 +344,7 @@ impl Compositor {
             contains_live_input: plan.contains_live_input,
             accuracy: plan.accuracy,
             _submissions: submissions,
+            video_producer,
         })
     }
 
