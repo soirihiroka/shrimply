@@ -313,10 +313,12 @@ impl Compositor {
         )?;
         if output != size {
             shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
-            let scale = shrimply_render_core::math::Mat3::from_scale(panko::vec2(
-                size.0 as f32 / output.0 as f32,
-                size.1 as f32 / output.1 as f32,
-            ));
+            let scale = shrimply_render_core::math::Mat3::from_scale(
+                shrimply_render_core::math::Vec2::new(
+                    size.0 as f32 / output.0 as f32,
+                    size.1 as f32 / output.1 as f32,
+                ),
+            );
             for (parameters, _) in &mut layers {
                 parameters.inverse *= scale;
             }
