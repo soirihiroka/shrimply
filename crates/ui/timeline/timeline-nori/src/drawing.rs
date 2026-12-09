@@ -1,5 +1,6 @@
 use super::*;
-use nori::scrollbar::Scrollbar;
+use ika::draw::Corners;
+use nori::{scrollbar::Scrollbar, surface::Background};
 
 #[path = "drawing/items.rs"]
 mod clip_items;
@@ -15,6 +16,7 @@ use clip_items::*;
 pub use clip_items::{row_screen_y, row_y};
 use folded::{draw_expanded_audio_tracks, draw_expanded_video_tracks};
 use icons::*;
+pub(crate) use previews::MovePreview;
 pub use previews::active_virtual_tracks;
 use previews::*;
 use track_controls::{draw_track_label_pane, track_kind_label_color};
@@ -35,9 +37,13 @@ pub struct TimelineInput<'a, 'b> {
     pub selected_item_addresses: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
+    pub blur_ruler_backdrop: bool,
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
     pub dragged_group: Option<&'a DraggedGroup>,
     pub folded_drag: Option<&'a folded_sequence::FoldedDrag>,
+    pub(crate) move_preview: &'a mut MovePreview,
+    pub drag_pointer: Option<Vec2>,
+    pub snap_moves: bool,
     pub resize_drag: Option<&'a ResizeDrag>,
     pub transition_drag: Option<&'a TransitionDrag>,
     pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
@@ -79,8 +85,12 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         selected_tracks,
         selected_gap,
         track_control_draw,
+        blur_ruler_backdrop,
         dragged_group,
         folded_drag,
+        move_preview,
+        drag_pointer,
+        snap_moves,
         resize_drag,
         transition_drag,
         clip_transition_drag,
@@ -114,16 +124,15 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         visible_track_height,
     );
 
-    painter.rect_filled(
+    let theme = crate::theme::current();
+    let blur_ruler = blur_ruler_backdrop && view.scroll_y > 0.0;
+    let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
+    Background::Fill(theme.view_bg).draw(
+        painter.canvas(),
         rect(0.0, 0.0, width, height),
-        0,
-        crate::theme::current().view_bg,
+        Corners::Round(0.0),
     );
-    painter.rect_filled(
-        rect(0.0, RULER_HEIGHT, width, 1.0),
-        0,
-        crate::theme::current().sidebar_border,
-    );
+    painter.rect_filled(rect(0.0, RULER_HEIGHT, width, 1.0), 0, theme.sidebar_border);
 
     let timeline_empty = project
         .caption_tracks
@@ -137,33 +146,22 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             .audio_tracks
             .iter()
             .all(|track| track.items.is_empty());
-    ruler::draw(
-        painter,
-        ruler::RulerDraw {
-            scale: ruler_scale(view),
-            timeline_x,
-            timeline_width,
-            content_height,
-            frame_step_seconds: project.frame_step(),
-            frame_rate: project.fps,
-            hide_zero_label: timeline_empty,
-            style: ruler::RulerStyle {
-                height: RULER_HEIGHT,
-                frame_tick_min_width: FRAME_TICK_MIN_WIDTH,
-                grid_color: crate::theme::current().sidebar_shade,
-                label_color: crate::theme::current()
-                    .view_fg
-                    .alpha_multiply(RULER_LABEL_ALPHA),
-            },
-        },
-    );
-    draw_performance_ranges(
-        painter,
-        playback_performance,
-        view,
+    let ruler = ruler::Ruler::new(ruler::RulerDraw {
+        scale: ruler_scale(view),
         timeline_x,
         timeline_width,
-    );
+        content_height,
+        frame_step_seconds: project.frame_step(),
+        frame_rate: project.fps,
+        hide_zero_label: timeline_empty,
+        style: ruler::RulerStyle {
+            height: RULER_HEIGHT,
+            frame_tick_min_width: FRAME_TICK_MIN_WIDTH,
+            grid_color: theme.sidebar_shade,
+            label_color: theme.view_fg.alpha_multiply(RULER_LABEL_ALPHA),
+        },
+    });
+    ruler.draw_grid(painter);
     draw_track_label_pane(
         painter,
         project,
@@ -171,11 +169,17 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         selected_tracks,
         track_control_draw,
         view,
-        content_height,
+        track_top..content_height,
     );
 
     {
-        let track_painter = painter.with_clip_rect(track_clip);
+        let rows = visible_row_range(view, track_top..content_height);
+        let track_painter = painter.with_clip_rect(rect(
+            timeline_x,
+            track_top,
+            timeline_width,
+            content_height - track_top,
+        ));
         let draw = TimelineDraw {
             painter: &track_painter,
             waveforms,
@@ -193,6 +197,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             selected_items,
             selected_nested_items,
             folded_drag,
+            move_preview,
             selected_tracks,
             dragged_group,
             resize_drag,
@@ -202,7 +207,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             live_recording,
             live_video_recording,
             virtual_tracks,
-            content_height,
+            rows,
         );
         if let Some(gap) = selected_gap {
             draw_selected_gap(
@@ -242,12 +247,6 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         if let Some(preview) = text_drop_preview {
             draw_text_drop_preview(&draw, project, preview);
         }
-        if let Some(group) = dragged_group {
-            draw_dragged_group(&draw, project, group, virtual_tracks);
-        }
-        if let Some(drag) = folded_drag {
-            draw_folded_new_track_preview(&draw, project, drag);
-        }
         if !virtual_tracks.is_empty() {
             draw_virtual_track_ghosts(
                 &track_painter,
@@ -259,6 +258,26 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
                 view,
             );
         }
+        if dragged_group.is_some()
+            || folded_drag.is_some_and(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+        {
+            move_preview.update_pointer(drag_pointer, view);
+        }
+        if let Some(group) = dragged_group {
+            draw_dragged_group(
+                &draw,
+                project,
+                group,
+                virtual_tracks,
+                move_preview,
+                snap_moves,
+            );
+        }
+        if let Some(drag) =
+            folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+        {
+            draw_dragged_folded_items(&draw, project, drag, move_preview, snap_moves);
+        }
         if let Some(resize) = resize_drag {
             draw_resize_drag(&draw, project, virtual_tracks, resize);
         }
@@ -266,6 +285,43 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             draw_cut_preview(draw.painter, project, view, cut, timeline_x, timeline_width);
         }
     }
+
+    if blur_ruler {
+        const BLUR_SIGMA: f32 = 9.0;
+        const TINT_ALPHA: f32 = 0.65;
+        let scrolled = (view.scroll_y / f64::from(BLUR_SIGMA)).min(1.0) as f32;
+        Background::Gaussian {
+            tint: theme
+                .view_bg
+                .alpha_multiply(1.0 - (1.0 - TINT_ALPHA) * scrolled),
+            sigma: BLUR_SIGMA,
+        }
+        .draw(
+            painter.canvas(),
+            rect(0.0, 0.0, width, RULER_HEIGHT.min(content_height)),
+            Corners::Round(0.0),
+        );
+    }
+    if timeline_x > 0.0 {
+        painter.rect_filled(
+            rect(timeline_x - 1.0, 0.0, 1.0, content_height),
+            0,
+            theme.sidebar_border,
+        );
+        painter.rect_filled(
+            rect(0.0, RULER_HEIGHT, timeline_x, 1.0),
+            0,
+            theme.sidebar_border,
+        );
+    }
+    ruler.draw_labels(&painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT)));
+    draw_performance_ranges(
+        painter,
+        playback_performance,
+        view,
+        timeline_x,
+        timeline_width,
+    );
 
     let playhead_x = time_to_x(current_time.as_secs_f64(), timeline_x, view);
     let playhead_clip = rect(timeline_x, 0.0, timeline_width, content_height);

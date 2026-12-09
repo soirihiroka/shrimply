@@ -74,6 +74,12 @@ pub struct Viewport {
     pub visible: bool,
 }
 
+impl Viewport {
+    pub fn drawable(self) -> bool {
+        self.visible && self.width > 0 && self.height > 0
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     pub shortcuts: Keymap,

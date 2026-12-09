@@ -85,6 +85,10 @@ enum ProjectCommand {
     Wake,
     Stop,
 }
+enum TimelineNotification<'a> {
+    State(&'a str),
+    RequestFrame,
+}
 struct Frame {
     size: (u32, u32),
     palette: Option<crate::runtime::palette::NativePalette>,
@@ -127,6 +131,7 @@ struct Session {
     active: AtomicBool,
     benchmark: bool,
     benchmark_submitted: Arc<AtomicUsize>,
+    display_frame: Arc<AtomicBool>,
     project: SyncSender<ProjectCommand>,
     project_thread: Option<JoinHandle<()>>,
 }
@@ -138,6 +143,7 @@ struct ProjectWorker {
     input: Arc<Mutex<crate::input::Queue>>,
     lifecycle: SharedLifecycle,
     benchmark_submitted: Arc<AtomicUsize>,
+    display_frame: Arc<AtomicBool>,
 }
 
 fn publish_frame(targets: &RenderTargets, surface: usize, frame: Frame) {
@@ -162,7 +168,7 @@ fn publish_frame(targets: &RenderTargets, surface: usize, frame: Frame) {
 fn run_project(
     worker: ProjectWorker,
     benchmark: Option<bool>,
-    publish: impl Fn(&str),
+    notify_host: impl Fn(TimelineNotification<'_>),
     mirror_listener: crate::project::MirrorListener,
 ) {
     initialize_fonts();
@@ -173,6 +179,7 @@ fn run_project(
         input,
         lifecycle,
         benchmark_submitted,
+        display_frame,
     } = worker;
     let stress = benchmark.unwrap_or(false);
     let benchmark = benchmark.is_some();
@@ -222,16 +229,18 @@ fn run_project(
     let mut timeline_dirty = true;
     let mut audio_meter = shrimply_components_nori::audio_meter::AudioMeter::default();
     let mut meter_animating = false;
+    let mut meter_dirty = false;
     let mut benchmark_frames = 0;
     let mut input_at = None;
     let mut last_preview = None;
     let mut last_scope = None;
     let mut last_update = Instant::now();
+    let mut frame_requested = false;
     loop {
         let benchmark_running =
             benchmark && benchmark_submitted.load(Ordering::Acquire) < BENCHMARK_FRAMES;
         if changed {
-            publish(&runtime.event());
+            notify_host(TimelineNotification::State(&runtime.event()));
             changed = false;
         }
         let frame_interval = Duration::from_nanos(FRAME_BUDGET_NS as u64);
@@ -239,45 +248,34 @@ fn run_project(
         let playback_delay = (runtime.foreground || runtime.recording_clock_active())
             .then(|| player::next_update(&runtime.player, frame_interval))
             .flatten();
-        let scene_delay = runtime
-            .timeline
-            .as_ref()
-            .filter(|_| runtime.foreground && viewport.visible)
-            .and_then(|scene| {
-                if benchmark_running {
-                    Some(frame_delay)
-                } else {
-                    scene.next_update()
-                }
+        let timeline_frame = viewport.drawable()
+            && runtime.timeline.as_ref().is_some_and(|scene| {
+                timeline_dirty
+                    || scene.wants_frame()
+                    || benchmark_running
+                    || ((meter_dirty || meter_animating) && scene.audio_monitor_progress() > 0.0)
             });
+        let graph_frame = graph_viewports.iter().any(|(surface, viewport)| {
+            viewport.drawable()
+                && runtime
+                    .framegraphs
+                    .sessions
+                    .get(surface)
+                    .is_some_and(|graph| {
+                        runtime.graph_dirty
+                            || graph.core.is_animating()
+                            || graph.core.waiting_long_press()
+                    })
+        });
+        if runtime.foreground && (timeline_frame || graph_frame) && !frame_requested {
+            frame_requested = true;
+            notify_host(TimelineNotification::RequestFrame);
+        }
         let delay = [
             ((runtime.foreground && runtime.timeline.is_some()) || runtime.streaming_video)
                 .then_some(shrimply_inspector_ffi::POLL_INTERVAL),
             playback_delay,
             runtime.live_recording_active().then_some(frame_delay),
-            (runtime.foreground
-                && viewport.visible
-                && meter_animating
-                && runtime
-                    .timeline
-                    .as_ref()
-                    .is_some_and(|scene| scene.audio_monitor_progress() > 0.0))
-            .then_some(frame_delay),
-            scene_delay,
-            (runtime.foreground
-                && graph_viewports.iter().any(|(surface, viewport)| {
-                    viewport.visible
-                        && runtime
-                            .framegraphs
-                            .sessions
-                            .get(surface)
-                            .is_some_and(|graph| {
-                                runtime.graph_dirty
-                                    || graph.core.is_animating()
-                                    || graph.core.waiting_long_press()
-                            })
-                }))
-            .then_some(frame_delay),
             runtime.media.as_ref().and_then(|media| media.next_update()),
         ]
         .into_iter()
@@ -362,6 +360,8 @@ fn run_project(
             }
             command = receive.try_recv().ok();
         }
+        let frame_ready = display_frame.swap(false, Ordering::AcqRel);
+        frame_requested &= !frame_ready;
         match runtime.synchronize_lifecycle() {
             Ok(value) => changed |= value,
             Err(error) => {
@@ -700,13 +700,14 @@ fn run_project(
         }
         changed |= runtime.poll_preview_input();
         meter_animating = audio_meter.update(runtime.take_audio_peaks(), Instant::now());
+        meter_dirty |= meter_animating;
         if let Some(scene) = runtime.timeline.as_mut() {
             if runtime.foreground {
                 changed |= scene.poll_external_content();
             }
             drop(scene.drain_external_import_events());
-            timeline_dirty |= meter_animating && scene.audio_monitor_progress() > 0.0;
-            if runtime.foreground && viewport.visible && viewport.width > 0 && viewport.height > 0 {
+            timeline_dirty |= frame_ready && meter_dirty && scene.audio_monitor_progress() > 0.0;
+            if runtime.foreground && viewport.drawable() {
                 let size = shrimply_components_nori::canvas::vec2(
                     viewport.width as f32 / viewport.density,
                     viewport.height as f32 / viewport.density,
@@ -717,7 +718,10 @@ fn run_project(
                     (size.x - shown_meter_width).max(1.0),
                     size.y,
                 );
-                if timeline_dirty || scene.needs_redraw(timeline_size) || benchmark_running {
+                if timeline_dirty
+                    || (frame_ready && benchmark_running)
+                    || ((frame_ready || !scene.animating()) && scene.needs_redraw(timeline_size))
+                {
                     if benchmark_running {
                         let direction = if benchmark_frames / 120 % 2 == 0 {
                             -1.0
@@ -757,6 +761,7 @@ fn run_project(
                         );
                         audio_meter.draw(&canvas, meter_width, size.y);
                         canvas.restore();
+                        meter_dirty = false;
                     }
                     publish_frame(
                         &targets,
@@ -845,10 +850,7 @@ fn run_project(
         }
         if runtime.foreground {
             for (surface, graph_viewport) in &graph_viewports {
-                if !graph_viewport.visible
-                    || graph_viewport.width == 0
-                    || graph_viewport.height == 0
-                {
+                if !graph_viewport.drawable() {
                     continue;
                 }
                 let size = shrimply_components_nori::canvas::vec2(
@@ -860,7 +862,9 @@ fn run_project(
                     .framegraphs
                     .sessions
                     .get(surface)
-                    .is_some_and(|graph| runtime.graph_dirty || graph.core.is_animating())
+                    .is_some_and(|graph| {
+                        runtime.graph_dirty || (frame_ready && graph.core.is_animating())
+                    })
                 {
                     let record_start = Instant::now();
                     let canvas = shrimply_preview_interaction_nori::surface::overlay_canvas(
@@ -1624,12 +1628,14 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_create<'caller>(
             let input = Arc::new(Mutex::new(crate::input::Queue::default()));
             let lifecycle = SharedLifecycle::default();
             let benchmark_submitted = Arc::new(AtomicUsize::new(0));
+            let display_frame = Arc::new(AtomicBool::new(false));
             let project_thread = {
                 let targets = targets.clone();
                 let lifecycle = lifecycle.clone();
                 let wake = project.clone();
                 let input = input.clone();
                 let benchmark_submitted = benchmark_submitted.clone();
+                let display_frame = display_frame.clone();
                 thread::Builder::new()
                     .name("shrimply-project".into())
                     .spawn(move || {
@@ -1641,20 +1647,33 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_create<'caller>(
                                 input,
                                 lifecycle,
                                 benchmark_submitted,
+                                display_frame,
                             },
                             benchmark.then_some(stress),
-                            move |payload| {
+                            move |notification| {
                                 vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                                    let payload = env.new_string(payload)?;
-                                    env.call_method(
-                                        &listener,
-                                        jni_str!("changed"),
-                                        jni_sig!("(Ljava/lang/String;)V"),
-                                        &[(&payload).into()],
-                                    )?;
+                                    match notification {
+                                        TimelineNotification::State(payload) => {
+                                            let payload = env.new_string(payload)?;
+                                            env.call_method(
+                                                &listener,
+                                                jni_str!("changed"),
+                                                jni_sig!("(Ljava/lang/String;)V"),
+                                                &[(&payload).into()],
+                                            )?;
+                                        }
+                                        TimelineNotification::RequestFrame => {
+                                            env.call_method(
+                                                &listener,
+                                                jni_str!("requestFrame"),
+                                                jni_sig!("()V"),
+                                                &[],
+                                            )?;
+                                        }
+                                    }
                                     Ok(())
                                 })
-                                .expect("publish Android editor state");
+                                .expect("notify Android editor host");
                             },
                             mirror_listener,
                         )
@@ -1669,6 +1688,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_create<'caller>(
                 active: AtomicBool::new(true),
                 benchmark,
                 benchmark_submitted,
+                display_frame,
                 project_thread: Some(project_thread),
             })) as jlong)
         })
@@ -2069,6 +2089,17 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_active(
             let _ = receive.recv();
         }
     }
+    let _ = session.project.try_send(ProjectCommand::Wake);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_shrimply_app_NativeTimeline_frame(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    handle: jlong,
+) {
+    let session = unsafe { session(handle) };
+    session.display_frame.store(true, Ordering::Release);
     let _ = session.project.try_send(ProjectCommand::Wake);
 }
 #[unsafe(no_mangle)]

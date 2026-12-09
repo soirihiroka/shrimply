@@ -46,7 +46,7 @@ pub(in crate::scene::pointer) fn update_pointer_action(
                 height,
             );
         }
-        DragMode::Item => {
+        DragMode::Item if runtime.view.drag_moved => {
             dragging::update(runtime, project, panko::DVec2::new(x, y));
             runtime.view.clamp(
                 duration_seconds,
@@ -56,6 +56,7 @@ pub(in crate::scene::pointer) fn update_pointer_action(
                 height,
             );
         }
+        DragMode::Item => {}
         DragMode::ResizeItem => {
             dragging::update(runtime, project, panko::DVec2::new(x, y));
         }

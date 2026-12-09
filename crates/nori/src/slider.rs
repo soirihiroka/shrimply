@@ -1,8 +1,8 @@
-use web_time::Instant;
+use crate::animation::{Instant, Transition};
 
 use super::{
     Rect, Vec2,
-    scrollbar::{self, Axis, ScrollAnimation, Scrollbar, ScrollbarState, Transition},
+    scrollbar::{self, Axis, RESIZE_TIMING, ScrollAnimation, Scrollbar, ScrollbarState},
 };
 
 const SURFACE_SCROLL_FACTOR: f64 = 2.5;
@@ -246,11 +246,11 @@ fn update_resize(
     active: bool,
 ) -> (Option<Scrollbar>, bool) {
     let over = active || scrollbar.is_some_and(|scrollbar| hovered(scrollbar, pointer));
-    let animating = state.resize(Instant::now(), over, true);
+    let animating = state.advance(Instant::now(), f64::from(u8::from(over)), RESIZE_TIMING);
     (
         scrollbar.map(|mut scrollbar| {
             scrollbar.state = ScrollbarState {
-                expansion: state.value,
+                expansion: state.value() as f32,
                 active,
             };
             scrollbar

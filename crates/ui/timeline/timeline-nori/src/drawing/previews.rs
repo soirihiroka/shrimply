@@ -1,6 +1,8 @@
 use super::*;
-use crate::project::ItemRef;
+use crate::project::{ItemKind, ItemRef, ProjectItem};
+use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_cubic};
 use shrimply_i18n::{text, text_args};
+use std::{cell::RefCell, time::Duration};
 
 pub fn draw_import_preview(
     draw: &TimelineDraw<'_>,
@@ -144,215 +146,363 @@ pub fn draw_text_drop_preview(
     );
 }
 
-pub fn draw_dragged_group(
+#[derive(Default)]
+pub(crate) struct MovePreview {
+    items: HashMap<usize, [Transition; 2]>,
+    pointer: Option<panko::DVec2>,
+    pointer_delta: panko::DVec2,
+    projected_items: RefCell<HashMap<usize, ProjectedClip>>,
+}
+
+pub(super) struct ProjectedClip {
+    pub item: ProjectItem,
+    pub sequence_path: Option<Vec<uuid::Uuid>>,
+    pub played_range: Option<(Time, Time)>,
+}
+
+impl ProjectedClip {
+    fn appearance(&self) -> (ItemRef<'_>, Option<&[uuid::Uuid]>, Option<(Time, Time)>) {
+        let item = match &self.item {
+            ProjectItem::Video(item) => ItemRef::Video(item),
+            ProjectItem::Audio(item) => ItemRef::Audio(item),
+            ProjectItem::Comment(item) => ItemRef::Comment(item),
+            ProjectItem::Caption(item) => ItemRef::Caption(item),
+        };
+        (item, self.sequence_path.as_deref(), self.played_range)
+    }
+}
+
+struct MovePlacement<'a> {
+    address: &'a project::ItemAddress,
+    source: (Time, usize),
+    destination: ((Time, Time), usize),
+    status: DragPreviewStatus,
+    valid: bool,
+    snap_time: bool,
+}
+
+impl MovePreview {
+    pub fn animating(&self) -> bool {
+        self.items.values().flatten().any(|motion| motion.pending())
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.projected_items.get_mut().clear();
+        self.pointer = None;
+        self.pointer_delta = panko::DVec2::ZERO;
+    }
+
+    pub(super) fn capture_projected(
+        &self,
+        drag: &folded_sequence::FoldedDrag,
+        kind: ItemKind,
+        mut find: impl FnMut(&project::ItemAddress) -> Option<ProjectedClip>,
+    ) {
+        let mut projected = self.projected_items.borrow_mut();
+        if projected.len() == drag.items.len() {
+            return;
+        }
+        for (index, item) in drag
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.key.kind() == kind)
+        {
+            if let hashbrown::hash_map::Entry::Vacant(entry) = projected.entry(index)
+                && let Some(clip) = find(&item.key)
+            {
+                entry.insert(clip);
+            }
+        }
+    }
+
+    pub fn update_pointer(&mut self, pointer: Option<Vec2>, view: TimelineViewState) {
+        self.pointer_delta = pointer.map_or(panko::DVec2::ZERO, |pointer| {
+            let scale = view.drag_start_seconds_per_pixel;
+            let current = panko::DVec2::new(
+                x_to_time(f64::from(pointer.x), view) / scale,
+                f64::from(pointer.y) + view.scroll_y,
+            );
+            let previous = self.pointer.replace(current).unwrap_or_else(|| {
+                panko::DVec2::new(
+                    view.drag_start_scroll_seconds / scale + view.drag_start_x - timeline_x(view),
+                    view.drag_start_y + view.drag_start_scroll_y,
+                )
+            });
+            current - previous
+        });
+    }
+
+    fn draw_item(
+        &mut self,
+        index: usize,
+        draw: &TimelineDraw<'_>,
+        project: &Project,
+        placement: MovePlacement<'_>,
+    ) {
+        const SNAP_TIMING: Timing = Timing {
+            duration: Duration::from_millis(72),
+            easing: ease_out_cubic,
+        };
+        let (range, target_row) = placement.destination;
+        let (source_start, source_row) = placement.source;
+        let drag_scale = draw.view.drag_start_seconds_per_pixel;
+        // Keep interpolation in content coordinates so scrolling moves the in-flight clip with its row.
+        let [horizontal, vertical] = self.items.entry(index).or_insert_with(|| {
+            [
+                Transition::new(source_start.as_secs_f64() / drag_scale),
+                Transition::new(row_y(source_row)),
+            ]
+        });
+        let target_x = range.0.as_secs_f64() / drag_scale;
+        let now = AnimationInstant::now();
+        horizontal.translate(self.pointer_delta.x);
+        vertical.translate(self.pointer_delta.y);
+        horizontal.advance(
+            now,
+            target_x,
+            if placement.snap_time {
+                SNAP_TIMING
+            } else {
+                Timing {
+                    duration: Duration::ZERO,
+                    ..SNAP_TIMING
+                }
+            },
+        );
+        vertical.advance(now, row_y(target_row), SNAP_TIMING);
+        let mut draw = *draw;
+        draw.view.scroll_seconds += (target_x - horizontal.value()) * drag_scale;
+        let y = vertical.value() - draw.view.scroll_y;
+        let projected = self.projected_items.get_mut().get(&index);
+        draw_preview_item(
+            &draw,
+            project,
+            placement.address,
+            range,
+            PreviewTimeMode::Move,
+            y,
+            projected,
+        );
+        draw_item_drag_status_outline(
+            draw.painter,
+            range,
+            draw.timeline_x,
+            y,
+            draw.view,
+            placement.valid,
+            placement.status,
+        );
+    }
+}
+
+pub(super) fn draw_dragged_group(
     draw: &TimelineDraw<'_>,
     project: &Project,
     group: &DraggedGroup,
     virtual_tracks: &[(TrackKind, usize)],
+    motion: &mut MovePreview,
+    snap_time: bool,
 ) {
-    for item in &group.items {
-        let Some((start, end)) = target_item_times(group, item) else {
+    let status = match group.preview_status {
+        DragPreviewStatus::Blocked if !group.blocked_indicators.is_empty() => {
+            DragPreviewStatus::Clear
+        }
+        DragPreviewStatus::Overwrite if !group.overwrite_indicators.is_empty() => {
+            DragPreviewStatus::Clear
+        }
+        status => status,
+    };
+    for (index, item) in group.items.iter().enumerate() {
+        let Some(address) = crate::selection_state::item_address(project, item.key) else {
             continue;
         };
-        let Some(track_index) = target_track_index(group, item) else {
+        let Some(source_row) = row_for_track(project, item.key.kind, item.key.track_index) else {
             continue;
         };
-        let Some(row) = group
-            .cross_scope_preview_row
-            .or_else(|| preview_row_for_track(project, virtual_tracks, item.key.kind, track_index))
+        let Some(range) = group
+            .preview_range
+            .or_else(|| target_item_times(group, item))
         else {
             continue;
         };
-        let y = row_screen_y(row, draw.view);
-
-        match item.key.kind {
-            TrackKind::Comment => {
-                if let Some(source) = project
-                    .comment_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let mut preview = source.clone();
-                    preview.start = start;
-                    preview.end = end;
-                    draw_comment_item(draw.painter, &preview, draw.timeline_x, y, draw.view, false);
-                }
-            }
-            TrackKind::Caption => {
-                if let Some(source) = project
-                    .caption_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let mut preview = source.clone();
-                    preview.start = start;
-                    preview.end = end;
-                    draw_caption_item(draw.painter, &preview, draw.timeline_x, y, draw.view, false);
-                }
-            }
-            TrackKind::Video => {
-                if let Some(source) = project
-                    .video_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    draw_video_item(
-                        draw.painter,
-                        preview_video_marker(
-                            source,
-                            project.canvas_size,
-                            start,
-                            end,
-                            PreviewTimeMode::Move,
-                        ),
-                        video_item_icon(&source.content),
-                        draw.timeline_x,
-                        y,
-                        draw.view,
-                        false,
-                    );
-                }
-            }
-            TrackKind::Audio => {
-                if let Some(source) = project
-                    .audio_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let preview = preview_audio_item(source, start, end, PreviewTimeMode::Move);
-                    draw_audio_item(draw, &preview, preview.start, y, false);
-                }
-            }
-        }
-
-        draw_preview_item_transitions(
+        let destination_row = group
+            .cross_scope_preview_row
+            .or_else(|| {
+                preview_row_for_track(
+                    project,
+                    virtual_tracks,
+                    item.key.kind,
+                    target_track_index(group, item)?,
+                )
+            })
+            .unwrap_or(source_row);
+        motion.draw_item(
+            index,
             draw,
             project,
-            item.key,
-            start,
-            end,
-            PreviewTimeMode::Move,
-            y,
-        );
-
-        draw_item_drag_status_outline(
-            draw.painter,
-            (start, end),
-            draw.timeline_x,
-            y,
-            draw.view,
-            group.valid_drop,
-            if group.cross_scope_preview_row.is_none()
-                && matches!(
-                    group.preview_status,
-                    DragPreviewStatus::Blocked | DragPreviewStatus::Overwrite
-                )
-            {
-                DragPreviewStatus::Clear
-            } else {
-                group.preview_status
+            MovePlacement {
+                address: &address,
+                source: (item.start, source_row),
+                destination: (range, destination_row),
+                status,
+                valid: group.valid_drop,
+                snap_time: snap_time || group.preview_range.is_some(),
             },
         );
     }
-
-    for indicator in &group.overwrite_indicators {
-        draw_drag_indicator(
-            draw,
-            project,
-            virtual_tracks,
-            *indicator,
-            DragPreviewStatus::Overwrite,
-        );
-    }
-
-    for indicator in &group.blocked_indicators {
-        draw_drag_indicator(
-            draw,
-            project,
-            virtual_tracks,
-            *indicator,
-            DragPreviewStatus::Blocked,
-        );
-    }
-}
-
-pub fn draw_folded_new_track_preview(
-    draw: &TimelineDraw<'_>,
-    project: &Project,
-    drag: &folded_sequence::FoldedDrag,
-) {
-    let Some(row) = drag.cross_scope_preview_row else {
-        return;
-    };
-    let Some(preview) = drag.items.iter().find(|item| item.key == drag.key) else {
-        return;
-    };
-    let y = row_screen_y(row, draw.view);
-    match project.item(&preview.key) {
-        Some(ItemRef::Video(source)) => draw_video_item(
-            draw.painter,
-            preview_video_marker(
-                source,
-                project.canvas_size,
-                preview.target_start,
-                preview.target_end,
-                PreviewTimeMode::Move,
-            ),
-            video_item_icon(&source.content),
-            draw.timeline_x,
-            y,
-            draw.view,
-            true,
-        ),
-        Some(ItemRef::Audio(source)) => {
-            let item = preview_audio_item(
-                source,
-                preview.target_start,
-                preview.target_end,
-                PreviewTimeMode::Move,
-            );
-            draw_audio_item(draw, &item, item.start, y, true);
-        }
-        Some(ItemRef::Comment(_)) | Some(ItemRef::Caption(_)) | None => return,
-    }
-    draw_item_drag_status_outline(
-        draw.painter,
-        (preview.target_start, preview.target_end),
-        draw.timeline_x,
-        y,
-        draw.view,
-        drag.valid_drop,
-        drag.preview_status,
+    draw_collision_indicators(
+        draw,
+        project,
+        virtual_tracks,
+        &group.overwrite_indicators,
+        &group.blocked_indicators,
     );
 }
 
-pub fn draw_preview_item_transitions(
+pub(super) fn draw_dragged_folded_items(
     draw: &TimelineDraw<'_>,
     project: &Project,
-    key: ItemKey,
-    start: Time,
-    end: Time,
+    drag: &folded_sequence::FoldedDrag,
+    motion: &mut MovePreview,
+    snap_time: bool,
+) {
+    let rows = items::track_rows(project);
+    let row_for =
+        |address: &project::TrackAddress| rows.iter().position(|row| &row.address == address);
+    for (index, item) in drag.items.iter().enumerate() {
+        let Some(source_row) = row_for(&item.key.track()) else {
+            continue;
+        };
+        let destination_row = drag
+            .cross_scope_preview_row
+            .or_else(|| row_for(&item.target_track))
+            .unwrap_or(source_row);
+        let range = (item.target_start, item.target_end);
+        let track_times = (drag.cross_scope_preview_row.is_none() && drag.valid_drop)
+            .then(|| crate::drop_area::track_preview_range(project, &item.target_track, range))
+            .flatten();
+        motion.draw_item(
+            index,
+            draw,
+            project,
+            MovePlacement {
+                address: &item.key,
+                source: (item.start, source_row),
+                destination: (track_times.unwrap_or(range), destination_row),
+                status: drag.preview_status,
+                valid: drag.valid_drop,
+                snap_time: snap_time || track_times.is_some(),
+            },
+        );
+    }
+}
+
+fn draw_preview_item(
+    draw: &TimelineDraw<'_>,
+    project: &Project,
+    address: &project::ItemAddress,
+    (start, end): (Time, Time),
     mode: PreviewTimeMode,
     y: f64,
+    projected: Option<&ProjectedClip>,
 ) {
-    let Some(address) = crate::selection_state::item_address(project, key) else {
+    let Some((source, path, played_range)) = projected
+        .map(ProjectedClip::appearance)
+        .or_else(|| project.item(address).map(|item| (item, None, None)))
+    else {
         return;
     };
-    let Some((mut intro, mut outro)) = transition_durations(project, &address) else {
+    let folder_icon = path.map(|path| {
+        if folded_sequence::expanded(project, path) {
+            Icon("folder-open-symbolic")
+        } else {
+            Icon("folder-symbolic")
+        }
+    });
+    let color = match source {
+        ItemRef::Comment(source) => {
+            let mut item = source.clone();
+            item.start = start;
+            item.end = end;
+            draw_comment_item(draw.painter, &item, draw.timeline_x, y, draw.view, false);
+            return;
+        }
+        ItemRef::Caption(source) => {
+            let mut item = source.clone();
+            item.start = start;
+            item.end = end;
+            draw_caption_item(draw.painter, &item, draw.timeline_x, y, draw.view, false);
+            return;
+        }
+        ItemRef::Video(source) => {
+            draw_video_item(
+                draw.painter,
+                preview_video_marker(source, project.canvas_size, start, end, mode),
+                folder_icon.unwrap_or_else(|| video_item_icon(&source.content)),
+                draw.timeline_x,
+                y,
+                draw.view,
+                false,
+            );
+            if projected.is_some() {
+                let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+                draw_live_playback_lock(draw.painter, source, rect(x, y, width, TRACK_HEIGHT));
+                if matches!(source.content, VideoItemContent::Ebi(_))
+                    && let Some(source_item) = project.video_item(address)
+                {
+                    let events = shrimply_project_document::source_events::for_item(
+                        source_item,
+                        project.canvas_size,
+                    );
+                    let mut item = source.clone();
+                    item.start = start;
+                    item.end = end;
+                    super::source_events::draw(draw, &item, events.as_deref(), y);
+                }
+            }
+            Color::BLUE1
+        }
+        ItemRef::Audio(source) => {
+            let item = preview_audio_item(source, start, end, mode);
+            let waveform_start = match mode {
+                PreviewTimeMode::Move => item.start,
+                PreviewTimeMode::Resize => source.start,
+            };
+            draw_audio_item(draw, &item, waveform_start, y, false);
+            if let Some(icon) = folder_icon {
+                let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+                draw_item_icon(
+                    draw.painter,
+                    rect(x, y, width, TRACK_HEIGHT),
+                    icon,
+                    Color::GREEN1,
+                );
+            }
+            Color::GREEN1
+        }
+    };
+    if projected.is_some() {
+        super::folded::draw_unplayed_item_ranges(
+            draw.painter,
+            start,
+            end,
+            played_range,
+            y,
+            draw.timeline_x,
+            draw.view,
+        );
+    }
+    let Some((mut intro, mut outro)) = transition_durations(project, address) else {
         return;
     };
     if matches!(mode, PreviewTimeMode::Resize) {
         (intro, outro) = fitted_transition_durations(end.saturating_sub(start), intro, outro);
     }
-    let color = match key.kind {
-        TrackKind::Video => Color::BLUE1,
-        TrackKind::Audio => Color::GREEN1,
-        TrackKind::Comment => return,
-        TrackKind::Caption => return,
-    };
     draw_item_transitions(
         draw.painter,
-        &address,
+        address,
         start,
         end,
         intro,
@@ -364,6 +514,23 @@ pub fn draw_preview_item_transitions(
         draw.view,
         color,
     );
+}
+
+fn draw_collision_indicators(
+    draw: &TimelineDraw<'_>,
+    project: &Project,
+    virtual_tracks: &[(TrackKind, usize)],
+    overwrite: &[DragIndicator],
+    blocked: &[DragIndicator],
+) {
+    for (indicators, status) in [
+        (overwrite, DragPreviewStatus::Overwrite),
+        (blocked, DragPreviewStatus::Blocked),
+    ] {
+        for &indicator in indicators {
+            draw_drag_indicator(draw, project, virtual_tracks, indicator, status);
+        }
+    }
 }
 
 pub fn draw_drag_indicator(
@@ -537,74 +704,17 @@ pub fn draw_resize_drag(
             continue;
         };
         let y = row_screen_y(row, draw.view);
-        match item.key.kind {
-            TrackKind::Comment => {
-                if let Some(source) = project
-                    .comment_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let mut preview = source.clone();
-                    preview.start = start;
-                    preview.end = end;
-                    draw_comment_item(draw.painter, &preview, draw.timeline_x, y, draw.view, false);
-                }
-            }
-            TrackKind::Caption => {
-                if let Some(source) = project
-                    .caption_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let mut preview = source.clone();
-                    preview.start = start;
-                    preview.end = end;
-                    draw_caption_item(draw.painter, &preview, draw.timeline_x, y, draw.view, false);
-                }
-            }
-            TrackKind::Video => {
-                if let Some(source) = project
-                    .video_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    draw_video_item(
-                        draw.painter,
-                        preview_video_marker(
-                            source,
-                            project.canvas_size,
-                            start,
-                            end,
-                            PreviewTimeMode::Resize,
-                        ),
-                        video_item_icon(&source.content),
-                        draw.timeline_x,
-                        y,
-                        draw.view,
-                        false,
-                    );
-                }
-            }
-            TrackKind::Audio => {
-                if let Some(source) = project
-                    .audio_tracks
-                    .get(item.key.track_index)
-                    .and_then(|track| track.items.get(item.key.item_index))
-                {
-                    let preview = preview_audio_item(source, start, end, PreviewTimeMode::Resize);
-                    draw_audio_item(draw, &preview, source.start, y, false);
-                }
-            }
+        if let Some(address) = crate::selection_state::item_address(project, item.key) {
+            draw_preview_item(
+                draw,
+                project,
+                &address,
+                (start, end),
+                PreviewTimeMode::Resize,
+                y,
+                None,
+            );
         }
-        draw_preview_item_transitions(
-            draw,
-            project,
-            item.key,
-            start,
-            end,
-            PreviewTimeMode::Resize,
-            y,
-        );
         draw_item_drag_status_outline(
             draw.painter,
             (start, end),
@@ -615,24 +725,13 @@ pub fn draw_resize_drag(
             resize.preview_status,
         );
     }
-    for indicator in &resize.overwrite_indicators {
-        draw_drag_indicator(
-            draw,
-            project,
-            virtual_tracks,
-            *indicator,
-            DragPreviewStatus::Overwrite,
-        );
-    }
-    for indicator in &resize.blocked_indicators {
-        draw_drag_indicator(
-            draw,
-            project,
-            virtual_tracks,
-            *indicator,
-            DragPreviewStatus::Blocked,
-        );
-    }
+    draw_collision_indicators(
+        draw,
+        project,
+        virtual_tracks,
+        &resize.overwrite_indicators,
+        &resize.blocked_indicators,
+    );
 }
 
 pub fn preview_row_for_track(

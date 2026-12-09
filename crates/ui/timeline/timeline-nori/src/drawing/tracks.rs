@@ -11,6 +11,7 @@ pub struct TrackDrawInput<'a> {
     pub project: &'a Project,
     selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
+    pub move_preview: &'a MovePreview,
     pub folded_drag: Option<&'a folded_sequence::FoldedDrag>,
     pub selected_tracks: &'a [crate::project::TrackAddress],
     dragged_group: Option<&'a DraggedGroup>,
@@ -34,6 +35,7 @@ pub fn draw_tracks(
     selected_items: &[ItemKey],
     selected_nested_items: &[crate::project::ItemAddress],
     folded_drag: Option<&folded_sequence::FoldedDrag>,
+    move_preview: &MovePreview,
     selected_tracks: &[crate::project::TrackAddress],
     dragged_group: Option<&DraggedGroup>,
     resize_drag: Option<&ResizeDrag>,
@@ -43,7 +45,7 @@ pub fn draw_tracks(
     live_recording: Option<&LiveRecordingDraw>,
     live_video_recording: Option<LiveVideoRecordingDraw>,
     virtual_tracks: &[(TrackKind, usize)],
-    content_height: f64,
+    rows: (usize, usize),
 ) {
     let TimelineDraw {
         painter,
@@ -58,6 +60,7 @@ pub fn draw_tracks(
         selected_items,
         selected_nested_items,
         folded_drag,
+        move_preview,
         selected_tracks,
         dragged_group,
         resize_drag,
@@ -72,21 +75,9 @@ pub fn draw_tracks(
         timeline_width,
         visible_times: crate::math::visible_item_times(view, timeline_width),
     };
-    let (first_visible_row, last_visible_row) = visible_row_range(view, content_height);
+    let (first_visible_row, last_visible_row) = rows;
     comment::draw(input, first_visible_row, last_visible_row);
     caption::draw(input, first_visible_row, last_visible_row);
-    video::draw(
-        draw,
-        input,
-        content_height,
-        first_visible_row,
-        last_visible_row,
-    );
-    audio::draw(
-        draw,
-        input,
-        content_height,
-        first_visible_row,
-        last_visible_row,
-    );
+    video::draw(draw, input, rows);
+    audio::draw(draw, input, rows);
 }

@@ -1,9 +1,8 @@
+use crate::animation::{Instant, Timing, Transition, ease_out_cubic};
 use std::time::Duration;
-use web_time::Instant;
 
 use super::{Color, END_MARGIN, IDLE_MARGIN, IDLE_THICKNESS, MIN_THUMB, Rect, rounded_rect};
 use ika::draw::RoundedRect;
-use panko_interpolation::ease_out_cubic;
 
 const SCROLLBAR_HOVER_EDGE_MARGIN: f32 = 8.0;
 const SCROLLBAR_THICKNESS: f32 = 8.0;
@@ -12,8 +11,14 @@ const SCROLLBAR_TROUGH_ALPHA: f32 = 0.10;
 const SCROLLBAR_THUMB_HOVER_ALPHA: f32 = 0.40;
 const SCROLLBAR_THUMB_ACTIVE_ALPHA: f32 = 0.60;
 const SCROLLBAR_OUTLINE_HOVER_ALPHA: f32 = 0.60;
-const SCROLL_ANIMATION_DURATION: Duration = Duration::from_millis(200);
-const SCROLLBAR_TRANSITION_DURATION: Duration = Duration::from_millis(200);
+const SCROLL_TIMING: Timing = Timing {
+    duration: Duration::from_millis(200),
+    easing: ease_out_cubic,
+};
+pub(crate) const RESIZE_TIMING: Timing = Timing {
+    duration: Duration::from_millis(200),
+    easing: std::convert::identity,
+};
 // GTK's GtkScrolledWindow indicator uses cubic easing in both directions.
 // https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkscrolledwindow.c
 const INDICATOR_IDLE: Duration = Duration::from_secs(2);
@@ -73,60 +78,8 @@ impl Default for Indicator {
             visible_since: None,
             fade: Transition::default(),
             resize: Transition::default(),
-            thumb: Transition {
-                value: super::overlay::THUMB_ALPHA,
-                animation: None,
-            },
+            thumb: Transition::new(f64::from(super::overlay::THUMB_ALPHA)),
         }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Transition {
-    pub(crate) value: f32,
-    animation: Option<(Instant, f32, f32)>,
-}
-
-impl Transition {
-    pub(crate) fn pending(self) -> bool {
-        self.animation.is_some()
-    }
-
-    pub(crate) fn advance(
-        &mut self,
-        now: Instant,
-        target: f32,
-        duration: Duration,
-        ease: impl FnOnce(f64) -> f64,
-    ) -> bool {
-        if duration.is_zero() {
-            self.animation = None;
-            self.value = target;
-            return false;
-        }
-        if self.animation.map_or(self.value, |(_, _, target)| target) != target {
-            self.animation = (self.value != target).then_some((now, self.value, target));
-        }
-        if let Some((start, source, target)) = self.animation {
-            let elapsed = now - start;
-            if elapsed >= duration {
-                self.value = target;
-                self.animation = None;
-            } else {
-                let progress = elapsed.as_secs_f64() / duration.as_secs_f64();
-                self.value = source + ease(progress) as f32 * (target - source);
-            }
-        }
-        self.pending()
-    }
-
-    pub(crate) fn resize(&mut self, now: Instant, over: bool, animate: bool) -> bool {
-        let duration = if animate {
-            SCROLLBAR_TRANSITION_DURATION
-        } else {
-            Duration::ZERO
-        };
-        self.advance(now, f32::from(over), duration, std::convert::identity)
     }
 }
 
@@ -147,22 +100,36 @@ impl Indicator {
         active: bool,
         animate: bool,
     ) -> (bool, bool) {
-        let previous = [self.opacity(), self.expansion(), self.thumb.value];
+        let previous = [self.fade, self.resize, self.thumb].map(Transition::value);
         let visible = self.activity.is_some_and(|activity| {
             over || self.visible_since.is_none_or(|start| {
                 let polls = ((now - start).as_millis() / INDICATOR_POLL.as_millis()) as u32;
                 start + INDICATOR_POLL * polls < activity + INDICATOR_IDLE
             })
         });
-        let duration = if animate {
-            INDICATOR_FADE
-        } else {
-            Duration::ZERO
+        let fade = self.fade.advance(
+            now,
+            f64::from(u8::from(visible)),
+            Timing {
+                duration: if animate {
+                    INDICATOR_FADE
+                } else {
+                    Duration::ZERO
+                },
+                easing: ease_out_cubic,
+            },
+        );
+        let resize_timing = Timing {
+            duration: if animate {
+                RESIZE_TIMING.duration
+            } else {
+                Duration::ZERO
+            },
+            ..RESIZE_TIMING
         };
-        let fade = self
-            .fade
-            .advance(now, f32::from(visible), duration, ease_out_cubic);
-        let resize = self.resize.resize(now, over, animate);
+        let resize = self
+            .resize
+            .advance(now, f64::from(u8::from(over)), resize_timing);
         let thumb_alpha = if active {
             SCROLLBAR_THUMB_ACTIVE_ALPHA
         } else if thumb_hover {
@@ -170,14 +137,9 @@ impl Indicator {
         } else {
             super::overlay::THUMB_ALPHA
         };
-        let duration = if animate {
-            SCROLLBAR_TRANSITION_DURATION
-        } else {
-            Duration::ZERO
-        };
         let thumb = self
             .thumb
-            .advance(now, thumb_alpha, duration, std::convert::identity);
+            .advance(now, f64::from(thumb_alpha), resize_timing);
         if visible && self.opacity() > 0. {
             self.visible_since.get_or_insert(now);
         } else if !visible {
@@ -186,17 +148,17 @@ impl Indicator {
         }
         let pending = (visible && !over) || fade || resize || thumb;
         (
-            previous != [self.opacity(), self.expansion(), self.thumb.value],
+            previous != [self.fade, self.resize, self.thumb].map(Transition::value),
             pending,
         )
     }
 
     pub fn opacity(&self) -> f32 {
-        self.fade.value
+        self.fade.value() as f32
     }
 
     pub fn expansion(&self) -> f32 {
-        self.resize.value
+        self.resize.value() as f32
     }
 }
 
@@ -267,7 +229,7 @@ pub fn draw_indicator(
     if opacity > 0. {
         scrollbar.color = scrollbar.color.alpha_multiply(opacity);
         scrollbar.outline_color = scrollbar.outline_color.alpha_multiply(opacity);
-        draw_shapes(scrollbar, indicator.thumb.value, shape);
+        draw_shapes(scrollbar, indicator.thumb.value() as f32, shape);
     }
 }
 
@@ -303,17 +265,7 @@ fn draw_shapes(scrollbar: Scrollbar, thumb_alpha: f32, mut shape: impl FnMut(Rou
 }
 
 pub fn animate_scroll(animation: ScrollAnimation) -> (f64, bool) {
-    if animation.elapsed >= SCROLL_ANIMATION_DURATION {
-        return (animation.target, false);
-    }
-
-    let t =
-        (animation.elapsed.as_secs_f64() / SCROLL_ANIMATION_DURATION.as_secs_f64()).clamp(0.0, 1.0);
-    let eased = ease_out_cubic(t);
-    (
-        animation.source + eased * (animation.target - animation.source),
-        true,
-    )
+    SCROLL_TIMING.sample(animation.source, animation.target, animation.elapsed)
 }
 
 fn scrollbar_track(scrollbar: Scrollbar) -> Rect {

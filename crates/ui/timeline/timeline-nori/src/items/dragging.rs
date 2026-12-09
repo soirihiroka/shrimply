@@ -47,6 +47,7 @@ pub fn dragged_group_for_hit(
         overwrite_indicators: Vec::new(),
         items: group_items,
         cross_scope_preview_row: None,
+        preview_range: None,
     })
 }
 
@@ -73,6 +74,7 @@ pub fn update_dragged_group(
     group.blocked_indicators.clear();
     group.overwrite_indicators.clear();
     group.cross_scope_preview_row = None;
+    group.preview_range = None;
 
     let Some((target_track_index, new_track_index)) =
         active_new_track_at_y(project, group.grabbed.kind, &group.new_tracks, y)

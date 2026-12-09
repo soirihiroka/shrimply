@@ -1,12 +1,7 @@
 use super::*;
 
-pub fn draw(
-    draw: &TimelineDraw<'_>,
-    input: TrackDrawInput<'_>,
-    content_height: f64,
-    first_visible_row: usize,
-    last_visible_row: usize,
-) {
+pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, usize)) {
+    let (first_visible_row, last_visible_row) = rows;
     let TrackDrawInput {
         painter,
         project,
@@ -31,7 +26,7 @@ pub fn draw(
         else {
             continue;
         };
-        draw_expanded_video_tracks(draw, input, track_index, row, content_height);
+        draw_expanded_video_tracks(draw, input, track_index, row, rows);
         if row < first_visible_row || row >= last_visible_row {
             continue;
         }

@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [features]
 widgets = ["dep:ika", "dep:panko", "dep:panko-geometry", "dep:panko-interpolation", "dep:web-time"]
+surface = ["widgets", "ika/scene"]
 
 [dependencies]
 ika = { workspace = true, optional = true, features = ["draw"] }

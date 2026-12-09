@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{AudioSource, ItemAddress};
+use crate::project::ItemAddress;
 use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
 
 const UNPLAYED_OVERLAY_ALPHA: f64 = 0.48;
@@ -9,7 +9,7 @@ pub fn draw_expanded_video_tracks(
     input: super::tracks::TrackDrawInput<'_>,
     track_index: usize,
     parent_row: usize,
-    content_height: f64,
+    rows: (usize, usize),
 ) {
     if input.project.expanded_sequence_paths.is_empty() {
         return;
@@ -20,51 +20,29 @@ pub fn draw_expanded_video_tracks(
     let transition_drag = input.transition_drag;
     let clip_transition_drag = input.clip_transition_drag;
     let focused_transition = input.focused_transition;
-    let (first_visible_row, last_visible_row) = visible_row_range(draw.view, content_height);
-    let mut tracks = folded_sequence::projected_video_tracks(project, track_index, parent_row);
-    let drag_played_range = folded_drag.and_then(|drag| {
-        tracks
-            .iter()
-            .find(|track| {
-                track.sequence_path == drag.key.sequence_path()
-                    && track.track_id == drag.key.track_id()
-            })
-            .and_then(|track| {
-                track
+    let (first_visible_row, last_visible_row) = rows;
+    let tracks = folded_sequence::projected_video_tracks(project, track_index, parent_row);
+    if let Some(drag) =
+        folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+    {
+        input
+            .move_preview
+            .capture_projected(drag, TrackKind::Video, |address| {
+                let clip = tracks
+                    .iter()
+                    .find(|track| {
+                        track.sequence_path == address.sequence_path()
+                            && track.track_id == address.track_id()
+                    })?
                     .items
                     .iter()
-                    .find(|item| item.item.id == drag.key.item_id())
-            })
-            .and_then(|item| item.played_range)
-    });
-    for track in &mut tracks {
-        let track_address = crate::project::TrackAddress::Video {
-            sequence_path: track.sequence_path.clone(),
-            track_id: track.track_id,
-        };
-        for preview in folded_drag
-            .into_iter()
-            .flat_map(|drag| &drag.items)
-            .filter(|item| item.target_track == track_address && item.key.track() != track_address)
-        {
-            let Some(source) = project.video_item(&preview.key) else {
-                continue;
-            };
-            let mut item = source.clone();
-            item.start = preview.target_start;
-            item.end = preview.target_end;
-            let sequence_path =
-                matches!(item.content, VideoItemContent::FoldedSequence(_)).then(|| {
-                    let mut path = track.sequence_path.clone();
-                    path.push(item.id);
-                    path
-                });
-            track.items.push(folded_sequence::ProjectedVideoItem {
-                item,
-                sequence_path,
-                played_range: drag_played_range,
+                    .find(|clip| clip.item.id == address.item_id())?;
+                Some(ProjectedClip {
+                    item: project::ProjectItem::Video(Box::new(clip.item.clone())),
+                    sequence_path: clip.sequence_path.clone(),
+                    played_range: clip.played_range,
+                })
             });
-        }
     }
     for track in tracks {
         if track.row < first_visible_row || track.row >= last_visible_row {
@@ -96,10 +74,7 @@ pub fn draw_expanded_video_tracks(
             let selected = selected_items.contains(&address);
             if folded_drag.is_some_and(|drag| {
                 drag.kind == folded_sequence::FoldedDragKind::Move
-                    && drag.preview(&address).is_some_and(|item| {
-                        item.target_track != address.track()
-                            || drag.cross_scope_preview_row.is_some()
-                    })
+                    && drag.preview(&address).is_some()
             }) {
                 continue;
             }
@@ -225,7 +200,7 @@ pub fn draw_expanded_audio_tracks(
     input: super::tracks::TrackDrawInput<'_>,
     track_index: usize,
     parent_row: usize,
-    content_height: f64,
+    rows: (usize, usize),
 ) {
     if input.project.expanded_sequence_paths.is_empty() {
         return;
@@ -236,50 +211,29 @@ pub fn draw_expanded_audio_tracks(
     let transition_drag = input.transition_drag;
     let clip_transition_drag = input.clip_transition_drag;
     let focused_transition = input.focused_transition;
-    let (first_visible_row, last_visible_row) = visible_row_range(draw.view, content_height);
-    let mut tracks = folded_sequence::projected_audio_tracks(project, track_index, parent_row);
-    let drag_played_range = folded_drag.and_then(|drag| {
-        tracks
-            .iter()
-            .find(|track| {
-                track.sequence_path == drag.key.sequence_path()
-                    && track.track_id == drag.key.track_id()
-            })
-            .and_then(|track| {
-                track
+    let (first_visible_row, last_visible_row) = rows;
+    let tracks = folded_sequence::projected_audio_tracks(project, track_index, parent_row);
+    if let Some(drag) =
+        folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+    {
+        input
+            .move_preview
+            .capture_projected(drag, TrackKind::Audio, |address| {
+                let clip = tracks
+                    .iter()
+                    .find(|track| {
+                        track.sequence_path == address.sequence_path()
+                            && track.track_id == address.track_id()
+                    })?
                     .items
                     .iter()
-                    .find(|item| item.item.id == drag.key.item_id())
-            })
-            .and_then(|item| item.played_range)
-    });
-    for track in &mut tracks {
-        let track_address = crate::project::TrackAddress::Audio {
-            sequence_path: track.sequence_path.clone(),
-            track_id: track.track_id,
-        };
-        for preview in folded_drag
-            .into_iter()
-            .flat_map(|drag| &drag.items)
-            .filter(|item| item.target_track == track_address && item.key.track() != track_address)
-        {
-            let Some(source) = project.audio_item(&preview.key) else {
-                continue;
-            };
-            let mut item = source.clone();
-            item.start = preview.target_start;
-            item.end = preview.target_end;
-            let sequence_path = matches!(item.source, AudioSource::FoldedSequence(_)).then(|| {
-                let mut path = track.sequence_path.clone();
-                path.push(item.id);
-                path
+                    .find(|clip| clip.item.id == address.item_id())?;
+                Some(ProjectedClip {
+                    item: project::ProjectItem::Audio(Box::new(clip.item.clone())),
+                    sequence_path: clip.sequence_path.clone(),
+                    played_range: clip.played_range,
+                })
             });
-            track.items.push(folded_sequence::ProjectedAudioItem {
-                item,
-                sequence_path,
-                played_range: drag_played_range,
-            });
-        }
     }
     for track in tracks {
         if track.row < first_visible_row || track.row >= last_visible_row {
@@ -314,10 +268,7 @@ pub fn draw_expanded_audio_tracks(
             let selected = selected_items.contains(&address);
             if folded_drag.is_some_and(|drag| {
                 drag.kind == folded_sequence::FoldedDragKind::Move
-                    && drag.preview(&address).is_some_and(|item| {
-                        item.target_track != address.track()
-                            || drag.cross_scope_preview_row.is_some()
-                    })
+                    && drag.preview(&address).is_some()
             }) {
                 continue;
             }
@@ -456,7 +407,7 @@ pub fn draw_expanded_audio_tracks(
     }
 }
 
-fn draw_unplayed_item_ranges(
+pub(super) fn draw_unplayed_item_ranges(
     painter: &TimelinePainter,
     item_start: Time,
     item_end: Time,

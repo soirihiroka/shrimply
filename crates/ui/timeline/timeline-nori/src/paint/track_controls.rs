@@ -11,29 +11,22 @@ pub fn draw_track_label_pane(
     selected_tracks: &[super::project::TrackAddress],
     track_control_draw: &mut TrackControlDraw<'_>,
     view: TimelineViewState,
-    height: f64,
+    vertical_bounds: std::ops::Range<f64>,
 ) {
     let label_width = view.label_width();
+    let row_top = vertical_bounds.start;
+    let height = vertical_bounds.end;
     if height <= 0.0 || label_width <= 0.0 {
         return;
     }
 
-    painter.rect_filled(
-        rect(0.0, 0.0, label_width, height),
-        0,
-        super::theme::current().view_bg,
-    );
-    let icon_color = super::theme::current().view_fg;
-    let row_clip = rect(
-        0.0,
-        RULER_HEIGHT,
-        label_width,
-        (height - RULER_HEIGHT).max(0.0),
-    );
-    let row_painter = painter.with_clip_rect(row_clip);
+    let theme = super::theme::current();
+    painter.rect_filled(rect(0.0, 0.0, label_width, height), 0, theme.view_bg);
+    let icon_color = theme.view_fg;
+    let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
     for (row, track_row) in rows.iter().enumerate() {
         let y = row_screen_y(row, view);
-        if y + TRACK_HEIGHT <= RULER_HEIGHT || y >= height {
+        if y + TRACK_HEIGHT <= row_top || y >= height {
             continue;
         }
         let Some(key) = track_row.root_key else {
@@ -57,7 +50,7 @@ pub fn draw_track_label_pane(
                 text: &format!("{prefix}{}", key.track_index),
                 fill: rows::color(key.kind),
                 selected: selected_tracks.contains(&track_row.address),
-                theme: &super::theme::current(),
+                theme: &theme,
             },
         );
 
@@ -102,19 +95,6 @@ pub fn draw_track_label_pane(
             }
         }
     }
-
-    drop(row_painter);
-
-    painter.rect_filled(
-        rect(label_width - 1.0, 0.0, 1.0, height),
-        0,
-        super::theme::current().sidebar_border,
-    );
-    painter.rect_filled(
-        rect(0.0, RULER_HEIGHT, label_width, 1.0),
-        0,
-        super::theme::current().sidebar_border,
-    );
 }
 
 pub(crate) fn track_index_prefix(kind: TrackKind) -> char {

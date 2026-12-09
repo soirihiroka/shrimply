@@ -428,7 +428,6 @@ impl Scene {
         size: Vec2,
         mut frame: Frame<'_>,
     ) {
-        self.last_frame_at = Instant::now();
         self.media_refresh.redraw.set(false);
         self.suspended = false;
         self.sync_revision();
@@ -511,14 +510,9 @@ impl Scene {
         if self.update_media() {
             self.media_refresh.redraw.set(true);
         }
-        self.media_refresh.redraw.get()
-            || self.suspended
+        self.redraw_pending()
             || self.viewport.size() != size
-            || self.active_audio_recording.is_some()
-            || self.active_video_recording.is_some()
-            || shrimply_editor_state::live_state::is_recording()
             || (self.waveforms.loading() && self.wake.is_none())
-            || self.animating()
     }
 
     /// Detach from a native surface while retaining view state for a later realization.
@@ -603,6 +597,7 @@ impl Scene {
         !self.pending_scrolls.is_empty()
             || self.touch_input.waiting_long_press()
             || self.track_controls_animating
+            || self.move_preview.animating()
             || self.controls_animation.is_some()
             || self.horizontal_scrollbar.animating()
             || self.vertical_scrollbar.animating()
@@ -690,6 +685,7 @@ impl Scene {
         self.pressed_track_selection = None;
         self.dragged_group = None;
         self.folded_drag = None;
+        self.move_preview.clear();
         self.resize_drag = None;
         self.transition_drag = None;
         self.clip_transition_drag = None;
