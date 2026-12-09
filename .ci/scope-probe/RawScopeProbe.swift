@@ -115,7 +115,7 @@ struct Main {
         }
         frame(0, show: false)
         check(video.frame.width, 960, "Hidden scopes leaves the full preview")
-        frame(320, show: true, animate: true)
+        frame(320, show: true)
         check(scope.frame.width, 320, "Open scopes")
         drag(offset: 4, delta: -45)
         check(scope.frame.width, 365, "Drag from the wider hit area")
@@ -133,7 +133,7 @@ struct Main {
         check(scope.frame.height, 225, "Drag stacked divider")
         drag(offset: 4, delta: -85)
         check(scope.frame.height, 239, "Stacked maximum")
-        frame(0, show: false, animate: true)
+        frame(0, show: false)
         precondition(scope.isHidden)
         check(video.frame.height, 480, "Collapsed stacked preview")
     }
