@@ -23,6 +23,7 @@ val bundledAssets = tasks.register<Sync>("bundledAssets") {
         "crates/panko/crates/panko-media/LICENSE-FunDSP" to "FunDSP.txt",
         "crates/ika/crates/ika-icons/catalogs/Fluent-LICENSE" to "Fluent-LICENSE",
         "crates/ika/crates/ika-icons/catalogs/Material-LICENSE" to "Material-LICENSE",
+        "crates/ika/crates/ika-icons/catalogs/Libpanel-LICENSE" to "Libpanel-LICENSE",
     ).forEach { (source, name) ->
         from(rootProject.file("../$source")) {
             into("licenses")

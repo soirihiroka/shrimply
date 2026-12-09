@@ -12,6 +12,27 @@ pub const PANEL_DIVIDER_WIDTH: f32 = 1.0;
 pub const INSPECTOR_OVERLAY_WIDTH: f32 =
     INSPECTOR_MIN_WIDTH + MIN_PREVIEW_WIDTH + PANEL_DIVIDER_WIDTH;
 pub const TRANSPORT_ROW_MIN_WIDTH: f32 = 520.0;
+const SCOPES_WIDTH: f32 = 320.0;
+const SCOPES_HEIGHT: f32 = 180.0;
+pub const SCOPES_STACK_WIDTH: f32 = MIN_PREVIEW_WIDTH + SCOPES_WIDTH + PANEL_DIVIDER_WIDTH;
+
+pub fn scopes_stacked(width: f32) -> bool {
+    width < SCOPES_STACK_WIDTH
+}
+
+pub fn scopes_extent(total: f32, stacked: bool, preferred: f32) -> f32 {
+    let (default, limit) = if stacked {
+        (SCOPES_HEIGHT, total / 2.0 - PANEL_DIVIDER_WIDTH)
+    } else {
+        (
+            SCOPES_WIDTH,
+            total - MIN_PREVIEW_WIDTH - PANEL_DIVIDER_WIDTH,
+        )
+    };
+    let limit = limit.max(0.0);
+    let desired = if preferred > 0.0 { preferred } else { default };
+    desired.clamp(80.0_f32.min(limit), limit)
+}
 
 pub fn inspector_overlay(window_width: f32) -> bool {
     window_width < INSPECTOR_OVERLAY_WIDTH

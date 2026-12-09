@@ -3,7 +3,6 @@ use gtk::gio;
 use shrimply_components_gtk::tr;
 use shrimply_preview_runtime::renderer::{self, Presenter, WaveformMode};
 
-pub(crate) const DEFAULT_WIDTH: i32 = 320;
 const WAVEFORM: &str = "waveform";
 const PARADE: &str = "parade";
 

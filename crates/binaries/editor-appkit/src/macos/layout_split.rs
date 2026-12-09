@@ -1,13 +1,28 @@
 use super::Editor;
 use objc2::rc::{Retained, Weak};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSEvent, NSSplitView, NSSplitViewItem};
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSAnimationContext, NSEvent, NSSplitView, NSSplitViewItem,
+};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use shrimply_editor_state::preferences::{self, SharedPreferences};
 use std::cell::Cell;
 
 pub(super) const PANEL_ANIMATION_SECONDS: f64 =
     shrimply_components_core::layout::PANEL_ANIMATION_DURATION_MS as f64 / 1000.0;
+
+pub(super) fn animate_collapse(
+    item: &NSSplitViewItem,
+    collapsed: bool,
+    completion: Option<&block2::DynBlock<dyn Fn()>>,
+) {
+    let changes = block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
+        unsafe { context.as_ref() }.setDuration(PANEL_ANIMATION_SECONDS);
+        unsafe { context.as_ref() }.setAllowsImplicitAnimation(true);
+        item.animator().setCollapsed(collapsed);
+    });
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, completion);
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Dimension {

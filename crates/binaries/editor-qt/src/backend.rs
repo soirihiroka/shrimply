@@ -193,6 +193,15 @@ pub mod qobject {
         #[cxx_name = "previewMinimumWidth"]
         fn preview_minimum_width(self: Pin<&mut EditorBackend>) -> f64;
         #[qinvokable]
+        #[cxx_name = "scopesStacked"]
+        fn scopes_stacked(self: &EditorBackend, width: f32) -> bool;
+        #[qinvokable]
+        #[cxx_name = "scopesExtent"]
+        fn scopes_extent(self: &EditorBackend, total: f32, stacked: bool, preferred: f32) -> f32;
+        #[qinvokable]
+        #[cxx_name = "panelAnimationDuration"]
+        fn panel_animation_duration(self: &EditorBackend) -> u32;
+        #[qinvokable]
         fn translate(self: Pin<&mut EditorBackend>, text: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "applicationVersion"]
@@ -819,6 +828,18 @@ impl qobject::EditorBackend {
 
     pub fn preview_minimum_width(self: Pin<&mut Self>) -> f64 {
         f64::from(shrimply_components_qt::layout::MIN_PREVIEW_WIDTH)
+    }
+
+    pub fn scopes_stacked(&self, width: f32) -> bool {
+        shrimply_components_qt::layout::scopes_stacked(width)
+    }
+
+    pub fn scopes_extent(&self, total: f32, stacked: bool, preferred: f32) -> f32 {
+        shrimply_components_qt::layout::scopes_extent(total, stacked, preferred)
+    }
+
+    pub fn panel_animation_duration(&self) -> u32 {
+        shrimply_components_qt::layout::PANEL_ANIMATION_DURATION_MS
     }
 
     pub fn translate(self: Pin<&mut Self>, text: &QString) -> QString {

@@ -1,4 +1,4 @@
-use super::{Editor, canvas, layout};
+use super::{Editor, canvas, layout, layout_split::animate_collapse};
 use ika::gpu::{
     canvas::Canvas,
     waveform::{Mode, Options, Waveform},
@@ -11,11 +11,10 @@ use objc2_app_kit::{
     NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
+use shrimply_components_core::layout::{PANEL_DIVIDER_WIDTH, scopes_extent, scopes_stacked};
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, RefCell};
-
-const PANE_WIDTH: f64 = 320.0;
 
 pub(super) struct Scopes {
     pub split: Retained<NSSplitViewController>,
@@ -24,7 +23,7 @@ pub(super) struct Scopes {
     menu: Retained<NSMenu>,
     shown: Cell<bool>,
     fullscreen: Cell<bool>,
-    positioned: Cell<bool>,
+    saved_extent: Cell<[f32; 2]>,
     mode: Cell<Mode>,
     drawing: RefCell<Option<Drawing>>,
 }
@@ -77,10 +76,8 @@ impl Scopes {
             .splitView()
             .setDividerStyle(NSSplitViewDividerStyle::Thin);
         let video = layout::split_item(viewer, mtm);
-        video.setMinimumThickness(PANE_WIDTH / 2.0);
         let item = layout::split_item(&view, mtm);
         item.setCanCollapse(true);
-        item.setMinimumThickness(PANE_WIDTH / 4.0);
         split.addSplitViewItem(&video);
         split.addSplitViewItem(&item);
         item.setCollapsed(true);
@@ -92,43 +89,85 @@ impl Scopes {
             menu,
             shown: Cell::new(false),
             fullscreen: Cell::new(false),
-            positioned: Cell::new(false),
+            saved_extent: Cell::default(),
             mode: Cell::new(Mode::Waveform),
             drawing: RefCell::new(None),
         }
     }
 
     pub(super) fn toggle(&self) {
+        self.update_orientation();
+        self.remember_extent();
         let shown = if self.fullscreen.get() {
             !self.shown.get()
         } else {
             self.item.isCollapsed()
         };
         self.shown.set(shown);
-        self.apply_visibility();
+        self.apply_visibility(true);
     }
 
     pub(super) fn set_fullscreen(&self, fullscreen: bool) {
         if self.fullscreen.replace(fullscreen) != fullscreen {
             if fullscreen {
+                self.remember_extent();
                 self.shown.set(!self.item.isCollapsed());
             }
-            self.apply_visibility();
+            self.apply_visibility(false);
         }
     }
 
-    fn apply_visibility(&self) {
+    fn apply_visibility(&self, animate: bool) {
         let shown = self.shown.get() && !self.fullscreen.get();
-        self.item.setCollapsed(!shown);
-        if shown && !self.positioned.replace(true) {
-            let split = self.split.splitView();
-            split.setPosition_ofDividerAtIndex(
-                (split.bounds().size.width - PANE_WIDTH).max(PANE_WIDTH / 2.0),
-                0,
-            );
+        if shown {
+            self.set_preferred_extent();
         }
-        if let Some(drawing) = self.drawing.borrow_mut().as_mut() {
-            drawing.presented = None;
+        if animate {
+            animate_collapse(&self.item, !shown, None);
+        } else {
+            self.item.setCollapsed(!shown);
+        }
+    }
+
+    fn remember_extent(&self) {
+        if !self.item.isCollapsed() {
+            let stacked = !self.split.splitView().isVertical();
+            let size = self.view.bounds().size;
+            let mut saved = self.saved_extent.get();
+            saved[usize::from(stacked)] = if stacked { size.height } else { size.width } as f32;
+            self.saved_extent.set(saved);
+        }
+    }
+
+    fn set_preferred_extent(&self) -> (f64, f64) {
+        let split = self.split.splitView();
+        let stacked = !split.isVertical();
+        let size = split.bounds().size;
+        let total = if stacked { size.height } else { size.width };
+        let extent = f64::from(scopes_extent(
+            total as f32,
+            stacked,
+            self.saved_extent.get()[usize::from(stacked)],
+        ));
+        if total > 0.0 {
+            self.item.setPreferredThicknessFraction(extent / total);
+        }
+        (total, extent)
+    }
+
+    fn update_orientation(&self) {
+        let split = self.split.splitView();
+        let stacked = scopes_stacked(split.bounds().size.width as f32);
+        if split.isVertical() == stacked {
+            self.remember_extent();
+            split.setVertical(!stacked);
+            if !self.item.isCollapsed() {
+                let (total, extent) = self.set_preferred_extent();
+                split.setPosition_ofDividerAtIndex(
+                    (total - extent - f64::from(PANEL_DIVIDER_WIDTH)).max(0.0),
+                    0,
+                );
+            }
         }
     }
 
@@ -158,7 +197,11 @@ impl Scopes {
     }
 
     pub(super) fn render(&self, preview: &canvas::CanvasView) -> Result<(), String> {
-        let window = self.view.window().filter(|_| !self.item.isCollapsed());
+        self.update_orientation();
+        let bounds = self.view.bounds().size;
+        let window = self.view.window().filter(|_| {
+            !self.view.isHiddenOrHasHiddenAncestor() && bounds.width > 0.0 && bounds.height > 0.0
+        });
         let texture = preview.scope_texture(window.is_some());
         let Some(window) = window else {
             if let Some(drawing) = self.drawing.borrow_mut().as_mut()
@@ -169,7 +212,6 @@ impl Scopes {
             }
             return Ok(());
         };
-        let bounds = self.view.bounds().size;
         let scale = window.backingScaleFactor();
         let size = [
             (bounds.width * scale).ceil() as u32,

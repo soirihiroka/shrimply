@@ -10,6 +10,7 @@ mod fullscreen;
 mod paint_toolbar;
 mod preview_surface;
 mod rail;
+mod scope_layout;
 mod transport;
 use shrimply_preview_render_core::playback::toolbar::{
     self as preview_toolbar, ContextAction, RailSlot,
@@ -292,35 +293,13 @@ fn player(
     layout.set_hexpand(true);
     layout.set_vexpand(true);
     let scopes = scope_action.map(|action| {
-        let pane = preview_surface::scopes::pane(&video_surface);
-        let split = gtk::Paned::new(gtk::Orientation::Horizontal);
-        controls_host
-            .set_width_request(shrimply_components_gtk::layout::MIN_PREVIEW_WIDTH as i32 / 2);
-        split.set_start_child(Some(&controls_host));
-        split.set_end_child(Some(&pane));
-        split.set_shrink_start_child(false);
-        split.set_shrink_end_child(false);
-        split.set_resize_start_child(true);
-        split.set_resize_end_child(false);
-        layout.append(&split);
-        let weak = split.downgrade();
-        action.connect_change_state(move |action, state| {
-            let Some(visible) = state.and_then(|state| state.get::<bool>()) else {
-                return;
-            };
-            if let Some(split) = weak.upgrade()
-                && let Some(pane) = split.end_child()
-            {
-                if visible && !split.is_position_set() {
-                    split.set_position(
-                        (split.width() - preview_surface::scopes::DEFAULT_WIDTH).max(0),
-                    );
-                }
-                pane.set_visible(visible);
-                action.set_state(&visible.to_variant());
-            }
-        });
-        pane
+        let scopes = scope_layout::ScopeLayout::new(
+            &controls_host,
+            preview_surface::scopes::pane(&video_surface),
+            action,
+        );
+        layout.append(&scopes.widget);
+        scopes
     });
     if scopes.is_none() {
         layout.append(&controls_host);

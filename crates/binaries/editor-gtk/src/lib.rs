@@ -259,7 +259,7 @@ fn build_ui(
             editor_layout.inspector_visible,
         ),
         (
-            "bottom-sheet-symbolic",
+            "panel-bottom-symbolic",
             tr!("Toggle Timeline"),
             editor_layout.timeline_visible,
         ),

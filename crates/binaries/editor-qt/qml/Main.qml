@@ -294,7 +294,7 @@ DesktopWindow {
     Action {
         id: timelineAction
         text: backend.translate("Toggle Timeline")
-        icon.source: "qrc:/shrimply/icons/bottom-sheet-symbolic.svg"
+        icon.source: "qrc:/shrimply/icons/panel-bottom-symbolic.svg"
         checkable: true
         checked: window.timelineVisible
         onTriggered: backend.toggleTimeline()
@@ -627,11 +627,36 @@ DesktopWindow {
                         id: scopeSplit
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        orientation: Qt.Horizontal
+                        clip: true
+                        readonly property bool stacked: backend.scopesStacked(width)
+                        readonly property bool showing: window.scopesVisible && !window.fullscreenPreview && backend.ready
+                        property real savedWidth: 0
+                        property real savedHeight: 0
+                        readonly property real total: stacked ? height : width
+                        readonly property real openExtent: backend.scopesExtent(total, stacked, stacked ? savedHeight : savedWidth)
+                        property real progress: showing ? 1 : 0
+                        property bool trackingDivider: false
+                        orientation: stacked ? Qt.Vertical : Qt.Horizontal
+
+                        Behavior on progress {
+                            NumberAnimation {
+                                duration: backend.panelAnimationDuration()
+                                easing.type: Easing.OutCubic
+                            }
+                        }
+                        onResizingChanged: {
+                            if (resizing) {
+                                trackingDivider = progress === 1
+                            } else if (trackingDivider) {
+                                if (stacked) savedHeight = scopePane.height
+                                else savedWidth = scopePane.width
+                                trackingDivider = false
+                            }
+                        }
 
                         RowLayout {
-                            SplitView.fillWidth: true
-                            SplitView.minimumWidth: Math.min(180, scopeSplit.width / 2)
+                            SplitView.fillWidth: !scopeSplit.stacked
+                            SplitView.fillHeight: scopeSplit.stacked
                             spacing: 0
 
                             ToolBar {
@@ -910,14 +935,25 @@ DesktopWindow {
 
                         Rectangle {
                             id: scopePane
-                            visible: window.scopesVisible && !window.fullscreenPreview && backend.ready
-                            SplitView.preferredWidth: 320
-                            SplitView.minimumWidth: Math.min(80, scopeSplit.width / 4)
+                            visible: scopeSplit.progress * scopeSplit.openExtent > 0
+                            clip: true
+                            SplitView.maximumWidth: scopeSplit.stacked ? Infinity
+                                : backend.scopesExtent(scopeSplit.total, false, scopeSplit.total)
+                            SplitView.maximumHeight: scopeSplit.stacked
+                                ? backend.scopesExtent(scopeSplit.total, true, scopeSplit.total) : Infinity
+                            Binding {
+                                target: scopePane.SplitView
+                                property: scopeSplit.stacked ? "preferredHeight" : "preferredWidth"
+                                restoreMode: Binding.RestoreNone
+                                value: scopeSplit.openExtent * scopeSplit.progress
+                                when: !scopeSplit.resizing && !scopeSplit.trackingDivider
+                            }
                             color: window.palette.base
 
                             ScopeSurface {
                                 id: scopeSurface
-                                anchors.fill: parent
+                                width: scopeSplit.stacked || scopeSplit.progress === 1 ? scopePane.width : scopeSplit.openExtent
+                                height: !scopeSplit.stacked || scopeSplit.progress === 1 ? scopePane.height : scopeSplit.openExtent
                                 parade: window.rgbParade
                             }
 

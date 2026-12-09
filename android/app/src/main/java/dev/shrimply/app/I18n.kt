@@ -98,6 +98,9 @@ internal object NativeLayout {
     external fun editorPaneBounds(width: Float, height: Float, inspectorWidth: Float, timelineFraction: Float,
         inspectorVisible: Boolean, timelineVisible: Boolean): FloatArray
     external fun transportStacked(width: Float): Boolean
+    external fun scopesStacked(width: Float): Boolean
+    external fun scopesExtent(total: Float, stacked: Boolean, preferred: Float): Float
+    external fun panelAnimationDuration(): Int
     external fun choiceSearchable(count: Int): Boolean
     external fun matchingChoices(labels: String, query: String): String
 }

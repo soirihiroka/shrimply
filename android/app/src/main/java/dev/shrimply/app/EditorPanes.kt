@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
+internal val PaneHandleTargetSize = 48.dp
+
 internal class EditorToolRail(model: JSONObject) {
     val slots = model.getJSONArray("slots")
     private val regularSlotSize = model.getInt("slot_size").dp

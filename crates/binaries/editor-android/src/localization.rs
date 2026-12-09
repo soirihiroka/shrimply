@@ -120,6 +120,34 @@ pub extern "system" fn Java_dev_shrimply_app_NativeLayout_transportStacked(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeLayout_scopesStacked(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    width: f32,
+) -> jni::sys::jboolean {
+    shrimply_components_core::layout::scopes_stacked(width) as jni::sys::jboolean
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeLayout_scopesExtent(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    total: f32,
+    stacked: jni::sys::jboolean,
+    preferred: f32,
+) -> f32 {
+    shrimply_components_core::layout::scopes_extent(total, stacked != 0, preferred)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NativeLayout_panelAnimationDuration(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jni::sys::jint {
+    shrimply_components_core::layout::PANEL_ANIMATION_DURATION_MS as jni::sys::jint
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_menuUsesBottomSheet(
     env: *mut JNIEnv,
     _class: jclass,
