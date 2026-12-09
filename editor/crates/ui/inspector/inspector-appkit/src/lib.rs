@@ -357,15 +357,17 @@ impl State {
         context: &control::Context,
         mtm: MainThreadMarker,
     ) -> Retained<NSView> {
+        use block2::RcBlock;
         use objc2::MainThreadOnly;
         use objc2_app_kit::{
-            NSCellImagePosition, NSColor, NSImageView, NSLayoutConstraintOrientation,
+            NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
             NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
             NSTextAlignment, NSTextField,
         };
-        use objc2_foundation::{NSPoint, NSString, ns_string};
+        use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
         use shrimply_components_appkit::{
-            ActionButton, SingleLineTextInput, attach_menu, column_append, row_stack,
+            ActionButton, EffectRole, EffectView, SingleLineTextInput, attach_menu, column_append,
+            row_stack, sized_symbol,
         };
         use shrimply_i18n::text;
 
@@ -387,17 +389,22 @@ impl State {
             .retain(files.iter().map(|file| file.path.as_str()));
         let drop = media_drop::MediaDrop::new(context.clone(), self.media_selection.clone(), mtm);
         self.media_drop.replace(Weak::new(&*drop));
-        let toolbar = row_stack(6.0, mtm);
-        let column = column_stack(4.0, mtm);
+        let toolbar = row_stack(8.0, mtm);
+        let column = column_stack(2.0, mtm);
+        let top_space = NSView::new(mtm);
+        column_append_intrinsic(&column, &top_space);
         column.setDetachesHiddenViews(true);
         for file in files {
-            let row = row_stack(6.0, mtm);
+            let row = row_stack(8.0, mtm);
             row.setEdgeInsets(NSEdgeInsets {
-                top: 4.0,
+                top: 2.0,
                 left: 6.0,
-                bottom: 4.0,
+                bottom: 2.0,
                 right: 6.0,
             });
+            row.heightAnchor()
+                .constraintGreaterThanOrEqualToConstant(28.0)
+                .setActive(true);
             if file.path.is_empty() {
                 row.addArrangedSubview(&NSTextField::labelWithString(
                     &NSString::from_str(&text(&file.label)),
@@ -409,13 +416,31 @@ impl State {
             let button = drop.file_button(&file.label);
             button.setAlignment(NSTextAlignment::Natural);
             if !file.prefix_icon.is_empty() {
-                button.setImage(Some(&shrimply_components_appkit::symbol(
-                    &file.prefix_icon,
-                    "",
-                )));
+                let icon = sized_symbol(&file.prefix_icon, "", 16.0);
+                let size = NSSize::new(16.0, 16.0);
+                // Include the spacing in the image so the icon remains part of the
+                // native selection, keyboard and drag target.
+                let draw = RcBlock::new(move |bounds: NSRect| {
+                    icon.drawInRect(NSRect::new(
+                        NSPoint::new(bounds.origin.x, bounds.mid_y() - size.height / 2.0),
+                        size,
+                    ));
+                    true
+                });
+                let padded = NSImage::imageWithSize_flipped_drawingHandler(
+                    NSSize::new(size.width + 8.0, size.height),
+                    false,
+                    &draw,
+                );
+                padded.setTemplate(true);
+                button.setImage(Some(&padded));
                 button.setImagePosition(NSCellImagePosition::ImageLeading);
             }
             button.setUsesSingleLineMode(true);
+            button.setContentHuggingPriority_forOrientation(
+                NSLayoutPriorityRequired,
+                NSLayoutConstraintOrientation::Vertical,
+            );
             button.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
             button.setContentHuggingPriority_forOrientation(
                 NSLayoutPriorityDefaultLow,
@@ -438,7 +463,7 @@ impl State {
             if let Some((icon, label)) = file.media_access {
                 let label = text(label);
                 let status = NSImageView::imageViewWithImage(
-                    &shrimply_components_appkit::symbol(icon, &label),
+                    &sized_symbol(icon, &label, 16.0),
                     mtm,
                 );
                 status.setToolTip(Some(&NSString::from_str(&label)));
@@ -446,6 +471,14 @@ impl State {
                     NSLayoutPriorityRequired,
                     NSLayoutConstraintOrientation::Horizontal,
                 );
+                status
+                    .widthAnchor()
+                    .constraintEqualToConstant(16.0)
+                    .setActive(true);
+                status
+                    .heightAnchor()
+                    .constraintEqualToConstant(16.0)
+                    .setActive(true);
                 row.addArrangedSubview(&status);
             }
             drop.attach_row(
@@ -522,14 +555,34 @@ impl State {
         let toolbar = inset(
             &toolbar,
             NSEdgeInsets {
-                top: CONTENT_INSET,
-                ..horizontal_inset
+                top: 6.0,
+                left: 8.0,
+                bottom: 6.0,
+                right: 8.0,
             },
             mtm,
         );
-        drop.setSpacing(8.0);
-        column_append_intrinsic(&drop, &toolbar);
-        column_append(&drop, scroll.view());
+        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
+        glass.set_corner_radius(12.0);
+        toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
+        glass.set_content_view(Some(&toolbar));
+        let glass = Retained::from(glass.view());
+        let pane = inset(scroll.view(), NSEdgeInsets::default(), mtm);
+        glass.setTranslatesAutoresizingMaskIntoConstraints(false);
+        pane.addSubview(&glass);
+        for constraint in [
+            toolbar.leadingAnchor().constraintEqualToAnchor(&glass.leadingAnchor()),
+            toolbar.trailingAnchor().constraintEqualToAnchor(&glass.trailingAnchor()),
+            toolbar.topAnchor().constraintEqualToAnchor(&glass.topAnchor()),
+            toolbar.bottomAnchor().constraintEqualToAnchor(&glass.bottomAnchor()),
+            glass.leadingAnchor().constraintEqualToAnchor_constant(&pane.leadingAnchor(), 6.0),
+            glass.trailingAnchor().constraintEqualToAnchor_constant(&pane.trailingAnchor(), -6.0),
+            glass.topAnchor().constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
+            top_space.heightAnchor().constraintEqualToAnchor_constant(&glass.heightAnchor(), 12.0),
+        ] {
+            constraint.setActive(true);
+        }
+        column_append(&drop, &pane);
         drop.into_super().into_super()
     }
 

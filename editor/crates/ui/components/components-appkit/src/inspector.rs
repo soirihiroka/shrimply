@@ -1,14 +1,15 @@
 use crate::{
-    EffectRole, EffectView, FrameGraph, action, bundled_symbol, column_append, column_stack,
-    control_row_with_suffix, inset, row_stack,
+    FrameGraph, action, bundled_symbol, column_append, column_stack, control_row_with_suffix,
+    group_box, inset, row_stack,
 };
 use block2::RcBlock;
+use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
     NSAnimationContext, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSLayoutConstraint,
     NSStackView, NSTextAlignment, NSTextField, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect, NSString};
+use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
 use shrimply_components_core::layered::{
     EXPRESSION_ICON, KEYFRAMES_ICON, LayeredPropertyController,
 };
@@ -55,9 +56,8 @@ impl InspectorCard {
         on_reset: Option<Box<dyn Fn()>>,
         mtm: MainThreadMarker,
     ) -> Self {
-        let effect = EffectView::new(NSRect::ZERO, EffectRole::Card, mtm);
-        effect.set_corner_radius(8.0);
-        let root = Retained::from(effect.view());
+        let background = group_box(mtm);
+        let root = Retained::from(background.as_super());
         let vertical = column_stack(0.0, mtm);
         let header = row_stack(4.0, mtm);
         let disclosure = unsafe {
@@ -213,7 +213,7 @@ impl InspectorCard {
             objc2_app_kit::NSLayoutPriorityRequired,
             objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
         );
-        effect.set_content_view(Some(&vertical));
+        root.addSubview(&vertical);
         for constraint in [
             vertical
                 .leadingAnchor()

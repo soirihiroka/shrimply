@@ -11,7 +11,7 @@ use std::cell::RefCell;
 pub enum EffectRole {
     Window,
     Sidebar,
-    Card,
+    Toolbar,
     Controls,
 }
 
@@ -48,7 +48,7 @@ impl EffectView {
                     NSVisualEffectMaterial::Sidebar,
                     NSVisualEffectBlendingMode::BehindWindow,
                 ),
-                EffectRole::Card => (
+                EffectRole::Toolbar => (
                     NSVisualEffectMaterial::Popover,
                     NSVisualEffectBlendingMode::WithinWindow,
                 ),

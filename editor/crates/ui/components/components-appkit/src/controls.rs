@@ -7,7 +7,7 @@ use objc2::rc::{Retained, Weak};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBezelStyle, NSBox, NSBoxType, NSButton,
-    NSCellImagePosition, NSColor, NSColorWell, NSControlStateValueOff, NSControlStateValueOn,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn,
     NSEvent, NSFont, NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSPasteboard, NSPasteboardTypeString,
     NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
@@ -19,7 +19,6 @@ use objc2_foundation::{
     MainThreadMarker, NSCopying, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSRectEdge,
     NSSize, NSString, NSTimer,
 };
-use panko::Color;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -153,6 +152,10 @@ fn control_label(label: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     label.setUsesSingleLineMode(true);
     label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
     label.setToolTip(Some(&label.stringValue()));
+    label.setContentHuggingPriority_forOrientation(
+        NSLayoutPriorityRequired,
+        NSLayoutConstraintOrientation::Vertical,
+    );
     label
 }
 
@@ -166,10 +169,8 @@ pub fn control_row_with_suffix(
     suffix: Option<&NSView>,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
-    let row = row_stack(
-        f64::from(shrimply_components_core::layout::CONTROL_ROW_GAP),
-        mtm,
-    );
+    let row = NSView::new(mtm);
+    let gap = f64::from(shrimply_components_core::layout::CONTROL_ROW_GAP);
     let label = control_label(label, mtm);
     let measure = NSTextField::labelWithString(
         &NSString::from_str(
@@ -189,8 +190,6 @@ pub fn control_row_with_suffix(
         NSLayoutPriorityRequired,
         NSLayoutConstraintOrientation::Horizontal,
     );
-    row.addArrangedSubview(&label);
-
     // The slot expands, while a bounded editor stays at its leading edge.
     // This keeps surplus width out of the label and out of the action buttons.
     let slot = NSView::new(mtm);
@@ -224,8 +223,29 @@ pub fn control_row_with_suffix(
     // letting native divider/window sizing take precedence.
     fill.setPriority(objc2_app_kit::NSLayoutPriorityDragThatCannotResizeWindow - 1.0);
     fill.setActive(true);
-    row.addArrangedSubview(&slot);
-    if let Some(suffix) = suffix {
+    for view in [label.as_ref(), &slot].into_iter().chain(suffix) {
+        view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        row.addSubview(view);
+        view.centerYAnchor()
+            .constraintEqualToAnchor(&row.centerYAnchor())
+            .setActive(true);
+        row.heightAnchor()
+            .constraintGreaterThanOrEqualToAnchor(&view.heightAnchor())
+            .setActive(true);
+    }
+    label
+        .leadingAnchor()
+        .constraintEqualToAnchor(&row.leadingAnchor())
+        .setActive(true);
+    slot.leadingAnchor()
+        .constraintEqualToAnchor_constant(&label.trailingAnchor(), gap)
+        .setActive(true);
+    // The row follows the tallest control. The centered label and actions keep
+    // their intrinsic heights even when an editor needs more space.
+    let compact = row.heightAnchor().constraintEqualToConstant(CONTROL_HEIGHT);
+    compact.setPriority(NSLayoutPriorityDefaultLow - 1.0);
+    compact.setActive(true);
+    let trailing = if let Some(suffix) = suffix {
         suffix.setContentHuggingPriority_forOrientation(
             NSLayoutPriorityRequired,
             NSLayoutConstraintOrientation::Horizontal,
@@ -240,9 +260,19 @@ pub fn control_row_with_suffix(
                 NSLayoutConstraintOrientation::Horizontal,
             );
         }
-        row.addArrangedSubview(suffix);
-    }
-    row.into_super()
+        suffix
+            .leadingAnchor()
+            .constraintEqualToAnchor_constant(&slot.trailingAnchor(), gap)
+            .setActive(true);
+        suffix
+    } else {
+        &slot
+    };
+    trailing
+        .trailingAnchor()
+        .constraintEqualToAnchor(&row.trailingAnchor())
+        .setActive(true);
+    row
 }
 
 pub struct StringSelector {
@@ -1076,7 +1106,7 @@ pub fn switch_row(
             .constraintEqualToAnchor(&aligned.centerYAnchor()),
         aligned
             .heightAnchor()
-            .constraintGreaterThanOrEqualToAnchor(&toggle.view().heightAnchor()),
+            .constraintEqualToAnchor(&toggle.view().heightAnchor()),
     ] {
         constraint.setActive(true);
     }
@@ -1219,60 +1249,6 @@ impl ActionButton {
     pub fn view(&self) -> &NSButton {
         &self.view
     }
-}
-
-pub struct ColorPicker {
-    view: Retained<NSColorWell>,
-}
-
-impl ColorPicker {
-    pub fn new(
-        color: Color<u8>,
-        on_change: impl Fn(Color<u8>) + 'static,
-        mtm: MainThreadMarker,
-    ) -> Self {
-        let well = NSColorWell::initWithFrame(NSColorWell::alloc(mtm), NSRect::ZERO);
-        well.setColor(&native_color(color));
-        action::attach(
-            &well,
-            move |control| {
-                let well = control.downcast_ref::<NSColorWell>().expect("color sender");
-                if well.window().is_none() || well.isHiddenOrHasHiddenAncestor() {
-                    well.deactivate();
-                    return;
-                }
-                let color = well
-                    .color()
-                    .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
-                    .expect("convert color to sRGB");
-                on_change(Color::new(
-                    channel(color.redComponent()),
-                    channel(color.greenComponent()),
-                    channel(color.blueComponent()),
-                    channel(color.alphaComponent()),
-                ));
-            },
-            mtm,
-        );
-        Self { view: well }
-    }
-
-    pub fn view(&self) -> &NSColorWell {
-        &self.view
-    }
-}
-
-fn native_color(color: Color<u8>) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(
-        f64::from(color.r) / 255.0,
-        f64::from(color.g) / 255.0,
-        f64::from(color.b) / 255.0,
-        f64::from(color.a) / 255.0,
-    )
-}
-
-fn channel(value: f64) -> u8 {
-    (value * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 pub fn split_button(
