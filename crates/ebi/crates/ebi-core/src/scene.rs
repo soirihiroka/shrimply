@@ -2084,15 +2084,15 @@ impl Track {
         } else {
             p
         };
-        let overshooting = matches!(
+        let use_visual_lerp = matches!(
             self.easing,
-            Easing::Overshoot | Easing::Spring | Easing::SpringBouncy
+            Easing::Overshoot | Easing::Spring | Easing::SpringBouncy | Easing::Interpolation(_)
         );
-        let scalar_lerp = |from, to| {
-            if matches!(self.easing, Easing::Spring | Easing::SpringBouncy) {
-                math::visual_lerp(from, to, scalar_progress)
+        let numeric_lerp = |from, to, progress| {
+            if use_visual_lerp {
+                math::visual_lerp(from, to, progress)
             } else {
-                lerp(from, to, scalar_progress)
+                lerp(from, to, progress)
             }
         };
         match (&self.from, &self.to) {
@@ -2103,11 +2103,13 @@ impl Track {
             }
             (Value::Number(a), Value::Number(b)) if a.unit == b.unit => {
                 Ok(Value::Number(crate::Number {
-                    value: scalar_lerp(a.value, b.value)?,
+                    value: numeric_lerp(a.value, b.value, scalar_progress)?,
                     unit: a.unit,
                 }))
             }
-            (Value::Fraction(a), Value::Fraction(b)) => Ok(Value::Fraction(scalar_lerp(*a, *b)?)),
+            (Value::Fraction(a), Value::Fraction(b)) => {
+                Ok(Value::Fraction(numeric_lerp(*a, *b, scalar_progress)?))
+            }
             (Value::List(a), Value::List(b))
                 if a.len() == b.len()
                     && math::operations::scalar_unit(&a.element_type).is_some()
@@ -2128,11 +2130,7 @@ impl Track {
                 for (index, (from, to)) in a.values.iter().zip(&b.values).enumerate() {
                     let from = from.number()?;
                     let to = to.number()?;
-                    let value = if overshooting {
-                        math::visual_lerp(from.value, to.value, p)?
-                    } else {
-                        lerp(from.value, to.value, p)?
-                    };
+                    let value = numeric_lerp(from.value, to.value, p)?;
                     let changed = if fraction {
                         Value::Fraction(value)
                     } else {

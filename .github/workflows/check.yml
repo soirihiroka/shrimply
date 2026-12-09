@@ -163,11 +163,16 @@ jobs:
           nix develop .#gtk --accept-flake-config --command bash -euo pipefail -c '
             for demo in press custom; do
               make -C crates/ebi run "ARGS=duration $1/$demo.ebi --json"
-              for time in 0 225 600 900 1200; do
+              if [ "$demo" = press ]; then
+                times="0 225 450 600 825"
+              else
+                times="0 225 600 900 1200"
+              fi
+              for time in $times; do
                 make -C crates/ebi run "ARGS=render $1/$demo.ebi --width 720 --height 480 --time ${time}ms --output $1/$demo-$time.png"
               done
             done
-            cmp "$1/press-0.png" "$1/press-900.png"
+            cmp "$1/press-0.png" "$1/press-825.png"
             cmp "$1/custom-0.png" "$1/custom-1200.png"
             ! cmp -s "$1/press-0.png" "$1/press-225.png"
             ! cmp -s "$1/custom-0.png" "$1/custom-900.png"
