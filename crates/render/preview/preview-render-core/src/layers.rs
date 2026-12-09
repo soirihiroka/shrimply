@@ -365,6 +365,11 @@ impl Scene {
                         use shrimply_visual_core::ebi::VideoBackend;
                         VideoBackend::videotoolbox().unwrap_or(VideoBackend::Software)
                     });
+                    #[cfg(target_os = "android")]
+                    self.ebi_video_backend.get_or_insert_with(|| {
+                        use shrimply_visual_core::ebi::VideoBackend;
+                        crate::decode::android_decoder_backend().unwrap_or(VideoBackend::Software)
+                    });
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.ebi.entry(item.id)
                     {
@@ -416,11 +421,11 @@ impl Scene {
                     };
                     let width = frame.width;
                     let height = frame.height;
-                    let operations = if capture_host {
-                        Vec::new()
-                    } else {
-                        vec![Operation::Transform(transform.matrix()).into()]
-                    };
+                    let matrix = transform.matrix();
+                    let operations = (!capture_host && matrix != panko::Mat3::IDENTITY)
+                        .then(|| Operation::Transform(matrix).into())
+                        .into_iter()
+                        .collect();
                     let generated = shrimply_visual_core::generated::GeneratedFrame {
                         visual: shrimply_visual_core::generated::Source::Ebi(
                             shrimply_visual_core::ebi::RecordedVisual::new(frame),

@@ -6,22 +6,48 @@ use shrimply_resource_pipeline::cache::Cache;
 use std::rc::Rc;
 
 struct Bridge<T> {
-    native: T,
+    native: Rc<T>,
     image: ExternalImage,
+}
+
+impl<T> Bridge<T> {
+    fn new(
+        device: &wgpu::Device,
+        size: [u32; 2],
+        import: fn(ExportedFrame) -> Result<T, String>,
+    ) -> Result<(Self, usize), String> {
+        let image = ExternalImage::new(device, size)?;
+        let export = image.export(device)?;
+        let bytes = usize::try_from(export.allocation_size)
+            .map_err(|_| "Video bridge allocation exceeds addressable memory")?;
+        let native = Rc::new(import(export)?);
+        Ok((Self { native, image }, bytes))
+    }
+}
+
+struct Target<T> {
+    size: [u32; 2],
+    bridge: Bridge<T>,
+    completion: Option<u64>,
 }
 
 pub struct VulkanOutput<T> {
     renderer: Renderer,
-    target: Option<([u32; 2], ExternalImage)>,
+    import: fn(ExportedFrame) -> Result<T, String>,
+    target: Option<Target<T>>,
     bridges: Cache<[u32; 2], Bridge<T>, Rc<Bridge<T>>>,
     video: Cache<u64, wgpu::TextureView>,
 }
 
 impl<T> VulkanOutput<T> {
-    pub fn new(uuid: [u8; 16]) -> Result<Self, String> {
+    pub fn new(
+        uuid: [u8; 16],
+        import: fn(ExportedFrame) -> Result<T, String>,
+    ) -> Result<Self, String> {
         let (device, queue) = device_for_uuid(uuid)?;
         Ok(Self {
             renderer: Renderer::new(device, queue),
+            import,
             target: None,
             bridges: Cache::new(64 * 1024 * 1024, 4),
             video: Cache::new(128 * 1024 * 1024, 4),
@@ -31,8 +57,7 @@ impl<T> VulkanOutput<T> {
     pub fn import_video(
         &mut self,
         input: &VideoFrame,
-        import: impl FnOnce(ExportedFrame) -> Result<T, String>,
-        transfer: impl FnOnce(&T, u64) -> Result<(), String>,
+        transfer: impl FnOnce(&Rc<T>, u64, u64) -> Result<(), String>,
     ) -> Result<(u64, wgpu::TextureView), String> {
         let id = input.frame.id();
         if let Some(texture) = self.video.get(&id) {
@@ -44,10 +69,10 @@ impl<T> VulkanOutput<T> {
         let bridge = if let Some(bridge) = self.bridges.get(&size) {
             bridge
         } else {
-            let target = ExternalImage::new(device, size)?;
+            let (bridge, bytes) = Bridge::new(device, size, self.import)?;
             let mut encoder = device.create_command_encoder(&Default::default());
             {
-                let view = target.output.create_view(&Default::default());
+                let view = bridge.image.output.create_view(&Default::default());
                 encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
@@ -64,20 +89,14 @@ impl<T> VulkanOutput<T> {
             queue
                 .submit([encoder.finish()])
                 .ok_or("initialize Ebi external video texture")?;
-            let export = target.export(device)?;
-            let bytes = usize::try_from(export.allocation_size)
-                .map_err(|_| "Video bridge allocation exceeds addressable memory")?;
-            let bridge = Rc::new(Bridge {
-                native: import(export)?,
-                image: target,
-            });
+            let bridge = Rc::new(bridge);
             self.bridges.insert(size, bridge.clone(), bytes);
             bridge
         };
         let target = &bridge.image;
-        let semaphore = target.release_after_rendering(device, queue)?;
-        transfer(&bridge.native, semaphore)?;
-        target.acquire_for_rendering(device, queue)?;
+        let (ready, done) = target.release_for_transfer(device, queue)?;
+        transfer(&bridge.native, ready, done)?;
+        target.acquire_after_transfer(device, queue, Some(done))?;
         let texture = super::texture_2d(
             device,
             "Ika Vulkan video frame",
@@ -109,24 +128,17 @@ impl<T> VulkanOutput<T> {
         canvas_size: CanvasSize,
         operations: &[VectorOperation],
         video: Vec<(u64, wgpu::TextureView)>,
-    ) -> Result<(u64, Option<ExportedFrame>), String> {
+    ) -> Result<(Rc<T>, u64, u64), String> {
         self.render_target(generated::size(render_size), |renderer, target| {
             renderer.render_with_inputs(visual, render_size, canvas_size, operations, target, video)
         })
-    }
-
-    pub fn render_canvas(
-        &mut self,
-        canvas: &ika::gpu::canvas::Canvas,
-    ) -> Result<(u64, Option<ExportedFrame>), String> {
-        self.render_canvas_region(canvas, ika::gpu::scene::Region::full(canvas.size()))
     }
 
     pub fn render_canvas_region(
         &mut self,
         canvas: &ika::gpu::canvas::Canvas,
         region: ika::gpu::scene::Region,
-    ) -> Result<(u64, Option<ExportedFrame>), String> {
+    ) -> Result<(Rc<T>, u64, u64), String> {
         self.render_target(region.size, |renderer, target| {
             let pixels = renderer.record_canvas_region(canvas, region)?;
             renderer.convert(&pixels, target)
@@ -137,26 +149,30 @@ impl<T> VulkanOutput<T> {
         &mut self,
         size: [u32; 2],
         draw: impl FnOnce(&mut Renderer, &wgpu::TextureView) -> Result<(), String>,
-    ) -> Result<(u64, Option<ExportedFrame>), String> {
+    ) -> Result<(Rc<T>, u64, u64), String> {
         let device = &self.renderer.device;
-        let mut exported = None;
         if self
             .target
             .as_ref()
-            .is_none_or(|(current, _)| *current != size)
+            .is_none_or(|target| target.size != size)
         {
-            let target = ExternalImage::new(device, size)?;
-            exported = Some(target.export(device)?);
-            self.target = Some((size, target));
+            let (bridge, _) = Bridge::new(device, size, self.import)?;
+            self.target = Some(Target {
+                size,
+                bridge,
+                completion: None,
+            });
         }
-        let target = &self.target.as_ref().expect("Ebi Vulkan target").1;
-        target.acquire_for_rendering(device, &self.renderer.queue)?;
+        let target = self.target.as_mut().expect("Ebi Vulkan target");
+        let image = &target.bridge.image;
+        image.acquire_after_transfer(device, &self.renderer.queue, target.completion.take())?;
         draw(
             &mut self.renderer,
-            &target.output.create_view(&Default::default()),
+            &image.output.create_view(&Default::default()),
         )?;
-        let semaphore =
-            target.release_after_rendering(&self.renderer.device, &self.renderer.queue)?;
-        Ok((semaphore, exported))
+        let (ready, done) =
+            image.release_for_transfer(&self.renderer.device, &self.renderer.queue)?;
+        target.completion = Some(done);
+        Ok((target.bridge.native.clone(), ready, done))
     }
 }

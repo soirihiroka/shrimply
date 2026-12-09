@@ -42,7 +42,7 @@ impl Waveform {
         {
             return Ok(image.webgpu.output.clone());
         }
-        let image = match self.clip.take() {
+        let mut image = match self.clip.take() {
             Some((image, _)) if image.size == size => image,
             _ => SharedImage::new_input(device, queue, size)?,
         };

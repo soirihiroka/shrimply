@@ -756,12 +756,20 @@ pub fn run_gpu_worker<C, F>(
             Ok(Some(output)) => {
                 if current.accuracy.continuous_playback()
                     && !matches!(&output, PreviewSubmission::Frame(frame) if frame.loading())
-                    && let Some(observer) = &channels.playback_observer
                 {
-                    observer(PlaybackRenderEvent::Submitted {
-                        request_id: current.id,
-                        position: current.position,
-                    });
+                    if let Some(observer) = &channels.playback_observer {
+                        observer(PlaybackRenderEvent::Submitted {
+                            request_id: current.id,
+                            position: current.position,
+                        });
+                    }
+                    if !current.accuracy.content_accurate() {
+                        // The next clock step will sample the newest decoded sources.
+                        // A source wake after this submission must not spend another
+                        // display interval compositing the same playback position.
+                        request = None;
+                        last_request = None;
+                    }
                 }
                 pending.push_back(PendingSubmission {
                     output,
@@ -789,6 +797,152 @@ pub fn run_gpu_worker<C, F>(
 mod cancellation_tests {
     use super::*;
     use shrimply_video_decoder::DecodeControl;
+    use std::sync::atomic::AtomicUsize;
+
+    struct TestFrame(Time, usize);
+
+    impl PendingGpuFrame for TestFrame {
+        type Frame = (Time, usize);
+
+        fn completed(&self) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn loading(&self) -> bool {
+            self.1 == 0
+        }
+
+        fn settled(&self) -> bool {
+            !self.loading()
+        }
+
+        fn into_frame(self) -> (Self::Frame, FrameAudioAnalysis) {
+            ((self.0, self.1), FrameAudioAnalysis::silent(0))
+        }
+    }
+
+    struct TestCompositor {
+        scene: crate::Scene,
+        source: Arc<AtomicUsize>,
+        last_attempt: Option<(Time, usize)>,
+        configured: Sender<usize>,
+    }
+
+    impl GpuCompositor for TestCompositor {
+        type Pending = TestFrame;
+
+        fn scene(&mut self) -> &mut crate::Scene {
+            &mut self.scene
+        }
+
+        fn set_decoder_limit(&mut self, maximum: usize) {
+            self.configured.send(maximum).expect("test receiver");
+        }
+
+        fn invalidate(&mut self) {}
+
+        fn request_project_frame(&mut self, _: bool) {}
+
+        fn needs_update(&mut self) -> bool {
+            true
+        }
+
+        fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
+            Vec::new()
+        }
+
+        fn schedule_analysis<F: Send + 'static>(
+            &self,
+            _: &Project,
+            _: &mut VideoWorkerChannels<F>,
+        ) {
+        }
+
+        fn render(
+            &mut self,
+            _: &Project,
+            position: Time,
+            _: CompositeAccuracy,
+        ) -> Result<Option<PreviewSubmission<Self::Pending>>, String> {
+            let source = self.source.load(Ordering::Acquire);
+            let key = (position, source);
+            Ok((self.last_attempt.replace(key) != Some(key))
+                .then_some(PreviewSubmission::Frame(TestFrame(position, source))))
+        }
+    }
+
+    #[test]
+    fn playback_moves_between_sources_and_retries_loading_frames() {
+        let (commands, events, mut channels) = channels::<(Time, usize)>(None, None);
+        channels.live_inputs = false;
+        let source_wake = channels.source_waker.clone();
+        let source = Arc::new(AtomicUsize::new(1));
+        let (configured, acknowledged) = mpsc::channel();
+        let config = RenderResourceConfig::default();
+        let worker = std::thread::spawn({
+            let source = source.clone();
+            move || {
+                run_gpu_worker(
+                    TestCompositor {
+                        scene: crate::Scene::default(),
+                        source,
+                        last_attempt: None,
+                        configured,
+                    },
+                    Project::default(),
+                    config,
+                    channels,
+                )
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        acknowledged.recv_timeout(timeout).expect("worker startup");
+        let render = |position, accuracy| {
+            commands
+                .send(VideoCommand::Render { position, accuracy })
+                .expect("render request");
+        };
+        let next_frame = || loop {
+            match events.recv_timeout(timeout).expect("preview event") {
+                VideoEvent::Frame { frame, .. } => break frame,
+                VideoEvent::Loading { .. } => {}
+                _ => panic!("unexpected preview event"),
+            }
+        };
+
+        let previous = Time::from_fraction(59, 60);
+        let cut = Time::from_seconds(1);
+        let playback = CompositeAccuracy::CONTINUOUS_TIME_ACCURATE;
+        render(previous, playback);
+        assert_eq!(next_frame(), (previous, 1));
+
+        source.store(2, Ordering::Release);
+        source_wake();
+        // Confirm the worker processed the source wake before sending the cut.
+        commands
+            .send(VideoCommand::ConfigureResources(config))
+            .expect("worker barrier");
+        acknowledged
+            .recv_timeout(timeout)
+            .expect("source wake processed");
+
+        source.store(0, Ordering::Release);
+        render(cut, playback);
+        assert_eq!(next_frame(), (cut, 0));
+        source.store(3, Ordering::Release);
+        source_wake();
+        assert_eq!(next_frame(), (cut, 3));
+
+        source.store(1, Ordering::Release);
+        render(previous, CompositeAccuracy::TIME_ACCURATE);
+        assert_eq!(next_frame(), (previous, 1));
+        source.store(3, Ordering::Release);
+        render(cut, playback);
+        assert_eq!(next_frame(), (cut, 3));
+
+        commands.send(VideoCommand::Stop).expect("worker stop");
+        worker.join().expect("worker shutdown");
+    }
 
     #[test]
     fn continuous_playback_coalesces_until_an_explicit_discontinuity() {

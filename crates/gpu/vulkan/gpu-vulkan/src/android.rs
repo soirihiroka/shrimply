@@ -1,8 +1,92 @@
-use ash_wgpu::{android::external_memory_android_hardware_buffer, vk};
+use ash_wgpu::{android::external_memory_android_hardware_buffer, khr::external_semaphore_fd, vk};
 use ndk::{
     hardware_buffer::{HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage},
     hardware_buffer_format::HardwareBufferFormat,
 };
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+
+/// Android's native fence. An absent descriptor represents an already signalled fence.
+pub struct SyncFd(pub Option<OwnedFd>);
+
+/// Retain until the GPU submission using this semaphore finishes.
+pub struct SyncSemaphore {
+    device: ash_wgpu::Device,
+    extension: external_semaphore_fd::Device,
+    raw: vk::Semaphore,
+}
+
+impl SyncSemaphore {
+    /// # Safety
+    /// Keep the Vulkan device alive through semaphore retirement.
+    pub unsafe fn new(
+        instance: &ash_wgpu::Instance,
+        device: &ash_wgpu::Device,
+        exportable: bool,
+    ) -> Result<Self, String> {
+        let mut export = vk::ExportSemaphoreCreateInfo::default()
+            .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        let mut info = vk::SemaphoreCreateInfo::default();
+        if exportable {
+            info = info.push_next(&mut export);
+        }
+        let raw = unsafe { device.create_semaphore(&info, None) }
+            .map_err(|error| format!("create Android GPU semaphore: {error:?}"))?;
+        Ok(Self {
+            device: device.clone(),
+            extension: external_semaphore_fd::Device::new(instance, device),
+            raw,
+        })
+    }
+
+    pub fn raw(&self) -> vk::Semaphore {
+        self.raw
+    }
+
+    /// # Safety
+    /// Keep the device alive through retirement of any returned semaphore.
+    pub unsafe fn from_fd(
+        instance: &ash_wgpu::Instance,
+        device: &ash_wgpu::Device,
+        fd: Option<OwnedFd>,
+    ) -> Result<Option<Self>, String> {
+        let Some(fd) = fd else {
+            return Ok(None);
+        };
+        let semaphore = unsafe { Self::new(instance, device, false) }?;
+        unsafe {
+            semaphore.extension.import_semaphore_fd(
+                &vk::ImportSemaphoreFdInfoKHR::default()
+                    .semaphore(semaphore.raw)
+                    .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+                    .fd(fd.as_raw_fd()),
+            )
+        }
+        .map_err(|error| format!("import Android GPU semaphore: {error:?}"))?;
+        let _ = fd.into_raw_fd();
+        Ok(Some(semaphore))
+    }
+
+    pub fn export(&self) -> Result<SyncFd, String> {
+        let fd = unsafe {
+            self.extension.get_semaphore_fd(
+                &vk::SemaphoreGetFdInfoKHR::default()
+                    .semaphore(self.raw)
+                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD),
+            )
+        }
+        .map_err(|error| format!("export Android GPU semaphore: {error:?}"))?;
+        Ok(SyncFd(
+            (fd != -1).then(|| unsafe { OwnedFd::from_raw_fd(fd) }),
+        ))
+    }
+}
+
+impl Drop for SyncSemaphore {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_semaphore(self.raw, None) };
+    }
+}
 
 pub struct HardwareOutput {
     pub buffer: HardwareBufferRef,
@@ -11,7 +95,7 @@ pub struct HardwareOutput {
 }
 
 /// An Android AHardwareBuffer imported into WebGPU for zero-copy texture sampling
-/// after another Vulkan device writes it and releases it to `QUEUE_FAMILY_FOREIGN_EXT`.
+/// after another Vulkan device writes it and releases it to `QUEUE_FAMILY_EXTERNAL`.
 pub struct HardwareInput {
     pub buffer: HardwareBufferRef,
     pub texture: wgpu::Texture,
@@ -24,7 +108,6 @@ fn allocate_hardware_texture(
     device: &wgpu::Device,
     [width, height]: [u32; 2],
     label: &'static str,
-    vk_usage: vk::ImageUsageFlags,
     wgpu_usage: wgpu::TextureUsages,
     hal_usage: wgpu::TextureUses,
     initial_uses: wgpu::TextureUses,
@@ -70,7 +153,11 @@ fn allocate_hardware_texture(
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(vk_usage)
+                .usage(
+                    vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                )
                 .sharing_mode(vk::SharingMode::EXCLUSIVE)
                 .push_next(&mut info),
             None,
@@ -155,7 +242,6 @@ impl HardwareOutput {
             device,
             size,
             "Android GPU render target",
-            vk::ImageUsageFlags::COLOR_ATTACHMENT,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
             wgpu::TextureUses::COLOR_TARGET,
             wgpu::TextureUses::UNINITIALIZED,
@@ -168,17 +254,13 @@ impl HardwareOutput {
         })
     }
 
-    pub fn transfer(
+    fn transfer(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         acquire: bool,
-    ) -> Result<(), String> {
-        if self.external != acquire {
-            return Ok(());
-        }
+    ) -> Result<wgpu::CommandBuffer, String> {
         let render = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-        let shared = vk::ImageLayout::GENERAL;
+        let shared = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let write = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
         let none = vk::AccessFlags::empty();
         let (old, new, src_access, dst_access) = if acquire {
@@ -186,9 +268,8 @@ impl HardwareOutput {
         } else {
             (render, shared, write, none)
         };
-        transfer_hardware_image(
+        hardware_transfer(
             device,
-            queue,
             &self.texture,
             acquire,
             QfoTransfer {
@@ -199,9 +280,38 @@ impl HardwareOutput {
                 src_access,
                 dst_access,
             },
-        )?;
-        self.external = !acquire;
+        )
+    }
+
+    pub fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ready: Option<SyncFd>,
+    ) -> Result<(), String> {
+        if self.external {
+            let command = self.transfer(device, true)?;
+            acquire_texture(
+                device,
+                queue,
+                &self.texture,
+                command,
+                ready.ok_or("Missing Android image release fence")?,
+            )?;
+            self.external = false;
+        }
         Ok(())
+    }
+
+    pub fn release(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<SyncFd, String> {
+        let command = self.transfer(device, false)?;
+        let ready = release_texture(device, queue, &self.texture, command)?;
+        self.external = true;
+        Ok(ready)
     }
 }
 
@@ -211,7 +321,6 @@ impl HardwareInput {
             device,
             size,
             "Android GPU video texture",
-            vk::ImageUsageFlags::SAMPLED,
             wgpu::TextureUsages::TEXTURE_BINDING,
             wgpu::TextureUses::RESOURCE,
             wgpu::TextureUses::RESOURCE,
@@ -231,26 +340,43 @@ impl HardwareInput {
         self.size
     }
 
-    pub fn acquire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
-        self.transfer(device, queue, true)
-    }
-
-    pub fn release(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
-        self.transfer(device, queue, false)
-    }
-
-    fn transfer(
+    pub fn acquire(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        acquire: bool,
+        ready: SyncFd,
     ) -> Result<(), String> {
-        if self.external != acquire {
-            return Ok(());
+        let command = self.transfer(device, true)?;
+        acquire_texture(device, queue, &self.texture, command, ready)?;
+        self.external = false;
+        Ok(())
+    }
+
+    pub fn release(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<SyncFd>, String> {
+        if self.external {
+            return Ok(None);
         }
-        let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        let (src_stage, dst_stage, src_access, dst_access) = if acquire {
+        let command = self.transfer(device, false)?;
+        let ready = release_texture(device, queue, &self.texture, command)?;
+        self.external = true;
+        Ok(Some(ready))
+    }
+
+    fn transfer(
+        &self,
+        device: &wgpu::Device,
+        acquire: bool,
+    ) -> Result<wgpu::CommandBuffer, String> {
+        let copied = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let (old_layout, new_layout, src_stage, dst_stage, src_access, dst_access) = if acquire {
             (
+                copied,
+                sampled,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
                 vk::AccessFlags::empty(),
@@ -258,29 +384,83 @@ impl HardwareInput {
             )
         } else {
             (
+                sampled,
+                copied,
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 vk::AccessFlags::SHADER_READ,
                 vk::AccessFlags::empty(),
             )
         };
-        transfer_hardware_image(
+        hardware_transfer(
             device,
-            queue,
             &self.texture,
             acquire,
             QfoTransfer {
-                old_layout: layout,
-                new_layout: layout,
+                old_layout,
+                new_layout,
                 src_stage,
                 dst_stage,
                 src_access,
                 dst_access,
             },
-        )?;
-        self.external = !acquire;
-        Ok(())
+        )
     }
+}
+
+fn acquire_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    command: wgpu::CommandBuffer,
+    ready: SyncFd,
+) -> Result<(), String> {
+    let semaphore = {
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or("Android GPU semaphore requires Vulkan")?;
+        unsafe {
+            SyncSemaphore::from_fd(
+                hal.shared_instance().raw_instance(),
+                hal.raw_device(),
+                ready.0,
+            )
+        }?
+    };
+    let result = if let Some(semaphore) = &semaphore {
+        super::submit_waiting(queue, command, semaphore.raw(), None)
+    } else {
+        queue
+            .submit([command])
+            .map(|_| ())
+            .ok_or_else(|| "Acquire Android shared image".into())
+    };
+    // Raw ownership barriers bypass WebGPU's texture lifetime tracking.
+    let texture = texture.clone();
+    let device = device.clone();
+    queue.on_submitted_work_done(move || drop((semaphore, texture, device)));
+    result
+}
+
+fn release_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    command: wgpu::CommandBuffer,
+) -> Result<SyncFd, String> {
+    let semaphore = {
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or("Android GPU semaphore requires Vulkan")?;
+        unsafe { SyncSemaphore::new(hal.shared_instance().raw_instance(), hal.raw_device(), true) }?
+    };
+    queue
+        .submit([command])
+        .ok_or("Release Android shared image")?;
+    let result = super::signal_submitted_work(queue, semaphore.raw(), None)
+        .and_then(|()| semaphore.export());
+    let texture = texture.clone();
+    let device = device.clone();
+    queue.on_submitted_work_done(move || drop((semaphore, texture, device)));
+    result
 }
 
 struct QfoTransfer {
@@ -292,23 +472,22 @@ struct QfoTransfer {
     dst_access: vk::AccessFlags,
 }
 
-fn transfer_hardware_image(
+fn hardware_transfer(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     acquire: bool,
     transfer: QfoTransfer,
-) -> Result<(), String> {
+) -> Result<wgpu::CommandBuffer, String> {
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
         .ok_or("Android GPU image device is unavailable")?;
     let image = unsafe { texture.as_hal::<wgpu::hal::api::Vulkan>() }
         .ok_or("Android GPU image texture is unavailable")?;
     let family = hal.queue_family_index();
-    let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
+    let external = vk::QUEUE_FAMILY_EXTERNAL;
     let (src, dst) = if acquire {
-        (foreign, family)
+        (external, family)
     } else {
-        (family, foreign)
+        (family, external)
     };
     let barrier = [vk::ImageMemoryBarrier::default()
         .src_queue_family_index(src)
@@ -342,16 +521,5 @@ fn transfer_hardware_image(
     }
     drop(image);
     drop(hal);
-    let index = queue
-        .submit([encoder.finish()])
-        .ok_or("submit Android external image transfer")?;
-    if !acquire {
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: None,
-            })
-            .map_err(|error| format!("wait for Android GPU image release: {error}"))?;
-    }
-    Ok(())
+    Ok(encoder.finish())
 }

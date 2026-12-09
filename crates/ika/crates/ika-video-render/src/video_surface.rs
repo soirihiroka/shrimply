@@ -550,6 +550,7 @@ impl Renderer {
                 let submission = self.transfer_video(mapped, planes.clone(), layout, false)?;
                 (planes, Some(submission))
             } else {
+                shrimply_profiling::increment("Video decode / VA-API host copies");
                 let mut host = ffmpeg::frame::Video::empty();
                 host.set_format(layout.format);
                 // VA-API can copy its surface to a CPU image even when Vulkan rejects the DMA-BUF.

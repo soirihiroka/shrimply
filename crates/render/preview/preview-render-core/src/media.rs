@@ -75,9 +75,12 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
 }
 
 impl Request {
+    fn matches_source(&self, other: &Self) -> bool {
+        self.id == other.id && self.source == other.source
+    }
+
     fn matches_decode(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.source == other.source
+        self.matches_source(other)
             && self.time == other.time
             && decode_equivalent(self.accuracy, other.accuracy)
     }
@@ -311,20 +314,30 @@ impl Media {
                 .iter()
                 .zip(&self.requested)
                 .any(|(left, right)| !left.matches_decode(right));
+        let continuous = requests
+            .iter()
+            .all(|request| request.accuracy.continuous_playback());
         if changed {
-            self.error = None;
             // Continuous playback may finish its active frame. Interactive
             // seeks and quality changes supersede stale decode work immediately,
             // without dropping decoder contexts or immutable source caches.
-            if !requests
+            let was_continuous = self
+                .requested
                 .iter()
-                .all(|request| request.accuracy.continuous_playback())
-                || !self
-                    .requested
-                    .iter()
-                    .all(|request| request.accuracy.continuous_playback())
-            {
+                .all(|request| request.accuracy.continuous_playback());
+            if !continuous || !was_continuous {
                 self.shared.generation.fetch_add(1, Ordering::Relaxed);
+            }
+            // A playback clock step may be the first poll after decoding fails.
+            if !continuous
+                || !was_continuous
+                || requests.len() != self.requested.len()
+                || requests
+                    .iter()
+                    .zip(&self.requested)
+                    .any(|(next, previous)| !next.matches_source(previous))
+            {
+                self.error = None;
             }
             self.requested.clone_from(&requests);
         }
@@ -345,11 +358,7 @@ impl Media {
             })
         });
         if changed {
-            if !requests.is_empty()
-                && requests
-                    .iter()
-                    .all(|request| request.accuracy.continuous_playback())
-            {
+            if continuous && !requests.is_empty() {
                 shrimply_profiling::increment("Video media / Playback batches requested");
                 if slots.pending.is_some() {
                     shrimply_profiling::increment(
@@ -393,6 +402,76 @@ impl Drop for Media {
         // A local filesystem read cannot be interrupted safely. Do not join it on
         // the main thread; the worker owns its resources until it observes stop.
         drop(self.worker.take());
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    #[test]
+    fn playback_reports_decode_failure_and_clears_it_at_a_clip_cut() {
+        let shared = Arc::new(Shared::default());
+        let request = Request {
+            id: Key {
+                address: ItemAddress::Video {
+                    sequence_path: Vec::new(),
+                    track_id: uuid::Uuid::nil(),
+                    item_id: uuid::Uuid::from_u128(1),
+                },
+                plane: Plane::Content,
+            },
+            source: Source {
+                file: Asset::new("first.mp4"),
+                track: 0,
+                kind: Kind::Video,
+                width: 1920,
+                height: 1080,
+                svg_color_overrides: Vec::new(),
+                vectorize: None,
+                native_pixels: false,
+            },
+            time: Time::ZERO,
+            accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+        };
+        let mut media = Media {
+            reduced_raw: false,
+            shared: shared.clone(),
+            worker: None,
+            frames: HashMap::new(),
+            requested: Vec::new(),
+            revision: 0,
+            error: None,
+            decoder_limit: None,
+        };
+        assert!(!media.request(vec![request.clone()]).unwrap());
+        shared.slots.lock().unwrap().completed = Some(Completed {
+            epoch: 0,
+            generation: shared.generation.load(Ordering::Relaxed),
+            frames: Err("decoder failed".into()),
+        });
+
+        let mut next = request;
+        next.time = Time::from_fraction(1, 60);
+        assert_eq!(
+            media.request(vec![next.clone()]),
+            Err("decoder failed".into())
+        );
+
+        let ItemAddress::Video { item_id, .. } = &mut next.id.address else {
+            unreachable!();
+        };
+        *item_id = uuid::Uuid::from_u128(2);
+        next.source.file = Asset::new("second.mp4");
+        next.time = Time::ZERO;
+        assert!(!media.request(vec![next.clone()]).unwrap());
+        let slots = shared.slots.lock().unwrap();
+        assert!(
+            slots
+                .pending
+                .as_ref()
+                .is_some_and(|batch| batch.requests == [next])
+        );
     }
 }
 

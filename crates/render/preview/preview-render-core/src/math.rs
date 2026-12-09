@@ -1,40 +1,32 @@
-/// An opaque native video already covers the canvas without compositing changes.
-#[cfg(any(target_os = "linux", windows, target_os = "android"))]
-pub fn unmodified_video(
-    plan: &crate::FramePlan,
-) -> Option<&std::sync::Arc<shrimply_visual_frame::VideoFrame>> {
-    use shrimply_render_core::{LayerBlendMode, VideoSampleMethod, math::Mat3};
+/// The sole layer already contains the final canvas pixels.
+#[cfg(any(
+    target_os = "linux",
+    windows,
+    target_os = "android",
+    target_os = "macos"
+))]
+pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
     let [layer] = plan.layers.as_slice() else {
-        return None;
-    };
-    let crate::Source::Video(video) = &layer.source else {
-        return None;
+        return false;
     };
     let parameters = layer.parameters;
-    if !plan.external_layers.is_empty()
-        || layer.has_effects()
-        || layer.morph_scene.is_some()
-        || layer.render_size != (plan.width, plan.height)
-        || layer.transform != Mat3::IDENTITY
-        || layer.output_transform != Mat3::IDENTITY
-        || parameters.opacity != 1.0
-        || parameters.crop != [0.0; 4]
-        || parameters.padding != [0.0; 4]
-        || parameters.motion_sample_count != 0
-        || parameters.motion_transform_count != 0
-        || (parameters.source_width, parameters.source_height) != (plan.width, plan.height)
-        || !matches!(
-            parameters.blend_mode,
-            LayerBlendMode::Normal | LayerBlendMode::PassThrough
-        )
-        || !matches!(
-            parameters.sample_method,
-            VideoSampleMethod::Nearest | VideoSampleMethod::Bilinear | VideoSampleMethod::Bicubic
-        )
-        || (video.native().width(), video.native().height()) != (plan.width, plan.height)
-    {
-        None
-    } else {
-        Some(video)
-    }
+    let size = (plan.width, plan.height);
+    plan.external_layers.is_empty()
+        && layer.accepts_bounded_canvas()
+        && layer.morph_scene.is_none()
+        && layer.render_size == size
+        && parameters.opacity == 1.0
+        && (parameters.source_width, parameters.source_height) == size
+        && match &layer.source {
+            crate::Source::Video(video) => {
+                (video.native().width(), video.native().height()) == size
+            }
+            // Ika's straight-alpha output already clears RGB in transparent pixels.
+            crate::Source::Generated(frame) => {
+                background == 0
+                    && !frame.canvas_bounds_supported()
+                    && (frame.render_size.width, frame.render_size.height) == size
+            }
+            _ => false,
+        }
 }

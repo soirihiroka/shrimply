@@ -11,10 +11,51 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+fn submit_waiting(
+    queue: &wgpu::Queue,
+    command: wgpu::CommandBuffer,
+    semaphore: vk::Semaphore,
+    value: Option<u64>,
+) -> Result<(), String> {
+    let hal = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }
+        .ok_or("External semaphore requires a Vulkan queue")?;
+    // Any intervening submission on the shared queue can consume the wait.
+    // TOP_OF_PIPE also gates the commands submitted after that submission.
+    hal.add_wait_semaphore(semaphore, value, vk::PipelineStageFlags::TOP_OF_PIPE);
+    drop(hal);
+    if queue.submit([command]).is_some() {
+        return Ok(());
+    }
+    if let Some(hal) = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() } {
+        hal.remove_wait_semaphore(semaphore);
+    }
+    Err("Submit WebGPU external semaphore wait".into())
+}
+
+fn signal_submitted_work(
+    queue: &wgpu::Queue,
+    semaphore: vk::Semaphore,
+    value: Option<u64>,
+) -> Result<(), String> {
+    let hal = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }
+        .ok_or("External semaphore requires a Vulkan queue")?;
+    // Arm after submitting the resource release. Whichever submission
+    // consumes the signal must follow the release on this queue.
+    hal.add_signal_semaphore(semaphore, value);
+    drop(hal);
+    if queue.submit([]).is_some() {
+        return Ok(());
+    }
+    if let Some(hal) = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() } {
+        hal.remove_signal_semaphore(semaphore);
+    }
+    Err("Submit WebGPU external semaphore signal".into())
+}
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{HardwareInput, HardwareOutput};
+pub use android::{HardwareInput, HardwareOutput, SyncFd, SyncSemaphore};
 
 pub struct SharedContext {
     pub instance: wgpu::Instance,
@@ -53,6 +94,7 @@ pub struct ExternalImage {
     semaphore: vk::Semaphore,
     next_semaphore_value: Cell<u64>,
     raw_device: ash_wgpu::Device,
+    device: wgpu::Device,
 }
 pub fn shared_context(device_uuid: [u8; vk::UUID_SIZE]) -> Result<&'static SharedContext, String> {
     static CONTEXT: std::sync::OnceLock<Result<SharedContext, String>> = std::sync::OnceLock::new();
@@ -126,6 +168,7 @@ fn create_context(device_uuid: [u8; vk::UUID_SIZE]) -> Result<SharedContext, Str
                     let external = [
                         ash_wgpu::android::external_memory_android_hardware_buffer::NAME,
                         ash_wgpu::ext::queue_family_foreign::NAME,
+                        ash_wgpu::khr::external_semaphore_fd::NAME,
                     ];
                     for extension in external {
                         if !args.extensions.contains(&extension) {
@@ -174,6 +217,7 @@ impl ExternalImage {
             semaphore,
             next_semaphore_value: Cell::new(0),
             raw_device,
+            device: device.clone(),
         })
     }
 
@@ -199,16 +243,10 @@ impl ExternalImage {
             .get()
             .checked_add(1)
             .ok_or_else(|| "Vulkan timeline semaphore overflowed".to_string())?;
-        let hal_queue = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or_else(|| "Vulkan queue is not Vulkan".to_string())?;
-        hal_queue.add_signal_semaphore(self.semaphore, Some(semaphore_value));
-        drop(hal_queue);
-        if queue.submit(commands).is_none() {
-            if let Some(hal_queue) = unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() } {
-                hal_queue.remove_signal_semaphore(self.semaphore);
-            }
-            return Err("Vulkan external image submission failed".into());
-        }
+        queue
+            .submit(commands)
+            .ok_or("Submit WebGPU external image")?;
+        signal_submitted_work(queue, self.semaphore, Some(semaphore_value))?;
         self.next_semaphore_value.set(semaphore_value);
         if released_external {
             self.external_owner.set(true);
@@ -229,31 +267,45 @@ impl ExternalImage {
         self.transfer_ownership(encoder, false)
     }
 
-    pub fn acquire_for_rendering(
+    /// Release the image to native Vulkan and reserve its return timeline signal.
+    pub fn release_for_transfer(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), String> {
-        if self.external_owner.get() {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            self.acquire_external(&mut encoder)?;
-            queue
-                .submit([encoder.finish()])
-                .ok_or("Acquire shared Vulkan image")?;
-        }
-        Ok(())
-    }
-
-    pub fn release_after_rendering(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, u64), String> {
         let mut layout = device.create_command_encoder(&Default::default());
         self.prepare_external_layout(&mut layout);
         let mut release = device.create_command_encoder(&Default::default());
         self.release_external(&mut release)?;
-        self.submit(queue, [layout.finish(), release.finish()], true)
+        let ready = self.submit(queue, [layout.finish(), release.finish()], true)?;
+        let done = self
+            .next_semaphore_value
+            .get()
+            .checked_add(1)
+            .ok_or("Vulkan timeline semaphore overflowed")?;
+        self.next_semaphore_value.set(done);
+        Ok((ready, done))
+    }
+
+    pub fn acquire_after_transfer(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        completion: Option<u64>,
+    ) -> Result<(), String> {
+        if self.external_owner.get() {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            self.acquire_external(&mut encoder)?;
+            let command = encoder.finish();
+            if let Some(value) = completion {
+                submit_waiting(queue, command, self.semaphore, Some(value))?;
+            } else {
+                queue
+                    .submit([command])
+                    .ok_or("Acquire shared Vulkan image")?;
+            }
+        }
+        Ok(())
     }
 
     fn transfer_ownership(
@@ -383,7 +435,11 @@ impl ExternalImage {
 #[cfg(any(target_os = "linux", windows))]
 impl Drop for ExternalImage {
     fn drop(&mut self) {
-        if unsafe { self.raw_device.device_wait_idle() }.is_err() {
+        if self
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .is_err()
+        {
             std::process::abort();
         }
         unsafe { self.raw_device.destroy_semaphore(self.semaphore, None) };

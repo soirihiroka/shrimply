@@ -1,9 +1,10 @@
 //! Draw the preview canvas with Ika WebGPU and prepare its display texture.
-use crate::{Buffer, ExternalImage, Renderer, Texture};
+use crate::{Buffer, ExternalImage, Renderer, Submission, Texture};
 pub use ika_wgpu::scene::ImageSampling;
 use ika_wgpu::{canvas::Canvas, scene::GpuRenderer};
 use panko::Color;
 use shrimply_gpu_vulkan::ExternalImage as WebGpuImage;
+use std::collections::VecDeque;
 
 #[path = "waveform.rs"]
 mod waveform;
@@ -17,9 +18,12 @@ mod mip_shader {
 }
 
 struct SharedImage {
+    // Transfer commands reference the imports and must retire before those fields.
+    transfers: VecDeque<Submission>,
     size: [u32; 2],
     webgpu: WebGpuImage,
     native: ExternalImage,
+    available: Option<u64>,
 }
 
 impl SharedImage {
@@ -27,9 +31,11 @@ impl SharedImage {
         let webgpu = WebGpuImage::new(device, size)?;
         let native = ExternalImage::new(webgpu.export(device)?)?;
         Ok(Self {
+            transfers: VecDeque::new(),
             size,
             webgpu,
             native,
+            available: None,
         })
     }
 
@@ -59,15 +65,41 @@ impl SharedImage {
     }
 
     fn upload(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &Renderer,
         buffer: &Buffer,
     ) -> Result<(), String> {
-        let ready = self.webgpu.release_after_rendering(device, queue)?;
-        renderer.copy_to_external(&self.native, buffer, ready)?;
-        self.webgpu.acquire_for_rendering(device, queue)
+        let (ready, done) = self.release(device, queue)?;
+        self.transfers.push_back(renderer.copy_to_external_async(
+            &self.native,
+            buffer,
+            ready,
+            done,
+        )?);
+        self.acquire(device, queue)
+    }
+
+    fn release(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(u64, u64), String> {
+        let (ready, done) = self.webgpu.release_for_transfer(device, queue)?;
+        self.available = Some(done);
+        Ok((ready, done))
+    }
+
+    fn acquire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
+        while let Some(transfer) = self.transfers.front() {
+            if !transfer.completed()? {
+                break;
+            }
+            self.transfers.pop_front();
+        }
+        self.webgpu
+            .acquire_after_transfer(device, queue, self.available.take())
     }
 }
 
@@ -180,21 +212,19 @@ impl Composition {
             *surface = Some(SharedImage::new(&self.device, size)?);
         }
         let result = (|| {
-            let output = surface.as_ref().expect("initialized preview surface");
-            output
-                .webgpu
-                .acquire_for_rendering(&self.device, &self.queue)?;
+            let output = surface.as_mut().expect("initialized preview surface");
+            output.acquire(&self.device, &self.queue)?;
             recording.render(
                 &mut self.canvas,
                 &output.webgpu.output.create_view(&Default::default()),
                 Color::TRANSPARENT,
             )?;
-            let ready = output
-                .webgpu
-                .release_after_rendering(&self.device, &self.queue)?;
-            self.native
-                .copy_external_to_display(&output.native, ready)
-                .map(DisplayFrame)
+            let (ready, done) = output.release(&self.device, &self.queue)?;
+            let (texture, transfer) =
+                self.native
+                    .copy_external_to_display(&output.native, ready, done)?;
+            output.transfers.push_back(transfer);
+            Ok(DisplayFrame(texture))
         })();
         if result.is_err() {
             *surface = None;

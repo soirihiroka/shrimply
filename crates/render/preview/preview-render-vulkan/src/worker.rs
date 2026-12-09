@@ -8,7 +8,6 @@ use std::sync::{Arc, mpsc::Receiver};
 
 #[derive(Clone)]
 pub struct Frame {
-    pub source_frame: Option<u64>,
     pub rendered: Buffer,
     pub scope: Option<ScopeFrame>,
     pub width: u32,
@@ -64,7 +63,6 @@ impl PendingGpuFrame for PreviewFrame {
         let rendered = self.rendered;
         (
             Frame {
-                source_frame: rendered.source_frame,
                 rendered: rendered.buffer,
                 scope: rendered.scope,
                 width: rendered.width,
@@ -98,6 +96,10 @@ impl GpuCompositor for Compositor {
 
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         Compositor::take_manim_updates(self)
+    }
+
+    fn poll_deferred(&mut self) -> Result<(), String> {
+        self.renderer.retire_native_transfers()
     }
 
     fn schedule_analysis<F: Send + 'static>(

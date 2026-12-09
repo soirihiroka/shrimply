@@ -1,14 +1,14 @@
 use super::texture::{MEMORY_HANDLE, SEMAPHORE_HANDLE};
 #[cfg(feature = "preview")]
 use super::texture::{Texture, TextureKind};
-use crate::{Buffer, Renderer, device::Device};
+use crate::{Buffer, Renderer, Submission, device::Device};
 use ash::vk;
 use shrimply_gpu_vulkan::ExportedFrame;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, IntoRawFd};
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 /// A persistent import of a WGPU render target on the same physical GPU.
 pub struct ExternalImage {
@@ -176,8 +176,9 @@ impl Renderer {
     pub(crate) fn copy_external_to_display(
         &self,
         source: &ExternalImage,
-        value: u64,
-    ) -> Result<Texture, String> {
+        ready: u64,
+        done: u64,
+    ) -> Result<(Texture, Submission), String> {
         let display = Texture::new(
             self.device.clone(),
             source.width,
@@ -243,42 +244,89 @@ impl Renderer {
                 ],
             );
         }
-        self.submit_with_semaphores(command, Vec::new(), &[(source.semaphore, value)], &[])?
-            .wait()?;
-        Ok(display)
+        let mut submission = self.submit_with_semaphores(
+            command,
+            Vec::new(),
+            &[(source.semaphore, ready)],
+            &[(source.semaphore, done)],
+        )?;
+        submission._textures.push(display.clone());
+        Ok((display, submission))
     }
 
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
+        let (output, transfer) = self.read_external(source, value, None)?;
+        transfer.wait()?;
+        Ok(output)
+    }
+
+    pub fn copy_external_async(
+        &mut self,
+        source: &Rc<ExternalImage>,
+        ready: u64,
+        done: u64,
+    ) -> Result<(Buffer, Submission), String> {
+        self.retire_native_transfers()?;
+        let (output, mut transfer) = self.read_external(source, ready, Some(done))?;
+        transfer._external_image = Some(source.clone());
+        Ok((output, transfer))
+    }
+
+    fn read_external(
+        &self,
+        source: &ExternalImage,
+        ready: u64,
+        done: Option<u64>,
+    ) -> Result<(Buffer, Submission), String> {
         let length = (source.width as usize)
             .checked_mul(source.height as usize)
             .and_then(|count| count.checked_mul(4))
             .ok_or("External frame size overflow")?;
         let output = self.allocate(length)?;
-        self.transfer_external(source, &output, value, false)?;
-        Ok(output)
+        let transfer = self.transfer_external(source, &output, ready, done, false)?;
+        Ok((output, transfer))
     }
 
-    pub fn copy_to_external(
+    pub fn copy_video_to_external(
+        &mut self,
+        source: &Arc<shrimply_visual_frame::VideoFrame>,
+        target: &Rc<ExternalImage>,
+        ready: u64,
+        done: u64,
+    ) -> Result<(), String> {
+        self.retire_native_transfers()?;
+        let (buffer, import) = self.import_video(source)?;
+        let mut transfer = self.copy_to_external_async(target, &buffer, ready, done)?;
+        transfer._prior.push(import);
+        transfer._external_image = Some(target.clone());
+        transfer._video_source = Some(source.clone());
+        self.native_transfers.push_back(transfer);
+        Ok(())
+    }
+
+    pub(crate) fn copy_to_external_async(
         &self,
         image: &ExternalImage,
         input: &Buffer,
-        value: u64,
-    ) -> Result<(), String> {
+        ready: u64,
+        done: u64,
+    ) -> Result<Submission, String> {
         let required = image.width as u64 * image.height as u64 * 4;
         if (input.len() as u64) < required {
             return Err("external Vulkan image input is smaller than its dimensions".into());
         }
-        self.transfer_external(image, input, value, true)
+        self.transfer_external(image, input, ready, Some(done), true)
     }
 
     fn transfer_external(
         &self,
         source: &ExternalImage,
         buffer: &Buffer,
-        value: u64,
+        ready: u64,
+        done: Option<u64>,
         write: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Submission, String> {
         let command = self.command()?;
         let access = if write {
             vk::AccessFlags::TRANSFER_WRITE
@@ -338,13 +386,13 @@ impl Renderer {
                 &[source.ownership(false, access)],
             );
         }
+        let signal = done.map(|value| (source.semaphore, value));
         self.submit_with_semaphores(
             command,
             vec![buffer.clone()],
-            &[(source.semaphore, value)],
-            &[],
-        )?
-        .wait()
+            &[(source.semaphore, ready)],
+            signal.as_slice(),
+        )
     }
 }
 

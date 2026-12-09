@@ -1130,7 +1130,7 @@ impl RenderState {
                 frame
                     .preview
                     .as_ref()
-                    .and_then(|preview| preview.source_frame),
+                    .and_then(crate::preview::Frame::video_address),
             );
         }
         valid

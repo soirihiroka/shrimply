@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -299,7 +300,18 @@ internal fun NativeSurface(timeline: TimelineSession, modifier: Modifier, role: 
 
 @Composable
 internal fun NativePreview(timeline: TimelineSession, modifier: Modifier) {
-    NativeTextureSurface(timeline, 1, LocalDensity.current.density, modifier.previewInput(timeline))
+    val density by rememberUpdatedState(LocalDensity.current.density)
+    val role = 1
+    key(timeline.identity) {
+        // SurfaceFlinger can present the video independently of Compose UI redraws.
+        AndroidExternalSurface(modifier = modifier.previewInput(timeline).clipToBounds()) {
+            onSurface { surface, width, height ->
+                timeline.surface(role, surface, width, height, density)
+                surface.onChanged { w, h -> timeline.resize(role, w, h) }
+                surface.onDestroyed { timeline.surface(role, null, 0, 0, density, false) }
+            }
+        }
+    }
 }
 
 @Composable
