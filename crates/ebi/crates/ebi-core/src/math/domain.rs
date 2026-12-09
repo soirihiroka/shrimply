@@ -3,6 +3,8 @@ use crate::{Fraction, Number, Unit};
 use num_traits::{CheckedAdd, CheckedSub};
 use serde::{Deserialize, Serialize};
 
+type DisplayControls = ([Option<Fraction>; 2], Option<Fraction>, &'static str);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumericDomain {
     pub unit: Unit,
@@ -96,9 +98,7 @@ impl NumericDomain {
     }
 
     /// Convert inclusive editor bounds and step to the unit shown in the inspector.
-    pub fn display_controls(
-        &self,
-    ) -> Option<([Option<Fraction>; 2], Option<Fraction>, &'static str)> {
+    pub fn display_controls(&self) -> Option<DisplayControls> {
         let display = |value| {
             Number {
                 unit: self.unit,
