@@ -13,8 +13,6 @@ use std::{
         mpsc,
     },
 };
-const ANIMATION_FRAME_INTERVAL: std::time::Duration =
-    std::time::Duration::from_nanos(1_000_000_000 / 60);
 
 mod context_edits;
 pub use context_edits::{ClipSpeedAdjustment, ClipboardPaste};
@@ -32,9 +30,17 @@ pub mod pointer;
 mod scrolling;
 mod waveforms;
 pub use frame::Frame;
+
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// Blur tracks and track controls as they scroll behind the pinned ruler.
+    pub blur_ruler_backdrop: bool,
+}
+
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 /// Native hosts supply a canvas and translate OS events; no GPU context is stored here.
 pub struct Scene {
+    options: Options,
     snap_enabled: bool,
     beat_grid_enabled: bool,
     snap_radius_px: f64,
@@ -42,7 +48,6 @@ pub struct Scene {
     pub drag_collision_mode: DragCollisionMode,
     suppress_double_click_selection: bool,
     started_at: Instant,
-    last_frame_at: Instant,
     pending_scrolls: Vec<TimelineScrollEvent>,
     overscroll: Option<TimelineOverscroll>,
     horizontal_scrollbar: nori::slider::Lifecycle,
@@ -102,6 +107,7 @@ pub struct Scene {
     track_controls_animating: bool,
     dragged_group: Option<DraggedGroup>,
     folded_drag: Option<folded_sequence::FoldedDrag>,
+    move_preview: drawing::MovePreview,
     resize_drag: Option<ResizeDrag>,
     transition_drag: Option<TransitionDrag>,
     clip_transition_drag: Option<ClipTransitionDrag>,
@@ -187,6 +193,11 @@ pub struct TrackRecordingRequest {
 }
 
 impl Scene {
+    pub fn with_options(mut self, options: Options) -> Self {
+        self.options = options;
+        self
+    }
+
     pub fn focused_video_address(&self) -> Option<project::ItemAddress> {
         selection_state::focused_video_address(&self.selection, &self.project.borrow())
     }
@@ -310,6 +321,7 @@ impl Scene {
         let performance =
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         Self {
+            options: Options::default(),
             show_tools: snapshot.editor_layout.timeline_tools_visible,
             show_track_controls: snapshot.editor_layout.timeline_track_controls_visible,
             show_audio_monitor: snapshot.editor_layout.timeline_audio_monitor_visible,
@@ -331,7 +343,6 @@ impl Scene {
             drag_collision_mode: tools.drag_collision,
             suppress_double_click_selection: false,
             started_at: Instant::now(),
-            last_frame_at: Instant::now(),
             pending_scrolls: Vec::new(),
             overscroll: None,
             horizontal_scrollbar: nori::slider::Lifecycle::default(),
@@ -384,6 +395,7 @@ impl Scene {
             track_controls_animating: false,
             dragged_group: None,
             folded_drag: None,
+            move_preview: drawing::MovePreview::default(),
             resize_drag: None,
             transition_drag: None,
             clip_transition_drag: None,
@@ -444,22 +456,18 @@ impl Scene {
         self.wake = Some(wake);
     }
 
-    /// Earliest UI work which needs a timer; media completion uses `set_wake`.
-    pub fn next_update(&self) -> Option<std::time::Duration> {
-        if self.media_refresh.redraw.get()
+    /// Whether an on-demand host should request another native display frame.
+    pub fn wants_frame(&self) -> bool {
+        self.media_refresh.redraw.get()
             || self.media_refresh.beats.get()
             || self.source_events.pending()
-        {
-            return Some(std::time::Duration::ZERO);
-        }
-        let active = self.animating()
+            || self.animating()
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
             || shrimply_editor_state::live_state::is_recording()
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
-            || !self.external_downloads.is_empty();
-        active.then(|| ANIMATION_FRAME_INTERVAL.saturating_sub(self.last_frame_at.elapsed()))
+            || !self.external_downloads.is_empty()
     }
 
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {

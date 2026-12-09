@@ -1,10 +1,13 @@
+use crate::animation::{Instant, Timing, Transition};
 use panko_interpolation::cubic_bezier;
 use std::time::Duration;
-use web_time::Instant;
 
 use super::{Color, Rect, rounded_rect};
 
-const TRANSITION_DURATION: Duration = Duration::from_millis(200);
+const BACKGROUND_TIMING: Timing = Timing {
+    duration: Duration::from_millis(200),
+    easing: |progress| f64::from(cubic_bezier(progress as f32, 0.25, 0.46, 0.45, 0.94)),
+};
 pub const DEFAULT_CORNER_RADIUS: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -116,15 +119,7 @@ pub struct Draw {
 pub struct Button {
     hovered: bool,
     pressed: bool,
-    background: Option<f32>,
-    target_background: f32,
-    animation: Option<Animation>,
-}
-
-#[derive(Clone, Copy)]
-struct Animation {
-    source: f32,
-    started_at: Instant,
+    background: Option<Transition>,
 }
 
 impl Button {
@@ -159,38 +154,21 @@ impl Button {
     pub fn draw(&mut self, config: Config) -> Draw {
         let now = Instant::now();
         let (hovered, pressed) = config.interaction.unwrap_or((self.hovered, self.pressed));
-        let target = background_alpha(config.style, config.checked, hovered, pressed);
-        let current = self.background.unwrap_or(target);
-
-        if self.background.is_none() {
-            self.background = Some(target);
-            self.target_background = target;
-        } else if (target - self.target_background).abs() > f32::EPSILON {
-            let current = animation_value(self.animation, current, self.target_background, now).0;
-            self.background = Some(current);
-            self.target_background = target;
-            self.animation = Some(Animation {
-                source: current,
-                started_at: now,
-            });
-        }
-
-        let (background, animating) = animation_value(
-            self.animation,
-            self.background.unwrap_or(target),
-            self.target_background,
-            now,
-        );
-        self.background = Some(background);
-        if !animating {
-            self.animation = None;
-        }
-
+        let target = f64::from(background_alpha(
+            config.style,
+            config.checked,
+            hovered,
+            pressed,
+        ));
+        let background = self
+            .background
+            .get_or_insert_with(|| Transition::new(target));
+        let animating = background.advance(now, target, BACKGROUND_TIMING);
         Draw {
             background: rounded_rect(
                 config.bounds,
                 radius(config.style, config.radius, config.bounds),
-                config.color.alpha_multiply(background),
+                config.color.alpha_multiply(background.value() as f32),
                 None,
             ),
             animating,
@@ -254,23 +232,4 @@ fn content_bounds(bounds: Rect, style: Style, padding: Padding) -> Rect {
         (bounds.width() - horizontal * 2.0).max(0.0),
         (bounds.height() - vertical * 2.0).max(0.0),
     )
-}
-
-fn animation_value(
-    animation: Option<Animation>,
-    current: f32,
-    target: f32,
-    now: Instant,
-) -> (f32, bool) {
-    let Some(animation) = animation else {
-        return (current, false);
-    };
-    let elapsed = now.duration_since(animation.started_at);
-    if elapsed >= TRANSITION_DURATION {
-        return (target, false);
-    }
-
-    let progress = elapsed.as_secs_f32() / TRANSITION_DURATION.as_secs_f32();
-    let eased = cubic_bezier(progress, 0.25, 0.46, 0.45, 0.94);
-    (animation.source + (target - animation.source) * eased, true)
 }

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.Surface
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +20,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal fun interface TimelineListener { fun changed(payload: String) }
+internal interface TimelineListener {
+    fun changed(payload: String)
+    fun requestFrame()
+}
 
 internal object NativeTimeline {
     init { System.loadLibrary("shrimply_android") }
@@ -42,6 +46,7 @@ internal object NativeTimeline {
     external fun visible(handle: Long, role: Int, visible: Boolean)
     external fun resize(handle: Long, role: Int, width: Int, height: Int, coalesce: Boolean)
     external fun active(handle: Long, active: Boolean)
+    external fun frame(handle: Long)
     external fun recordShortcut(key: Int, character: Int, modifiers: Int): String
     external fun input(handle: Long, role: Int, batch: FloatArray): Boolean
     external fun dragOver(handle: Long, payload: String, x: Float, y: Float, files: Boolean)
@@ -85,12 +90,26 @@ internal class TimelineSession(context: Context, stress: Boolean, benchmark: Boo
             if (latest.get() != null && posted.compareAndSet(false, true)) main.post(this)
         }
     }
-    private val handle = AtomicLong(NativeTimeline.create(stress, benchmark, projects, TimelineListener { payload ->
-        if (!closed.get()) {
-            latest.set(payload)
-            if (posted.compareAndSet(false, true)) main.post(update)
+    private val displayFrame = Choreographer.FrameCallback { drawFrame() }
+    private val handle = AtomicLong(NativeTimeline.create(stress, benchmark, projects, object : TimelineListener {
+        override fun changed(payload: String) {
+            if (!closed.get()) {
+                latest.set(payload)
+                if (posted.compareAndSet(false, true)) main.post(update)
+            }
+        }
+
+        override fun requestFrame() {
+            main.post {
+                if (!closed.get()) Choreographer.getInstance().postFrameCallback(displayFrame)
+            }
         }
     }))
+
+    private fun drawFrame() {
+        val current = handle.get()
+        if (current != 0L) NativeTimeline.frame(current)
+    }
 
     suspend fun request(command: JSONObject): JSONObject = request(command.getString("op"),
         *command.keys().asSequence().filter { it != "op" }.map { it to command.get(it) }.toList().toTypedArray())

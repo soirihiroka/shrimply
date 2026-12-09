@@ -43,7 +43,7 @@ pub fn draw_tracks(
     live_recording: Option<&LiveRecordingDraw>,
     live_video_recording: Option<LiveVideoRecordingDraw>,
     virtual_tracks: &[(TrackKind, usize)],
-    content_height: f64,
+    rows: (usize, usize),
 ) {
     let TimelineDraw {
         painter,
@@ -72,21 +72,9 @@ pub fn draw_tracks(
         timeline_width,
         visible_times: crate::math::visible_item_times(view, timeline_width),
     };
-    let (first_visible_row, last_visible_row) = visible_row_range(view, content_height);
+    let (first_visible_row, last_visible_row) = rows;
     comment::draw(input, first_visible_row, last_visible_row);
     caption::draw(input, first_visible_row, last_visible_row);
-    video::draw(
-        draw,
-        input,
-        content_height,
-        first_visible_row,
-        last_visible_row,
-    );
-    audio::draw(
-        draw,
-        input,
-        content_height,
-        first_visible_row,
-        last_visible_row,
-    );
+    video::draw(draw, input, rows);
+    audio::draw(draw, input, rows);
 }

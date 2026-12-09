@@ -33,6 +33,7 @@ pub(in crate::scene::pointer) fn begin_pointer_action(
     runtime.view.selection = None;
     runtime.dragged_group = None;
     runtime.folded_drag = None;
+    runtime.move_preview.clear();
     runtime.resize_drag = None;
     runtime.clip_transition_drag = None;
     runtime.horizontal_scrollbar.cancel_scroll();

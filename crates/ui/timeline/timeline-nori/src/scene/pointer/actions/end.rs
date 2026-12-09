@@ -234,6 +234,7 @@ pub(in crate::scene::pointer) fn end_pointer_action(
     }
 
     runtime.dragged_group = None;
+    runtime.move_preview.clear();
     runtime.resize_drag = None;
     runtime.transition_drag = None;
     runtime.clip_transition_drag = None;

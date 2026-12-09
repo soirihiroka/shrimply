@@ -59,34 +59,54 @@ pub struct RulerDraw {
     pub style: RulerStyle,
 }
 
-pub fn draw(painter: &TimelinePainter, draw: RulerDraw) {
-    for tick in visible_ticks(
-        draw.scale,
-        draw.timeline_width,
-        draw.frame_step_seconds,
-        draw.frame_rate,
-        draw.hide_zero_label,
-        draw.style.frame_tick_min_width,
-    ) {
-        let x = draw.scale.time_to_x(tick.time, draw.timeline_x);
-        painter.rect_filled(
-            rect(
-                x,
-                draw.style.height - 5.0,
-                1.0,
-                draw.content_height - draw.style.height,
-            ),
-            0,
-            draw.style.grid_color,
+pub struct Ruler {
+    draw: RulerDraw,
+    ticks: Vec<RulerTick>,
+}
+
+impl Ruler {
+    pub fn new(draw: RulerDraw) -> Self {
+        let ticks = visible_ticks(
+            draw.scale,
+            draw.timeline_width,
+            draw.frame_step_seconds,
+            draw.frame_rate,
+            draw.hide_zero_label,
+            draw.style.frame_tick_min_width,
         );
-        if let Some(label) = tick.label {
-            painter.text(
-                vec2((x + 3.0) as f32, 7.0),
-                Align2::LEFT_TOP,
-                label,
-                FontId::proportional(12.0),
-                draw.style.label_color,
+        Self { draw, ticks }
+    }
+
+    pub fn draw_grid(&self, painter: &TimelinePainter) {
+        let draw = &self.draw;
+        for tick in &self.ticks {
+            let x = draw.scale.time_to_x(tick.time, draw.timeline_x);
+            painter.rect_filled(
+                rect(
+                    x,
+                    draw.style.height - 5.0,
+                    1.0,
+                    draw.content_height - draw.style.height,
+                ),
+                0,
+                draw.style.grid_color,
             );
+        }
+    }
+
+    pub fn draw_labels(&self, painter: &TimelinePainter) {
+        let draw = &self.draw;
+        for tick in &self.ticks {
+            if let Some(label) = &tick.label {
+                let x = draw.scale.time_to_x(tick.time, draw.timeline_x);
+                painter.text(
+                    vec2((x + 3.0) as f32, 7.0),
+                    Align2::LEFT_TOP,
+                    label,
+                    FontId::proportional(12.0),
+                    draw.style.label_color,
+                );
+            }
         }
     }
 }

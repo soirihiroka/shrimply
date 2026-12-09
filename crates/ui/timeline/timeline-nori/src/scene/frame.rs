@@ -264,8 +264,17 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         selected_tracks: &selected_tracks,
         selected_gap,
         track_control_draw: &mut track_control_draw,
-        dragged_group: runtime.dragged_group.as_ref(),
-        folded_drag: runtime.folded_drag.as_ref(),
+        blur_ruler_backdrop: runtime.options.blur_ruler_backdrop,
+        dragged_group: runtime
+            .dragged_group
+            .as_ref()
+            .filter(|_| runtime.view.drag_moved),
+        folded_drag: runtime.folded_drag.as_ref().filter(|drag| {
+            runtime.view.drag_moved || drag.kind != folded_sequence::FoldedDragKind::Move
+        }),
+        move_preview: &mut runtime.move_preview,
+        drag_pointer: runtime.pointer_pos,
+        snap_moves: runtime.snap_enabled,
         resize_drag: runtime.resize_drag.as_ref(),
         transition_drag: runtime.transition_drag.as_ref(),
         clip_transition_drag: runtime.clip_transition_drag.as_ref(),

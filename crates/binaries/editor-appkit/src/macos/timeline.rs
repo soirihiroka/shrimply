@@ -7,7 +7,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSRect};
 use shrimply_components_appkit::{EffectRole, EffectView, column_stack, row_stack};
-use shrimply_timeline_nori::TimelineTool;
+use shrimply_timeline_nori::{TimelineTool, scene};
 
 // Match the GTK timeline's tool rail, track labels, ruler, and audio-meter widths.
 const AUDIO_METER_WIDTH: f64 = shrimply_components_nori::audio_meter::DEFAULT_WIDTH as f64;
@@ -76,14 +76,17 @@ pub fn build(
     Retained<super::canvas::CanvasView>,
     Retained<super::canvas::CanvasView>,
 ) {
-    let scene = shrimply_timeline_nori::scene::Scene::new(
+    let scene = scene::Scene::new(
         session.project.clone(),
         session.player_state.clone(),
         session.selection_state.clone(),
         session.preferences.clone(),
         session.property_clipboard.clone(),
         session.playback_performance.clone(),
-    );
+    )
+    .with_options(scene::Options {
+        blur_ruler_backdrop: true,
+    });
     let tracks = super::canvas::new(
         super::canvas::Content::Timeline(Box::new(scene)),
         session.clone(),

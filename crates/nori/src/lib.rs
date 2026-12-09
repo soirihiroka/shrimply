@@ -1,6 +1,8 @@
 //! Shared editor controls and their interaction state.
 
 #[cfg(feature = "widgets")]
+pub mod animation;
+#[cfg(feature = "widgets")]
 pub mod button;
 #[cfg(feature = "widgets")]
 pub mod input;
@@ -11,6 +13,8 @@ pub mod overlay;
 pub mod scrollbar;
 #[cfg(feature = "widgets")]
 pub mod slider;
+#[cfg(feature = "surface")]
+pub mod surface;
 
 #[cfg(feature = "widgets")]
 use panko::Color;
