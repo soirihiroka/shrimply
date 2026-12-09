@@ -541,33 +541,40 @@ define_class!(
 
 impl CanvasView {
     pub(super) fn handle_shortcut(&self, event: &NSEvent) -> bool {
-        use shrimply_editor_state::preferences::shortcuts::{self, Command, Platform, Scope};
+        use shrimply_editor_state::preferences::shortcuts::{
+            self, Command, Focus, Platform, Scope,
+        };
         use shrimply_timeline_nori::scene::KeyAction;
         let session = &self.ivars().session;
-        let chord = super::shortcuts::chord(event);
-        let resolve = |scope| {
-            chord.and_then(|chord| {
-                shortcuts::resolve(&session.preferences, scope, Platform::AppKit, chord)
-            })
-        };
-        if let Some(command) = resolve(Scope::Playback) {
-            shrimply_editor_state::shortcuts::playback(&session.player_state, command);
-            return true;
-        }
         let timeline = matches!(&*self.ivars().content.borrow(), Content::Timeline(_));
-        if !timeline {
-            return resolve(Scope::Preview) == Some(Command::CopyPreviewText)
-                && self.copy_preview_text();
-        }
-        let action = if event
-            .charactersIgnoringModifiers()
-            .is_some_and(|key| key.to_string() == "\u{1b}")
+        let focus = if timeline {
+            Focus::Timeline
+        } else {
+            Focus::Preview
+        };
+        let action = if timeline
+            && event
+                .charactersIgnoringModifiers()
+                .is_some_and(|key| key.to_string() == "\u{1b}")
         {
             KeyAction::Cancel
-        } else if let Some(command) = resolve(Scope::Timeline) {
-            KeyAction::from_shortcut(command)
         } else {
-            return false;
+            let Some(command) = super::shortcuts::chord(event).and_then(|chord| {
+                shortcuts::resolve_in_focus(&session.preferences, focus, Platform::AppKit, chord)
+            }) else {
+                return false;
+            };
+            match command.scope() {
+                Scope::Timeline => KeyAction::from_shortcut(command),
+                Scope::Preview => {
+                    return command == Command::CopyPreviewText && self.copy_preview_text();
+                }
+                Scope::Playback => {
+                    shrimply_editor_state::shortcuts::playback(&session.player_state, command);
+                    return true;
+                }
+                Scope::Editor => return false,
+            }
         };
         let result = {
             let mut content = self.ivars().content.borrow_mut();
@@ -1082,17 +1089,18 @@ impl CanvasView {
                                 content.min,
                                 content.size() * source / authored,
                             );
-                            let downsampling =
-                                (content.size() * scale as f32).cmplt(authored).any();
+                            let sampling =
+                                shrimply_preview_interaction_nori::surface::video_sampling(
+                                    content.size(),
+                                    scale as f32,
+                                    [frame.width, frame.height],
+                                    prefs.preview_upsample_method,
+                                    prefs.preview_downsample_method,
+                                );
                             canvas.save();
                             canvas.clip_rect(path_rect(clip_rect), ika::draw::Corners::Round(0.0));
                             canvas.clip_rect(path_rect(content), ika::draw::Corners::Round(0.0));
-                            canvas.image_view(
-                                path_rect(drawn),
-                                view,
-                                1.0,
-                                preview_image_sampling(downsampling, &prefs),
-                            );
+                            canvas.image_view(path_rect(drawn), view, 1.0, sampling);
                             canvas.restore();
                         }
                         let focused_video =
@@ -1346,24 +1354,4 @@ pub fn new(
         view.registerForDraggedTypes(&NSArray::from_slice(&types));
     }
     view
-}
-
-fn preview_image_sampling(
-    downsampling: bool,
-    preferences: &shrimply_editor_state::preferences::PreferencesSnapshot,
-) -> ika::gpu::canvas::ImageSampling {
-    use ika::gpu::canvas::ImageSampling;
-    use shrimply_editor_state::preferences::{PreviewDownsampleMethod, PreviewUpsampleMethod};
-    if downsampling {
-        match preferences.preview_downsample_method {
-            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
-            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
-        }
-    } else {
-        match preferences.preview_upsample_method {
-            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
-        }
-    }
 }

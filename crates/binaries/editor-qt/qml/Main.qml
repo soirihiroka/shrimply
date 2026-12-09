@@ -251,16 +251,25 @@ DesktopWindow {
             }
             property string message
         }
-        Item { id: projectCategories; visible: false }
-        Loader {
+        ColumnLayout {
             anchors.fill: parent
-            active: projectSettingsWindow.visible
-            sourceComponent: InspectorView {
-                projectDialog: true
-                categoryBarParent: projectCategories
-                onError: function(body) {
-                    projectSettingsError.message = body
-                    projectSettingsError.open()
+            Item {
+                id: projectCategories
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: childrenRect.width
+                implicitHeight: childrenRect.height
+            }
+            Loader {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: projectSettingsWindow.visible
+                sourceComponent: InspectorView {
+                    projectDialog: true
+                    categoryBarParent: projectCategories
+                    onError: function(body) {
+                        projectSettingsError.message = body
+                        projectSettingsError.open()
+                    }
                 }
             }
         }
@@ -345,6 +354,8 @@ DesktopWindow {
 
     property var shortcutCommands: []
     property var shortcutSequences: ({})
+    readonly property string shortcutFocus: previewLoader.item?.activeFocus ? "preview"
+        : timelineLoader.item?.activeFocus ? "timeline" : "editor"
     function refreshShortcuts() {
         if (!backend.ready)
             return
@@ -365,8 +376,7 @@ DesktopWindow {
             Shortcut {
                 sequences: window.shortcutSequences[binding.modelData.id] || []
                 enabled: backend.ready && !shortcutsWindow.visible && !preferencesWindow.visible
-                    && (binding.modelData.scope === "editor"
-                    || previewLoader.item?.activeFocus || timelineLoader.item?.activeFocus)
+                    && binding.modelData.focus.includes(window.shortcutFocus)
                 autoRepeat: binding.modelData.scope === "playback"
                 onActivated: {
                     const id = binding.modelData.id
@@ -1189,12 +1199,7 @@ DesktopWindow {
                         enabled: modelData.enabled
                         checkable: modelData.checkable
                         checked: modelData.checked
-                        icon.source: modelData.label === "Copy"
-                            ? "qrc:/shrimply/icons/edit-copy-symbolic.svg"
-                            : modelData.label === "Cut"
-                            ? "qrc:/shrimply/icons/edit-cut-symbolic.svg"
-                            : modelData.label === "Paste"
-                            ? "qrc:/shrimply/icons/edit-paste-symbolic.svg" : ""
+                        icon.source: modelData.icon ? "qrc:/shrimply/icons/" + modelData.icon + ".svg" : ""
                         onTriggered: timelineLoader.item.activateContextMenuItem(modelData.index)
                     }
                 }
@@ -1204,10 +1209,6 @@ DesktopWindow {
                 }
                 DelegateChoice {
                     roleValue: 3
-                    delegate: timelineContextControl
-                }
-                DelegateChoice {
-                    roleValue: 4
                     delegate: timelineContextControl
                 }
             }
@@ -1230,8 +1231,7 @@ DesktopWindow {
         MenuItem {
             id: controlItem
             required property var modelData
-            property bool mixed: modelData.mixed
-            property real currentValue: mixed ? 0 : modelData.value
+            property real currentValue: modelData.value
             implicitWidth: 300
             implicitHeight: controlLayout.implicitHeight + 16
 
@@ -1241,11 +1241,7 @@ DesktopWindow {
 
                 Label {
                     Layout.fillWidth: true
-                    text: modelData.label + (controlItem.mixed
-                        ? backend.translate(" — Mixed")
-                        : modelData.kind === 3
-                            ? " — " + Number(Math.pow(2, controlItem.currentValue).toFixed(2)) + "×"
-                            : " — " + Number(controlItem.currentValue.toFixed(1)) + " dB")
+                    text: modelData.label + " — " + Number(controlItem.currentValue.toFixed(1)) + " dB"
                 }
 
                 Slider {
@@ -1255,7 +1251,6 @@ DesktopWindow {
                     stepSize: modelData.step
                     value: controlItem.currentValue
                     onMoved: {
-                        controlItem.mixed = false
                         controlItem.currentValue = value
                         timelineLoader.item.setContextMenuControl(modelData.index, value)
                     }
@@ -1270,6 +1265,16 @@ DesktopWindow {
             timelineContextAnchor.x = x
             timelineContextAnchor.y = y
             timelineContextMenu.present(timelineContextAnchor, bottomSheet)
+        }
+        function onClipSpeedDialogRequested(title, percentage, minimum, maximum, step) {
+            timelineContextMenu.close()
+            clipSpeedDialog.title = title
+            clipSpeedInput.minimum = minimum
+            clipSpeedInput.maximum = maximum
+            clipSpeedInput.dragStep = step
+            clipSpeedInput.value = percentage
+            clipSpeedInput.configureBackend()
+            clipSpeedDialog.open()
         }
         function onTrackAddMenuRequested(x, y, bottomSheet) {
             timelineTrackAddAnchor.x = x
@@ -1312,6 +1317,38 @@ DesktopWindow {
         id: timelineContextError
         title: backend.translate("Timeline Action Failed")
         buttons: MessageDialog.Ok
+    }
+
+    Dialog {
+        id: clipSpeedDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(340, parent.width - 32)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onAccepted: timelineLoader.item?.finishClipSpeedDialog(true, clipSpeedInput.commitValue())
+        onRejected: timelineLoader.item?.finishClipSpeedDialog(false, 0)
+
+        contentItem: NumberPicker {
+            id: clipSpeedInput
+            digits: 0
+            unitName: "%"
+            Accessible.name: clipSpeedDialog.title
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: backend.translate("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                text: backend.translate("Apply")
+                highlighted: true
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            onRejected: clipSpeedDialog.reject()
+            onAccepted: clipSpeedDialog.accept()
+        }
     }
 
     Dialog {

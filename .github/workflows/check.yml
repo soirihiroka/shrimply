@@ -138,6 +138,12 @@ jobs:
       - name: Check
         run: ${{ matrix.command }}
 
+      - name: Exercise focused shortcut dispatch
+        if: matrix.platform == 'linux'
+        run: >-
+          nix develop .#gtk --accept-flake-config --command
+          make test ARGS='-p shrimply-preferences-core --lib focused_shortcuts'
+
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
         uses: actions/upload-artifact@v7
