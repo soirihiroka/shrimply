@@ -1,10 +1,17 @@
 package dev.shrimply.app
 
 import android.content.Intent
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.AnimatedImageDrawable
+import android.widget.ImageView
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +26,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -30,12 +38,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,8 +58,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
@@ -63,6 +79,7 @@ private val OverlayInspectorMinimumWidth = 384.dp
 private const val MaximumTimelineFraction = 0.75f
 
 /** Layout and actions follow launcher-gtk and preview-gtk, using Android native controls. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProjectApp(
     timeline: TimelineSession,
@@ -78,10 +95,11 @@ internal fun ProjectApp(
     val localProjectPath = projectPath.takeUnless { project?.optBoolean("remote") == true }
     val workspaceState = rememberSaveableStateHolder()
     val workspaceKey = projectPath ?: "launcher"
-    DisposableEffect(workspaceKey) { onDispose { workspaceState.removeState(workspaceKey) } }
+    DisposableEffect(projectPath) { onDispose { projectPath?.let(workspaceState::removeState) } }
     val playback = event.optJSONObject("playback") ?: JSONObject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val projectServerAccess = rememberProjectServerAccess()
     var busy by remember { mutableStateOf(false) }
     val operations = remember { Mutex() }
@@ -97,6 +115,7 @@ internal fun ProjectApp(
     var version by remember { mutableStateOf("") }
     var projects by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var catalogRevision by remember { mutableIntStateOf(0) }
+    var refreshingProjects by remember { mutableStateOf(false) }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { catalogRevision++ }
     val openSettings = { settings.launch(Intent(context, SettingsActivity::class.java)) }
     var projectServer by rememberSaveable { mutableStateOf("") }
@@ -120,6 +139,14 @@ internal fun ProjectApp(
     var choices by remember { mutableStateOf<List<File>>(emptyList()) }
     var choicesBottomSheet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var versionOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    var loadingName by remember { mutableStateOf<String?>(null) }
+    var confirmClose by rememberSaveable(projectPath) { mutableStateOf(false) }
+    val workspaceVisible = project != null || loadingName != null || versionOpen != null
+    val editorReveal = remember { Animatable(if (workspaceVisible) 1f else 0f) }
+    val screenMotion = remember { tween<Float>() }
+    LaunchedEffect(workspaceVisible) {
+        editorReveal.animateTo(if (workspaceVisible) 1f else 0f, screenMotion)
+    }
     var versionMessage by rememberSaveable { mutableStateOf("") }
     var versionMaintenance by rememberSaveable { mutableStateOf<String?>(null) }
     var comment by rememberSaveable { mutableStateOf(false) }
@@ -137,14 +164,17 @@ internal fun ProjectApp(
             // Picker results must queue behind startup/settings requests, never disappear
             // because rotation temporarily marks the new composition busy.
             if (blocking) busy = true
-            try { block() } catch (failure: Exception) { error = failure.message ?: "The project operation failed." }
+            try { block() } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "The project operation failed." }
             finally { if (blocking) { busy = false; progress = "" } }
         } }
     }
     LaunchedEffect(project == null, servers, catalogRevision) {
         if (project != null) return@LaunchedEffect
+        refreshingProjects = true
         try {
-            for (includeRemote in if (servers.isEmpty()) listOf(false) else listOf(false, true)) {
+            val hasServers = servers.isNotEmpty()
+            for (includeRemote in if (hasServers && projectFilters == null) listOf(false, true) else listOf(hasServers)) {
                 if (includeRemote) projectServerAccess()
                 val response = withContext(Dispatchers.IO) { JSONObject(NativeTimeline.listProjects(includeRemote)) }
                 check(!response.has("error")) { response.getString("error") }
@@ -154,10 +184,12 @@ internal fun ProjectApp(
                 }
                 version = response.getString("version")
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             error = failure.message
+        } finally {
+            refreshingProjects = false
         }
     }
     fun command(operation: String, arguments: Array<out Pair<String, Any>>) = action(blocking = false) {
@@ -165,11 +197,30 @@ internal fun ProjectApp(
         if (result.has("show_in_files")) files.showInFiles(result.getString("show_in_files"))
         if (result.has("message")) android.widget.Toast.makeText(context, result.getString("message"), android.widget.Toast.LENGTH_SHORT).show()
     }
-    suspend fun openRequest(request: JSONObject) {
+    fun activeProject() = timeline.snapshot.value.optJSONObject("status")?.optJSONObject("project")
+
+    suspend fun closeProject(animate: Boolean = false) {
+        val active = activeProject() ?: return
+        val path = active.getString("path")
+        timeline.request("save", "project_path" to path)
+        if (!active.optBoolean("remote")) files.flush(path)
+        if (animate) coroutineScope { launch { editorReveal.animateTo(0f, screenMotion) }.join() }
         try {
-            if (request.optString("op") == "open_remote") {
-                projectServerAccess()
+            timeline.request("close", "project_path" to path)
+            snapshotFlow { activeProject() }.first { it == null }
+        } catch (failure: Exception) {
+            if (animate && failure !is CancellationException && activeProject() != null) {
+                scope.launch { editorReveal.animateTo(1f, screenMotion) }
             }
+            throw failure
+        }
+    }
+    suspend fun loadProject(title: String, buildRequest: suspend () -> JSONObject) {
+        loadingName = title
+        try {
+            closeProject()
+            val request = buildRequest()
+            if (request.optString("op") == "open_remote") projectServerAccess()
             val response = timeline.request(request)
             check(!response.has("error")) { response.getString("error") }
             response.optJSONObject("version_mismatch")?.let { mismatch ->
@@ -177,18 +228,16 @@ internal fun ProjectApp(
                 versionOpen = request.put("force_version", mismatch.getJSONObject("identity")).toString()
                 versionMaintenance = mismatch.optJSONObject("maintenance")?.toString()
             }
+            if (versionOpen == null) snapshotFlow { activeProject() }.first { it != null }
+        } catch (failure: Exception) {
+            files.cancelOpen()
+            throw failure
+        } finally {
+            if (versionOpen == null) loadingName = null
         }
-        catch (failure: Exception) { files.cancelOpen(); throw failure }
-    }
-    suspend fun closeProject() {
-        if (projectPath == null) return
-        timeline.request("save")
-        localProjectPath?.let { files.flush(it) }
-        timeline.request("close")
     }
     suspend fun requestOpen(path: String, reconciled: Boolean = false) {
-        closeProject()
-        openRequest(files.openRequest(path, reconciled))
+        loadProject(File(path).nameWithoutExtension) { files.openRequest(path, reconciled) }
     }
     fun open(path: String) = action { requestOpen(path) }
 
@@ -360,7 +409,17 @@ internal fun ProjectApp(
         val owner = files.attach(localProjectPath) { error = it }
         onDispose { files.detach(owner) }
     }
-    BackHandler(project != null && !busy) { action { closeProject() } }
+    PredictiveBackHandler(enabled = workspaceVisible) { events ->
+        val canClose = project != null && !busy && !confirmClose
+        try {
+            events.collect { back ->
+                if (canClose) editorReveal.snapTo(1f - 0.3f * back.progress)
+            }
+            if (canClose && !busy) confirmClose = true
+        } finally {
+            if (canClose && editorReveal.value < 1f) scope.launch { editorReveal.animateTo(1f, screenMotion) }
+        }
+    }
 
     MenuInputScope(menuInputSource) {
     PreviewImageAction(timeline)
@@ -371,90 +430,124 @@ internal fun ProjectApp(
             command(operation, arrayOf("project_path" to project.getString("path"), "serial" to menu.getLong("serial"), *arguments))
         }
     }
-    workspaceState.SaveableStateProvider(workspaceKey) {
-    Box(Modifier.fillMaxSize().then(if (project == null) Modifier.safeDrawingPadding() else Modifier)) {
-        if (project == null) {
-            Launcher(projects, projectFilters, version, !busy && schema.has("defaults"),
-                ::showCreateProject, ::showOpenProject,
-                openSettings,
-                { entry -> action {
-                    if (!entry.isNull("remote")) projectServerAccess()
-                    timeline.request("delete_project", "project" to entry)
-                    catalogRevision++
-                } },
-                { entry -> action {
-                    if (!entry.isNull("path")) {
-                        requestOpen(entry.getString("path"))
-                    } else {
-                        openRequest(JSONObject().put("op", "open_remote").put("project", entry))
-                    }
-                } })
-        } else {
-            var shortcutsOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
-            if (shortcutsOpen) KeyboardShortcutsDialog(timeline) { shortcutsOpen = false }
-            Editor(timeline, files, project, playback, status, !busy,
-                onError = { error = it },
-                syncError = event.optString("sync_error").takeUnless { event.isNull("sync_error") },
-                selectFile = { control ->
-                    inspectorFileTarget = JSONObject().put("project_path", project.getString("path"))
-                        .put("command", control.getJSONObject("command")).toString()
-                    inspectorFile.launch(arrayOf(control.getString("mime")))
-                },
-                command = ::command,
-                activateProjectMenu = { callback -> action {
-                    val path = project.getString("path")
-                    val result = timeline.request("project_menu", "action" to callback, "project_path" to path)
-                    when (val effect = result.optString("effect")) {
-                        "" -> Unit
-                        "new-project" -> showCreateProject()
-                        "open-project" -> showOpenProject()
-                        "flush" -> localProjectPath?.let { files.flush(it) }
-                        "save-as" -> exportFolder.launch(null)
-                        "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
-                        "show_preferences" -> openSettings()
-                        "show_shortcuts" -> { shortcutsOpen = true }
-                        "about" -> context.startActivity(Intent(context, AboutActivity::class.java))
-                        "close_workspace" -> closeProject()
-                        else -> error("Unknown Android project menu effect: $effect")
-                    }
-                } },
-                export = { exportSettings = true },
-                viewChange = { changes, finished -> action(blocking = false) {
-                    try {
-                        val saved = timeline.request("editor_layout", "changes" to changes)
-                        val fields = changes.keys().asSequence().toList()
-                        snapshotFlow { timeline.snapshot.value.optJSONObject("editor_layout") }.first { layout ->
-                            layout != null && fields.all { layout.opt(it) == saved.opt(it) }
+    // Keep the target screen composed for the portion of the transition that reveals it.
+    val revealLauncher by remember { derivedStateOf { editorReveal.value < 1f } }
+    val revealEditor by remember { derivedStateOf { editorReveal.value > 0f } }
+    Box(Modifier.fillMaxSize()) {
+        if (!workspaceVisible || revealLauncher) workspaceState.SaveableStateProvider("launcher") {
+            // Reserve the top edge even while the bars return from fullscreen preview.
+            val launcherInsets = ComposeInsets.safeDrawing.union(
+                ComposeInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Top),
+            )
+            Box(Modifier.fillMaxSize().windowInsetsPadding(launcherInsets)
+                .semantics { if (workspaceVisible) hideFromAccessibility() }) {
+                Launcher(projects, projectFilters, version, !workspaceVisible && !busy && schema.has("defaults"),
+                    refreshingProjects, { if (!workspaceVisible && !busy && !refreshingProjects) catalogRevision++ },
+                    ::showCreateProject, ::showOpenProject, openSettings,
+                    { entry -> action {
+                        if (!entry.isNull("remote")) projectServerAccess()
+                        timeline.request("delete_project", "project" to entry)
+                        catalogRevision++
+                    } },
+                    { entry -> action {
+                        if (activeProject() != null || versionOpen != null) return@action
+                        if (!entry.isNull("path")) {
+                            requestOpen(entry.getString("path"))
+                        } else {
+                            loadProject(entry.getString("name")) {
+                                JSONObject().put("op", "open_remote").put("project", entry)
+                            }
+                        }
+                    } })
+                if (busy && !workspaceVisible) {
+                    Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 4.dp) {
+                        Column(Modifier.padding(16.dp)) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (progress.isNotEmpty()) Text(progress, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    finally { finished() }
-                } }, pendingOperation = if (busy) progress else null, windowCaption = caption,
-                onFullscreenChanged = onFullscreenChanged)
-        }
-        if (busy && project == null) {
-            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 4.dp) {
-                Column(Modifier.padding(16.dp)) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (progress.isNotEmpty()) Text(progress, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
+        if (workspaceVisible || revealEditor) Surface(Modifier.fillMaxSize().graphicsLayer {
+            val reveal = editorReveal.value.coerceIn(0f, 1f)
+            alpha = reveal
+            scaleX = 0.9f + 0.1f * reveal
+            scaleY = scaleX
+        }) {
+            if (project == null) {
+                ProjectLoadingScreen(loadingName)
+            } else workspaceState.SaveableStateProvider(project.getString("path")) {
+                var shortcutsOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
+                if (shortcutsOpen) KeyboardShortcutsDialog(timeline) { shortcutsOpen = false }
+                Editor(timeline, files, project, playback, status, !busy,
+                    onError = { error = it },
+                    syncError = event.optString("sync_error").takeUnless { event.isNull("sync_error") },
+                    selectFile = { control ->
+                        inspectorFileTarget = JSONObject().put("project_path", project.getString("path"))
+                            .put("command", control.getJSONObject("command")).toString()
+                        inspectorFile.launch(arrayOf(control.getString("mime")))
+                    },
+                    command = ::command,
+                    activateProjectMenu = { callback -> action {
+                        val path = project.getString("path")
+                        val result = timeline.request("project_menu", "action" to callback, "project_path" to path)
+                        when (val effect = result.optString("effect")) {
+                            "" -> Unit
+                            "new-project" -> showCreateProject()
+                            "open-project" -> showOpenProject()
+                            "flush" -> localProjectPath?.let { files.flush(it) }
+                            "save-as" -> exportFolder.launch(null)
+                            "pick_media" -> { importTarget = defaultTarget(); importFile.launch(arrayOf("*/*")) }
+                            "show_preferences" -> openSettings()
+                            "show_shortcuts" -> { shortcutsOpen = true }
+                            "about" -> context.startActivity(Intent(context, AboutActivity::class.java))
+                            "close_workspace" -> confirmClose = true
+                            else -> error("Unknown Android project menu effect: $effect")
+                        }
+                    } },
+                    export = { exportSettings = true },
+                    viewChange = { changes, finished -> action(blocking = false) {
+                        try {
+                            val saved = timeline.request("editor_layout", "changes" to changes)
+                            val fields = changes.keys().asSequence().toList()
+                            snapshotFlow { timeline.snapshot.value.optJSONObject("editor_layout") }.first { layout ->
+                                layout != null && fields.all { layout.opt(it) == saved.opt(it) }
+                            }
+                        }
+                        finally { finished() }
+                    } }, pendingOperation = if (busy) progress else null, windowCaption = caption,
+                    onFullscreenChanged = onFullscreenChanged)
+            }
+        }
     }
-    }
+    if (project != null && confirmClose) AlertDialog(
+        onDismissRequest = { confirmClose = false },
+        title = { Text(tr("Close project?")) },
+        dismissButton = { TextButton(onClick = { confirmClose = false }) { Text(tr("Cancel")) } },
+        confirmButton = { TextButton(enabled = !busy, onClick = {
+            focusManager.clearFocus()
+            confirmClose = false
+            action { closeProject(animate = true) }
+        }) { Text(tr("Close")) } },
+    )
     versionOpen?.let { request ->
-        val dismiss = { versionOpen = null; files.cancelOpen() }
+        val dismiss = { versionOpen = null; loadingName = null; files.cancelOpen() }
         val maintenance = versionMaintenance?.let(::JSONObject)
         fun retry(maintain: Boolean) {
-            versionOpen = null
             action {
-                val next = JSONObject(request)
-                if (maintain && maintenance != null) {
-                    val identity = next.remove("force_version")
-                    next.put("maintain_version", JSONObject()
-                        .put("identity", identity)
-                        .put("revision", maintenance.getString("revision")))
+                if (versionOpen != request) return@action
+                loadProject(loadingName.orEmpty()) {
+                    versionOpen = null
+                    val next = JSONObject(request)
+                    if (maintain && maintenance != null) {
+                        val identity = next.remove("force_version")
+                        next.put("maintain_version", JSONObject()
+                            .put("identity", identity)
+                            .put("revision", maintenance.getString("revision")))
+                    }
+                    next
                 }
-                openRequest(next)
             }
         }
         AlertDialog(onDismissRequest = dismiss, title = { Text(tr("Service Version Mismatch")) },
@@ -471,7 +564,7 @@ internal fun ProjectApp(
                 }
             })
     }
-    if (create && schema.has("frame_rates")) AlertDialog(
+    if (create && loadingName == null && schema.has("frame_rates")) AlertDialog(
         modifier = Modifier.imePadding(),
         onDismissRequest = { if (!busy) { create = false } },
         title = { Text(tr("Create Project")) },
@@ -503,13 +596,15 @@ internal fun ProjectApp(
         } },
         confirmButton = { TextButton(enabled = !busy && name.isNotBlank(), onClick = {
             action {
+                if (!create) return@action
                 if (projectServer.isNotEmpty()) projectServerAccess()
-                closeProject()
-                val request = JSONObject().put("op", "create")
-                    .put("name", name).put("canvas_width", canvasWidth).put("canvas_height", canvasHeight)
-                    .put("fps", fps).put("tags", tags).put("server", projectServer)
-                if (projectServer.isEmpty()) request.put("directory", files.projectDirectory().absolutePath)
-                timeline.request(request)
+                loadProject(name) {
+                    JSONObject().put("op", "create")
+                        .put("name", name).put("canvas_width", canvasWidth).put("canvas_height", canvasHeight)
+                        .put("fps", fps).put("tags", tags).put("server", projectServer).apply {
+                            if (projectServer.isEmpty()) put("directory", files.projectDirectory().absolutePath)
+                        }
+                }
                 create = false
             }
         }) { Text(tr("Create")) } },
@@ -589,7 +684,36 @@ internal fun AppLogo(size: Dp) {
 }
 
 @Composable
+private fun ProjectLoadingScreen(projectName: String?) {
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            AndroidView(
+                modifier = Modifier.width(160.dp),
+                factory = { context ->
+                    ImageView(context).apply {
+                        adjustViewBounds = true
+                        val animation = ImageDecoder.decodeDrawable(
+                            ImageDecoder.createSource(context.assets, "loading-shrimp.gif"),
+                        ) as AnimatedImageDrawable
+                        setImageDrawable(animation)
+                        animation.start()
+                    }
+                },
+                onRelease = { (it.drawable as AnimatedImageDrawable).stop() },
+            )
+            Text(tr("Loading project…"), style = MaterialTheme.typography.titleLarge)
+            if (!projectName.isNullOrEmpty()) {
+                Text(projectName, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, version: String, enabled: Boolean,
+    refreshing: Boolean, refresh: () -> Unit,
     create: () -> Unit, open: () -> Unit, settings: () -> Unit, delete: (JSONObject) -> Unit, select: (JSONObject) -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<JSONObject?>(null) }
@@ -602,7 +726,10 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
     }
     val appIdentity: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppLogo(56.dp)
+            // The adaptive icon scales up its foreground by the extra inset on each side.
+            val foregroundScale = 1f + 2f * AdaptiveIconDrawable.getExtraInsetFraction()
+            Image(painterResource(R.drawable.shrimply), contentDescription = null,
+                modifier = Modifier.size(56.dp).scale(foregroundScale))
             Column {
                 Text(tr("Shrimply"), style = MaterialTheme.typography.titleMedium)
                 Text(version, style = MaterialTheme.typography.labelMedium)
@@ -626,40 +753,43 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
                 sequenceOf(project.getString("name"), project.optString("path"), server.orEmpty(),
                     project.getJSONArray("tags").toString()).any { it.contains(query, ignoreCase = true) }
         } }
-        if (visible.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(tr(if (query.isEmpty()) "No Projects" else "No Matching Projects"))
-            }
-        } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(visible) { project ->
-                val server = project.optJSONObject("remote")?.getString("server")
-                val access = project.optLong("opened_at").takeIf { it > 0 }?.let {
-                    val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000))
-                    tr("Last opened %{date}").replace("%{date}", date)
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (visible.isEmpty()) item {
+                    Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(tr(if (query.isEmpty()) "No Projects" else "No Matching Projects"))
+                    }
                 }
-                val details = listOfNotNull(access, server).joinToString(" · ")
-                var rowMenu by remember(project) { mutableStateOf(false) }
-                Card(shape = MaterialTheme.shapes.medium) {
-                    ListItem(headlineContent = { Text(project.getString("name")) },
-                        leadingContent = {
-                            Icon(iconVector(if (server == null) "folder-open-symbolic" else "folder-remote-symbolic"),
-                                null, Modifier.size(16.dp))
-                        },
-                        trailingContent = {
-                            Box {
-                                ActionIcon("view-more-symbolic", "Project options", enabled) { rowMenu = true }
-                                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
-                                    DropdownMenuItem(text = { Text(tr("Delete Project…")) },
-                                        onClick = { rowMenu = false; pendingDelete = project })
+                items(visible) { project ->
+                    val server = project.optJSONObject("remote")?.getString("server")
+                    val access = project.optLong("opened_at").takeIf { it > 0 }?.let {
+                        val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000))
+                        tr("Last opened %{date}").replace("%{date}", date)
+                    }
+                    val details = listOfNotNull(access, server).joinToString(" · ")
+                    var rowMenu by remember(project) { mutableStateOf(false) }
+                    Card(shape = MaterialTheme.shapes.medium) {
+                        ListItem(headlineContent = { Text(project.getString("name")) },
+                            leadingContent = {
+                                Icon(iconVector(if (server == null) "folder-open-symbolic" else "folder-remote-symbolic"),
+                                    null, Modifier.size(16.dp))
+                            },
+                            trailingContent = {
+                                Box {
+                                    ActionIcon("view-more-symbolic", "Project options", enabled) { rowMenu = true }
+                                    DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                                        DropdownMenuItem(text = { Text(tr("Delete Project…")) },
+                                            onClick = { rowMenu = false; pendingDelete = project })
+                                    }
                                 }
-                            }
-                        },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        supportingContent = details.takeIf { it.isNotEmpty() }?.let { value ->
-                            { Text(value, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        },
-                        modifier = Modifier.clickable(enabled = enabled) { select(project) })
+                            },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                            supportingContent = details.takeIf { it.isNotEmpty() }?.let { value ->
+                                { Text(value, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            },
+                            modifier = Modifier.clickable(enabled = enabled) { select(project) })
+                    }
                 }
             }
         }

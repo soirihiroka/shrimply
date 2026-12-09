@@ -408,6 +408,23 @@ id = "Klik untuk mengetik, seret horizontal untuk menyesuaikan"
 pl = "Kliknij, aby pisać, przeciągnij poziomo, aby dopasować"
 ar = "انقر للكتابة، واسحب أفقياً للضبط"
 
+["Close project?"]
+en = "Close project?"
+es = "¿Cerrar el proyecto?"
+fr = "Fermer le projet ?"
+de = "Projekt schließen?"
+ja = "プロジェクトを閉じますか？"
+zh-CN = "关闭项目？"
+zh-TW = "關閉專案？"
+ko = "프로젝트를 닫으시겠습니까?"
+ru = "Закрыть проект?"
+pt = "Fechar o projeto?"
+tr = "Proje kapatılsın mı?"
+it = "Chiudere il progetto?"
+id = "Tutup proyek?"
+pl = "Zamknąć projekt?"
+ar = "هل تريد إغلاق المشروع؟"
+
 ["Compatibility Notice"]
 en = "Compatibility Notice"
 es = "Aviso de compatibilidad"
