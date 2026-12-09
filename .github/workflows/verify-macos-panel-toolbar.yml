@@ -1,0 +1,37 @@
+name: Verify macOS panel toolbar
+on:
+  push:
+    branches: ['verify/macos-panel-toolbar-*']
+permissions:
+  contents: read
+jobs:
+  native-preview:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare native compact toolbars
+        run: |
+          xcrun swiftc crates/binaries/editor-appkit/src/macos/window_chrome.swift .ci/toolbar-probe/ToolbarProbe.swift -o "$RUNNER_TEMP/toolbar-probe"
+          "$RUNNER_TEMP/toolbar-probe" "$GITHUB_WORKSPACE/.ci/toolbar-probe"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-panel-toolbar
+          path: .ci/toolbar-probe/*.png
+  check:
+    runs-on: macos-26
+    timeout-minutes: 55
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/setup-macos
+        with:
+          profile: debug
+      - run: make check
