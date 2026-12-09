@@ -408,7 +408,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
             errors: Vec::new(),
         };
         let mut render_loading = None;
-        let mut elapsed = None;
         let mut loading_position = None;
         let mut render_error = false;
         loop {
@@ -426,7 +425,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     revision,
                     settled,
                     loading,
-                    render_elapsed,
                     render_generation,
                     ..
                 } if self
@@ -442,7 +440,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                         loading_position
                     };
                     render_loading = Some(!settled);
-                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     } else {
@@ -451,7 +448,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 }
                 event @ VideoEvent::Clear {
                     revision,
-                    render_elapsed,
                     render_generation,
                     ..
                 } if self
@@ -461,7 +457,6 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 {
                     loading_position = None;
                     render_loading = Some(false);
-                    elapsed = Some(render_elapsed);
                     if self.accepts_revision(revision) {
                         update.visual = Some(event);
                     }
@@ -623,12 +618,20 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                     player.playback_speed,
                 ),
             );
-        update.toolbar_changed =
-            self.inner
-                .toolbar
-                .borrow_mut()
-                .update(render_loading, elapsed, lagging)
-                || text_changed;
+        let delivery = match update.visual.as_ref() {
+            Some(VideoEvent::Frame {
+                render_generation,
+                position,
+                settled: true,
+                accuracy,
+                ..
+            }) if accuracy.continuous_playback() => Some((*render_generation, *position)),
+            _ => None,
+        };
+        let mut toolbar = self.inner.toolbar.borrow_mut();
+        update.toolbar_changed = toolbar.update(render_loading, lagging)
+            | toolbar.update_delivery(player.playing, delivery, now)
+            | text_changed;
         update
     }
 

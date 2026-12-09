@@ -1,7 +1,7 @@
-//! Preview status and completed-render throughput shared by native toolbars.
-use std::time::Duration;
+//! Preview status and playback delivery cadence shared by native toolbars.
+use std::time::{Duration, Instant};
 
-use panko_core::Fraction;
+use panko_core::{Fraction, Time, percentile};
 use shrimply_preview_provider_nori::playback::{
     LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
 };
@@ -104,12 +104,16 @@ pub struct TextSelection {
     pub recognizing: bool,
 }
 
+const DELIVERY_INTERVAL_SAMPLES: usize = 30;
+
 #[derive(Default)]
 pub(super) struct Toolbar {
     indicator: LoadingIndicator,
     pub(super) render_loading: bool,
     loading: bool,
     frame_rate: Option<String>,
+    previous_delivery: Option<(u64, Time, Instant)>,
+    delivery_intervals: Vec<u128>,
 }
 
 pub struct Presentation {
@@ -124,22 +128,49 @@ pub struct Presentation {
 }
 
 impl Toolbar {
-    pub(super) fn update(
-        &mut self,
-        loading: Option<bool>,
-        elapsed: Option<Duration>,
-        lagging: bool,
-    ) -> bool {
+    pub(super) fn update(&mut self, loading: Option<bool>, lagging: bool) -> bool {
         if let Some(loading) = loading {
             self.render_loading = loading;
         }
         let loading = self.indicator.update(self.render_loading || lagging);
-        let mut changed = std::mem::replace(&mut self.loading, loading) != loading;
-        if let Some(rate) = elapsed.and_then(rendered_frame_rate_label) {
-            changed |= self.frame_rate.as_ref() != Some(&rate);
-            self.frame_rate = Some(rate);
+        std::mem::replace(&mut self.loading, loading) != loading
+    }
+
+    pub(super) fn update_delivery(
+        &mut self,
+        playing: bool,
+        delivered: Option<(u64, Time)>,
+        now: Instant,
+    ) -> bool {
+        if !playing {
+            self.previous_delivery = None;
+            self.delivery_intervals.clear();
+            return self.frame_rate.take().is_some();
         }
-        changed
+        let Some((generation, position)) = delivered else {
+            return false;
+        };
+        if let Some((previous_generation, previous_position, delivered_at)) = self.previous_delivery
+            && previous_generation == generation
+        {
+            if position <= previous_position {
+                return false;
+            }
+            self.previous_delivery = Some((generation, position, now));
+            self.delivery_intervals
+                .push(now.duration_since(delivered_at).as_nanos());
+            if self.delivery_intervals.len() == DELIVERY_INTERVAL_SAMPLES {
+                self.delivery_intervals.sort_unstable();
+                let interval = percentile(&self.delivery_intervals, 95);
+                self.delivery_intervals.clear();
+                let rate = rendered_frame_rate_label(Duration::from_nanos(interval as u64));
+                return std::mem::replace(&mut self.frame_rate, rate) != self.frame_rate;
+            }
+            return false;
+        }
+        self.previous_delivery = Some((generation, position, now));
+        self.delivery_intervals.clear();
+        self.frame_rate.take().is_some()
     }
 
     pub(super) fn presentation(&self, speed: Fraction) -> Presentation {
@@ -156,7 +187,8 @@ impl Toolbar {
                 .frame_rate
                 .clone()
                 .unwrap_or_else(|| shrimply_i18n::text("--").into_owned()),
-            frame_rate_tooltip: shrimply_i18n::text("Frame rate").into_owned(),
+            frame_rate_tooltip: shrimply_i18n::text("Preview delivery rate (p95 frame interval)")
+                .into_owned(),
             speed: playback_speed_label(speed),
             speed_tooltip: shrimply_i18n::text("Playback speed").into_owned(),
             guides: shrimply_i18n::text("Guide").into_owned(),
@@ -252,4 +284,23 @@ pub fn context_menu(
         checked: Some(shrimply_preferences_core::snapshot(preferences).preview_controls_visible),
     });
     items
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    #[test]
+    fn playback_delivery_rate_uses_tail_intervals_and_resets_on_a_seek() {
+        let mut toolbar = Toolbar::default();
+        let mut now = Instant::now();
+        assert!(!toolbar.update_delivery(true, Some((1, Time::ZERO)), now));
+        for sample in 1..=DELIVERY_INTERVAL_SAMPLES {
+            now += Duration::from_millis(if sample % 10 == 0 { 40 } else { 16 });
+            toolbar.update_delivery(true, Some((1, Time::from_fraction(sample as i64, 60))), now);
+        }
+        assert_eq!(toolbar.frame_rate.as_deref(), Some("25"));
+        assert!(toolbar.update_delivery(true, Some((2, Time::ZERO)), now));
+        assert_eq!(toolbar.frame_rate, None);
+    }
 }
