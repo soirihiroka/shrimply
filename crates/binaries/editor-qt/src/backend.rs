@@ -491,7 +491,7 @@ impl qobject::EditorBackend {
             .rust()
             .session
             .as_deref()
-            .map(EditorSession::poll)
+            .map(|session| session.poll(true))
             .unwrap_or_default();
         if let Some(error) = session_update.audio_playback_stopped {
             self.as_mut().show_playback_error(QString::from(error));

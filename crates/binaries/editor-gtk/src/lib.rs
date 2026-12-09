@@ -369,7 +369,7 @@ fn build_ui(
             return glib::ControlFlow::Break;
         };
         shrimply_preferences_gtk::poll_copilot();
-        let update = polling_session.poll();
+        let update = polling_session.poll(true);
         if let Some(banner) = streaming_banner.upgrade()
             && banner.is_revealed() != update.streaming_video
         {

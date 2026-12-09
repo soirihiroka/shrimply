@@ -289,7 +289,10 @@ define_class!(
             }
             let update = {
                 let _timing = shrimply_process_reporting::diagnostics::timing("Session polling and view-state queue");
-                session.poll()
+                // A hidden window can suspend the display link while audio keeps playing.
+                let display_link_idle = self.ivars().last_callback.get()
+                    .is_none_or(|callback| callback.elapsed() >= SESSION_POLL_INTERVAL * 4);
+                session.poll(display_link_idle)
             };
             if let Some(error) = update.audio_playback_stopped { self.show_error(&error); }
             if let Some(error) = update.recording_error { self.show_error(&error); }
@@ -348,6 +351,7 @@ define_class!(
             for error in inspector_errors {
                 self.show_error(&format!("Could not inspect Manim scenes:\n{error}"));
             }
+            player_state::tick(&session.player_state);
             let player = player_state::snapshot(&session.player_state);
             shrimply_process_reporting::diagnostics::count(if player.playing { "Callback / playing" } else { "Callback / paused" });
             self.tick_fullscreen(player.playing);
