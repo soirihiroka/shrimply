@@ -1,6 +1,7 @@
 package dev.shrimply.app
 
 import android.content.Intent
+import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,11 +31,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -372,7 +375,13 @@ internal fun ProjectApp(
         }
     }
     workspaceState.SaveableStateProvider(workspaceKey) {
-    Box(Modifier.fillMaxSize().then(if (project == null) Modifier.safeDrawingPadding() else Modifier)) {
+    val launcherPadding = if (project == null) {
+        // Reserve the top edge even while the bars return from fullscreen preview.
+        Modifier.windowInsetsPadding(ComposeInsets.safeDrawing.union(
+            ComposeInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Top),
+        ))
+    } else Modifier
+    Box(Modifier.fillMaxSize().then(launcherPadding)) {
         if (project == null) {
             Launcher(projects, projectFilters, version, !busy && schema.has("defaults"),
                 ::showCreateProject, ::showOpenProject,
@@ -602,7 +611,10 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
     }
     val appIdentity: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppLogo(56.dp)
+            // The adaptive icon scales up its foreground by the extra inset on each side.
+            val foregroundScale = 1f + 2f * AdaptiveIconDrawable.getExtraInsetFraction()
+            Image(painterResource(R.drawable.shrimply), contentDescription = null,
+                modifier = Modifier.size(56.dp).scale(foregroundScale))
             Column {
                 Text(tr("Shrimply"), style = MaterialTheme.typography.titleMedium)
                 Text(version, style = MaterialTheme.typography.labelMedium)
