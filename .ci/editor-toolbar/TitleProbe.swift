@@ -182,7 +182,7 @@ struct Main {
         wait()
         let editor = probe.field.currentEditor() as! NSTextView
         precondition(window.firstResponder === editor)
-        precondition(editor.selectedRange == NSRange(location: 0, length: 9))
+        precondition(editor.selectedRanges.first?.rangeValue == NSRange(location: 0, length: 9))
         for part in ["A new project name ", String(repeating: "long title ", count: 12)] {
             editor.insertText(part, replacementRange: NSRange(location: NSNotFound, length: 0))
             wait()
