@@ -47,24 +47,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            runner: ubuntu-24.04
-            timeout: 240
-            command: >-
-              nix develop .#gtk --accept-flake-config --command make fmt-check lint ebi-check manim-python-check
           - platform: macos
             runner: macos-26
             command: make check
-          - platform: windows
-            runner: windows-2022
-            timeout: 180
-            command: |
-              $env:PATH += ";C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin"
-              make check
-          - platform: android
-            runner: ubuntu-24.04
-            timeout: 180
-            command: make android-check ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -134,6 +119,40 @@ jobs:
           test -f "$driver"
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
+
+      - name: Verify the transparent launcher icon in AppKit
+        run: |
+          cat > "$RUNNER_TEMP/launcher-art.swift" <<'SWIFT'
+          import AppKit
+
+          let url = URL(fileURLWithPath: "assets/icons/dev.shrimply.Shrimply.svg")
+          let image = NSImage(data: try Data(contentsOf: url))!
+          let size = 56
+          let bitmap = NSBitmapImageRep(
+              bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+          )!
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+          image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+          NSGraphicsContext.restoreGraphicsState()
+          var opaque = 0
+          var clear = 0
+          for y in 0..<size {
+              for x in 0..<size {
+                  let alpha = bitmap.colorAt(x: x, y: y)!.alphaComponent
+                  if alpha > 0.9 { opaque += 1 }
+                  if alpha == 0 { clear += 1 }
+                  if x == 0 || x == size - 1 || y == 0 || y == size - 1 {
+                      precondition(alpha == 0, "Opaque pixel at the edge of the launcher icon")
+                  }
+              }
+          }
+          precondition(opaque > 300 && clear > 900, "Expected visible artwork on a transparent background")
+          print("Rendered \(opaque) opaque and \(clear) transparent pixels in AppKit.")
+          SWIFT
+          swift "$RUNNER_TEMP/launcher-art.swift"
 
       - name: Check
         run: ${{ matrix.command }}

@@ -100,7 +100,7 @@ define_class!(
             let identity = row_stack(8.0, mtm);
             let icon_image = NSImage::initWithData(
                 NSImage::alloc(),
-                &NSData::with_bytes(include_bytes!("../../../../assets/icons/dev.shrimply.Shrimply-macos.svg")),
+                &NSData::with_bytes(include_bytes!("../../../../assets/icons/dev.shrimply.Shrimply.svg")),
             ).expect("bundled launcher SVG must decode");
             let icon = NSImageView::imageViewWithImage(&icon_image, mtm);
             identity.addArrangedSubview(&icon);
