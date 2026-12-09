@@ -7,12 +7,59 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
 import kotlin.math.roundToInt
+
+internal class EditorToolRail(model: JSONObject) {
+    val slots = model.getJSONArray("slots")
+    private val regularSlotSize = model.getInt("slot_size").dp
+    private val compactSlotSize = model.getInt("compact_slot_size").dp
+    val padding = model.getInt("padding").dp
+    val spacing = model.getInt("spacing").dp
+    val buttonSize = compactSlotSize - model.getInt("content_padding").dp * 2
+    val shape = RoundedCornerShape(model.getInt("radius").dp)
+    val iconSize = model.getInt("icon_size").dp
+    val spinnerSize = model.getInt("spinner_size").dp
+    val fpsFontSize = model.getInt("fps_font_size").sp
+
+    fun slotSize(compact: Boolean) = if (compact) compactSlotSize else regularSlotSize
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun EditorToolButton(
+    rail: EditorToolRail, slotSize: Dp, checked: Boolean, onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable () -> Unit,
+) {
+    IconToggleButton(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
+        modifier = modifier.padding((slotSize - rail.buttonSize) / 2).size(rail.buttonSize), shape = rail.shape,
+        colors = IconButtonDefaults.iconToggleButtonColors(
+            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ), content = content)
+}
+
+@Composable
+internal fun EditorToolDivider(rail: EditorToolRail) {
+    HorizontalDivider(Modifier.width(rail.buttonSize))
+}
 
 /** Rust supplies pane geometry. Each pane animates only its own visibility. */
 @Composable
