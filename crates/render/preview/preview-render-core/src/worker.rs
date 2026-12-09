@@ -1,5 +1,7 @@
 //! Shared preview request ordering, cancellation, publication and worker ownership.
+mod events;
 use crate::CompositeAccuracy;
+pub use events::{EventReceiver, EventSender, Wake};
 use panko_core::{Fraction, Time};
 use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
@@ -197,7 +199,7 @@ impl VideoCommandSender {
                     .expect("last video render mutex poisoned");
                 let coalesces = previous.is_some_and(|(prev_pos, prev_acc)| {
                     prev_acc == accuracy
-                        && (accuracy.continuous_playback()
+                        && ((accuracy.continuous_playback() && position >= prev_pos)
                             || (prev_pos == position
                                 && accuracy == CompositeAccuracy::TIME_ACCURATE)
                             || (accuracy == CompositeAccuracy::LOCAL_TIME_ACCURATE
@@ -308,49 +310,15 @@ pub fn publish_render_event<F>(
     accuracy: CompositeAccuracy,
 ) {
     if accuracy.continuous_playback() && !accuracy.content_accurate() {
-        let _ = event_tx.try_send(event);
+        if matches!(&event, VideoEvent::Frame { .. } | VideoEvent::Clear { .. }) {
+            if event_tx.replace_preview(event) {
+                shrimply_profiling::increment("Preview / Superseded playback frames");
+            }
+        } else {
+            let _ = event_tx.try_send(event);
+        }
     } else {
         let _ = event_tx.send(event);
-    }
-}
-
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
-
-pub struct EventSender<T> {
-    sender: mpsc::SyncSender<T>,
-    wake: Option<Wake>,
-}
-impl<T> Clone for EventSender<T> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-            wake: self.wake.clone(),
-        }
-    }
-}
-impl<T> EventSender<T> {
-    pub fn send(&self, event: T) -> Result<(), mpsc::SendError<T>> {
-        // Wake a consumer before a potentially blocking send, then notify it
-        // again once the new event is visible. Native document I/O can be busy.
-        if let Some(wake) = &self.wake {
-            wake();
-        }
-        let result = self.sender.send(event);
-        if result.is_ok()
-            && let Some(wake) = &self.wake
-        {
-            wake();
-        }
-        result
-    }
-    pub fn try_send(&self, event: T) -> Result<(), mpsc::TrySendError<T>> {
-        let result = self.sender.try_send(event);
-        if result.is_ok()
-            && let Some(wake) = &self.wake
-        {
-            wake();
-        }
-        result
     }
 }
 
@@ -359,15 +327,11 @@ pub fn channels<F>(
     wake: Option<Wake>,
 ) -> (
     VideoCommandSender,
-    Receiver<VideoEvent<F>>,
+    EventReceiver<VideoEvent<F>>,
     VideoWorkerChannels<F>,
 ) {
     let (command_tx, command_rx) = mpsc::channel();
-    let (event_tx, event_rx) = mpsc::sync_channel(PREVIEW_DISPLAY_SURFACES);
-    let event_tx = EventSender {
-        sender: event_tx,
-        wake,
-    };
+    let (event_tx, event_rx) = EventSender::channel(PREVIEW_DISPLAY_SURFACES, wake);
     let next_request_id = Arc::new(AtomicU64::new(0));
     let cancel_generation = Arc::new(AtomicU64::new(0));
     let last_render = Arc::new(Mutex::new(None));
@@ -1026,6 +990,24 @@ mod cancellation_tests {
 
         commands
             .send(VideoCommand::Render {
+                position: Time::ZERO,
+                accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+            })
+            .expect("send playback rewind");
+        let WorkerCommand::Render {
+            request_id,
+            cancel_generation: rewind_generation,
+            ..
+        } = receiver.recv().expect("receive playback rewind")
+        else {
+            panic!("playback rewind command was not a render");
+        };
+        assert_eq!(request_id, 4);
+        assert!(rewind_generation > first_generation);
+        assert!(active.superseded(), "rewind left an old frame active");
+
+        commands
+            .send(VideoCommand::Render {
                 position: Time::from_seconds(2),
                 accuracy: CompositeAccuracy::TIME_ACCURATE,
             })
@@ -1036,8 +1018,8 @@ mod cancellation_tests {
                 cancel_generation,
                 ..
             } => {
-                assert_eq!(request_id, 4);
-                assert!(cancel_generation > first_generation);
+                assert_eq!(request_id, 5);
+                assert!(cancel_generation > rewind_generation);
             }
             _ => panic!("discontinuous command was not a render"),
         }

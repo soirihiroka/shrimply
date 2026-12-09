@@ -2,7 +2,8 @@
 use crate::{
     CompositeAccuracy,
     worker::{
-        PlaybackRenderEvent, PlaybackRenderObserver, VideoCommand, VideoCommandSender, VideoEvent,
+        EventReceiver, PlaybackRenderEvent, PlaybackRenderObserver, VideoCommand,
+        VideoCommandSender, VideoEvent,
     },
 };
 use panko_core::{Fraction, Time, frame_rate_from_duration, percentile, time_from_frame};
@@ -10,10 +11,7 @@ use serde::Serialize;
 use shrimply_project_document::Project;
 use std::{
     fmt::Write,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver},
-    },
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -37,6 +35,7 @@ pub struct Pass {
     pub first_frame_ns: u128,
     pub p50_ns: u128,
     pub p95_ns: u128,
+    pub p95_interval_ns: u128,
     pub max_ns: u128,
     pub profile: serde_json::Value,
 }
@@ -133,7 +132,10 @@ pub fn scene(mut project: Project, kind: &str) -> Result<Project, String> {
 pub fn run<F: Send + 'static>(
     project: Project,
     count: u64,
-    spawn: impl FnOnce(Project, PlaybackRenderObserver) -> (VideoCommandSender, Receiver<VideoEvent<F>>),
+    spawn: impl FnOnce(
+        Project,
+        PlaybackRenderObserver,
+    ) -> (VideoCommandSender, EventReceiver<VideoEvent<F>>),
 ) -> Result<Report<F>, String> {
     frame_count(&project, Some(count))?;
     let fps = project.fps;
@@ -146,7 +148,7 @@ pub fn run<F: Send + 'static>(
     });
     let (commands, rendered) = spawn(project, observer);
     let forwarding = std::thread::spawn(move || {
-        for event in rendered {
+        while let Ok(event) = rendered.recv() {
             if sender.send(Event::Render(event)).is_err() {
                 break;
             }
@@ -160,6 +162,8 @@ pub fn run<F: Send + 'static>(
             shrimply_profiling::clear();
             let started = Instant::now();
             let mut samples = Vec::new();
+            let mut intervals = Vec::new();
+            let mut last_completed = None;
             let mut first_frame = Duration::ZERO;
             let mut cleared_frames = 0;
             let mut submitted = None;
@@ -223,10 +227,12 @@ pub fn run<F: Send + 'static>(
                         _ => {}
                     }
                 }
-                if index == 0 {
-                    first_frame = started.elapsed();
+                let completed = Instant::now();
+                if let Some(previous) = last_completed.replace(completed) {
+                    samples.push(completed.duration_since(frame_started).as_nanos());
+                    intervals.push(completed.duration_since(previous).as_nanos());
                 } else {
-                    samples.push(frame_started.elapsed().as_nanos());
+                    first_frame = completed.duration_since(started);
                 }
                 if index + 1 < count {
                     frame_started = if let Some(started) = next_started {
@@ -241,6 +247,7 @@ pub fn run<F: Send + 'static>(
             let elapsed = started.elapsed();
             let steady = elapsed.saturating_sub(first_frame);
             samples.sort_unstable();
+            intervals.sort_unstable();
             let rate = frame_rate_from_duration(elapsed).ok_or("Empty benchmark duration")?
                 * Fraction::from(count);
             let steady_rate = frame_rate_from_duration(steady).ok_or("Empty steady duration")?
@@ -256,11 +263,12 @@ pub fn run<F: Send + 'static>(
                 first_frame_ns: first_frame.as_nanos(),
                 p50_ns: percentile(&samples, 50),
                 p95_ns: percentile(&samples, 95),
+                p95_interval_ns: percentile(&intervals, 95),
                 max_ns: *samples.last().expect("frame samples"),
                 profile: serde_json::from_str(&profile).expect("serialized profiling report"),
             };
-            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} max_ns={} cleared_frames={cleared_frames}",
-                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.max_ns).expect("write benchmark report");
+            writeln!(report, "pipeline pass={pass} frames={count} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} p95_interval_ns={} max_ns={} cleared_frames={cleared_frames}",
+                measurement.elapsed_ns, measurement.first_frame_ns, measurement.p50_ns, measurement.p95_ns, measurement.p95_interval_ns, measurement.max_ns).expect("write benchmark report");
             writeln!(report, "profile pass={pass} {profile}").expect("write profile");
             passes.push(measurement);
         }
