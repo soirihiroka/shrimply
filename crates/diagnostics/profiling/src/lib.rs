@@ -175,3 +175,18 @@ fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(Registry::default()))
 }
+
+pub fn playback_probe_p95() -> Vec<(&'static str, u128)> {
+    let registry = registry().lock().expect("probe registry");
+    let mut results: Vec<_> = registry
+        .timings
+        .iter()
+        .map(|(&name, values)| {
+            let mut samples: Vec<_> = values.iter().map(Duration::as_nanos).collect();
+            samples.sort_unstable();
+            (name, panko_core::percentile(&samples, 95))
+        })
+        .collect();
+    results.sort_unstable_by_key(|value| value.0);
+    results
+}
