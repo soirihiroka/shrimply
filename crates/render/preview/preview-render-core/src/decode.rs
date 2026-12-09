@@ -132,7 +132,7 @@ impl Decoder {
         accuracy: CompositeAccuracy,
         latest: &Arc<AtomicU64>,
         generation: u64,
-    ) -> Result<Option<(Time, DecodedImage)>, String> {
+    ) -> Result<Option<(Time, DecodedImage, bool)>, String> {
         let control = DecodeControl::new(generation, latest.clone());
         if self.cancellation.superseded() || control.superseded() {
             return Err("preview request superseded".into());
@@ -142,13 +142,13 @@ impl Decoder {
                 && time < frame.end
                 && (frame.content_accurate || !accuracy.content_accurate())
         }) {
-            return Ok(Some((cached.start, cached.image.clone())));
+            return Ok(Some((cached.start, cached.image.clone(), false)));
         }
         let mode = if accuracy.continuous_playback() {
             if accuracy.content_accurate() {
                 DecodeMode::ContinuousAccurate
             } else {
-                DecodeMode::Continuous
+                DecodeMode::ContinuousProgress
             }
         } else if accuracy.local_scrub() && !accuracy.content_accurate() {
             DecodeMode::LocalScrub
@@ -163,8 +163,9 @@ impl Decoder {
             [Some(&self.cancellation), Some(&control)],
             mode,
         )?;
-        let frame = match outcome {
-            DecodeOutcome::Frame(Some(frame)) => frame,
+        let (frame, progress) = match outcome {
+            DecodeOutcome::Frame(Some(frame)) => (frame, false),
+            DecodeOutcome::Progress(frame) => (frame, true),
             DecodeOutcome::Frame(None) => return Ok(None),
             DecodeOutcome::Superseded(_) => return Err("preview request superseded".into()),
         };
@@ -232,7 +233,7 @@ impl Decoder {
         }
         let position = frame.0;
         self.current = Some((frame, image.clone()));
-        Ok(Some((position, image)))
+        Ok(Some((position, image, progress)))
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {

@@ -391,7 +391,11 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
             request.target.time >= cached.position
                 && request.target.time.abs_diff(cached.position) <= Time::from_seconds(1)
         }) {
-        DecodeMode::Continuous
+        if request.target.mode == Mode::Export {
+            DecodeMode::ContinuousAccurate
+        } else {
+            DecodeMode::Continuous
+        }
     } else {
         DecodeMode::Accurate
     };

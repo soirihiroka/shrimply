@@ -152,6 +152,18 @@ pub enum Frame {
     LayeredImage(LayeredImageFrame),
 }
 
+impl Frame {
+    fn is_decode_progress(&self) -> bool {
+        matches!(
+            self,
+            Self::Image(ImageFrame {
+                decode_progress: true,
+                ..
+            })
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct LayeredImageFrame {
     pub document: Arc<shrimply_layered_image_loader::LayeredImage>,
@@ -163,6 +175,7 @@ pub struct ImageFrame {
     pub image: decode::DecodedImage,
     pub presentation_time: Option<Time>,
     pub display_scale: panko::Vec2,
+    decode_progress: bool,
 }
 
 #[derive(Clone)]
@@ -382,7 +395,15 @@ impl Media {
                     || completed.matches_decode(request)
             })
         });
-        if changed {
+        let retry_progress = !changed
+            && continuous
+            && slots.pending.is_none()
+            && !slots.working
+            && self
+                .frames
+                .values()
+                .any(|(_, frame)| frame.is_decode_progress());
+        if changed || retry_progress {
             if continuous && !requests.is_empty() {
                 shrimply_profiling::increment("Video media / Playback batches requested");
                 if slots.pending.is_some() {
@@ -500,6 +521,46 @@ mod playback_tests {
     }
 
     #[test]
+    fn playback_resumes_a_partial_decode_when_the_source_holds() {
+        let shared = Arc::new(Shared::default());
+        let mut media = media_without_worker(shared.clone());
+        let mut request = request("first.mp4");
+        request.time = Time::from_seconds(1);
+        assert!(
+            !media
+                .request(vec![request.clone()], Some(request.time))
+                .unwrap()
+        );
+        let first = shared.slots.lock().unwrap().pending.take().unwrap();
+        let mut frame = ImageFrame {
+            image: decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4]).unwrap()),
+            presentation_time: Some(Time::ZERO),
+            display_scale: panko::Vec2::ONE,
+            decode_progress: true,
+        };
+        for progress in [true, false] {
+            frame.decode_progress = progress;
+            shared.slots.lock().unwrap().completed = Some(Completed {
+                epoch: first.decode.epoch,
+                generation: first.decode.generation,
+                frames: Ok(HashMap::from([(
+                    request.id.clone(),
+                    (request.clone(), Frame::Image(frame.clone())),
+                )])),
+            });
+            assert!(
+                media
+                    .request(vec![request.clone()], Some(request.time))
+                    .unwrap()
+            );
+            assert_eq!(
+                shared.slots.lock().unwrap().pending.take().is_some(),
+                progress
+            );
+        }
+    }
+
+    #[test]
     fn playback_discards_media_completed_before_a_timeline_rewind() {
         let shared = Arc::new(Shared::default());
         let mut media = media_without_worker(shared.clone());
@@ -512,6 +573,7 @@ mod playback_tests {
             image: decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4]).unwrap()),
             presentation_time: Some(later),
             display_scale: panko::Vec2::ONE,
+            decode_progress: false,
         });
         shared.slots.lock().unwrap().completed = Some(Completed {
             epoch: 0,
@@ -929,11 +991,14 @@ fn load(
                         &shared.generation,
                         decode.generation,
                     )?;
-                let (presentation_time, image) = match image {
-                    Some((presentation_time, image)) => (Some(presentation_time), image),
+                let (presentation_time, image, decode_progress) = match image {
+                    Some((presentation_time, image, decode_progress)) => {
+                        (Some(presentation_time), image, decode_progress)
+                    }
                     None if request.id.plane == Plane::Alpha => (
                         None,
                         decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
+                        false,
                     ),
                     None => return Err("video contains no decodable frame".into()),
                 };
@@ -954,6 +1019,7 @@ fn load(
                     image,
                     presentation_time,
                     display_scale,
+                    decode_progress,
                 })
             }
             Kind::Animation => {
@@ -971,6 +1037,7 @@ fn load(
                     image: decode::DecodedImage::Raster(image),
                     presentation_time: Some(position),
                     display_scale: panko::Vec2::ONE,
+                    decode_progress: false,
                 })
             }
             Kind::Image => {
@@ -1002,6 +1069,7 @@ fn load(
                         image: decode::DecodedImage::Raster(image),
                         presentation_time: None,
                         display_scale: panko::Vec2::ONE,
+                        decode_progress: false,
                     })
                 }
             }
@@ -1017,6 +1085,7 @@ fn load(
                     )?),
                     presentation_time: None,
                     display_scale: panko::Vec2::ONE,
+                    decode_progress: false,
                 })
             }
             Kind::Svg => {
@@ -1047,7 +1116,9 @@ fn load(
         if result.is_err() {
             entry.decoder = None;
         }
-        entry.frame = Some((request.time, request.accuracy, result.clone()));
+        if !result.as_ref().is_ok_and(Frame::is_decode_progress) {
+            entry.frame = Some((request.time, request.accuracy, result.clone()));
+        }
     }
     result
 }

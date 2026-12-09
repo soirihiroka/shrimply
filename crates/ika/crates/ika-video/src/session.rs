@@ -51,6 +51,7 @@ pub enum DecodeMode {
     Accurate,
     Continuous,
     ContinuousAccurate,
+    ContinuousProgress,
     LocalScrub,
 }
 
@@ -60,11 +61,17 @@ impl DecodeMode {
     }
 
     pub const fn continuous(self) -> bool {
-        matches!(self, Self::Continuous | Self::ContinuousAccurate)
+        matches!(
+            self,
+            Self::Continuous | Self::ContinuousAccurate | Self::ContinuousProgress
+        )
     }
 
     pub const fn allow_reduced_resolution(self) -> bool {
-        matches!(self, Self::BestEffort | Self::Continuous | Self::LocalScrub)
+        matches!(
+            self,
+            Self::BestEffort | Self::Continuous | Self::ContinuousProgress | Self::LocalScrub
+        )
     }
 }
 
@@ -72,6 +79,7 @@ pub type DecodeControls<'a> = [Option<&'a DecodeControl>; 2];
 
 pub enum DecodeOutcome {
     Frame(Option<DecodedVisual>),
+    Progress(DecodedVisual),
     Superseded(Option<DecodedVisual>),
 }
 
@@ -380,6 +388,7 @@ struct FfmpegSession {
     seek_first_frame_received: bool,
     indexed_catch_up: bool,
     last_catch_up: Option<Instant>,
+    playback_target: Option<Time>,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
 }
@@ -589,6 +598,7 @@ impl FfmpegSession {
             seek_first_frame_received: false,
             indexed_catch_up,
             last_catch_up: None,
+            playback_target: None,
             active_request: None,
             nonadvancing_frames: 0,
         })
@@ -786,6 +796,7 @@ impl FfmpegSession {
         if mode.time_accurate() {
             self.frame_at_exact(position, cached, controls, mode)
         } else {
+            self.playback_target = None;
             self.frame_at(position, cached, controls)
         }
     }
@@ -888,7 +899,12 @@ impl FfmpegSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Exact total");
-        let playback_started = (mode == DecodeMode::Continuous).then(Instant::now);
+        let target = (mode == DecodeMode::ContinuousProgress).then_some(position);
+        let previous_target = std::mem::replace(&mut self.playback_target, target);
+        let playback_started = target
+            .zip(previous_target)
+            .filter(|(next, previous)| next > previous)
+            .map(|_| Instant::now());
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -953,8 +969,10 @@ impl FfmpegSession {
             let seeked = if must_seek {
                 self.seek(position)?;
                 true
-            } else if mode == DecodeMode::Continuous
-                && self.indexed_catch_up
+            } else if matches!(
+                mode,
+                DecodeMode::Continuous | DecodeMode::ContinuousProgress
+            ) && self.indexed_catch_up
                 && let Some(restart) = self.catch_up_restart_timestamp(position)
             {
                 match self.seek(position) {
@@ -1012,7 +1030,7 @@ impl FfmpegSession {
                     shrimply_profiling::increment(
                         "Video decode / Playback partial fills published",
                     );
-                    return Ok(DecodeOutcome::Frame(Some(frame)));
+                    return Ok(DecodeOutcome::Progress(frame));
                 }
                 candidate = Some(frame.clone());
                 if let Some(request) = self.active_request.as_mut() {
