@@ -15,11 +15,7 @@ static const uint HASH_MULTIPLIER_B = 0x846ca68bu;
 static const float UINT_TO_UNIT_FLOAT = 1.0 / 4294967296.0;
 static const float3 LINEAR_LUMINANCE_WEIGHTS = float3(0.2126, 0.7152, 0.0722);
 public static const uint MINIMUM_VARIANCE_SAMPLES = 2u;
-static const uint INTERACTIVE_MINIMUM_SAMPLES = 2u;
-static const uint INTERACTIVE_SAMPLE_DIVISOR = 8u;
 static const float MINIMUM_ADAPTIVE_MEAN = 0.02;
-static const float INTERACTIVE_RELATIVE_ERROR = 0.18;
-static const float FINAL_RELATIVE_ERROR = 0.02;
 
 public struct CameraRay
 {
@@ -112,15 +108,6 @@ public float2 stochastic_pixel_offset(uint index, uint count, uint2 pixel)
     return float2(cos(angle), sin(angle)) * radius;
 }
 
-public uint anti_aliasing_sample_count(AntiAliasing strategy)
-{
-    return strategy == AntiAliasing::None
-        ? 1u
-        : (strategy == AntiAliasing::RotatedGrid2x
-            ? 2u
-            : (strategy == AntiAliasing::Grid4x ? 4u : 8u));
-}
-
 public float2 anti_aliasing_offset(uint index, AntiAliasing strategy, uint2 pixel)
 {
     if (strategy == AntiAliasing::RotatedGrid2x)
@@ -141,25 +128,6 @@ public float power_heuristic(float first_pdf, float second_pdf)
     float first_squared = first_pdf * first_pdf;
     float second_squared = second_pdf * second_pdf;
     return first_squared / max(first_squared + second_squared, 0.0000001);
-}
-
-public void adaptive_path_budget(
-    PbrSettings settings,
-    out uint minimum_samples,
-    out uint maximum_samples,
-    out float relative_error)
-{
-    uint requested = max(uint(settings.path_tracing), 1u);
-    if (settings.render_quality == RenderQuality::Interactive)
-    {
-        minimum_samples = INTERACTIVE_MINIMUM_SAMPLES;
-        maximum_samples = max(requested / INTERACTIVE_SAMPLE_DIVISOR, minimum_samples);
-        relative_error = INTERACTIVE_RELATIVE_ERROR;
-        return;
-    }
-    minimum_samples = requested;
-    maximum_samples = requested * 2u;
-    relative_error = FINAL_RELATIVE_ERROR;
 }
 
 public bool adaptive_converged(

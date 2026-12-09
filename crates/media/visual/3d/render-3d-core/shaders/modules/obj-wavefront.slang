@@ -147,14 +147,6 @@ void obj_surface_finish_compute(uint3 thread_id : SV_DispatchThreadID)
 void reflect_wavefront(uniform TransportWork work,uniform SampleRayWork sample,uniform PixelAccumulator accumulation) {}
 
 [shader("compute")]
-[numthreads(1,1,1)]
-void obj_sample_budget_compute()
-{
-    software_address.data->pass_count_data[0]=sampling_budget(scene).maximum_samples;
-    software_address.data->pass_count_data[1]=OBJECT_TRANSPORT ? pbr_transport_bounce_limit(scene.pbr)+1u : 1u;
-}
-
-[shader("compute")]
 [numthreads(8,8,1)]
 void obj_sample_init_compute(uint3 thread_id : SV_DispatchThreadID)
 {
@@ -163,7 +155,6 @@ void obj_sample_init_compute(uint3 thread_id : SV_DispatchThreadID)
         || pixel.x>=output_size.width || pixel.y>=output_size.height) return;
     uint index=thread_id.y*software_address.data->wavefront_extent.x+thread_id.x;
     PixelAccumulator value;
-    value.budget=sampling_budget(scene);
     value.moments.color=float4(0.0);value.moments.background=float4(0.0);
     value.moments.squared_error=float4(0.0);value.moments.count=0u;value.done=0u;
     software_address.data->accumulation_data[index]=value;
@@ -180,9 +171,7 @@ void obj_sample_begin_compute(uint3 thread_id : SV_DispatchThreadID)
     PixelAccumulator accumulation=software_address.data->accumulation_data[index];
     if (accumulation.done != 0u) {software_address.data->transport_work_data[index].phase=TRANSPORT_DONE;return;}
     uint sample_index=accumulation.moments.count;
-    float2 offset=accumulation.budget.maximum_samples==accumulation.budget.anti_aliasing_samples
-        ? anti_aliasing_offset(sample_index,scene.toon.anti_aliasing,pixel)
-        : stochastic_pixel_offset(sample_index,accumulation.budget.maximum_samples,pixel);
+    float2 offset=sample_offset(scene.sampling,scene.toon.anti_aliasing,sample_index,pixel);
     sample_begin(software_address.data->sample_work_data[index],software_address.data->transport_work_data[index],
         float2(pixel)+0.5+offset,pixel,uint2(output_size.width,output_size.height),random_seed(pixel,sample_index));
 }
@@ -248,7 +237,7 @@ void obj_sample_accumulate_compute(uint3 thread_id : SV_DispatchThreadID)
     SampleRayWork sample=software_address.data->sample_work_data[index];
     if (sample.phase != SAMPLE_COMPLETE) return;
     bool done=accumulate_sample(slot->moments,
-        slot->budget,sample.color,sample.background);
+        scene.sampling,sample.color,sample.background);
     slot->done=done ? 1u : 0u;
 }
 

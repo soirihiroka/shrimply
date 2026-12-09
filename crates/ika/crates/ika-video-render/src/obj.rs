@@ -54,7 +54,6 @@ struct SoftwareResources {
     transport_work_data: u64,
     sample_work_data: u64,
     accumulation_data: u64,
-    pass_count_data: u64,
     wavefront_origin: [u32; 2],
     wavefront_extent: [u32; 2],
 }
@@ -65,23 +64,6 @@ include!(concat!(env!("OUT_DIR"), "/software_scratch.rs"));
 
 // Keep per-ray state bounded independently of the canvas and reuse it across tiles.
 const MAX_OBJECT_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SamplingKey {
-    anti_aliasing: u32,
-    path_tracing: u32,
-    quality: u32,
-    depth_of_field: bool,
-    transmission: bool,
-    light_sampling: u32,
-    options: u32,
-}
-
-pub(super) struct SamplingCache {
-    key: SamplingKey,
-    samples: u32,
-    transport_steps: u32,
-}
 
 pub(crate) struct Uploaded {
     identity: SceneIdentity,
@@ -255,7 +237,6 @@ impl Renderer {
             transport_work_data: 0,
             sample_work_data: 0,
             accumulation_data: 0,
-            pass_count_data: 0,
             wavefront_origin: [0; 2],
             wavefront_extent: [0; 2],
         };
@@ -406,49 +387,13 @@ impl Renderer {
         options: u32,
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
-        let uniforms = &plan.uniforms;
-        let key = SamplingKey {
-            anti_aliasing: uniforms.toon.anti_aliasing as u32,
-            path_tracing: uniforms.pbr.path_tracing as u32,
-            quality: uniforms.pbr.render_quality as u32,
-            depth_of_field: uniforms.camera_lens[1] > 0.0,
-            transmission: uniforms.pbr.transmission > 0.0,
-            light_sampling: uniforms.pbr.light_sampling_quality as u32,
-            options,
+        let budget = &plan.uniforms.sampling;
+        let samples = budget.maximum_samples;
+        let transport_steps = if options & TRANSPORT != 0 {
+            budget.transport_bounces as u32 + 1
+        } else {
+            1
         };
-        if self
-            .object_sampling
-            .as_ref()
-            .is_none_or(|cache| cache.key != key)
-        {
-            let budget = self.allocate(2 * size_of::<u32>())?;
-            data.pass_count_data = budget.address();
-            let state = self.upload(bytes(std::slice::from_ref(&data)))?;
-            let mut resources = retained.to_vec();
-            resources.extend([budget.clone(), state.clone()]);
-            let mut args = self.arguments("obj_sample_budget_compute")?;
-            args.specialization = options;
-            args.set("data", &state.address().to_ne_bytes())?;
-            let _submission = unsafe { self.dispatch(args, resources, [1, 1, 1]) }?;
-            let bytes = self.readback(&budget)?;
-            let samples = u32::from_le_bytes(bytes[..4].try_into().expect("sample budget word"));
-            let transport_steps =
-                u32::from_le_bytes(bytes[4..8].try_into().expect("transport budget word"));
-            if samples == 0 || transport_steps == 0 {
-                return Err("GPU returned an empty object sampling budget".into());
-            }
-            self.object_sampling = Some(SamplingCache {
-                key,
-                samples,
-                transport_steps,
-            });
-        }
-        let budget = self
-            .object_sampling
-            .as_ref()
-            .expect("resolved sampling budget");
-        let samples = budget.samples;
-        let transport_steps = budget.transport_steps;
         let bytes_per_ray = TRANSPORT_BYTES
             .checked_add(SAMPLE_BYTES)
             .and_then(|value| value.checked_add(ACCUMULATION_BYTES))
@@ -466,7 +411,6 @@ impl Renderer {
         data.transport_work_data = transport.address();
         data.sample_work_data = sample.address();
         data.accumulation_data = accumulation.address();
-        data.pass_count_data = 0;
         let mut resources = retained.to_vec();
         resources.extend([transport, sample, accumulation]);
         let mut cycle = vec!["obj_surface_prepare_compute"];

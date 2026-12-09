@@ -186,7 +186,6 @@ pub struct Renderer {
     gaussian: Option<shrimply_3dgs_vulkan::Renderer>,
     object: Option<obj::Uploaded>,
     object_environment: Option<obj::Environment>,
-    object_sampling: Option<obj::SamplingCache>,
     #[cfg(target_os = "linux")]
     oidn: Option<oidn::State>,
     device: Arc<Device>,
@@ -246,7 +245,6 @@ impl Renderer {
             gaussian: None,
             object: None,
             object_environment: None,
-            object_sampling: None,
             #[cfg(target_os = "linux")]
             oidn: None,
             pool,

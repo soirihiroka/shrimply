@@ -1,6 +1,6 @@
 use super::{
     FontPicker, State,
-    preview::{Key, SPECIMEN_EDGE},
+    preview::{self, Key, SPECIMEN_EDGE},
 };
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -12,15 +12,21 @@ use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSBox, NSBoxType, NSCollectionView, NSCollectionViewDataSource,
     NSCollectionViewElement, NSCollectionViewFlowLayout, NSCollectionViewItem, NSColor,
-    NSControlTextEditingDelegate, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView,
+    NSControlTextEditingDelegate, NSEvent, NSFont, NSImageView,
     NSIndexPathNSCollectionViewAdditions, NSScrollView, NSSearchField, NSSearchFieldDelegate,
     NSTextAlignment, NSTextField, NSTextFieldDelegate, NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSBundle, NSData, NSEdgeInsets, NSIndexPath, NSInteger,
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSet, NSSize, NSString,
+    MainThreadMarker, NSArray, NSBundle, NSEdgeInsets, NSIndexPath, NSInteger, NSNotification,
+    NSObject, NSObjectProtocol, NSPoint, NSRect, NSSet, NSSize, NSString,
 };
-use std::rc::Weak;
+use shrimply_components_nori::font_grid::FontSpecimen;
+use shrimply_surface_metal::CanvasRenderer;
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::Weak,
+    sync::Arc,
+};
 
 const ITEM_SIZE: NSSize = NSSize::new(200.0, 240.0);
 const CARD_Y: f64 = 54.0;
@@ -31,9 +37,96 @@ pub(super) struct Ivars {
     state: Weak<State>,
 }
 
+#[derive(Default)]
+struct PreviewIvars {
+    specimen: RefCell<Option<(Key, Arc<FontSpecimen>)>>,
+    needs_present: Cell<bool>,
+    renderer: RefCell<Option<CanvasRenderer>>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PreviewIvars]
+    struct SpecimenView;
+
+    unsafe impl NSObjectProtocol for SpecimenView {}
+
+    impl SpecimenView {
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            unsafe { let _: () = msg_send![super(self), layout]; }
+            self.present();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidMoveToWindow]; }
+            self.ivars().needs_present.set(true);
+            self.present();
+        }
+    }
+);
+
+impl SpecimenView {
+    fn set_specimen(&self, specimen: Option<(Key, Arc<FontSpecimen>)>) {
+        if specimen.is_none()
+            && let Some(renderer) = self.ivars().renderer.borrow().as_ref()
+        {
+            renderer.layer().setHidden(true);
+        }
+        self.ivars().needs_present.set(specimen.is_some());
+        self.ivars().specimen.replace(specimen);
+        self.present();
+    }
+
+    fn present(&self) {
+        if !self.ivars().needs_present.get() || self.window().is_none() {
+            return;
+        }
+        let Ok(mut renderer) = self.ivars().renderer.try_borrow_mut() else {
+            return;
+        };
+        let specimen = self.ivars().specimen.borrow();
+        let Some((key, specimen)) = specimen.as_ref() else {
+            return;
+        };
+        if renderer.is_none() {
+            match CanvasRenderer::transparent() {
+                Ok(surface) => {
+                    self.setLayer(Some(surface.layer()));
+                    self.setWantsLayer(true);
+                    *renderer = Some(surface);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Could not initialize font specimen surface");
+                    self.ivars().needs_present.set(false);
+                    return;
+                }
+            }
+        }
+        let renderer = renderer
+            .as_mut()
+            .expect("initialized font specimen surface");
+        renderer.layer().setContentsScale(f64::from(key.scale));
+        renderer.layer().setHidden(false);
+        let canvas = preview::record(specimen, key);
+        match renderer.present(&canvas, panko::Color::TRANSPARENT) {
+            Ok(true) => self.ivars().needs_present.set(false),
+            Ok(false) => renderer.layer().setHidden(true),
+            Err(error) => {
+                renderer.layer().setHidden(true);
+                self.ivars().needs_present.set(false);
+                tracing::error!(%error, "Could not render font specimen");
+            }
+        }
+    }
+}
+
 define_class!(
     #[unsafe(super(NSCollectionViewItem))]
     #[thread_kind = MainThreadOnly]
+    #[ivars = OnceCell<Retained<SpecimenView>>]
     struct SpecimenItem;
     unsafe impl NSObjectProtocol for SpecimenItem {}
     unsafe impl NSUserInterfaceItemIdentification for SpecimenItem {}
@@ -41,7 +134,7 @@ define_class!(
         #[unsafe(method(prepareForReuse))]
         fn prepare_for_reuse(&self) {
             unsafe { let _: () = msg_send![super(self), prepareForReuse]; }
-            self.imageView().expect("font image").setImage(None);
+            self.ivars().get().expect("font specimen").set_specimen(None);
             self.textField().expect("font label").setStringValue(&NSString::from_str(""));
             self.view().setToolTip(None);
         }
@@ -59,7 +152,7 @@ define_class!(
         }
         #[unsafe(method_id(init))]
         fn init(this: Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(());
+            let this = this.set_ivars(OnceCell::new());
             unsafe { msg_send![super(this), initWithNibName: None::<&NSString>, bundle: None::<&NSBundle>] }
         }
         #[unsafe(method(loadView))]
@@ -119,34 +212,36 @@ define_class!(
         }
         #[unsafe(method_id(collectionView:itemForRepresentedObjectAtIndexPath:))]
         fn item(&self, collection: &NSCollectionView, path: &NSIndexPath) -> Retained<NSCollectionViewItem> {
-            let item = collection.makeItemWithIdentifier_forIndexPath(&NSString::from_str("FontSpecimen"), path);
+            let item = collection.makeItemWithIdentifier_forIndexPath(&NSString::from_str("FontSpecimen"), path)
+                .downcast::<SpecimenItem>().expect("registered font specimen item");
             // Loading our registered item builds its outlets before AppKit lays it out.
             let view = item.view();
             let state = self.ivars().state.upgrade().expect("font picker is alive while providing items");
             let entries = state.items.borrow();
             let entry = &entries[path.item() as usize];
             item.textField().expect("font label").setStringValue(&NSString::from_str(&entry.name));
-            item.imageView().expect("font image").setImage(None);
+            let preview = item.ivars().get().expect("font specimen");
             view.setToolTip(Some(&NSString::from_str(&entry.name)));
             view.viewWithTag(CLOUD_TAG).expect("font source icon").setHidden(!entry.google);
             let status = item.view().viewWithTag(STATUS_TAG).expect("font status").downcast::<NSTextField>().expect("font status label");
             let (scale, dark) = state.appearance.get().unwrap_or_else(|| display_style(&state));
             let key = Key { id: entry.id.clone(), scale, dark };
             match state.previews.borrow().cached(&key) {
-                Some(Ok(bytes)) => {
-                    let data = NSData::with_bytes(&bytes);
-                    let preview = NSImage::initWithData(NSImage::alloc(), &data).expect("valid encoded font preview");
-                    preview.setSize(NSSize::new(SPECIMEN_EDGE, SPECIMEN_EDGE));
-                    item.imageView().expect("font image").setImage(Some(&preview));
+                Some(Ok(specimen)) => {
+                    preview.set_specimen(Some((key, specimen)));
                     status.setStringValue(&NSString::from_str(""));
                 }
                 Some(Err(error)) => {
+                    preview.set_specimen(None);
                     status.setStringValue(&NSString::from_str("Preview unavailable"));
                     view.setToolTip(Some(&NSString::from_str(&error)));
                 }
-                None => status.setStringValue(&NSString::from_str("Loading preview…")),
+                None => {
+                    preview.set_specimen(None);
+                    status.setStringValue(&NSString::from_str("Loading preview…"));
+                }
             }
-            item
+            Retained::into_super(item)
         }
     }
     impl Delegate {
@@ -217,7 +312,7 @@ pub(super) fn new(
     (grid, delegate)
 }
 
-fn build_card(item: &NSCollectionViewItem, mtm: MainThreadMarker) {
+fn build_card(item: &SpecimenItem, mtm: MainThreadMarker) {
     let root = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, ITEM_SIZE));
     item.setView(&root);
     let card_frame = NSRect::new(
@@ -231,10 +326,14 @@ fn build_card(item: &NSCollectionViewItem, mtm: MainThreadMarker) {
     card.setFillColor(&NSColor::controlBackgroundColor());
     card.setBorderColor(&NSColor::separatorColor());
     root.addSubview(&card);
-    let image = NSImageView::initWithFrame(NSImageView::alloc(mtm), card_frame);
-    image.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-    root.addSubview(&image);
-    item.setImageView(Some(&image));
+    let preview = SpecimenView::alloc(mtm).set_ivars(PreviewIvars::default());
+    let preview: Retained<SpecimenView> =
+        unsafe { msg_send![super(preview), initWithFrame: card_frame] };
+    root.addSubview(&preview);
+    assert!(
+        item.ivars().set(preview).is_ok(),
+        "font specimen initialized once"
+    );
     let name = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
     name.setAlignment(NSTextAlignment::Center);
     name.setFont(Some(&NSFont::systemFontOfSize(15.0)));
@@ -312,5 +411,12 @@ pub(super) fn refresh(picker: &FontPicker) {
         state
             .grid
             .reloadItemsAtIndexPaths(&NSSet::from_retained_slice(&reload));
+    }
+    for item in state.grid.visibleItems() {
+        if let Ok(item) = item.downcast::<SpecimenItem>()
+            && let Some(preview) = item.ivars().get()
+        {
+            preview.present();
+        }
     }
 }

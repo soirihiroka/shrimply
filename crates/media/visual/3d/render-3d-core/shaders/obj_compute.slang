@@ -994,7 +994,7 @@ void obj_compute(uint3 thread_id : SV_DispatchThreadID)
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
 
-    SamplingBudget budget = sampling_budget(scene);
+    SamplingBudget budget = scene.sampling;
     SampleMoments moments;
     moments.color = float4(0.0);
     moments.background = float4(0.0);
@@ -1002,9 +1002,7 @@ void obj_compute(uint3 thread_id : SV_DispatchThreadID)
     moments.count = 0u;
     for (uint sample_index=0u; sample_index<budget.maximum_samples; ++sample_index)
     {
-        float2 offset = budget.maximum_samples == budget.anti_aliasing_samples
-            ? anti_aliasing_offset(sample_index,scene.toon.anti_aliasing,pixel)
-            : stochastic_pixel_offset(sample_index,budget.maximum_samples,pixel);
+        float2 offset = sample_offset(budget,scene.toon.anti_aliasing,sample_index,pixel);
         float4 sample_background;
         float4 sample_color = render_sample(float2(pixel)+0.5+offset,pixel,dimensions,
             random_seed(pixel,sample_index),sample_background);

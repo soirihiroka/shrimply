@@ -279,8 +279,8 @@ mod codec_impl {
             }
             let uploader = self.uploader.as_mut().expect("Android capture renderer");
             let (width, height) = stream_dimensions(width, height, STREAM_MAX_LONG_EDGE);
-            let (buffer, imported) = uploader.import_android_image(image, (width, height))?;
-            imported.wait()?;
+            // The readback is ordered after the import on the same Vulkan queue.
+            let (buffer, _imported) = uploader.import_android_image(image, (width, height))?;
             let rgba = uploader.readback(&buffer)?;
             let format = if image.has_alpha() {
                 PixelFormat::Rgba

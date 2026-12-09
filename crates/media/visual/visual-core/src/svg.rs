@@ -11,13 +11,21 @@ use crate::vector_morph::{MorphObject, MorphPaintLayer, MorphScene};
 
 pub struct PreparedSvg {
     source: Arc<Svg>,
+    revision: u64,
 }
 
 impl PreparedSvg {
     pub fn new(source: String) -> Result<Self, String> {
         let media = ika::media::prepare(source.as_bytes())?;
         let source = media.svg().ok_or("source is not SVG artwork")?.clone();
-        Ok(Self { source })
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(0);
+        let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        Ok(Self { source, revision })
+    }
+
+    pub fn cache_key(&self, root_size: CanvasSize) -> generated::CanvasContentKey {
+        generated::CanvasContentKey::Svg(self.revision, generated::size(root_size))
     }
 
     pub fn record(

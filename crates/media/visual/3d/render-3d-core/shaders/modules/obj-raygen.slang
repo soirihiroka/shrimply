@@ -3,7 +3,7 @@ void raygen_main()
 {
     uint2 pixel = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
-    SamplingBudget budget = sampling_budget(scene);
+    SamplingBudget budget = scene.sampling;
     SampleMoments moments;
     moments.color=float4(0.0);
     moments.background=float4(0.0);
@@ -11,9 +11,7 @@ void raygen_main()
     moments.count=0u;
     for (uint sample_index=0u; sample_index<budget.maximum_samples; ++sample_index)
     {
-        float2 offset=budget.maximum_samples==budget.anti_aliasing_samples
-            ? anti_aliasing_offset(sample_index,scene.toon.anti_aliasing,pixel)
-            : stochastic_pixel_offset(sample_index,budget.maximum_samples,pixel);
+        float2 offset=sample_offset(budget,scene.toon.anti_aliasing,sample_index,pixel);
         RayPayload sample=trace_surface(float2(pixel)+0.5+offset,dimensions,false,random_seed(pixel,sample_index));
         if (accumulate_sample(moments,budget,sample.color,sample.background)) break;
     }

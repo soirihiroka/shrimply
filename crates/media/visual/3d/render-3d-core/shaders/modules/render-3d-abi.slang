@@ -210,6 +210,24 @@ public struct MeshInstance
     public uint4 geometry_offsets;
 };
 
+public enum class TransportBounces : uint
+{
+    Preview = 2,
+    Final = 4,
+};
+
+public struct SamplingBudget
+{
+    public uint minimum_samples;
+    public uint maximum_samples;
+    public uint anti_aliasing_samples;
+    public float relative_error;
+    public uint adaptive;
+    public uint ground_light_samples;
+    public TransportBounces transport_bounces;
+    public uint _padding;
+};
+
 public struct SceneUniforms
 {
     public float4x4 model;
@@ -244,6 +262,7 @@ public struct SceneUniforms
     public EnvironmentSettings environment;
     public PbrSettings pbr;
     public ToonSettings toon;
+    public SamplingBudget sampling;
 };
 
 public struct TextureMapping

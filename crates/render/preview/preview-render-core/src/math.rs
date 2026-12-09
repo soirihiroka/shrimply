@@ -70,3 +70,110 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
         (((w * u64::from(height) / h) as u32).max(1), height)
     }
 }
+
+/// Rasterize a native vector at preview resolution before computing its tight bounds.
+pub fn resize_playback_canvas(
+    layer: &mut crate::Layer,
+    authored: (u32, u32),
+    preview: (u32, u32),
+) -> bool {
+    if layer.scope_source.is_some()
+        || !layer.accepts_bounded_canvas()
+        || layer.render_size != authored
+    {
+        return false;
+    }
+    let crate::Source::Generated(frame) = &mut layer.source else {
+        return false;
+    };
+    if !frame.viewport_raster || (frame.render_size.width, frame.render_size.height) != authored {
+        return false;
+    }
+    frame.render_size.width = preview.0;
+    frame.render_size.height = preview.1;
+    layer.render_size = preview;
+    layer.parameters.source_width = preview.0;
+    layer.parameters.source_height = preview.1;
+    layer.parameters.rgba_pitch = preview.0 as usize * size_of::<u32>();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CompositeAccuracy, Layer, Scene, Source};
+    use panko_core::Time;
+    use shrimply_project_document::project::{
+        CanvasSize, Color, Project, VideoItem, VideoItemContent, VisualTrack,
+    };
+    use shrimply_property_model::timeline_value::TimelineValue;
+
+    #[test]
+    fn playback_retains_static_shapes_and_replaces_them_at_a_cut() {
+        let mut project = Project {
+            canvas_size: CanvasSize {
+                width: 1920,
+                height: 1080,
+            },
+            ..Project::default()
+        };
+        let cut = Time::from_seconds(2);
+        let first = VideoItem::shape_item(project.canvas_size, Time::ZERO, cut);
+        let mut second = VideoItem::shape_item(project.canvas_size, cut, Time::from_seconds(4));
+        let VideoItemContent::Shape(shape) = &mut second.content else {
+            panic!("expected a shape");
+        };
+        shape.fill = TimelineValue::<Color<u8>>::new_const(Color::<u8>::WHITE);
+        project.video_tracks = vec![VisualTrack {
+            items: vec![first, second],
+            ..VisualTrack::default()
+        }];
+        project.ensure_ids();
+
+        let authored = (1920, 1080);
+        let viewport = (960, 540);
+        let key = |layer: &Layer| {
+            let Source::Generated(frame) = &layer.source else {
+                panic!("expected a native Ika canvas");
+            };
+            frame.canvas_key(true).expect("static shape cache key")
+        };
+        let mut scene = Scene::default();
+        let mut render = |time, accuracy| {
+            scene
+                .prepare(&project, time, accuracy)
+                .unwrap()
+                .expect("prepared shape frame")
+        };
+        let quality = CompositeAccuracy::CONTINUOUS_TIME_ACCURATE;
+        let mut beginning = render(Time::ZERO, quality);
+        assert_eq!(playback_extent(&beginning, Some([960, 540])), viewport);
+        let authored_key = key(&beginning.layers[0]);
+        assert!(resize_playback_canvas(
+            &mut beginning.layers[0],
+            authored,
+            viewport
+        ));
+        let viewport_key = key(&beginning.layers[0]);
+        assert!(authored_key != viewport_key);
+
+        let mut same_clip = render(Time::from_seconds(1), quality);
+        assert!(resize_playback_canvas(
+            &mut same_clip.layers[0],
+            authored,
+            viewport
+        ));
+        assert!(key(&same_clip.layers[0]) == viewport_key);
+        let mut next_clip = render(cut, quality);
+        assert!(resize_playback_canvas(
+            &mut next_clip.layers[0],
+            authored,
+            viewport
+        ));
+        assert!(key(&next_clip.layers[0]) != viewport_key);
+
+        let captured = render(Time::ZERO, CompositeAccuracy::FULLY_ACCURATE);
+        assert_eq!(playback_extent(&captured, Some([960, 540])), authored);
+        assert!(key(&captured.layers[0]) == authored_key);
+    }
+}

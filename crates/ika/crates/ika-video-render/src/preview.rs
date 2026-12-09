@@ -118,7 +118,7 @@ pub struct Composition {
     device: wgpu::Device,
     queue: wgpu::Queue,
     canvas: GpuRenderer,
-    mipmaps: Mipmaps,
+    mipmaps: Option<Mipmaps>,
     video: Option<VideoImage>,
     output: Option<SharedImage>,
     waveform: Option<Waveform>,
@@ -131,13 +131,12 @@ impl Composition {
         let (device, queue) = shrimply_gpu_vulkan::device_for_uuid(native.device_uuid())?;
         ika_wgpu::scene::set_shared_device(device.clone(), queue.clone());
         let canvas = GpuRenderer::new(device.clone(), queue.clone(), RGBA);
-        let mipmaps = Mipmaps::new(&device);
         Ok(Self {
             native,
             device,
             queue,
             canvas,
-            mipmaps,
+            mipmaps: None,
             video: None,
             output: None,
             waveform: None,
@@ -160,7 +159,11 @@ impl Composition {
             &recording,
             video.and(self.video.as_ref()).map(|image| &image.view),
         );
-        self.present_canvas(recording, false)
+        self.render_canvas(&recording, Color::TRANSPARENT)
+    }
+
+    pub fn render_canvas(&mut self, canvas: &Canvas, clear: Color) -> Result<DisplayFrame, String> {
+        self.present_canvas(canvas, clear, false)
     }
 
     pub fn waveform(
@@ -198,10 +201,15 @@ impl Composition {
         };
         let recording = Canvas::new(size);
         waveform.draw(&self.device, &self.queue, &recording, sample, mode)?;
-        self.present_canvas(recording, true)
+        self.present_canvas(&recording, Color::TRANSPARENT, true)
     }
 
-    fn present_canvas(&mut self, recording: Canvas, scope: bool) -> Result<DisplayFrame, String> {
+    fn present_canvas(
+        &mut self,
+        recording: &Canvas,
+        clear: Color,
+        scope: bool,
+    ) -> Result<DisplayFrame, String> {
         let size = recording.size();
         let surface = if scope {
             &mut self.scope_output
@@ -217,7 +225,7 @@ impl Composition {
             recording.render(
                 &mut self.canvas,
                 &output.webgpu.output.create_view(&Default::default()),
-                Color::TRANSPARENT,
+                clear,
             )?;
             let (ready, done) = output.release(&self.device, &self.queue)?;
             let (texture, transfer) =
@@ -248,6 +256,9 @@ impl Composition {
         {
             return Err("Ika preview frame dimensions do not match its buffer".into());
         }
+        let mipmaps = self
+            .mipmaps
+            .get_or_insert_with(|| Mipmaps::new(&self.device));
         if self
             .video
             .as_ref()
@@ -271,9 +282,7 @@ impl Composition {
             });
             let view = texture.create_view(&Default::default());
             let bridge = SharedImage::new_input(&self.device, &self.queue, size)?;
-            let passes = self
-                .mipmaps
-                .prepare(&self.device, &bridge.webgpu.output, &texture);
+            let passes = mipmaps.prepare(&self.device, &bridge.webgpu.output, &texture);
             self.video = Some(VideoImage {
                 bridge,
                 passes,
@@ -303,10 +312,10 @@ impl Composition {
                 } else {
                     &video.passes[..1]
                 };
-                self.mipmaps.record(&mut command, passes, 0);
+                mipmaps.record(&mut command, passes, 0);
                 video.mipmaps_ready = needs_mipmaps;
             } else {
-                self.mipmaps.record(&mut command, &video.passes[1..], 1);
+                mipmaps.record(&mut command, &video.passes[1..], 1);
                 video.mipmaps_ready = true;
             }
             self.queue

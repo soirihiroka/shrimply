@@ -78,7 +78,7 @@ impl Compositor {
             masks,
             submissions,
             None,
-            false,
+            None,
         )?;
         if rendered.len() != 1 {
             return Err("Morph endpoint did not produce one raster layer".into());

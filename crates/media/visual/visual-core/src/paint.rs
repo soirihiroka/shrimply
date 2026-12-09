@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::generated::{self, GeneratedTransition, GeneratedVisual, VectorOperation};
+use crate::generated::{
+    self, CanvasContentKey, GeneratedTransition, GeneratedVisual, VectorOperation,
+};
 use ika::gpu::canvas::Canvas as IkaCanvas;
 use panko_geometry::MorphFillType;
 use shrimply_paint_render::{ResolvedPaintAppearance, ResolvedShakyPath};
@@ -18,7 +20,6 @@ const DRAWING_STROKE_PHASE: f32 = 0.8;
 
 pub fn prepare(
     canvas_size: CanvasSize,
-    surface_size: CanvasSize,
     item: &VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -97,7 +98,6 @@ pub fn prepare(
 
     Ok(PreparedPaint {
         canvas_size,
-        surface_size,
         cache,
         prepared,
         evaluation,
@@ -108,7 +108,6 @@ pub fn prepare(
 
 pub struct PreparedPaint {
     pub canvas_size: CanvasSize,
-    pub surface_size: CanvasSize,
     cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
     prepared: shrimply_paint_render::PreparedPaintFrame,
     pub evaluation: VisualEvaluation,
@@ -122,6 +121,19 @@ struct PaintReveal {
 }
 
 impl GeneratedVisual for PreparedPaint {
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        if self.reveal.is_some() || self.palette.iter().any(|entry| entry.texture.is_some()) {
+            return None;
+        }
+        Some(CanvasContentKey::Paint(
+            self.prepared.revision,
+            self.palette
+                .iter()
+                .map(|entry| entry.color.to_rgba_u32())
+                .collect(),
+        ))
+    }
+
     fn record(
         &self,
         render_size: CanvasSize,

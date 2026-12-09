@@ -1,6 +1,7 @@
-use shrimply_code_editor_ffi::{
-    BitmapStyle, Command, Editor, KeyInput, PixelOrder, Pointer, copilot::Inline,
-};
+use ika::gpu::canvas::Canvas;
+use panko::{Affine2, Color, Vec2};
+use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Pointer, copilot::Inline};
+use shrimply_surface_gl::CanvasPresenter;
 
 #[cxx::bridge(namespace = "shrimply")]
 mod ffi {
@@ -22,6 +23,11 @@ mod ffi {
 
     extern "Rust" {
         type QtCodeEditor;
+        type QtCodeCanvas;
+        type QtCodePresenter;
+        fn new_code_presenter() -> Box<QtCodePresenter>;
+        fn present(self: &mut QtCodePresenter, frame: &QtCodeCanvas) -> bool;
+        fn destroy(self: &mut QtCodePresenter);
         fn new_code_editor() -> Box<QtCodeEditor>;
         fn set_source(self: &mut QtCodeEditor, source: &str);
         fn set_names(self: &mut QtCodeEditor, names: &str);
@@ -51,19 +57,48 @@ mod ffi {
         fn compose(self: &mut QtCodeEditor, value: &str, cursor: usize);
         fn cancel_composition(self: &mut QtCodeEditor);
         fn caret(self: &mut QtCodeEditor) -> [f32; 4];
-        fn draw(
+        fn record(
             self: &mut QtCodeEditor,
-            pixels: &mut [u8],
-            width: i32,
-            height: i32,
-            stride: usize,
+            width: u32,
+            height: u32,
             scale: f32,
             dark: bool,
-        );
+        ) -> Box<QtCodeCanvas>;
     }
 }
 
 struct QtCodeEditor(Editor, Option<Inline>);
+
+struct QtCodeCanvas(Canvas);
+
+// Qt publishes a recording during scene-graph synchronization, then renders it
+// on the render thread. The editor model and its font layout stay on the GUI thread.
+const _: fn() = || {
+    fn require_send<T: Send>() {}
+    require_send::<QtCodeCanvas>();
+};
+
+struct QtCodePresenter(CanvasPresenter);
+
+fn new_code_presenter() -> Box<QtCodePresenter> {
+    Box::new(QtCodePresenter(CanvasPresenter::default()))
+}
+
+impl QtCodePresenter {
+    fn present(&mut self, frame: &QtCodeCanvas) -> bool {
+        match self.0.present(&frame.0, Color::TRANSPARENT) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(%error, "Could not render expression editor");
+                false
+            }
+        }
+    }
+
+    fn destroy(&mut self) {
+        self.0.destroy();
+    }
+}
 
 fn new_code_editor() -> Box<QtCodeEditor> {
     Box::new(QtCodeEditor(Editor::new(String::new(), Vec::new()), None))
@@ -216,29 +251,15 @@ impl QtCodeEditor {
         let rect = self.0.caret_rect();
         [rect.left(), rect.top(), rect.width(), rect.height()]
     }
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &mut self,
-        pixels: &mut [u8],
-        width: i32,
-        height: i32,
-        stride: usize,
-        scale: f32,
-        dark: bool,
-    ) {
+    fn record(&mut self, width: u32, height: u32, scale: f32, dark: bool) -> Box<QtCodeCanvas> {
+        let canvas = Canvas::new([width, height]);
+        canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+        self.0
+            .viewport(width as f32 / scale, height as f32 / scale, dark);
         let ghost = self.1.as_mut().and_then(|inline| inline.ghost(&mut self.0));
-        if let Err(error) = self.0.draw_bitmap_styled(
-            pixels,
-            (width, height),
-            stride,
-            scale,
-            BitmapStyle {
-                dark,
-                order: PixelOrder::Bgra,
-                inline: ghost,
-            },
-        ) {
+        if let Err(error) = self.0.draw_with_inline(&canvas, ghost) {
             tracing::error!(%error, "Could not render expression editor");
         }
+        Box::new(QtCodeCanvas(canvas))
     }
 }

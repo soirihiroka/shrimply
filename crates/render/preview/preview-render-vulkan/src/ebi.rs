@@ -67,6 +67,7 @@ impl Output {
     ) -> Result<(Buffer, Region), String> {
         let key = frame.canvas_key(bounded);
         if let Some(output) = self.canvases.get(key.as_ref()) {
+            shrimply_profiling::increment("Vulkan rendering / Retained Ika canvases");
             return Ok(output);
         }
         let (buffer, region, submission) =

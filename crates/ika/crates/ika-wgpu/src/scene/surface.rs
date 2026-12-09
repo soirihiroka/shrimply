@@ -16,6 +16,16 @@ impl SurfacePresenter {
         preferred_formats: &[wgpu::TextureFormat],
         present_mode: wgpu::PresentMode,
     ) -> Result<Self, String> {
+        Self::with_alpha_mode(surface, adapter, preferred_formats, present_mode, None)
+    }
+
+    pub fn with_alpha_mode(
+        surface: wgpu::Surface<'static>,
+        adapter: &wgpu::Adapter,
+        preferred_formats: &[wgpu::TextureFormat],
+        present_mode: wgpu::PresentMode,
+        alpha_mode: Option<wgpu::CompositeAlphaMode>,
+    ) -> Result<Self, String> {
         let mut configuration = surface
             .get_default_config(adapter, 1, 1)
             .ok_or("WebGPU cannot present to this native surface")?;
@@ -28,6 +38,12 @@ impl SurfacePresenter {
         configuration.format = format;
         if capabilities.present_modes.contains(&present_mode) {
             configuration.present_mode = present_mode;
+        }
+        if let Some(mode) = alpha_mode {
+            if !capabilities.alpha_modes.contains(&mode) {
+                return Err("Native surface does not support the requested Ika alpha mode".into());
+            }
+            configuration.alpha_mode = mode;
         }
         Ok(Self {
             surface,

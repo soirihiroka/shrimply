@@ -8,14 +8,6 @@ import render_3d_ray;
 import render_3d_sampling;
 import render_3d_toon;
 
-public uint ground_light_sample_count(PbrSettings settings)
-{
-    uint requested = max(uint(settings.light_sampling_quality), 1u);
-    return settings.render_quality == RenderQuality::Interactive
-        ? min(requested, MINIMUM_VARIANCE_SAMPLES)
-        : requested;
-}
-
 public bool intersect_ground(
     Ground ground,
     float3 world_origin,
@@ -198,7 +190,7 @@ public float integrate_ground_shadow<T : IGroundShadowTracer>(
     SCENE_ARRAY_VIEW(SunLight, scene, sun_lights);
     SCENE_ARRAY_VIEW(PointLight, scene, point_lights);
 
-    uint sample_count = ground_light_sample_count(scene.pbr);
+    uint sample_count = scene.sampling.ground_light_samples;
     float total_illuminance = 0.0;
     float blocked_illuminance = 0.0;
     for (uint light_index = 0; light_index < scene.sun_light_count; ++light_index)

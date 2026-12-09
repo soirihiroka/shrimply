@@ -31,10 +31,19 @@ pub struct CanvasRenderer {
 
 impl CanvasRenderer {
     pub fn new() -> Result<Self, String> {
+        Self::with_alpha_mode(None)
+    }
+
+    pub fn transparent() -> Result<Self, String> {
+        Self::with_alpha_mode(Some(wgpu::CompositeAlphaMode::PreMultiplied))
+    }
+
+    fn with_alpha_mode(alpha_mode: Option<wgpu::CompositeAlphaMode>) -> Result<Self, String> {
         let layer = CAMetalLayer::new();
         GPU.with_borrow_mut(|shared| {
             if let Some(gpu) = shared {
-                return Self::for_layer(gpu, layer);
+                let surface = make_surface(&gpu.instance, &layer)?;
+                return Self::with_surface(surface, &gpu.adapter, layer, alpha_mode);
             }
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::METAL,
@@ -60,7 +69,7 @@ impl CanvasRenderer {
                 .map_err(|error| format!("create Ika Metal device: {error}"))?;
             let renderer = GpuRenderer::new(device.clone(), queue.clone(), FORMAT);
             ika::gpu::scene::set_shared_device(device.clone(), queue);
-            let window = Self::with_surface(surface, &adapter, layer)?;
+            let window = Self::with_surface(surface, &adapter, layer, alpha_mode)?;
             *shared = Some(Gpu {
                 instance,
                 adapter,
@@ -71,18 +80,19 @@ impl CanvasRenderer {
         })
     }
 
-    fn for_layer(gpu: &Gpu, layer: Retained<CAMetalLayer>) -> Result<Self, String> {
-        let surface = make_surface(&gpu.instance, &layer)?;
-        Self::with_surface(surface, &gpu.adapter, layer)
-    }
-
     fn with_surface(
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
         layer: Retained<CAMetalLayer>,
+        alpha_mode: Option<wgpu::CompositeAlphaMode>,
     ) -> Result<Self, String> {
-        let presenter =
-            SurfacePresenter::new(surface, adapter, &[FORMAT], wgpu::PresentMode::Fifo)?;
+        let presenter = SurfacePresenter::with_alpha_mode(
+            surface,
+            adapter,
+            &[FORMAT],
+            wgpu::PresentMode::Fifo,
+            alpha_mode,
+        )?;
         Ok(Self { presenter, layer })
     }
 
