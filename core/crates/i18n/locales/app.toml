@@ -1887,6 +1887,23 @@ id = "Pratinjau"
 pl = "Podgląd"
 ar = "معاينة"
 
+["No preview available"]
+en = "No preview available"
+es = "No hay vista previa disponible"
+fr = "Aucun aperçu disponible"
+de = "Keine Vorschau verfügbar"
+ja = "プレビューを表示できません"
+zh-CN = "无可用预览"
+zh-TW = "沒有可用的預覽"
+ko = "미리 보기를 사용할 수 없음"
+ru = "Предпросмотр недоступен"
+pt = "Pré-visualização indisponível"
+tr = "Önizleme kullanılamıyor"
+it = "Anteprima non disponibile"
+id = "Pratinjau tidak tersedia"
+pl = "Podgląd niedostępny"
+ar = "المعاينة غير متاحة"
+
 ["Project Name"]
 en = "Project Name"
 es = "Nombre del proyecto"

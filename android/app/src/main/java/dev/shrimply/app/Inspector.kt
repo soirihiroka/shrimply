@@ -210,7 +210,7 @@ internal fun Inspector(timeline: TimelineSession, document: JSONObject?, enabled
                         Icon(iconVector("info-outline-symbolic"), tr("Info"), Modifier.size(16.dp))
                     }
                 }
-                if (showInfo) SettingsDialog({ showInfo = false }, maxWidth = 540.dp, heading = {
+                if (showInfo) SettingsDialog({ showInfo = false }, modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(.94f), heading = {
                     Text(tr("Info"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 }) {
                     rows(Modifier.fillMaxWidth().weight(1f, fill = false))

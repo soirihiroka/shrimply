@@ -6,12 +6,13 @@ use std::sync::{
 
 use shrimply_audio_engine::waveform;
 use shrimply_editor_state::{player_state, preferences};
-use shrimply_preview_render_core::{CaptureTarget, capture::RgbaFrame};
+use shrimply_preview_render_core::CaptureTarget;
 use shrimply_project_document::project::{AudioItem, ItemRef, Project, Time, history_revision};
 
 use crate::{InspectorController, InspectorTarget, info::metadata::Thumbnail};
 
 pub const CATEGORY: &str = "preview";
+const THUMBNAIL_MAX_EDGE: u32 = 480;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Preview {
@@ -172,7 +173,7 @@ impl Source {
             }
             Some(ItemRef::Audio(item)) if waveform::supports(item) => Self::Audio(
                 Box::new(item.clone()),
-                waveform::chunks_per_second(project.frame_rate),
+                waveform::chunks_per_second(project.fps),
             ),
             Some(ItemRef::Caption(item)) if !item.text.is_empty() => {
                 Self::Ready(Preview::Text(item.text.clone()))
@@ -192,11 +193,23 @@ impl Source {
         match self {
             Self::Ready(_) => unreachable!("ready inspector preview"),
             Self::Visual(project, position, target) => {
-                let frame =
-                    render_visual(&project, position, target, maximum_decoders, &cancelled)?;
+                #[cfg(target_os = "macos")]
+                let frame = shrimply_preview_render_metal::render_target_rgba(
+                    &project,
+                    position,
+                    Some(target),
+                    maximum_decoders,
+                    &cancelled,
+                )?;
+                #[cfg(not(target_os = "macos"))]
+                let frame = {
+                    let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
+                    compositor.set_decoder_limit(maximum_decoders);
+                    compositor.render_rgba(&project, position, Some(target), &cancelled)?
+                };
                 let size = [frame.width as u32, frame.height as u32];
                 let raster = ika::image::Raster::from_rgba8(size, frame.pixels)?;
-                let size = panko_geometry::fit_pixel_dimensions(size, 480);
+                let size = panko_geometry::fit_pixel_dimensions(size, THUMBNAIL_MAX_EDGE);
                 let pixels = raster.resize_linear(size)?.rgba8()?;
                 Thumbnail::new(size[0], size[1], &pixels)
             }
@@ -206,29 +219,6 @@ impl Source {
                 waveform_thumbnail(peaks)
             }
         }
-    }
-}
-
-fn render_visual(
-    project: &Project,
-    position: Time,
-    target: CaptureTarget,
-    maximum_decoders: usize,
-    cancelled: &AtomicBool,
-) -> Result<RgbaFrame, String> {
-    #[cfg(target_os = "macos")]
-    return shrimply_preview_render_metal::render_target_rgba(
-        project,
-        position,
-        Some(target),
-        maximum_decoders,
-        cancelled,
-    );
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut compositor = shrimply_preview_render_vulkan::Compositor::new()?;
-        compositor.set_decoder_limit(maximum_decoders);
-        compositor.render_rgba(project, position, Some(target), cancelled)
     }
 }
 

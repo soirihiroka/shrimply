@@ -45,15 +45,6 @@ fn render_generated(
 }
 
 /// Accurate frame capture with cooperative cancellation between GPU polls.
-pub fn render_png_cancelable(
-    project: &Project,
-    time: Time,
-    maximum_decoders: usize,
-    cancelled: &AtomicBool,
-) -> Result<Vec<u8>, String> {
-    render_target_rgba(project, time, None, maximum_decoders, cancelled)?.png()
-}
-
 pub fn render_target_rgba(
     project: &Project,
     time: Time,

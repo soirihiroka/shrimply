@@ -760,58 +760,58 @@ internal fun CategorySettingsDialog(
             TextButton({ action(it) }, enabled = it.optBoolean("enabled", true)) { Text(it.getString("label")) }
         }
     }) {
-                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    val wide = maxWidth >= 520.dp
-                    val showingResults = !query.isNullOrBlank() && document != null
-                    val navigation: @Composable (Modifier) -> Unit = { modifier ->
-                        Column(modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                            if (showingResults && document != null) {
-                                CategorySearchResults(document, true) { result ->
-                                    selected = result.getString("category")
-                                    target = result
-                                    if (!wide) query = null
-                                }
-                            } else {
-                                pages.forEach { page ->
-                                    val active = page == current
-                                    SettingsRow(page.getString("label"),
-                                        modifier = Modifier.selectable(active, role = Role.Tab) {
-                                            selected = page.getString("id")
-                                            target = null
-                                        },
-                                        leading = { SettingsIcon(page) })
-                                }
-                            }
+        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            val wide = maxWidth >= 520.dp
+            val showingResults = !query.isNullOrBlank() && document != null
+            val navigation: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    if (showingResults && document != null) {
+                        CategorySearchResults(document, true) { result ->
+                            selected = result.getString("category")
+                            target = result
+                            if (!wide) query = null
                         }
-                    }
-                    val details: @Composable (Modifier) -> Unit = { modifier ->
-                        if (current != null) key(current.getString("id")) {
-                            content(current.getString("id"), current, target, modifier)
+                    } else {
+                        pages.forEach { page ->
+                            val active = page == current
+                            SettingsRow(page.getString("label"),
+                                modifier = Modifier.selectable(active, role = Role.Tab) {
+                                    selected = page.getString("id")
+                                    target = null
+                                },
+                                leading = { SettingsIcon(page) })
                         }
-                    }
-                    if (wide) Row {
-                        navigation(Modifier.width(220.dp))
-                        details(Modifier.weight(1f))
-                    } else if (showingResults) {
-                        navigation(Modifier.fillMaxWidth())
-                    } else Column {
-                        var categoriesOpen by remember { mutableStateOf(false) }
-                        Box {
-                            TextButton({ categoriesOpen = true }, enabled = current != null) { Text(current?.optString("label").orEmpty()) }
-                            DropdownMenu(categoriesOpen, { categoriesOpen = false }) {
-                                pages.forEach { page ->
-                                    DropdownMenuItem(text = { Text(page.getString("label")) }, onClick = {
-                                        selected = page.getString("id")
-                                        target = null
-                                        categoriesOpen = false
-                                    })
-                                }
-                            }
-                        }
-                        details(Modifier.fillMaxWidth().weight(1f, fill = false))
                     }
                 }
+            }
+            val details: @Composable (Modifier) -> Unit = { modifier ->
+                if (current != null) key(current.getString("id")) {
+                    content(current.getString("id"), current, target, modifier)
+                }
+            }
+            if (wide) Row {
+                navigation(Modifier.width(220.dp))
+                details(Modifier.weight(1f))
+            } else if (showingResults) {
+                navigation(Modifier.fillMaxWidth())
+            } else Column {
+                var categoriesOpen by remember { mutableStateOf(false) }
+                Box {
+                    TextButton({ categoriesOpen = true }, enabled = current != null) { Text(current?.optString("label").orEmpty()) }
+                    DropdownMenu(categoriesOpen, { categoriesOpen = false }) {
+                        pages.forEach { page ->
+                            DropdownMenuItem(text = { Text(page.getString("label")) }, onClick = {
+                                selected = page.getString("id")
+                                target = null
+                                categoriesOpen = false
+                            })
+                        }
+                    }
+                }
+                details(Modifier.fillMaxWidth().weight(1f, fill = false))
+            }
+        }
     }
 }
 
@@ -820,12 +820,12 @@ internal fun SettingsDialog(
     dismiss: () -> Unit,
     close: () -> Unit = dismiss,
     closeLabel: String = tr("Close"),
-    maxWidth: androidx.compose.ui.unit.Dp = 900.dp,
+    modifier: Modifier = Modifier.fillMaxWidth(.94f).widthIn(max = 900.dp),
     heading: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     androidx.compose.ui.window.Dialog(dismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = maxWidth).fillMaxWidth(.94f).heightIn(max = 680.dp),
+        Surface(modifier.heightIn(max = 680.dp),
             shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
