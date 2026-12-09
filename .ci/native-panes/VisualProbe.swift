@@ -1,14 +1,9 @@
 import AppKit
 
 @MainActor
-final class FadeView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let color = NSColor.windowBackgroundColor
-        NSGradient(starting: color.withAlphaComponent(0), ending: color.withAlphaComponent(1))!.draw(in: bounds, angle: 90)
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+final class FileRows: NSView {
+    override var isFlipped: Bool { true }
 }
-
 @main
 struct Main {
     static func main() throws {
@@ -66,56 +61,55 @@ struct Main {
             wait()
         }
         let files = makeWindow(.editor, title: "Files", size: NSSize(width: 420, height: 460), minimum: .zero)
-        let pane = files.contentView!
-        let scroll = NSScrollView(frame: pane.bounds)
-        scroll.autoresizingMask = [.width, .height]
+        let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        let rows = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
-        for n in 0..<26 {
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy
+        let rows = FileRows(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        rows.autoresizingMask = [.width]
+        for n in 0..<27 {
             let row = NSTextField(labelWithString: "♪  Media file \(n).opus")
-            row.frame = NSRect(x: 16, y: 815 - 31 * n, width: 388, height: 26)
+            row.frame = NSRect(x: 16, y: 6 + 32 * n, width: 370, height: 28)
             rows.addSubview(row)
         }
         scroll.documentView = rows
-        pane.addSubview(scroll)
-        let fade = FadeView(frame: NSRect(x: 0, y: pane.bounds.height - 44, width: pane.bounds.width, height: 44))
-        fade.autoresizingMask = [.width, .minYMargin]
-        pane.addSubview(fade)
-        let field = NSSearchField(frame: NSRect(x: 6, y: 0, width: 358, height: 28))
+        let field = NSSearchField()
         field.placeholderString = "Search files"
-        field.drawsBackground = false
-        field.autoresizingMask = [.width, .height]
-        let wrapper = NSView(frame: NSRect(x: 0, y: 0, width: 368, height: 28))
-        wrapper.addSubview(field)
-        let searchFrame = NSRect(x: 8, y: pane.bounds.height - 34, width: 368, height: 28)
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: searchFrame)
-            glass.cornerRadius = 14
-            glass.contentView = wrapper
-            pane.addSubview(glass)
-        } else {
-            let glass = NSVisualEffectView(frame: searchFrame)
-            glass.blendingMode = .withinWindow
-            glass.material = .popover
-            glass.wantsLayer = true
-            glass.layer?.cornerRadius = 14
-            glass.layer?.masksToBounds = true
-            glass.addSubview(wrapper)
-            pane.addSubview(glass)
-        }
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add to Media Bin")!, target: nil, action: nil)
-        add.frame = NSRect(x: 384, y: pane.bounds.height - 34, width: 28, height: 28)
-        if #available(macOS 26.0, *) { add.bezelStyle = .glass }
-        pane.addSubview(add)
+        add.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        add.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let pane = Unmanaged<NSView>.fromOpaque(makeFilesPane(pointer(scroll), pointer(field), pointer(add))).takeRetainedValue()
+        files.contentView = pane
         files.center()
         files.makeKeyAndOrderFront(nil)
         wait()
+        pane.layoutSubtreeIfNeeded()
+        let clip = scroll.contentView
+        let scroller = scroll.verticalScroller!
+        let header = field.convert(field.bounds, to: pane)
+        let track = scroller.convert(scroller.bounds, to: pane)
+        print("Files header \(header), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
+        precondition(header.height > 20 && header.width > 250)
+        precondition(track.maxY <= header.minY + 1, "Scroll track overlaps the header")
+        func go(_ y: Double) {
+            var requested = clip.bounds
+            requested.origin.y = y
+            clip.scroll(to: clip.constrainBoundsRect(requested).origin)
+            scroll.reflectScrolledClipView(clip)
+            wait()
+        }
+        go(-rows.bounds.height)
+        print("Top endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
+        precondition(scroller.doubleValue < 0.01)
         try capture(files, "files-top")
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: 375))
-        scroll.reflectScrolledClipView(scroll.contentView)
-        wait()
+        go(180)
+        precondition(scroller.doubleValue > 0 && scroller.doubleValue < 1)
         try capture(files, "files-scrolled")
+        go(rows.bounds.height)
+        print("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
+        precondition(scroller.doubleValue > 0.99)
+        precondition(abs(scroll.documentVisibleRect.maxY - rows.bounds.maxY) <= 1, "The range must finish after the final file")
     }
 
     static func pointer(_ object: AnyObject) -> UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()) }

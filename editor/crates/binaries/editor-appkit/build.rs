@@ -20,8 +20,9 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    const SOURCES: [&str; 4] = [
+    const SOURCES: [&str; 5] = [
         "src/macos/about.swift",
+        "src/macos/files_pane.swift",
         "src/macos/project_creation.swift",
         "src/macos/settings_form.swift",
         "src/macos/window_chrome.swift",

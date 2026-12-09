@@ -18,7 +18,7 @@ mod tts;
 
 use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSStackView, NSView};
+use objc2_app_kit::{NSButton, NSScrollView, NSSearchField, NSStackView, NSView};
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets};
 use shrimply_components_appkit::{
     InspectorCard, ScrollingColumn, Switch, Tab, Tabs, ViewHost, column_append_intrinsic,
@@ -37,6 +37,14 @@ use std::rc::Rc;
 const CONTENT_SPACING: f64 = 10.0;
 const CONTENT_INSET: f64 = 12.0;
 const CONTROL_SPACING: f64 = 8.0;
+
+unsafe extern "C" {
+    fn shrimply_files_pane(
+        scroll: *const NSScrollView,
+        search: *const NSSearchField,
+        add: *const NSButton,
+    ) -> *mut NSView;
+}
 
 pub struct Inspector {
     _focus_monitor: focus::FocusMonitor,
@@ -397,16 +405,15 @@ impl State {
     ) -> Retained<NSView> {
         use block2::RcBlock;
         use objc2::MainThreadOnly;
-        use objc2::runtime::{AnyClass, Bool};
+        use objc2::runtime::Bool;
         use objc2_app_kit::{
-            NSBezelStyle, NSCellImagePosition, NSColor, NSImage, NSImageView,
-            NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired,
-            NSLineBreakMode, NSMenu, NSTextAlignment, NSTextField,
+            NSCellImagePosition, NSColor, NSImage, NSImageView, NSLayoutConstraintOrientation,
+            NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
+            NSTextAlignment, NSTextField,
         };
         use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
         use shrimply_components_appkit::{
-            ActionButton, EffectRole, EffectView, attach_menu, column_append, row_stack,
-            scroll_edge_fade, search_field, sized_symbol,
+            ActionButton, attach_menu, column_append, row_stack, search_field, sized_symbol,
         };
         use shrimply_i18n::text;
 
@@ -428,10 +435,7 @@ impl State {
             .retain(files.iter().map(|file| file.path.as_str()));
         let drop = media_drop::MediaDrop::new(context.clone(), self.media_selection.clone(), mtm);
         self.media_drop.replace(Weak::new(&*drop));
-        let toolbar = row_stack(8.0, mtm);
         let column = column_stack(2.0, mtm);
-        let top_space = NSView::new(mtm);
-        column_append_intrinsic(&column, &top_space);
         column.setDetachesHiddenViews(true);
         for file in files {
             let row = row_stack(8.0, mtm);
@@ -539,26 +543,6 @@ impl State {
         };
         filter(query.clone());
         let search = search_field(&query, &text("Search files"), filter, mtm);
-        search.setDrawsBackground(false);
-        let search = inset(
-            &search,
-            NSEdgeInsets {
-                top: 0.0,
-                left: 6.0,
-                bottom: 0.0,
-                right: 6.0,
-            },
-            mtm,
-        );
-        let glass = EffectView::new(NSRect::ZERO, EffectRole::Toolbar, mtm);
-        glass.set_corner_radius(14.0);
-        glass.set_content_view(Some(&search));
-        let glass = glass.view();
-        glass.setContentHuggingPriority_forOrientation(
-            NSLayoutPriorityDefaultLow,
-            NSLayoutConstraintOrientation::Horizontal,
-        );
-        toolbar.addArrangedSubview(glass);
         let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),
@@ -580,29 +564,13 @@ impl State {
             },
             mtm,
         );
-        add.view().setBordered(true);
-        add.view()
-            .setBezelStyle(if AnyClass::get(c"NSGlassEffectView").is_some() {
-                NSBezelStyle::Glass
-            } else {
-                NSBezelStyle::Push
-            });
-        toolbar.addArrangedSubview(add.view());
-        glass
-            .heightAnchor()
-            .constraintEqualToAnchor(&add.view().heightAnchor())
-            .setActive(true);
-        let horizontal_inset = NSEdgeInsets {
-            top: 0.0,
-            left: CONTENT_INSET,
-            bottom: 0.0,
-            right: CONTENT_INSET,
-        };
         let files = inset(
             &column,
             NSEdgeInsets {
+                top: 0.0,
+                left: CONTENT_INSET,
                 bottom: CONTENT_INSET,
-                ..horizontal_inset
+                right: CONTENT_INSET,
             },
             mtm,
         );
@@ -613,44 +581,10 @@ impl State {
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
-        self.visible_scroll.replace(Some(scroll.clone()));
-        let pane = inset(
-            scroll.view(),
-            NSEdgeInsets {
-                top: 0.0,
-                left: 0.0,
-                bottom: 0.0,
-                right: 0.0,
-            },
-            mtm,
-        );
-        let fade = scroll_edge_fade(mtm);
-        for overlay in [&*fade, &toolbar] {
-            overlay.setTranslatesAutoresizingMaskIntoConstraints(false);
-            pane.addSubview(overlay);
-        }
-        for constraint in [
-            fade.leadingAnchor()
-                .constraintEqualToAnchor(&pane.leadingAnchor()),
-            fade.trailingAnchor()
-                .constraintEqualToAnchor(&pane.trailingAnchor()),
-            fade.topAnchor().constraintEqualToAnchor(&pane.topAnchor()),
-            fade.bottomAnchor()
-                .constraintEqualToAnchor_constant(&toolbar.bottomAnchor(), 10.0),
-            toolbar
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&pane.leadingAnchor(), 8.0),
-            pane.trailingAnchor()
-                .constraintEqualToAnchor_constant(&toolbar.trailingAnchor(), 8.0),
-            toolbar
-                .topAnchor()
-                .constraintEqualToAnchor_constant(&pane.topAnchor(), 6.0),
-            top_space
-                .heightAnchor()
-                .constraintEqualToAnchor_constant(&toolbar.heightAnchor(), 12.0),
-        ] {
-            constraint.setActive(true);
-        }
+        let pane =
+            unsafe { Retained::from_raw(shrimply_files_pane(scroll.view(), &*search, add.view())) }
+                .expect("create native Files pane");
+        self.visible_scroll.replace(Some(scroll));
         column_append(&drop, &pane);
         drop.into_super().into_super()
     }
