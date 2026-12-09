@@ -11,6 +11,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
     time::Instant,
@@ -174,10 +175,12 @@ struct Batch {
     requests: Vec<Request>,
     reduced_raw: bool,
 }
+type Frames = HashMap<Key, (Request, Frame)>;
+
 struct Completed {
     epoch: u64,
     generation: u64,
-    frames: Result<HashMap<Key, (Request, Frame)>, String>,
+    frames: Result<Frames, String>,
 }
 #[derive(Default)]
 struct Slots {
@@ -202,7 +205,7 @@ pub struct Media {
     pub(super) reduced_raw: bool,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
-    frames: HashMap<Key, (Request, Frame)>,
+    frames: Frames,
     requested: Vec<Request>,
     revision: u64,
     error: Option<String>,
@@ -486,6 +489,7 @@ struct Cached {
 
 fn worker(shared: Arc<Shared>) {
     let mut cache = HashMap::<Key, Cached>::new();
+    let mut secondary: Option<DecodeLane> = None;
     let mut epoch = 0;
     let mut decoder_limit = usize::MAX;
     loop {
@@ -512,6 +516,11 @@ fn worker(shared: Arc<Shared>) {
                 .filter(|batch| batch.epoch == current_epoch);
             slots.working = batch.is_some();
             drop(slots);
+            if (current_epoch != epoch || maximum.is_some())
+                && let Some(lane) = &mut secondary
+            {
+                lane.clear();
+            }
             if current_epoch != epoch {
                 cache.clear();
                 epoch = current_epoch;
@@ -525,64 +534,63 @@ fn worker(shared: Arc<Shared>) {
             };
             batch
         };
-        let active: HashSet<_> = batch.requests.iter().map(|request| &request.id).collect();
-        // Retain one inactive RAW worker across timeline gaps.
-        let warm_raw = cache
+        let continuous = batch
+            .requests
             .iter()
-            .filter(|(id, entry)| {
-                !active.contains(*id) && entry.decoder.is_some() && entry.source.is_raw_video()
-            })
-            .max_by_key(|(_, entry)| entry.last_used)
-            .map(|(id, _)| id.clone());
-        cache.retain(|id, entry| {
-            if active.contains(id) {
-                return true;
-            }
-            if Some(id) == warm_raw.as_ref() {
-                entry.frame = None;
-                entry
-                    .decoder
-                    .as_mut()
-                    .expect("warm RAW decoder")
-                    .discard_frames();
-                return true;
-            }
-            false
-        });
-        let mut frames = HashMap::new();
-        let result = batch.requests.iter().try_for_each(|request| {
-            if shared.epoch.load(Ordering::Relaxed) != epoch
-                || shared.generation.load(Ordering::Relaxed) != batch.generation
-            {
-                return Err("preview request cancelled".into());
-            }
-            let frame =
-                load(request, &mut cache, &shared, &batch, decoder_limit).map_err(|error| {
-                    format!(
-                        "Could not render {}: {error}",
-                        request.source.file.path().display()
-                    )
-                })?;
-            frames.insert(request.id.clone(), (request.clone(), frame));
-            Ok(())
-        });
+            .any(|request| request.accuracy.continuous_playback());
+        let mut batch = batch;
+        let parallel = if decoder_limit > 1 {
+            let previous = secondary.as_ref().and_then(|lane| lane.source.as_ref());
+            let mut videos = batch.requests.iter().enumerate().filter(|(_, request)| {
+                request.source.kind == Kind::Video && !request.source.is_raw_video()
+            });
+            let first = videos.next();
+            let second = videos.next();
+            first
+                .into_iter()
+                .chain(second)
+                .chain(videos)
+                .find(|(_, request)| Some(&request.id) == previous)
+                .or(second)
+                .map(|(index, _)| index)
+        } else {
+            None
+        };
+        if let Some(index) = parallel {
+            shrimply_profiling::increment("Video media / Concurrent decode batches");
+            let request = batch.requests.remove(index);
+            cache.remove(&request.id);
+            trim_decoders(&mut cache, decoder_limit - 1);
+            let lane = secondary.get_or_insert_with(|| DecodeLane::new(shared.clone()));
+            lane.source = Some(request.id.clone());
+            lane.send(Some(Batch {
+                requests: vec![request],
+                ..batch
+            }));
+        } else if let Some(lane) = &mut secondary {
+            lane.clear();
+        }
+        let primary_limit = decoder_limit - usize::from(parallel.is_some());
+        let mut result = decode_batch(&batch, &mut cache, &shared, primary_limit);
+        if parallel.is_some() {
+            let other = secondary.as_ref().expect("active second decoder").receive();
+            result = result.and_then(|mut frames| {
+                frames.extend(other?);
+                Ok(frames)
+            });
+        }
         let mut slots = shared.slots.lock().expect("preview media slots poisoned");
         slots.working = false;
         let wake = if shared.epoch.load(Ordering::Relaxed) == epoch
             && shared.generation.load(Ordering::Relaxed) == batch.generation
         {
-            if slots.completed.is_some()
-                && batch
-                    .requests
-                    .iter()
-                    .any(|request| request.accuracy.continuous_playback())
-            {
+            if continuous && slots.completed.is_some() {
                 shrimply_profiling::increment("Video media / Completed playback batches replaced");
             }
             slots.completed = Some(Completed {
                 epoch,
                 generation: batch.generation,
-                frames: result.map(|()| frames),
+                frames: result,
             });
             slots.source_waker.clone()
         } else {
@@ -593,6 +601,109 @@ fn worker(shared: Arc<Shared>) {
             wake();
         }
     }
+}
+
+// Decode a second independent surface concurrently without moving any codec
+// context between threads. Each batch still publishes one coherent set of frames.
+struct DecodeLane {
+    source: Option<Key>,
+    jobs: Sender<Option<Batch>>,
+    results: Receiver<Result<Frames, String>>,
+}
+
+impl DecodeLane {
+    fn new(shared: Arc<Shared>) -> Self {
+        let (jobs, receive) = mpsc::channel();
+        let (send, results) = mpsc::channel();
+        thread::Builder::new()
+            .name("preview-media-second".into())
+            .spawn(move || {
+                let mut cache = HashMap::new();
+                while let Ok(batch) = receive.recv() {
+                    let result = if let Some(batch) = batch {
+                        decode_batch(&batch, &mut cache, &shared, 1)
+                    } else {
+                        cache.clear();
+                        Ok(Frames::new())
+                    };
+                    if send.send(result).is_err() {
+                        return;
+                    }
+                }
+            })
+            .expect("start second preview decoder");
+        Self {
+            source: None,
+            jobs,
+            results,
+        }
+    }
+
+    fn send(&self, batch: Option<Batch>) {
+        self.jobs
+            .send(batch)
+            .expect("second preview decoder stopped");
+    }
+
+    fn receive(&self) -> Result<Frames, String> {
+        self.results.recv().expect("second preview decoder stopped")
+    }
+
+    fn clear(&mut self) {
+        if self.source.take().is_some() {
+            self.send(None);
+            self.receive().expect("clear second preview decoder");
+        }
+    }
+}
+
+fn decode_batch(
+    batch: &Batch,
+    cache: &mut HashMap<Key, Cached>,
+    shared: &Shared,
+    decoder_limit: usize,
+) -> Result<Frames, String> {
+    let active: HashSet<_> = batch.requests.iter().map(|request| &request.id).collect();
+    // Retain one inactive RAW worker across timeline gaps.
+    let warm_raw = cache
+        .iter()
+        .filter(|(id, entry)| {
+            !active.contains(*id) && entry.decoder.is_some() && entry.source.is_raw_video()
+        })
+        .max_by_key(|(_, entry)| entry.last_used)
+        .map(|(id, _)| id.clone());
+    cache.retain(|id, entry| {
+        if active.contains(id) {
+            return true;
+        }
+        if Some(id) == warm_raw.as_ref() {
+            entry.frame = None;
+            entry
+                .decoder
+                .as_mut()
+                .expect("warm RAW decoder")
+                .discard_frames();
+            return true;
+        }
+        false
+    });
+    let mut frames = HashMap::new();
+    let result = batch.requests.iter().try_for_each(|request| {
+        if shared.epoch.load(Ordering::Relaxed) != batch.epoch
+            || shared.generation.load(Ordering::Relaxed) != batch.generation
+        {
+            return Err("preview request cancelled".into());
+        }
+        let frame = load(request, cache, shared, batch, decoder_limit).map_err(|error| {
+            format!(
+                "Could not render {}: {error}",
+                request.source.file.path().display()
+            )
+        })?;
+        frames.insert(request.id.clone(), (request.clone(), frame));
+        Ok(())
+    });
+    result.map(|()| frames)
 }
 
 // RAW workers do not allocate from the temporal hardware decoder pool.
