@@ -9,6 +9,12 @@ pub struct ImportedFrame {
     source: Arc<VideoFrame>,
 }
 
+impl ImportedFrame {
+    pub fn completed(&self) -> Result<bool, String> {
+        self.submission.completed()
+    }
+}
+
 impl GpuFrame for ImportedFrame {
     type Context = Renderer;
 

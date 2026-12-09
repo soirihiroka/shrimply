@@ -218,13 +218,13 @@ impl Preview {
                 slot.as_mut().expect("allocated Android video input")
             }
         };
-        slot.release(gpu.device(), gpu.queue())?;
-        self.native
+        let ready = slot.release(gpu.device(), gpu.queue())?;
+        let ready = self
+            .native
             .as_mut()
             .expect("initialized Android Vulkan transfer")
-            .copy_buffer_to_hardware(&video.buffer, &slot.buffer)?
-            .wait()?;
-        slot.acquire(gpu.device(), gpu.queue())?;
+            .copy_buffer_to_hardware(&video.buffer, &slot.buffer, ready)?;
+        slot.acquire(gpu.device(), gpu.queue(), ready)?;
         self.active_slot = next;
         self.uploaded = Some(video.clone());
         Ok(())

@@ -5,15 +5,25 @@ use ffmpeg_next as ffmpeg;
 pub use shrimply_video_codec::HardwareDevice;
 use shrimply_video_codec::{DecoderOptions, VideoDecoder};
 
+#[cfg(target_os = "android")]
+type AndroidPoolFactory = dyn Fn(
+        &ffmpeg::codec::Parameters,
+    ) -> Result<Arc<shrimply_visual_frame::android::AndroidFramePool>, String>
+    + Send
+    + Sync;
+
 #[derive(Clone)]
 pub enum DecoderBackend {
     Software,
     Hardware(HardwareDevice),
     #[cfg(target_os = "android")]
-    Android {
-        device: HardwareDevice,
-        pool: Arc<shrimply_visual_frame::android::AndroidFramePool>,
-    },
+    Android(Arc<AndroidPoolFactory>),
+}
+
+pub(crate) struct OpenedDecoder {
+    pub decoder: VideoDecoder,
+    #[cfg(target_os = "android")]
+    pub android_pool: Option<Arc<shrimply_visual_frame::android::AndroidFramePool>>,
 }
 
 impl DecoderBackend {
@@ -47,8 +57,10 @@ impl DecoderBackend {
         time_base: ffmpeg::Rational,
         max_pixels: Option<i64>,
         prefer_hardware: bool,
-    ) -> Result<VideoDecoder, String> {
-        DecoderOptions {
+    ) -> Result<OpenedDecoder, String> {
+        #[cfg(target_os = "android")]
+        let mut android_pool = None;
+        let decoder = DecoderOptions {
             parameters,
             time_base,
             max_pixels,
@@ -57,13 +69,21 @@ impl DecoderBackend {
         .open(|| {
             Ok(match self {
                 Self::Software => None,
-                Self::Hardware(device) => Some(device),
+                Self::Hardware(device) => Some(device.clone()),
                 #[cfg(target_os = "android")]
-                Self::Android { device, pool } => {
+                Self::Android(create_pool) => {
+                    let pool = create_pool(parameters)?;
+                    let device = crate::android::mediacodec_device(&pool)?;
                     pool.claim_decoder()?;
+                    android_pool = Some(pool);
                     Some(device)
                 }
             })
+        })?;
+        Ok(OpenedDecoder {
+            decoder,
+            #[cfg(target_os = "android")]
+            android_pool,
         })
     }
 }

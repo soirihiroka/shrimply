@@ -38,7 +38,7 @@ pub(super) struct Pending {
     loading: bool,
     contains_live_input: bool,
     audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
-    frame: shrimply_render_metal::Frame,
+    buffer: shrimply_render_metal::Buffer,
     texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     width: u32,
     height: u32,
@@ -49,13 +49,11 @@ pub(super) struct Pending {
 impl Pending {
     pub(super) fn completed(&self) -> Result<bool, String> {
         objc2::rc::autoreleasepool(|_| {
-            let effects_ready = self
-                .effect_submissions
+            self.effect_submissions
                 .iter()
                 .try_fold(true, |ready, submission| {
                     submission.completed().map(|complete| ready && complete)
-                })?;
-            Ok(effects_ready && self.frame.completed()?)
+                })
         })
     }
 
@@ -73,10 +71,9 @@ impl Pending {
         super::Frame,
         shrimply_preview_render_core::FrameAudioAnalysis,
     ) {
-        let (buffer, _submission) = self.frame.into_parts();
         (
             super::Frame {
-                buffer,
+                buffer: self.buffer,
                 texture: self.texture.expect("Metal preview frame texture"),
                 size: (self.width, self.height),
                 contains_live_input: self.contains_live_input,
@@ -356,13 +353,12 @@ impl Compositor {
                     } else if let Some(proxy) = self.sam2_proxy_buffer.take() {
                         self.sam2_proxy_ready = Some(proxy.copy_bytes());
                     }
-                    let (buffer, _submission) = pending.frame.into_parts();
                     self.presented = Some(Presented {
                         request_id: pending.request_id,
                         time: pending.time,
                         accuracy: pending.accuracy,
                         loading: pending.loading,
-                        buffer,
+                        buffer: pending.buffer,
                         size: (pending.width, pending.height),
                     });
                 }
@@ -433,29 +429,32 @@ impl Compositor {
         )?;
         self.layered_sources
             .retain(|key, _| self.used_layered_sources.contains(key));
-        let Some(layers) = rendered else {
+        let Some(mut layers) = rendered else {
             self.deferred_submissions.append(&mut effect_submissions);
             self.queued = Some((request_id, plan));
             return Ok(None);
         };
         effect_submissions.append(&mut self.deferred_submissions);
         self.retain_used_sources(&used_manim);
-        let frame = self
-            .compute
-            .as_mut()
-            .expect("initialized Metal compositor")
-            .composite_buffers(
-                &layers,
-                plan.width,
-                plan.height,
-                u32::from(self.background_alpha) << 24,
-            )?;
+        let compute = self.compute.as_mut().expect("initialized Metal compositor");
+        let buffer =
+            if display && shrimply_preview_render_core::math::unmodified_video(&plan).is_some() {
+                layers.swap_remove(0).1
+            } else {
+                let (buffer, submission) = compute
+                    .composite_buffers(
+                        &layers,
+                        plan.width,
+                        plan.height,
+                        u32::from(self.background_alpha) << 24,
+                    )?
+                    .into_parts();
+                effect_submissions.push(submission);
+                buffer
+            };
         let texture = if display {
-            let (texture, presentation) = self
-                .compute
-                .as_ref()
-                .expect("initialized Metal compositor")
-                .presentation_texture(&frame, (plan.width, plan.height))?;
+            let (texture, presentation) =
+                compute.presentation_texture(&buffer, (plan.width, plan.height))?;
             effect_submissions.push(presentation);
             Some(texture)
         } else {
@@ -468,7 +467,7 @@ impl Compositor {
             loading: plan.loading,
             contains_live_input: plan.contains_live_input,
             audio_analysis: plan.audio_analysis,
-            frame,
+            buffer,
             texture,
             width: plan.width,
             height: plan.height,
@@ -737,7 +736,7 @@ impl Compositor {
                 continue;
             }
             let renderer = self.compute.as_mut().expect("initialized Metal compositor");
-            layers.push(super::effects::apply_layer(
+            let (mut parameters, buffer) = super::effects::apply_layer(
                 renderer,
                 layer,
                 (parameters, buffer),
@@ -749,7 +748,11 @@ impl Compositor {
                     sam2_proxy: &mut self.sam2_proxy_buffer,
                 },
                 effect_submissions,
-            )?);
+            )?;
+            if matches!(layer.source, Source::Video(_)) && !layer.has_effects() {
+                parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
+            }
+            layers.push((parameters, buffer));
         }
         Ok(Some(layers))
     }

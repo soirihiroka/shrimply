@@ -411,6 +411,10 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
     if [frame.1.native().width(), frame.1.native().height()] != request.source.metadata.coded_size {
         return Err("video changed coded dimensions during playback".into());
     }
+    #[cfg(target_os = "android")]
+    if frame.1.native().format() == ffmpeg_next::format::Pixel::MEDIACODEC {
+        frame.1.prepare_android(|| request.control.superseded())?;
+    }
     if let Some(cached) = session
         .cached
         .as_ref()
