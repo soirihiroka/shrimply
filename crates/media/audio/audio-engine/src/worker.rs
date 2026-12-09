@@ -12,7 +12,7 @@ use shrimply_project_document::project::{
     Project, default_playback_speed, fraction_denominator, fraction_numerator,
 };
 
-use super::output::{self, OutputState, PlaybackWindow, Transport};
+use super::output::{self, OutputState, Transport};
 use super::streaming::{self, AudioRenderSession, AudioSourceKey};
 
 const CHUNK_MS: u64 = 80;

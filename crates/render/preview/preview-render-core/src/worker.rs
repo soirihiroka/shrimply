@@ -696,7 +696,7 @@ pub fn run_gpu_worker<C, F>(
             });
         }
         for update in compositor.take_manim_updates() {
-            if channels.event_tx.send(VideoEvent::Manim(update)).is_err() {
+            if !channels.event_tx.send(VideoEvent::Manim(update)) {
                 return;
             }
         }

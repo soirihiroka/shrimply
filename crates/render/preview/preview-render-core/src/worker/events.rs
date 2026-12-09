@@ -2,22 +2,8 @@ use std::sync::{Arc, Mutex, mpsc};
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-enum Message<T> {
-    Ordered(T),
-    PreviewReady,
-}
-
-impl<T> Message<T> {
-    fn ordered(self) -> T {
-        let Self::Ordered(event) = self else {
-            unreachable!("an ordered send cannot return a preview notification");
-        };
-        event
-    }
-}
-
 pub struct EventSender<T> {
-    sender: mpsc::SyncSender<Message<T>>,
+    sender: mpsc::SyncSender<Option<T>>,
     latest: Arc<Mutex<Option<T>>>,
     wake: Option<Wake>,
 }
@@ -46,27 +32,22 @@ impl<T> EventSender<T> {
         )
     }
 
-    pub fn send(&self, event: T) -> Result<(), mpsc::SendError<T>> {
+    pub fn send(&self, event: T) -> bool {
         // A consumer may need waking before this send can make room.
         self.notify();
-        self.sender
-            .send(Message::Ordered(event))
-            .map_err(|error| mpsc::SendError(error.0.ordered()))?;
+        if self.sender.send(Some(event)).is_err() {
+            return false;
+        }
         self.notify();
-        Ok(())
+        true
     }
 
-    pub fn try_send(&self, event: T) -> Result<(), mpsc::TrySendError<T>> {
-        self.sender
-            .try_send(Message::Ordered(event))
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(message) => mpsc::TrySendError::Full(message.ordered()),
-                mpsc::TrySendError::Disconnected(message) => {
-                    mpsc::TrySendError::Disconnected(message.ordered())
-                }
-            })?;
-        self.notify();
-        Ok(())
+    pub fn try_send(&self, event: T) -> bool {
+        let queued = self.sender.try_send(Some(event)).is_ok();
+        if queued {
+            self.notify();
+        }
+        queued
     }
 
     /// Keep the most recent completed playback visual while the consumer is busy.
@@ -80,7 +61,7 @@ impl<T> EventSender<T> {
             return true;
         }
         // If the ordered channel is full, draining it will also check the slot.
-        let _ = self.sender.try_send(Message::PreviewReady);
+        let _ = self.sender.try_send(None);
         self.notify();
         false
     }
@@ -93,7 +74,7 @@ impl<T> EventSender<T> {
 }
 
 pub struct EventReceiver<T> {
-    receiver: mpsc::Receiver<Message<T>>,
+    receiver: mpsc::Receiver<Option<T>>,
     latest: Arc<Mutex<Option<T>>>,
 }
 
@@ -102,7 +83,7 @@ impl<T> EventReceiver<T> {
         loop {
             match self.receiver.try_recv() {
                 Ok(message) => {
-                    if let Some(event) = self.unpack(message) {
+                    if let Some(event) = message.or_else(|| self.take_preview()) {
                         return Ok(event);
                     }
                 }
@@ -116,7 +97,7 @@ impl<T> EventReceiver<T> {
             return Ok(event);
         }
         loop {
-            if let Some(event) = self.unpack(self.receiver.recv()?) {
+            if let Some(event) = self.receiver.recv()?.or_else(|| self.take_preview()) {
                 return Ok(event);
             }
         }
@@ -135,16 +116,9 @@ impl<T> EventReceiver<T> {
             let message = self
                 .receiver
                 .recv_timeout(timeout.saturating_sub(started.elapsed()))?;
-            if let Some(event) = self.unpack(message) {
+            if let Some(event) = message.or_else(|| self.take_preview()) {
                 return Ok(event);
             }
-        }
-    }
-
-    fn unpack(&self, message: Message<T>) -> Option<T> {
-        match message {
-            Message::Ordered(event) => Some(event),
-            Message::PreviewReady => self.take_preview(),
         }
     }
 
@@ -160,8 +134,8 @@ mod tests {
     #[test]
     fn playback_keeps_the_newest_frame_when_the_receiver_falls_behind() {
         let (send, receive) = EventSender::channel(2, None);
-        send.try_send(1).unwrap();
-        send.try_send(2).unwrap();
+        assert!(send.try_send(1));
+        assert!(send.try_send(2));
         assert!(!send.replace_preview(3));
         assert!(send.replace_preview(4));
         assert_eq!(receive.recv().unwrap(), 1);
