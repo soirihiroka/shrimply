@@ -672,7 +672,14 @@ fn worker(shared: Arc<Shared>) {
             .any(|request| request.accuracy.continuous_playback());
         let mut batch = batch;
         let previous = secondary.as_ref().and_then(|lane| lane.source.as_ref());
-        let parallel = secondary_request(&batch.requests, decoder_limit, previous);
+        // Concurrent MediaCodec sessions are still used on Android. Delivering
+        // both from this worker keeps their shared image-import queue fed steadily.
+        let lane_limit = if cfg!(target_os = "android") {
+            1
+        } else {
+            decoder_limit
+        };
+        let parallel = secondary_request(&batch.requests, lane_limit, previous);
         let primary_limit = decoder_limit - usize::from(parallel.is_some());
         if let Some(index) = parallel {
             let request = batch.requests.remove(index);
