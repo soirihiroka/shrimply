@@ -701,7 +701,7 @@ mod timeline_ghost_smoke {
 
     #[test]
     fn root_new_track_preview_matches_release() {
-        let track = |start, end| CommentTrack {
+        let track = |start, end| shrimply_project_document::project::CommentTrack {
             items: vec![CommentItem::new(
                 Time::from_seconds(start),
                 Time::from_seconds(end),
