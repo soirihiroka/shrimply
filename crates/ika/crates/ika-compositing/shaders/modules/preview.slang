@@ -923,10 +923,14 @@ uint composite_pixel(Nv12LayerParams *layers, BufferIndex layer_count,
 
 // A compact path for standard source-over layers. Filtering reads packed
 // texels directly and keeps the pixel footprint local to a 2D workgroup.
-float4 normal_rgba_texel(uint *rgba, BufferIndex pitch, int2 size, int2 texel) {
-  if (any(texel < int2(0)) || any(texel >= size))
+float4 normal_rgba_texel<let OPAQUE : bool>(uint *rgba, BufferIndex pitch,
+    int2 size, int2 texel) {
+  if (!OPAQUE && (any(texel < int2(0)) || any(texel >= size)))
     return float4(0.0f);
-  Color c = color_premultiply(color_from_rgba(rgba[BufferIndex(texel.y) * pitch + uint(texel.x)]));
+  Color c = color_from_rgba(rgba[BufferIndex(texel.y) * pitch + uint(texel.x)]);
+  if (OPAQUE)
+    return float4(c.r, c.g, c.b, 1.0f);
+  c = color_premultiply(c);
   return float4(c.r, c.g, c.b, c.a);
 }
 
@@ -941,6 +945,26 @@ float4 catmull_rom_weights(float t) {
       0.5f * (ttt - tt));
 }
 
+float4 normal_rgba_cubic<let OPAQUE : bool>(uint *rgba, BufferIndex pitch,
+    int2 size, int2 base, float2 fraction) {
+  float4 wx = catmull_rom_weights(fraction.x);
+  float4 wy = catmull_rom_weights(fraction.y);
+  float4 value = float4(0.0f);
+  [unroll]
+  for (int row = 0; row < 4; ++row) {
+    float4 horizontal = float4(0.0f);
+    [unroll]
+    for (int column = 0; column < 4; ++column) {
+      horizontal += normal_rgba_texel<OPAQUE>(rgba, pitch, size,
+          base + int2(column - 1, row - 1)) * wx[column];
+    }
+    value += horizontal * wy[row];
+  }
+  if (OPAQUE)
+    value.w = 1.0f;
+  return value;
+}
+
 float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   uint *rgba = (uint *)p.rgba;
   BufferIndex pitch = buffer_pitch(p.rgba_pitch) / 4u;
@@ -950,30 +974,22 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
   float2 fraction = center - float2(base);
   VideoSampleMethod method = layer_sample_method(p);
   if (method == VideoSampleMethod::Nearest)
-    return normal_rgba_texel(rgba, pitch, size, int2(position));
+    return normal_rgba_texel<false>(rgba, pitch, size, int2(position));
   if (all(fraction == float2(0.0f)))
-    return normal_rgba_texel(rgba, pitch, size, base);
+    return normal_rgba_texel<false>(rgba, pitch, size, base);
   if (method == VideoSampleMethod::Bilinear) {
-    float4 a = normal_rgba_texel(rgba, pitch, size, base);
-    float4 b = normal_rgba_texel(rgba, pitch, size, base + int2(1, 0));
-    float4 c = normal_rgba_texel(rgba, pitch, size, base + int2(0, 1));
-    float4 d = normal_rgba_texel(rgba, pitch, size, base + int2(1, 1));
+    float4 a = normal_rgba_texel<false>(rgba, pitch, size, base);
+    float4 b = normal_rgba_texel<false>(rgba, pitch, size, base + int2(1, 0));
+    float4 c = normal_rgba_texel<false>(rgba, pitch, size, base + int2(0, 1));
+    float4 d = normal_rgba_texel<false>(rgba, pitch, size, base + int2(1, 1));
     return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
   }
-  float4 wx = catmull_rom_weights(fraction.x);
-  float4 wy = catmull_rom_weights(fraction.y);
-  float4 value = float4(0.0f);
-  [unroll]
-  for (int row = 0; row < 4; ++row) {
-    float4 horizontal = float4(0.0f);
-    [unroll]
-    for (int column = 0; column < 4; ++column) {
-      horizontal += normal_rgba_texel(rgba, pitch, size,
-          base + int2(column - 1, row - 1)) * wx[column];
-    }
-    value += horizontal * wy[row];
-  }
-  return value;
+  // A fully opaque source only needs border checks where a cubic footprint
+  // straddles its edge. Most pixels in transformed video are in the interior.
+  if (layer_kind(p) == LayerKind::RgbaOpaque &&
+      all(base >= int2(1)) && all(base + int2(2) < size))
+    return normal_rgba_cubic<true>(rgba, pitch, size, base, fraction);
+  return normal_rgba_cubic<false>(rgba, pitch, size, base, fraction);
 }
 
 [shader("compute")][numthreads(16, 8, 1)]
