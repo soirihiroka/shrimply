@@ -19,6 +19,7 @@ class ScopePane {
     let scopes: NSSplitViewItem
     var saved: [CGFloat] = [0, 0]
     var previousSize = NSSize.zero
+    var open = false
 
     init(fixed: Bool) {
         self.fixed = fixed
@@ -75,15 +76,22 @@ class ScopePane {
         let limit = max(0, (stacked ? total / 2 : total - 360) - 1)
         let preferred = saved[index] > 0 ? saved[index] : (stacked ? 180 : 320)
         let target = max(min(80, limit), min(preferred, limit))
-        if total > 0 { scopes.preferredThicknessFraction = target / total }
+        if !fixed && total > 0 { scopes.preferredThicknessFraction = target / total }
         return target
     }
 
     func setOpen(_ open: Bool) {
         updateOrientation()
         remember()
-        if open { _ = prefer() }
+        if open && !fixed { _ = prefer() }
+        self.open = open
         scopes.isCollapsed = !open
+        if open && fixed { restore() }
+    }
+
+    func restore() {
+        split.layoutSubtreeIfNeeded()
+        split.setPosition(max(0, total - prefer() - split.dividerThickness), ofDividerAt: 0)
     }
 
     func updateOrientation() {
@@ -94,6 +102,10 @@ class ScopePane {
         let changed = stack != stacked
         if changed {
             remember()
+            if fixed {
+                open = !scopes.isCollapsed
+                scopes.isCollapsed = true
+            }
             split.isVertical = !stack
         }
         let videoMin = stack ? total / 2 : 360
@@ -105,7 +117,10 @@ class ScopePane {
             video.minimumThickness = videoMin
             scopes.minimumThickness = min(80, max(0, total - videoMin - split.dividerThickness))
         }
-        if changed && !scopes.isCollapsed {
+        if changed && fixed {
+            scopes.isCollapsed = !open
+            if open { restore() }
+        } else if changed && !scopes.isCollapsed {
             let target = prefer()
             split.adjustSubviews()
             split.setPosition(max(0, total - target - split.dividerThickness), ofDividerAt: 0)
@@ -129,6 +144,9 @@ class ScopePane {
             NSEvent.mouseEvent(with: type, location: position, modifierFlags: [], timestamp: start + time, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
         }
         let before = extent
+        if fixed && abs(offset) <= 4 {
+            precondition(hit === split, "Expected divider hit at offset \(offset)")
+        }
         NSApp.postEvent(event(.leftMouseDragged, to, 0.02), atStart: true)
         NSApp.postEvent(event(.leftMouseUp, to, 0.03), atStart: false)
         window.sendEvent(event(.leftMouseDown, from, 0))
@@ -165,10 +183,18 @@ struct Main {
         pane.setOpen(true)
         wait()
         pane.log("open")
+        if pane.fixed {
+            precondition(abs(pane.extent - 320) <= 1, "Expected an initial width of 320, got \(pane.extent)")
+        }
         for offset in [0.0, 2, -3, 4.0] {
             pane.drag(window, offset: offset, change: -45)
         }
+        pane.split.setPosition(pane.total - 420 - pane.split.dividerThickness, ofDividerAt: 0)
+        wait()
         pane.log("wide drags")
+        if pane.fixed {
+            precondition(abs(pane.extent - 420) <= 1, "Expected scope width 420 after divider movement, got \(pane.extent)")
+        }
         for width in [720.0, 960, 600, 960] {
             window.setContentSize(NSSize(width: width, height: 480))
             wait()
@@ -177,6 +203,9 @@ struct Main {
             wait()
             pane.log("window \(width)")
             if width == 600 {
+                if pane.fixed {
+                    precondition(pane.stacked && !pane.scopes.isCollapsed && abs(pane.extent - 180) <= 1, "Expected a visible 180pt stacked scope")
+                }
                 pane.drag(window, offset: 0, change: -42)
                 pane.drag(window, offset: 4, change: -30)
             }
@@ -186,5 +215,8 @@ struct Main {
         pane.setOpen(true)
         wait()
         pane.log("reopened")
+        if pane.fixed {
+            precondition(!pane.stacked && !pane.scopes.isCollapsed && pane.extent >= 80 && pane.extent <= 599)
+        }
     }
 }

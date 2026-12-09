@@ -155,13 +155,23 @@ impl Scopes {
 
     fn apply_visibility(&self, animate: bool) {
         let shown = self.shown.get() && !self.fullscreen.get();
-        if shown {
-            self.set_preferred_extent();
-        }
-        if animate {
-            animate_collapse(&self.item, !shown, None);
+        if animate && shown {
+            let split = self.split.splitView();
+            let item = self.item.clone();
+            let saved = self.saved_extent.get();
+            let completion = block2::RcBlock::new(move || {
+                if !item.isCollapsed() {
+                    Self::restore_extent(&split, saved);
+                }
+            });
+            animate_collapse(&self.item, false, Some(&completion));
+        } else if animate {
+            animate_collapse(&self.item, true, None);
         } else {
             self.item.setCollapsed(!shown);
+            if shown {
+                Self::restore_extent(&self.split.splitView(), self.saved_extent.get());
+            }
         }
         if shown && let Some(drawing) = self.drawing.borrow_mut().as_mut() {
             drawing.presented = None;
@@ -178,20 +188,17 @@ impl Scopes {
         }
     }
 
-    fn set_preferred_extent(&self) -> (f64, f64) {
-        let split = self.split.splitView();
+    fn restore_extent(split: &NSSplitView, saved: [f32; 2]) {
+        split.layoutSubtreeIfNeeded();
         let stacked = !split.isVertical();
         let size = split.bounds().size;
         let total = if stacked { size.height } else { size.width };
         let extent = f64::from(scopes_extent(
             total as f32,
             stacked,
-            self.saved_extent.get()[usize::from(stacked)],
+            saved[usize::from(stacked)],
         ));
-        if total > 0.0 {
-            self.item.setPreferredThicknessFraction(extent / total);
-        }
-        (total, extent)
+        split.setPosition_ofDividerAtIndex((total - extent - split.dividerThickness()).max(0.0), 0);
     }
 
     fn update_orientation(&self) {
@@ -204,6 +211,10 @@ impl Scopes {
         let changed = split.isVertical() == stacked;
         if changed {
             self.remember_extent();
+            if !self.fullscreen.get() {
+                self.shown.set(!self.item.isCollapsed());
+            }
+            self.item.setCollapsed(true);
             split.setVertical(!stacked);
         }
         let total = if stacked { size.height } else { size.width };
@@ -211,13 +222,8 @@ impl Scopes {
         self.item
             .setMinimumThickness(f64::from(SCOPES_MIN_EXTENT.min(limit)));
         self.item.setMaximumThickness(f64::from(limit));
-        if changed && !self.item.isCollapsed() {
-            let (total, extent) = self.set_preferred_extent();
-            split.adjustSubviews();
-            split.setPosition_ofDividerAtIndex(
-                (total - extent - split.dividerThickness()).max(0.0),
-                0,
-            );
+        if changed {
+            self.apply_visibility(false);
         }
     }
 
