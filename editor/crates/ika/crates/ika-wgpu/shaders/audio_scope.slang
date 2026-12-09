@@ -1,3 +1,4 @@
+#define IKA_FFT_LOG_SIZE 11
 #include "fft.slang"
 
 struct AudioScopeParameters {
@@ -39,7 +40,7 @@ void analyze_audio(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         }
         coefficients[fft_input_index(sample)] = value;
     }
-    fft_forward(lane);
+    fft_transform(lane, -1.0);
 
     if (lane < BANDS) {
         float peak = 0.0;

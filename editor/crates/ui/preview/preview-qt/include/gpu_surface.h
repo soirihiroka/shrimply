@@ -168,9 +168,9 @@ public:
     Renderer *createRenderer() const override;
     Q_INVOKABLE QVariantList menuEntries() const;
     Q_INVOKABLE void selectMode(int tag);
+    Q_INVOKABLE void toggleElement(float y);
 
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 };
 

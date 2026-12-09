@@ -159,17 +159,18 @@ impl Scopes {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
         menu.setAutoenablesItems(false);
         for mode in PaneMode::ALL {
+            let label = mode.menu_label(None);
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
-                    &NSString::from_str(&mode.menu_label(None).unwrap_or_default()),
+                    &NSString::from_str(label.as_deref().unwrap_or_default()),
                     Some(sel!(selectScopeMode:)),
                     ns_string!(""),
                 )
             };
             unsafe { item.setTarget(Some(editor)) };
             item.setTag(mode as isize);
-            item.setHidden(mode.menu_label(None).is_none());
+            item.setHidden(label.is_none());
             menu.addItem(&item);
         }
         unsafe { view.setMenu(Some(&menu)) };
@@ -447,7 +448,7 @@ impl Scopes {
                 };
                 let canvas = CanvasRenderer::with_gpu(|gpu| {
                     scope.canvas(viewport, &mut drawing.audio, gpu.device(), gpu.queue())
-                });
+                })?;
                 (canvas, viewport.background())
             };
             if drawing.renderer.present(&canvas, background)? {

@@ -170,6 +170,14 @@ impl Composition {
         self.present_canvas(canvas, clear, false)
     }
 
+    pub fn render_scope_canvas(
+        &mut self,
+        canvas: &Canvas,
+        clear: Color,
+    ) -> Result<DisplayFrame, String> {
+        self.present_canvas(canvas, clear, true)
+    }
+
     pub fn waveform(
         &mut self,
         size: [u32; 2],

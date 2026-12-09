@@ -3,10 +3,22 @@ import color;
 import common;
 import math;
 
+static const uint MAX_GAUSSIAN_RADIUS = 100u;
+
+uint gaussian_output(float4 value, uint original, bool blur_rgb, bool blur_alpha) {
+  let source = color_from_rgba(original);
+  let rgb = value.xyz / max(value.w, 0.00001f);
+  return color_to_rgba(color(
+      blur_rgb ? rgb.r : source.r, blur_rgb ? rgb.g : source.g,
+      blur_rgb ? rgb.b : source.b, blur_alpha ? value.w : source.a));
+}
+
+#include "gaussian_fft.slang"
+
 uint gaussian_horizontal(uint *input, uint index, uint width, uint radius_u) {
   int x = int(index % width);
   uint y = index / width;
-  int radius = int(min(radius_u, 100u));
+  int radius = int(min(radius_u, MAX_GAUSSIAN_RADIUS));
   float4 sum = float4(0.0f);
   float total = 0.0f;
   for (int d = -radius; d <= radius; ++d) {
@@ -19,10 +31,10 @@ uint gaussian_horizontal(uint *input, uint index, uint width, uint radius_u) {
   return color_to_rgba(
       color(sum.x / total, sum.y / total, sum.z / total, sum.w / total));
 }
-uint gaussian_vertical(uint *input, uint index, uint width, uint height,
+float4 gaussian_vertical(uint *input, uint index, uint width, uint height,
                        uint radius_u) {
   uint x = index % width;
-  int y = int(index / width), radius = int(min(radius_u, 100u));
+  int y = int(index / width), radius = int(min(radius_u, MAX_GAUSSIAN_RADIUS));
   float4 sum = float4(0.0f);
   float total = 0.0f;
   for (int d = -radius; d <= radius; ++d) {
@@ -32,9 +44,7 @@ uint gaussian_vertical(uint *input, uint index, uint width, uint height,
     sum += float4(c.r, c.g, c.b, c.a) * w;
     total += w;
   }
-  float alpha = sum.w / total, divisor = max(alpha, 0.00001f);
-  return color_to_rgba(color(sum.x / total / divisor, sum.y / total / divisor,
-                             sum.z / total / divisor, alpha));
+  return sum / total;
 }
 Color sample_premultiplied(uint *input, uint width, uint height, float x,
                            float y) {
@@ -161,12 +171,8 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, uniform uint *input,
   uint i = id.x;
   if (i >= output_count)
     return;
-  Color blurred =
-            color_from_rgba(gaussian_vertical(input, i, width, height, radius)),
-        source = color_from_rgba(original[i]);
-  output[i] = color_to_rgba(color(
-      blur_rgb ? blurred.r : source.r, blur_rgb ? blurred.g : source.g,
-      blur_rgb ? blurred.b : source.b, blur_alpha ? blurred.a : source.a));
+  output[i] = gaussian_output(
+      gaussian_vertical(input, i, width, height, radius), original[i], blur_rgb, blur_alpha);
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void glow_bloom_horizontal(uint3 id : SV_DispatchThreadID,

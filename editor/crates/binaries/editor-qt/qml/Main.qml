@@ -951,6 +951,7 @@ DesktopWindow {
                                 onTapped: function(point) { scopePane.openMenu(point.position, false) }
                             }
                             TapHandler {
+                                onTapped: function(point) { scopeSurface.toggleElement(point.position.y) }
                                 onLongPressed: scopePane.openMenu(point.position, point.device.type !== PointerDevice.Mouse)
                             }
                             Item { id: scopeMenuAnchor; width: 1; height: 1; visible: false }

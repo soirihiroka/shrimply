@@ -814,6 +814,7 @@ fn apply(
         resources.push(output.clone());
         resources.extend(scratch.iter().cloned());
         for pass in effect.passes(width, height) {
+            let extent = pass.dispatch_extent(width, height);
             let mut arguments = renderer.arguments(pass.kernel)?;
             for (name, value) in pass.arguments {
                 match value {
@@ -860,14 +861,20 @@ fn apply(
                     }),
                 )?;
             }
-            stages.push(arguments);
+            stages.push((arguments, extent));
         }
         input = output;
     }
     if !stages.is_empty() {
-        // The shared plan addresses exactly these canvas-sized RGBA buffers.
         // Batch all passes into one command buffer while retaining intermediate buffers.
-        submissions.push(unsafe { renderer.dispatch_batch(&stages, resources, [count, 1, 1]) }?);
+        submissions.push(unsafe {
+            renderer.dispatch_batch_extents(
+                stages
+                    .iter()
+                    .map(|(arguments, extent)| (arguments, *extent)),
+                resources,
+            )
+        }?);
     }
     Ok((baked, input))
 }

@@ -283,6 +283,22 @@ pub struct Pass {
     pub arguments: Vec<(&'static str, Value)>,
 }
 
+const GAUSSIAN_FFT_HORIZONTAL: &str = "gaussian_fft_horizontal";
+const GAUSSIAN_FFT_VERTICAL: &str = "gaussian_fft_vertical";
+const GAUSSIAN_FFT_MIN_RADIUS: u32 = 48;
+const GAUSSIAN_FFT_TILE: usize = 256;
+
+impl Pass {
+    pub fn dispatch_extent(&self, width: u32, height: u32) -> [usize; 3] {
+        let [width, height] = [width, height].map(|side| side as usize);
+        match self.kernel {
+            GAUSSIAN_FFT_HORIZONTAL => [width.next_multiple_of(GAUSSIAN_FFT_TILE), height, 1],
+            GAUSSIAN_FFT_VERTICAL => [height.next_multiple_of(GAUSSIAN_FFT_TILE), width, 1],
+            _ => [width * height, 1, 1],
+        }
+    }
+}
+
 pub fn needs_canvas_materialization(
     source_size: (u32, u32),
     canvas_size: (u32, u32),

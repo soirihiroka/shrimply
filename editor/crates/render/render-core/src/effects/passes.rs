@@ -732,34 +732,50 @@ impl PixelEffect {
                 radius_y,
                 blur_rgb,
                 blur_alpha,
-            } => vec![
-                Pass {
-                    module: Module::Blur,
-                    kernel: "gaussian_blur_horizontal",
-                    arguments: vec![
-                        ("input", Buffer(Input)),
-                        ("width", U32(width)),
-                        ("output", Buffer(Scratch)),
-                        ("output_count", U64(count)),
-                        ("radius", U32(radius_x)),
-                    ],
-                },
-                Pass {
-                    module: Module::Blur,
-                    kernel: "gaussian_blur_vertical",
-                    arguments: vec![
-                        ("input", Buffer(Scratch)),
-                        ("original", Buffer(Input)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("output", Buffer(Output)),
-                        ("output_count", U64(count)),
-                        ("radius", U32(radius_y)),
-                        ("blur_rgb", Bool(blur_rgb)),
-                        ("blur_alpha", Bool(blur_alpha)),
-                    ],
-                },
-            ],
+            } => {
+                let fft_x = radius_x >= GAUSSIAN_FFT_MIN_RADIUS;
+                let fft_y = radius_y >= GAUSSIAN_FFT_MIN_RADIUS;
+                let mut horizontal = vec![
+                    ("input", Buffer(Input)),
+                    ("width", U32(width)),
+                    ("output", Buffer(Scratch)),
+                ];
+                horizontal.extend((!fft_x).then_some(("output_count", U64(count))));
+                horizontal.push(("radius", U32(radius_x)));
+                let mut vertical = vec![
+                    ("input", Buffer(Scratch)),
+                    ("original", Buffer(Input)),
+                    ("width", U32(width)),
+                    ("height", U32(height)),
+                    ("output", Buffer(Output)),
+                ];
+                vertical.extend((!fft_y).then_some(("output_count", U64(count))));
+                vertical.extend([
+                    ("radius", U32(radius_y)),
+                    ("blur_rgb", Bool(blur_rgb)),
+                    ("blur_alpha", Bool(blur_alpha)),
+                ]);
+                vec![
+                    Pass {
+                        module: Module::Blur,
+                        kernel: if fft_x {
+                            GAUSSIAN_FFT_HORIZONTAL
+                        } else {
+                            "gaussian_blur_horizontal"
+                        },
+                        arguments: horizontal,
+                    },
+                    Pass {
+                        module: Module::Blur,
+                        kernel: if fft_y {
+                            GAUSSIAN_FFT_VERTICAL
+                        } else {
+                            "gaussian_blur_vertical"
+                        },
+                        arguments: vertical,
+                    },
+                ]
+            }
         }
     }
 }

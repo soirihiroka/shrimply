@@ -111,8 +111,9 @@ impl VideoRenderer {
         let (composition, _) = self.video.as_mut().ok_or("Preview display was closed")?;
         let Some(mode) = pane.menu().1.rgb() else {
             let (device, queue) = composition.gpu();
-            let canvas = pane.canvas(viewport, &mut self.audio_scope, device, queue);
-            return presenter.present(&composition.render_canvas(&canvas, viewport.background())?);
+            let canvas = pane.canvas(viewport, &mut self.audio_scope, device, queue)?;
+            return presenter
+                .present(&composition.render_scope_canvas(&canvas, viewport.background())?);
         };
         let input = frame.and_then(|frame| frame.scope_source(target)).map_or(
             WaveformInput::Empty,

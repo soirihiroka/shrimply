@@ -94,7 +94,7 @@ impl AudioScope {
         samples: &[[f32; 2]],
         rate: u32,
         plot: Plot,
-    ) -> &wgpu::TextureView {
+    ) -> Result<&wgpu::TextureView, String> {
         assert!(
             !samples.is_empty() && rate >= LOW_HZ * 2,
             "invalid audio scope input"
@@ -114,7 +114,7 @@ impl AudioScope {
             self.spectrum_ready = false;
         }
         if self.plotted == Some(plot) {
-            return &self.output;
+            return Ok(&self.output);
         }
         let input = self.input.as_ref().expect("audio input uploaded");
         queue.write_buffer(
@@ -152,13 +152,16 @@ impl AudioScope {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(COLUMNS, 1, 1);
         };
-        if plot != Plot::Waveform && !self.spectrum_ready {
+        let analyze = plot != Plot::Waveform && !self.spectrum_ready;
+        if analyze {
             dispatch(&self.analyze, &resources[..3]);
-            self.spectrum_ready = true;
         }
         dispatch(&self.draw, &resources);
-        queue.submit([encoder.finish()]);
+        queue
+            .submit([encoder.finish()])
+            .ok_or("Compute Ika audio scope")?;
+        self.spectrum_ready |= analyze;
         self.plotted = Some(plot);
-        &self.output
+        Ok(&self.output)
     }
 }

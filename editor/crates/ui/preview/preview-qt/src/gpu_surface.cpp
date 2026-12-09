@@ -446,17 +446,19 @@ public:
         const QSize size = framebufferObject()->size();
         const ShrimplyPlatformPalette palette = platform_palette();
         shrimply_qt_set_platform_palette(&palette);
+        const bool dark = dark_palette();
         if (!shrimply_qt_render_preview(
                 static_cast<std::uint32_t>(size.width()),
                 static_cast<std::uint32_t>(size.height()), scale_,
                 palette.window_bg.red, palette.window_bg.green, palette.window_bg.blue,
-                palette.window_bg.alpha, dark_palette(), fullscreen_, scopes_visible_)) {
+                palette.window_bg.alpha, dark, fullscreen_, scopes_visible_)) {
             qFatal("Shrimply could not draw the preview");
         }
         QQuickOpenGLUtils::resetOpenGLState();
-        if (scopes_ && scopes_visible_ && shrimply_qt_scope_needs_render()) {
+        if (scopes_ && scopes_visible_ && (scope_dark_ != dark || shrimply_qt_scope_needs_render())) {
             scopes_->update();
         }
+        scope_dark_ = dark;
         const auto text = shrimply_qt_preview_text_state();
         if (surface_ && text != text_state_) {
             text_state_ = text;
@@ -472,6 +474,7 @@ private:
     float scale_ = 1.0f;
     bool fullscreen_ = false;
     bool scopes_visible_ = false;
+    bool scope_dark_ = false;
 };
 
 class ScopeRenderer final : public QQuickFramebufferObject::Renderer {
@@ -1354,7 +1357,6 @@ void PreviewSurface::mouseUngrabEvent() {
 
 ScopeSurface::ScopeSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     setMirrorVertically(true);
-    setAcceptedMouseButtons(Qt::LeftButton);
 }
 
 QQuickFramebufferObject::Renderer *ScopeSurface::createRenderer() const {
@@ -1378,10 +1380,8 @@ void ScopeSurface::selectMode(int tag) {
     update();
 }
 
-void ScopeSurface::mousePressEvent(QMouseEvent *event) {
-    const bool handled = shrimply_qt_scope_input(event->position().y(), height(), true, false);
-    event->setAccepted(handled);
-    if (handled) update();
+void ScopeSurface::toggleElement(float y) {
+    if (shrimply_qt_scope_input(y, height(), true, false)) update();
 }
 
 void ScopeSurface::wheelEvent(QWheelEvent *event) {

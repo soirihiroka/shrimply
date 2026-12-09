@@ -4,7 +4,7 @@ pub use ebi_runtime::ebi_render::RenderedElement;
 use ebi_runtime::{
     Observation,
     ebi_lang::{Prepared, SourceLocation},
-    ebi_render::{Options, Recording, Renderer, Scene},
+    ebi_render::{Options, Renderer, Scene},
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Time, VideoItem};
 use std::{
@@ -22,18 +22,28 @@ pub struct FrameSource {
     revision: u64,
     item_id: uuid::Uuid,
     path: PathBuf,
-    recording: Arc<Recording>,
 }
 /// Each nested clip instance has its own key; conflicting samples of one instance are omitted.
 #[derive(Default)]
 pub struct FrameSources {
     sources: std::collections::HashMap<ItemAddress, Arc<FrameSource>>,
     ambiguous: std::collections::HashSet<ItemAddress>,
+    element_tree: Option<(ItemAddress, Arc<[RenderedElement]>)>,
 }
 impl FrameSources {
     pub fn get(&self, address: &ItemAddress) -> Option<&Arc<FrameSource>> {
         self.sources.get(address)
     }
+
+    pub fn element_tree(&self, address: &ItemAddress) -> Option<&Arc<[RenderedElement]>> {
+        let (target, tree) = self.element_tree.as_ref()?;
+        (target == address && self.sources.contains_key(address)).then_some(tree)
+    }
+
+    pub fn set_element_tree(&mut self, address: ItemAddress, tree: Arc<[RenderedElement]>) {
+        self.element_tree = Some((address, tree));
+    }
+
     /// Preserve repeated identical samples; omit an instance if it drew conflicting samples.
     pub fn insert(&mut self, address: ItemAddress, source: Arc<FrameSource>) {
         if self.ambiguous.contains(&address) {
@@ -58,7 +68,6 @@ impl FrameSource {
         time: Fraction,
         viewport: ebi_core::Viewport,
         observation: &Arc<Observation>,
-        recording: Arc<Recording>,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
@@ -68,12 +77,7 @@ impl FrameSource {
             revision: observation.snapshot().revision,
             item_id: item.id,
             path: item.source_path().to_owned(),
-            recording,
         })
-    }
-
-    pub fn element_tree(&self) -> Arc<[RenderedElement]> {
-        self.recording.element_tree()
     }
 }
 pub struct Request {

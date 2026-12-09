@@ -200,8 +200,8 @@ impl Pane {
         }
         if contextual && context == Some(Context::Ebi) {
             let elements = sources
-                .and_then(|sources| sources.get(self.focus.as_ref()?))
-                .map(|source| source.element_tree());
+                .and_then(|sources| sources.element_tree(self.focus.as_ref()?))
+                .cloned();
             if self.tree.elements != elements {
                 self.tree.elements = elements;
                 self.tree.rebuild();
@@ -252,7 +252,7 @@ impl Pane {
         gpu_audio: &mut Option<AudioScope>,
         device: &Device,
         queue: &Queue,
-    ) -> Canvas {
+    ) -> Result<Canvas, String> {
         let canvas = Canvas::new(viewport.size);
         let scale = viewport.scale.max(1.0);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
@@ -285,12 +285,14 @@ impl Pane {
                                 spectrogram::SAMPLE_RATE,
                                 plot,
                             )
-                    });
+                    })
+                    .transpose()?;
                 self.audio.draw(&painter, bounds, foreground, mode, texture);
             }
             None => {}
         }
-        canvas
+        drop(painter);
+        Ok(canvas)
     }
 }
 
@@ -341,7 +343,8 @@ impl Tree {
     }
 
     fn scroll(&mut self, delta: f32, height: f32) -> bool {
-        let offset = (self.offset + delta).clamp(0.0, self.limit(height));
+        let limit = self.limit(height);
+        let offset = (self.offset.min(limit) + delta).clamp(0.0, limit);
         if self.offset == offset {
             return false;
         }
