@@ -210,6 +210,12 @@ public struct MeshInstance
     public uint4 geometry_offsets;
 };
 
+public enum class TransportBounces : uint
+{
+    Preview = 2,
+    Final = 4,
+};
+
 public struct SamplingBudget
 {
     public uint minimum_samples;
@@ -218,7 +224,7 @@ public struct SamplingBudget
     public float relative_error;
     public uint adaptive;
     public uint ground_light_samples;
-    public uint transport_bounces;
+    public TransportBounces transport_bounces;
     public uint _padding;
 };
 

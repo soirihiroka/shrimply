@@ -167,7 +167,6 @@ impl Scene {
                 }
                 let shape = shrimply_visual_core::shape::prepare(
                     native,
-                    render_size,
                     item,
                     evaluation.clone(),
                     transition,
@@ -182,7 +181,6 @@ impl Scene {
             VideoItemContent::Text(_) => {
                 let text = shrimply_visual_core::text::prepare(
                     native,
-                    render_size,
                     item,
                     evaluation.clone(),
                     transition,
@@ -204,7 +202,6 @@ impl Scene {
                 }
                 let paint = shrimply_visual_core::paint::prepare(
                     native,
-                    render_size,
                     item,
                     evaluation.clone(),
                     transition,

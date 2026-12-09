@@ -32,15 +32,6 @@ impl ImportedTexture {
         source: &Texture,
         proc_address: impl Fn(&str) -> *const std::ffi::c_void,
     ) -> Result<Self, String> {
-        #[cfg(target_os = "linux")]
-        let extensions = ["GL_EXT_memory_object_fd", "GL_EXT_semaphore_fd"];
-        #[cfg(windows)]
-        let extensions = ["GL_EXT_memory_object_win32", "GL_EXT_semaphore_win32"];
-        for extension in extensions {
-            if !gl.supported_extensions().contains(extension) {
-                return Err(format!("OpenGL driver lacks {extension}"));
-            }
-        }
         macro_rules! function {
             ($name:literal, $type:ty) => {{
                 let address = proc_address($name);
@@ -216,6 +207,15 @@ impl Presenter {
         gl: glow::Context,
         loader: fn(&str) -> *const std::ffi::c_void,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        let extensions = ["GL_EXT_memory_object_fd", "GL_EXT_semaphore_fd"];
+        #[cfg(windows)]
+        let extensions = ["GL_EXT_memory_object_win32", "GL_EXT_semaphore_win32"];
+        for extension in extensions {
+            if !gl.supported_extensions().contains(extension) {
+                return Err(format!("OpenGL driver lacks {extension}"));
+            }
+        }
         let read_framebuffer = unsafe { gl.create_framebuffer() }?;
         Ok(Self {
             gl,

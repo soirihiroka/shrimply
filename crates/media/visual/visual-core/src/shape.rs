@@ -17,7 +17,6 @@ use geometry::ShapeDraw;
 
 pub fn prepare(
     canvas_size: CanvasSize,
-    surface_size: CanvasSize,
     item: &shrimply_project_document::project::VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -70,7 +69,6 @@ pub fn prepare(
     let shape = resolve_shape_draw(shape, rotation_degrees, &evaluation, expressions);
     PreparedShape {
         canvas_size,
-        surface_size,
         content_offset: decoration_offset,
         shape,
         evaluation,
@@ -98,7 +96,6 @@ pub fn decoration_outset(
 
 pub struct PreparedShape {
     pub canvas_size: CanvasSize,
-    pub surface_size: CanvasSize,
     pub content_offset: panko::Vec2,
     shape: ShapeDraw,
     pub evaluation: shrimply_project_evaluation::VisualEvaluation,

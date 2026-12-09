@@ -41,7 +41,6 @@ struct SampleRayWork
 };
 struct PixelAccumulator
 {
-    SamplingBudget budget;
     SampleMoments moments;
     uint done;
 };

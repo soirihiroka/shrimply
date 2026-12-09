@@ -19,7 +19,6 @@ use shrimply_visual_modifiers::text_mask::{
 
 pub fn prepare(
     canvas_size: CanvasSize,
-    surface_size: CanvasSize,
     item: &VideoItem,
     evaluation: shrimply_project_evaluation::VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -79,7 +78,6 @@ pub fn prepare(
     let decoration_offset = panko::Vec2::new(decoration[3], decoration[0]);
     PreparedText {
         canvas_size,
-        surface_size,
         source_offset: panko_geometry::ComposedTransform2D {
             matrix: panko::Mat3::from_translation(-(layout_anchor + decoration_offset)),
         },
@@ -122,7 +120,6 @@ pub fn decoration_outset(
 
 pub struct PreparedText {
     pub canvas_size: CanvasSize,
-    pub surface_size: CanvasSize,
     pub source_offset: panko_geometry::ComposedTransform2D,
     content_offset: panko::Vec2,
     draw: TextDraw,

@@ -283,14 +283,14 @@ fn sampling_budget(
     anti_aliasing: crate::obj::AntiAliasing,
     depth_of_field: bool,
 ) -> crate::obj::SamplingBudget {
-    use crate::obj::{AntiAliasing, PathTracingMode, RenderQuality, SamplingBudget};
+    use crate::obj::{
+        AntiAliasing, PathTracingMode, RenderQuality, SamplingBudget, TransportBounces,
+    };
 
     const INTERACTIVE_MINIMUM_SAMPLES: u32 = 2;
     const INTERACTIVE_SAMPLE_DIVISOR: u32 = 8;
     const INTERACTIVE_RELATIVE_ERROR: f32 = 0.18;
     const FINAL_RELATIVE_ERROR: f32 = 0.02;
-    const PREVIEW_TRANSPORT_BOUNCES: u32 = 2;
-    const FINAL_TRANSPORT_BOUNCES: u32 = 4;
 
     let interactive = pbr.render_quality == RenderQuality::Interactive;
     let adaptive = pbr.path_tracing != PathTracingMode::Off;
@@ -340,9 +340,9 @@ fn sampling_budget(
         adaptive: u32::from(adaptive),
         ground_light_samples,
         transport_bounces: if pbr.path_tracing == PathTracingMode::Preview {
-            PREVIEW_TRANSPORT_BOUNCES
+            TransportBounces::Preview
         } else {
-            FINAL_TRANSPORT_BOUNCES
+            TransportBounces::Final
         },
         _padding: 0,
     }

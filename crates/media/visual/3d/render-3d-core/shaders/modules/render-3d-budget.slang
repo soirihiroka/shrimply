@@ -1,7 +1,14 @@
-#include "scene-parameter.slang"
 module render_3d_budget;
 import render_3d_abi;
 import render_3d_sampling;
+
+public float2 sample_offset(SamplingBudget budget, AntiAliasing mode, uint index, uint2 pixel)
+{
+    return budget.maximum_samples == budget.anti_aliasing_samples
+        ? anti_aliasing_offset(index, mode, pixel)
+        : stochastic_pixel_offset(index, budget.maximum_samples, pixel);
+}
+
 public struct SampleMoments
 {
     public float4 color;

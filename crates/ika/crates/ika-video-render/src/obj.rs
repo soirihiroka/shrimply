@@ -390,7 +390,7 @@ impl Renderer {
         let budget = &plan.uniforms.sampling;
         let samples = budget.maximum_samples;
         let transport_steps = if options & TRANSPORT != 0 {
-            budget.transport_bounces + 1
+            budget.transport_bounces as u32 + 1
         } else {
             1
         };

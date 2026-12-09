@@ -18,7 +18,6 @@ const DRAWING_STROKE_PHASE: f32 = 0.8;
 
 pub fn prepare(
     canvas_size: CanvasSize,
-    surface_size: CanvasSize,
     item: &VideoItem,
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
@@ -97,7 +96,6 @@ pub fn prepare(
 
     Ok(PreparedPaint {
         canvas_size,
-        surface_size,
         cache,
         prepared,
         evaluation,
@@ -108,7 +106,6 @@ pub fn prepare(
 
 pub struct PreparedPaint {
     pub canvas_size: CanvasSize,
-    pub surface_size: CanvasSize,
     cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
     prepared: shrimply_paint_render::PreparedPaintFrame,
     pub evaluation: VisualEvaluation,
