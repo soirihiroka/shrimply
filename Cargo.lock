@@ -9411,6 +9411,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-background",
  "shrimply-compute-client",
+ "shrimply-components-nori",
  "shrimply-dependency-queue",
  "shrimply-editor-state",
  "shrimply-i18n",

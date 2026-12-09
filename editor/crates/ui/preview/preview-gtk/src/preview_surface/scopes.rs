@@ -1,10 +1,12 @@
 use super::*;
 use gtk::gio;
 use shrimply_components_gtk::tr;
-use shrimply_preview_runtime::renderer::{self, Presenter, WaveformMode};
-
-const WAVEFORM: &str = "waveform";
-const PARADE: &str = "parade";
+use shrimply_components_nori::tree::ROW_HEIGHT;
+use shrimply_preview_runtime::{
+    renderer::{self, Presenter},
+    scopes::{Mode, Pane, Viewport},
+};
+use std::time::Duration;
 
 pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     let area = gpu_area();
@@ -16,7 +18,8 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     content.add_css_class("preview-scopes");
     content.append(&area);
     content.set_visible(false);
-    let mode = attach_mode_menu(&content, &area);
+    let scopes = Rc::new(RefCell::new(Pane::default()));
+    let mode = attach_mode_menu(&content, &area, &scopes);
 
     let state = preview.state.clone();
     state.borrow().scope_area.set(Some(&area));
@@ -24,6 +27,11 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
     let presenter = Rc::new(RefCell::new(None::<Presenter>));
     let draw_presenter = presenter.clone();
     let draw_state = state.clone();
+    let draw_scopes = scopes.clone();
+    let preview_project = preview.project.clone();
+    let selection = preview.selection_state.clone();
+    let player = preview.player_state.clone();
+    let polling = Rc::new(Cell::new(false));
     area.connect_render(move |area, _| {
         if let Some(error) = area.error() {
             tracing::error!(%error, "Could not initialize scopes surface");
@@ -31,10 +39,10 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         }
         let scale = area.scale_factor().max(1) as u32;
         let size = [area.width(), area.height()].map(|side| side.max(1) as u32 * scale);
-        let mode = if mode.state().as_ref().and_then(glib::Variant::str) == Some(PARADE) {
-            WaveformMode::Parade
-        } else {
-            WaveformMode::Waveform
+        let viewport = Viewport {
+            size,
+            scale: scale as f32,
+            dark: adw::StyleManager::for_display(&area.display()).is_dark(),
         };
         let VideoSurfaceState {
             renderer,
@@ -42,6 +50,33 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
             media,
             ..
         } = &mut *draw_state.borrow_mut();
+        let mut scopes = draw_scopes.borrow_mut();
+        scopes.sync(
+            &preview_project.borrow(),
+            &selection,
+            player_state::snapshot(&player),
+            frame
+                .as_ref()
+                .and_then(PresentedFrame::image)
+                .map(|frame| frame.ebi_sources.as_ref()),
+        );
+        let (context, active) = scopes.menu();
+        let label = active.label(context).unwrap_or("RGB color scope");
+        area.update_property(&[gtk::accessible::Property::Label(tr!(label).as_ref())]);
+        let active = active as i32;
+        if mode.state().and_then(|state| state.get::<i32>()) != Some(active) {
+            mode.set_state(&active.to_variant());
+        }
+        if scopes.pending() && !polling.replace(true) {
+            let area = area.downgrade();
+            let polling = polling.clone();
+            glib::timeout_add_local_once(Duration::from_millis(30), move || {
+                polling.set(false);
+                if let Some(area) = area.upgrade().filter(|area| area.is_mapped()) {
+                    area.queue_render();
+                }
+            });
+        }
         let Some(renderer) = renderer else {
             return glib::Propagation::Stop;
         };
@@ -52,10 +87,10 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
             }
             renderer.render_scope(
                 presenter.as_mut().expect("initialized scope presenter"),
-                size,
+                viewport,
                 frame.as_ref().and_then(PresentedFrame::image),
                 media.scope_target().as_deref(),
-                mode,
+                &scopes,
             )
         })();
         if let Err(error) = result {
@@ -71,7 +106,13 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         state.media.sync_scope_selection(Some(&selection));
         state.queue_scope();
     });
-    area.connect_unmap(move |_| state.borrow().media.sync_scope_selection(None));
+    area.connect_unmap({
+        let scopes = scopes.clone();
+        move |_| {
+            scopes.borrow_mut().suspend();
+            state.borrow().media.sync_scope_selection(None);
+        }
+    });
     area.connect_unrealize(move |area| {
         if let Some(presenter) = presenter.borrow_mut().take() {
             area.make_current();
@@ -79,18 +120,68 @@ pub(crate) fn pane(preview: &PreviewController) -> gtk::Box {
         }
     });
 
+    let weak = area.downgrade();
+    let alive = weak.clone();
+    player_state::connect_while_alive_named(
+        &preview.player_state,
+        "preview scopes",
+        move || alive.upgrade().is_some(),
+        move |event| {
+            if (matches!(event, player_state::PlayerEvent::Project(_))
+                || matches!(event, player_state::PlayerEvent::State(change) if change.position.is_some()))
+                && let Some(area) = weak.upgrade().filter(|area| area.is_mapped())
+            {
+                area.queue_render();
+            }
+        },
+    );
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    click.connect_released({
+        let scopes = scopes.clone();
+        move |click, _, _, y| {
+            if let Some(area) = click.widget().and_downcast::<gtk::GLArea>()
+                && scopes.borrow_mut().toggle(y as f32, area.height() as f32)
+            {
+                area.queue_render();
+            }
+        }
+    });
+    area.add_controller(click);
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.connect_scroll(move |scroll, _, delta| {
+        if let Some(area) = scroll.widget().and_downcast::<gtk::GLArea>()
+            && scopes
+                .borrow_mut()
+                .scroll(delta as f32 * ROW_HEIGHT, area.height() as f32)
+        {
+            area.queue_render();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    area.add_controller(scroll);
+
     content
 }
 
-fn attach_mode_menu(content: &gtk::Box, area: &gtk::GLArea) -> gio::SimpleAction {
+fn attach_mode_menu(
+    content: &gtk::Box,
+    area: &gtk::GLArea,
+    scopes: &Rc<RefCell<Pane>>,
+) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(
         "mode",
-        Some(glib::VariantTy::STRING),
-        &WAVEFORM.to_variant(),
+        Some(glib::VariantTy::INT32),
+        &(Mode::Waveform as i32).to_variant(),
     );
     let plot = area.downgrade();
+    let selection = scopes.clone();
     action.connect_change_state(move |action, value| {
-        if let Some(value) = value {
+        if let Some(value) = value
+            && let Some(active) = value.get::<i32>().and_then(Mode::from_tag)
+        {
+            selection.borrow_mut().select(active);
             action.set_state(value);
             if let Some(area) = plot.upgrade() {
                 area.queue_render();
@@ -101,17 +192,21 @@ fn attach_mode_menu(content: &gtk::Box, area: &gtk::GLArea) -> gio::SimpleAction
     actions.add_action(&action);
     content.insert_action_group("scopes", Some(&actions));
 
-    let menu = gio::Menu::new();
-    menu.append(
-        Some(tr!("Waveform").as_ref()),
-        Some("scopes.mode::waveform"),
-    );
-    menu.append(
-        Some(tr!("RGB Parade").as_ref()),
-        Some("scopes.mode::parade"),
-    );
+    let scopes = scopes.clone();
     let popup = move |gesture: &gtk::Gesture, x, y| {
         if let Some(area) = gesture.widget().and_downcast::<gtk::GLArea>() {
+            let menu = gio::Menu::new();
+            let context = scopes.borrow().menu().0;
+            for active in Mode::ALL {
+                if let Some(label) = active.label(context) {
+                    let item = gio::MenuItem::new(Some(tr!(label).as_ref()), None);
+                    item.set_action_and_target_value(
+                        Some("scopes.mode"),
+                        Some(&(active as i32).to_variant()),
+                    );
+                    menu.append_item(&item);
+                }
+            }
             gesture.set_state(gtk::EventSequenceState::Claimed);
             crate::preview_popover(&area, &menu, x, y).popup();
         }

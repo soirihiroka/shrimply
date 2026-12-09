@@ -1,9 +1,10 @@
 //! Event-driven rendered-item inspection. The UI submits clicks; this worker owns the inspection cache.
 use ebi_core::Fraction;
+pub use ebi_runtime::ebi_render::RenderedElement;
 use ebi_runtime::{
     Observation,
     ebi_lang::{Prepared, SourceLocation},
-    ebi_render::{Options, Renderer, Scene},
+    ebi_render::{Options, Recording, Renderer, Scene},
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Time, VideoItem};
 use std::{
@@ -21,6 +22,7 @@ pub struct FrameSource {
     revision: u64,
     item_id: uuid::Uuid,
     path: PathBuf,
+    recording: Arc<Recording>,
 }
 /// Each nested clip instance has its own key; conflicting samples of one instance are omitted.
 #[derive(Default)]
@@ -56,6 +58,7 @@ impl FrameSource {
         time: Fraction,
         viewport: ebi_core::Viewport,
         observation: &Arc<Observation>,
+        recording: Arc<Recording>,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
@@ -65,7 +68,12 @@ impl FrameSource {
             revision: observation.snapshot().revision,
             item_id: item.id,
             path: item.source_path().to_owned(),
+            recording,
         })
+    }
+
+    pub fn element_tree(&self) -> Arc<[RenderedElement]> {
+        self.recording.element_tree()
     }
 }
 pub struct Request {

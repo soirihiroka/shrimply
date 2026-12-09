@@ -27,6 +27,7 @@ fn compile() {
         ("stroke", &["stroke_vertex", "stroke_fragment"][..]),
         ("transparency", &["vertex", "fragment"][..]),
         ("waveform", &["waveform"][..]),
+        ("audio_scope", &["analyze_audio", "draw_audio"][..]),
         ("backdrop_blur", &["vertex", "fragment"][..]),
         ("material_glass", material_entries),
         ("material_hatches", material_entries),
@@ -48,6 +49,7 @@ fn compile() {
                 | "stroke"
                 | "transparency"
                 | "waveform"
+                | "audio_scope"
                 | "backdrop_blur"
                 | "material_layer"
         ) {

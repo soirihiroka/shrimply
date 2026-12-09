@@ -2,6 +2,8 @@
 #![recursion_limit = "256"]
 
 pub use wgpu;
+#[cfg(feature = "scene")]
+pub mod audio_scope;
 
 #[cfg(feature = "scene")]
 pub mod canvas;

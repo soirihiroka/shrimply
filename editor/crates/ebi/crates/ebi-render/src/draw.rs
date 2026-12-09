@@ -239,7 +239,7 @@ pub(crate) enum Command {
         hit: Arc<crate::Hit>,
     },
     Draw(Box<Primitive>),
-    Mesh(Box<(render::Geometry, math::mesh_shader::Mesh)>, Rect),
+    Mesh(Box<(render::Geometry, math::mesh_shader::Mesh)>, Rect, Arc<crate::Hit>),
     Layer {
         depth: bool,
         commands: Vec<Command>,
@@ -331,7 +331,7 @@ impl render::DrawCommand for Command {
                 region: *region,
                 effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
-            Self::Mesh(draw, _) => {
+            Self::Mesh(draw, ..) => {
                 let (geometry, mesh) = draw.as_ref();
                 render::Command::Mesh {
                     geometry,
@@ -392,7 +392,7 @@ fn raster_area(bounds: Rect) -> usize {
 impl Command {
     fn pixel_bounds(&self) -> Rect {
         let (min, max) = match self {
-            Self::Mesh(_, bounds) => return *bounds,
+            Self::Mesh(_, bounds, _) => return *bounds,
             Self::Draw(draw) => {
                 let bounds;
                 let vertices = if draw.stroke.is_some() {
@@ -451,9 +451,9 @@ impl Command {
                         }
                         + draw.hit.as_ref().map_or(0, |hit| hit.bytes())
                 }
-                Self::Mesh(draw, _) => {
+                Self::Mesh(draw, _, hit) => {
                     let (geometry, mesh) = draw.as_ref();
-                    geometry.retained_bytes()
+                    hit.bytes() + geometry.retained_bytes()
                         + std::mem::size_of_val(mesh.vertices.as_slice())
                         + std::mem::size_of_val(mesh.normals.as_slice())
                         + std::mem::size_of_val(mesh.indices.as_slice())
@@ -903,8 +903,10 @@ impl Drawing<'_> {
         let Some(viewport) = viewport else {
             return Ok(());
         };
-        let [_, _, width, height] = ebi_core::scrolling::viewport(element)?;
+        let [x, y, width, height] = ebi_core::scrolling::viewport(element)?;
         let mut context = context.clone();
+        context.ancestors.pop();
+        let hit = context.hit(element, rect([x, y, width, height].map(|value| value as f32)));
         context.transform *=
             Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
         for mesh in scene.shader_meshes()? {
@@ -946,7 +948,7 @@ impl Drawing<'_> {
                 .geometry;
             geometry.normal = mesh.lit.then_some([0.; 3]);
             self.commands
-                .push(Command::Mesh(Box::new((geometry, mesh)), viewport));
+                .push(Command::Mesh(Box::new((geometry, mesh)), viewport, hit.clone()));
         }
         Ok(())
     }
@@ -1556,9 +1558,11 @@ impl Drawing<'_> {
             } => {
                 let cursors = &element.layout.text.cursor_elements;
                 let draw = |drawing: &mut Self, text_opacity| -> Result<(), String> {
+                    let mut content = local.clone();
+                    content.ancestors.push(element.id.clone());
                     if let Some(edit) = edit {
                         for fragment in &edit.fragments {
-                            drawing.element(&local, fragment, reveal)?;
+                            drawing.element(&content, fragment, reveal)?;
                         }
                     } else {
                         let border = element
@@ -1580,7 +1584,7 @@ impl Drawing<'_> {
                         }
                     }
                     for cursor in cursors.iter() {
-                        drawing.element(&local, cursor, reveal)?;
+                        drawing.element(&content, cursor, reveal)?;
                     }
                     Ok(())
                 };

@@ -2,7 +2,11 @@
 #![recursion_limit = "256"]
 
 use ebi_core::*;
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 mod draw;
 mod geometry;
 mod gpu;
@@ -16,6 +20,7 @@ use ebi_core::cache::Cache;
 pub use ika::video::DecoderBackend as VideoBackend;
 pub use ika::video::Mode as VideoMode;
 pub use pick::Hit;
+pub use pick::RenderedElement;
 #[cfg(target_arch = "wasm32")]
 pub use texture::TextureBake;
 pub use texture::{install_texture_drawing, install_texture_shader};
@@ -100,6 +105,7 @@ pub struct Recording {
     has_video: bool,
     pub(crate) backdrop: bool,
     pub(crate) commands: Vec<draw::Command>,
+    element_tree: OnceLock<Arc<[RenderedElement]>>,
 }
 impl Recording {
     fn new(
@@ -124,6 +130,7 @@ impl Recording {
             has_video,
             backdrop,
             commands,
+            element_tree: OnceLock::new(),
         }
     }
     /// Composite an independently recorded overlay over this canvas.

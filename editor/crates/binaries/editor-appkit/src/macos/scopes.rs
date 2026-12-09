@@ -1,18 +1,25 @@
-use super::{Editor, canvas, layout, layout_split::animate_collapse};
+use super::{Editor, canvas, layout};
 use ika::gpu::{
+    audio_scope::AudioScope,
     canvas::Canvas,
     waveform::{Mode, Options, Waveform},
     wgpu::TextureView,
 };
-use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
-    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
-    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
-    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSView,
+    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
+    NSGestureRecognizerState, NSMenu, NSMenuItem, NSPressGestureRecognizer, NSSplitView,
+    NSSplitViewDelegate, NSSplitViewDividerStyle, NSView,
 };
-use objc2_foundation::{NSInsetRect, NSObjectProtocol, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSInsetRect, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
+};
 use shrimply_components_core::layout::{SCOPES_MIN_EXTENT, scopes_extent, scopes_stacked};
+use shrimply_components_nori::tree::ROW_HEIGHT;
+use shrimply_cross_ui_core::editor::EditorSession;
+use shrimply_editor_state::player_state;
+use shrimply_preview_render_core::scopes::{Context, Mode as PaneMode, Pane, Viewport};
 use shrimply_preview_render_metal::PreviewTexture;
 use shrimply_surface_metal::CanvasRenderer;
 use std::cell::{Cell, RefCell};
@@ -20,18 +27,21 @@ use std::cell::{Cell, RefCell};
 const DIVIDER_GRAB_MARGIN: f64 = 5.0;
 
 define_class!(
-    #[unsafe(super(NSSplitViewController))]
+    #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    struct ScopesController;
+    struct ScopesDivider;
 
-    unsafe impl NSObjectProtocol for ScopesController {}
+    unsafe impl NSObjectProtocol for ScopesDivider {}
 
-    impl ScopesController {
+    unsafe impl NSSplitViewDelegate for ScopesDivider {
         #[unsafe(method(splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:))]
-        fn divider_rect(&self, split: &NSSplitView, proposed: NSRect, drawn: NSRect, index: isize) -> NSRect {
-            let rect: NSRect = unsafe {
-                msg_send![super(self), splitView: split, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAtIndex: index]
-            };
+        fn divider_rect(
+            &self,
+            split: &NSSplitView,
+            rect: NSRect,
+            _drawn: NSRect,
+            _index: isize,
+        ) -> NSRect {
             if rect.is_empty() {
                 return rect;
             }
@@ -41,25 +51,100 @@ define_class!(
                 NSInsetRect(rect, 0.0, -DIVIDER_GRAB_MARGIN)
             }
         }
+
+        #[unsafe(method(splitView:constrainSplitPosition:ofSubviewAt:))]
+        fn constrain_position(&self, split: &NSSplitView, position: f64, _index: isize) -> f64 {
+            let total = extent_of(split.bounds().size, !split.isVertical());
+            let available = (total - split.dividerThickness()).max(0.0);
+            available
+                - scope_extent(
+                    split,
+                    (available - position).max(f64::from(SCOPES_MIN_EXTENT)),
+                )
+        }
+
+        #[unsafe(method(splitView:shouldAdjustSizeOfSubview:))]
+        fn resize_preview(&self, split: &NSSplitView, view: &NSView) -> bool {
+            split
+                .arrangedSubviews()
+                .firstObject()
+                .is_some_and(|preview| std::ptr::eq(&*preview, view))
+        }
+    }
+);
+
+fn extent_of(size: NSSize, stacked: bool) -> f64 {
+    if stacked { size.height } else { size.width }
+}
+
+fn scope_extent(split: &NSSplitView, preferred: f64) -> f64 {
+    let stacked = !split.isVertical();
+    let total = extent_of(split.bounds().size, stacked);
+    f64::from(scopes_extent(total as f32, stacked, preferred as f32))
+}
+
+#[derive(Default)]
+struct ScopeViewState {
+    scope: RefCell<Pane>,
+    changed: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ScopeViewState]
+    struct ScopeView;
+
+    unsafe impl NSObjectProtocol for ScopeView {}
+
+    impl ScopeView {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool { true }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let y = self.convertPoint_fromView(event.locationInWindow(), None).y as f32;
+            if !event.modifierFlags().contains(NSEventModifierFlags::Control)
+                && self.ivars().scope.borrow_mut().toggle(y, self.bounds().size.height as f32)
+            {
+                self.ivars().changed.set(true);
+            } else {
+                let _: () = unsafe { msg_send![super(self), mouseUp: event] };
+            }
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll(&self, event: &NSEvent) {
+            let scale = if event.hasPreciseScrollingDeltas() { 1.0 } else { ROW_HEIGHT };
+            if self.ivars().scope.borrow_mut().scroll(-event.scrollingDeltaY() as f32 * scale, self.bounds().size.height as f32) {
+                self.ivars().changed.set(true);
+            } else {
+                let _: () = unsafe { msg_send![super(self), scrollWheel: event] };
+            }
+        }
     }
 );
 
 pub(super) struct Scopes {
-    pub split: Retained<NSSplitViewController>,
-    item: Retained<NSSplitViewItem>,
-    view: Retained<NSView>,
+    pub split: Retained<NSSplitView>,
+    _divider: Retained<ScopesDivider>,
+    viewer: Retained<NSView>,
+    pane: Retained<NSView>,
+    view: Retained<ScopeView>,
     menu: Retained<NSMenu>,
     shown: Cell<bool>,
     fullscreen: Cell<bool>,
     saved_extent: Cell<[f32; 2]>,
     layout_size: Cell<NSSize>,
-    mode: Cell<Mode>,
+    menu_state: Cell<Option<(Option<Context>, PaneMode)>>,
     drawing: RefCell<Option<Drawing>>,
 }
 
 struct Drawing {
     renderer: CanvasRenderer,
     plot: Waveform,
+    audio: Option<AudioScope>,
+    dark: bool,
     input: Option<(PreviewTexture, TextureView)>,
     mode: Option<Mode>,
     presented: Option<[u32; 2]>,
@@ -68,25 +153,23 @@ struct Drawing {
 impl Scopes {
     pub(super) fn new(editor: &Editor, viewer: &NSView) -> Self {
         let mtm = editor.mtm();
-        let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        let view = ScopeView::alloc(mtm).set_ivars(ScopeViewState::default());
+        let view: Retained<ScopeView> =
+            unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
         menu.setAutoenablesItems(false);
-        for (tag, label) in ["Waveform", "RGB Parade"].into_iter().enumerate() {
+        for mode in PaneMode::ALL {
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
-                    &NSString::from_str(&shrimply_i18n::text(label)),
+                    &NSString::from_str(&mode.menu_label(None).unwrap_or_default()),
                     Some(sel!(selectScopeMode:)),
                     ns_string!(""),
                 )
             };
             unsafe { item.setTarget(Some(editor)) };
-            item.setTag(tag as isize);
-            item.setState(if tag == 0 {
-                NSControlStateValueOn
-            } else {
-                NSControlStateValueOff
-            });
+            item.setTag(mode as isize);
+            item.setHidden(mode.menu_label(None).is_none());
             menu.addItem(&item);
         }
         unsafe { view.setMenu(Some(&menu)) };
@@ -99,34 +182,31 @@ impl Scopes {
         };
         view.addGestureRecognizer(&press);
 
-        let split: Retained<ScopesController> =
-            unsafe { msg_send![ScopesController::alloc(mtm), init] };
-        split.splitView().setVertical(true);
-        split
-            .splitView()
-            .setDividerStyle(NSSplitViewDividerStyle::Thin);
-        let video = layout::split_item(viewer, mtm);
-        let background = layout::filled_pane(&view, &NSColor::blackColor(), mtm);
-        let item = layout::split_item(&background, mtm);
-        item.setCanCollapse(true);
-        item.setHoldingPriority(NSLayoutPriorityDefaultHigh);
-        item.setCollapseBehavior(
-            NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView,
-        );
-        split.addSplitViewItem(&video);
-        split.addSplitViewItem(&item);
-        item.setCollapsed(true);
+        // Let AppKit track the divider directly so the pane follows pointer drags.
+        let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), NSRect::ZERO);
+        split.setVertical(true);
+        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        let viewer = layout::pane(viewer, mtm);
+        let pane = layout::filled_pane(&view, &NSColor::blackColor(), mtm).into_super();
+        split.addArrangedSubview(&viewer);
+        split.addArrangedSubview(&pane);
+        pane.setHidden(true);
+        let divider: Retained<ScopesDivider> =
+            unsafe { msg_send![ScopesDivider::alloc(mtm), init] };
+        split.setDelegate(Some(ProtocolObject::from_ref(&*divider)));
 
         Self {
-            split: split.into_super(),
-            item,
+            split,
+            _divider: divider,
+            viewer,
+            pane,
             view,
             menu,
             shown: Cell::new(false),
             fullscreen: Cell::new(false),
             saved_extent: Cell::default(),
             layout_size: Cell::new(NSSize::ZERO),
-            mode: Cell::new(Mode::Waveform),
+            menu_state: Cell::default(),
             drawing: RefCell::new(None),
         }
     }
@@ -134,68 +214,68 @@ impl Scopes {
     pub(super) fn toggle(&self) {
         self.update_orientation();
         self.remember_extent();
-        let shown = if self.fullscreen.get() {
-            !self.shown.get()
-        } else {
-            self.item.isCollapsed()
-        };
-        self.shown.set(shown);
-        self.apply_visibility(true);
+        self.shown.set(!self.shown.get());
+        self.apply_visibility();
     }
 
     pub(super) fn set_fullscreen(&self, fullscreen: bool) {
         if self.fullscreen.replace(fullscreen) != fullscreen {
             if fullscreen {
                 self.remember_extent();
-                self.shown.set(!self.item.isCollapsed());
             }
-            self.apply_visibility(false);
+            self.apply_visibility();
         }
     }
 
-    fn apply_visibility(&self, animate: bool) {
+    fn apply_visibility(&self) {
         let shown = self.shown.get() && !self.fullscreen.get();
-        if shown {
-            self.set_preferred_extent();
-        }
-        if animate {
-            animate_collapse(&self.item, !shown, None);
+        let stacked = !self.split.isVertical();
+        let size = self.split.bounds().size;
+        let total = extent_of(size, stacked);
+        let scope = if shown {
+            scope_extent(
+                &self.split,
+                f64::from(self.saved_extent.get()[usize::from(stacked)]),
+            )
         } else {
-            self.item.setCollapsed(!shown);
-        }
+            0.0
+        };
+        let position = (total - scope).max(0.0);
+        let viewer_extent = if shown {
+            (position - self.split.dividerThickness()).max(0.0)
+        } else {
+            position
+        };
+        let (viewer, pane) = if stacked {
+            (
+                NSRect::new(NSPoint::ZERO, NSSize::new(size.width, viewer_extent)),
+                NSRect::new(NSPoint::new(0.0, position), NSSize::new(size.width, scope)),
+            )
+        } else {
+            (
+                NSRect::new(NSPoint::ZERO, NSSize::new(viewer_extent, size.height)),
+                NSRect::new(NSPoint::new(position, 0.0), NSSize::new(scope, size.height)),
+            )
+        };
+        self.pane.setHidden(!shown);
+        self.viewer.setFrame(viewer);
+        self.pane.setFrame(pane);
         if shown && let Some(drawing) = self.drawing.borrow_mut().as_mut() {
             drawing.presented = None;
         }
     }
 
     fn remember_extent(&self) {
-        if !self.item.isCollapsed() {
-            let stacked = !self.split.splitView().isVertical();
-            let size = self.view.bounds().size;
+        if !self.pane.isHidden() {
+            let stacked = !self.split.isVertical();
             let mut saved = self.saved_extent.get();
-            saved[usize::from(stacked)] = if stacked { size.height } else { size.width } as f32;
+            saved[usize::from(stacked)] = extent_of(self.pane.frame().size, stacked) as f32;
             self.saved_extent.set(saved);
         }
     }
 
-    fn set_preferred_extent(&self) -> (f64, f64) {
-        let split = self.split.splitView();
-        let stacked = !split.isVertical();
-        let size = split.bounds().size;
-        let total = if stacked { size.height } else { size.width };
-        let extent = f64::from(scopes_extent(
-            total as f32,
-            stacked,
-            self.saved_extent.get()[usize::from(stacked)],
-        ));
-        if total > 0.0 {
-            self.item.setPreferredThicknessFraction(extent / total);
-        }
-        (total, extent)
-    }
-
     fn update_orientation(&self) {
-        let split = self.split.splitView();
+        let split = &self.split;
         let size = split.bounds().size;
         if self.layout_size.replace(size) == size {
             return;
@@ -206,29 +286,39 @@ impl Scopes {
             self.remember_extent();
             split.setVertical(!stacked);
         }
-        let total = if stacked { size.height } else { size.width };
-        let limit = scopes_extent(total as f32, stacked, f32::MAX);
-        self.item
-            .setMinimumThickness(f64::from(SCOPES_MIN_EXTENT.min(limit)));
-        self.item.setMaximumThickness(f64::from(limit));
-        if changed && !self.item.isCollapsed() {
-            let (total, extent) = self.set_preferred_extent();
-            split.adjustSubviews();
-            split.setPosition_ofDividerAtIndex(
-                (total - extent - split.dividerThickness()).max(0.0),
-                0,
-            );
+        if changed || self.pane.isHidden() {
+            self.apply_visibility();
+        } else {
+            let extent = extent_of(self.pane.frame().size, stacked);
+            let clamped = scope_extent(split, extent);
+            if extent != clamped {
+                split.setPosition_ofDividerAtIndex(
+                    (extent_of(size, stacked) - clamped - split.dividerThickness()).max(0.0),
+                    0,
+                );
+            }
         }
     }
 
     pub(super) fn select_mode(&self, item: &NSMenuItem) {
-        self.mode.set(if item.tag() == 0 {
-            Mode::Waveform
-        } else {
-            Mode::Parade
-        });
+        if let Some(mode) = PaneMode::from_tag(item.tag() as i32) {
+            self.view.ivars().scope.borrow_mut().select(mode);
+            self.view.ivars().changed.set(true);
+        }
+    }
+
+    fn sync_menu(&self, (context, active): (Option<Context>, PaneMode)) {
+        if self.menu_state.replace(Some((context, active))) == Some((context, active)) {
+            return;
+        }
         for entry in self.menu.itemArray().iter() {
-            entry.setState(if entry.tag() == item.tag() {
+            let mode = PaneMode::from_tag(entry.tag() as i32).expect("scopes menu mode");
+            let label = mode.menu_label(context);
+            entry.setHidden(label.is_none());
+            if let Some(label) = label {
+                entry.setTitle(&NSString::from_str(&label));
+            }
+            entry.setState(if mode == active {
                 NSControlStateValueOn
             } else {
                 NSControlStateValueOff
@@ -246,14 +336,21 @@ impl Scopes {
         }
     }
 
-    pub(super) fn render(&self, preview: &canvas::CanvasView) -> Result<(), String> {
+    pub(super) fn render(
+        &self,
+        preview: &canvas::CanvasView,
+        session: &EditorSession,
+    ) -> Result<(), String> {
         self.update_orientation();
         let bounds = self.view.bounds().size;
         let window = self.view.window().filter(|_| {
             !self.view.isHiddenOrHasHiddenAncestor() && bounds.width > 0.0 && bounds.height > 0.0
         });
         let texture = preview.scope_texture(window.is_some());
+        let view = self.view.ivars();
+        let mut scope = view.scope.borrow_mut();
         let Some(window) = window else {
+            scope.suspend();
             if let Some(drawing) = self.drawing.borrow_mut().as_mut()
                 && drawing.input.take().is_some()
             {
@@ -278,12 +375,29 @@ impl Scopes {
             *drawing = Some(Drawing {
                 renderer,
                 plot: CanvasRenderer::with_gpu(|gpu| Waveform::new(gpu.device())),
+                audio: None,
+                dark: false,
                 input: None,
                 mode: None,
                 presented: None,
             });
         }
         let drawing = drawing.as_mut().expect("initialized scopes renderer");
+        let dark = shrimply_cross_ui_theme::current().window_bg.to_array()[0] < 0.5;
+        let sources = preview.scope_sources();
+        let menu_changed = scope.sync(
+            &session.project.borrow(),
+            &session.selection_state,
+            player_state::snapshot(&session.player_state),
+            sources.as_deref(),
+        );
+        let interaction_changed = view.changed.replace(false);
+        let dark_changed = drawing.dark != dark;
+        drawing.dark = dark;
+        let menu = scope.menu();
+        self.sync_menu(menu);
+        let rgb = menu.1.rgb();
+        let texture = texture.filter(|_| rgb.is_some());
         let changed = drawing
             .input
             .as_ref()
@@ -297,8 +411,9 @@ impl Scopes {
                 })
                 .transpose()?;
         }
-        let mode = self.mode.get();
-        if changed || drawing.mode != Some(mode) {
+        if let Some(mode) = rgb
+            && (changed || drawing.mode != rgb)
+        {
             CanvasRenderer::with_gpu(|gpu| {
                 drawing.plot.update(
                     gpu.device(),
@@ -310,16 +425,32 @@ impl Scopes {
                     },
                 )
             })?;
-            drawing.mode = Some(mode);
+            drawing.presented = None;
+        }
+        drawing.mode = rgb;
+        if menu_changed || interaction_changed || dark_changed {
             drawing.presented = None;
         }
         if drawing.presented != Some(size) {
             let layer = drawing.renderer.layer();
             layer.setContentsScale(scale);
             layer.setDrawableSize(NSSize::new(size[0].into(), size[1].into()));
-            let canvas = Canvas::new(size);
-            drawing.plot.draw(&canvas);
-            if drawing.renderer.present(&canvas, Waveform::BACKGROUND)? {
+            let (canvas, background) = if rgb.is_some() {
+                let canvas = Canvas::new(size);
+                drawing.plot.draw(&canvas);
+                (canvas, Waveform::BACKGROUND)
+            } else {
+                let viewport = Viewport {
+                    size,
+                    scale: scale as f32,
+                    dark,
+                };
+                let canvas = CanvasRenderer::with_gpu(|gpu| {
+                    scope.canvas(viewport, &mut drawing.audio, gpu.device(), gpu.queue())
+                });
+                (canvas, viewport.background())
+            };
+            if drawing.renderer.present(&canvas, background)? {
                 drawing.presented = Some(size);
             }
         }

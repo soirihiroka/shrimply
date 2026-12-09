@@ -1,6 +1,9 @@
 use super::*;
 use panko::IVec2;
-use shrimply_preview_runtime::renderer::{Presenter, WaveformMode};
+use shrimply_preview_runtime::{
+    renderer::Presenter,
+    scopes::{Pane, Viewport},
+};
 use shrimply_project_document::project::ItemAddress;
 
 pub(crate) struct ToolkitPreviewRenderer {
@@ -47,10 +50,10 @@ impl ToolkitPreviewRenderer {
 
     pub(crate) fn render_scope(
         &mut self,
-        size: [u32; 2],
+        viewport: Viewport,
         frame: Option<&CompositedVideoFrame>,
         target: Option<&ItemAddress>,
-        mode: WaveformMode,
+        pane: &Pane,
     ) -> Result<(), String> {
         if self.scopes.is_none() {
             self.scopes = Some(shrimply_preview_runtime::renderer::presenter()?);
@@ -59,10 +62,10 @@ impl ToolkitPreviewRenderer {
             self.scopes
                 .as_mut()
                 .expect("initialized Qt scopes presenter"),
-            size,
+            viewport,
             frame,
             target,
-            mode,
+            pane,
         )?;
         self.scope_frame = Some(scope_address(frame, target));
         Ok(())

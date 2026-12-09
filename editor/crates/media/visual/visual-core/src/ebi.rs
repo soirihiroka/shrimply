@@ -332,6 +332,7 @@ impl Source {
             time,
             self.viewport.clone(),
             &self.observation,
+            frame.clone(),
         ));
         Ok(Status::Ready(frame))
     }

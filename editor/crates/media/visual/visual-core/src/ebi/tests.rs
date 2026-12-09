@@ -581,7 +581,7 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
     };
     let mut source = Source::new(&item).unwrap();
     ready(&mut source, &item, canvas, true);
-    ready(&mut source, &item, canvas, false);
+    let recording = ready(&mut source, &item, canvas, false);
     let presented = source.inspection().unwrap();
     let result = inspection::request(inspection::Request {
         source: presented.clone(),
@@ -622,6 +622,7 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
         ebi_core::Fraction::new(1u64, 2u64),
         source.viewport.clone(),
         &source.observation,
+        recording,
     );
     let mut instances = inspection::FrameSources::default();
     instances.insert(first.clone(), presented.clone());

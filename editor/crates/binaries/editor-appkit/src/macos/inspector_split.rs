@@ -173,7 +173,7 @@ impl InspectorSplit {
         let delegate: Retained<DividerDelegate> =
             unsafe { msg_send![DividerDelegate::alloc(mtm), init] };
         split.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        let inspector_content = pane(inspector, mtm);
+        let inspector_content = layout::pane(inspector, mtm);
         inspector_content.setClipsToBounds(true);
         let surface = layout::filled_pane(
             &inspector_content,
@@ -186,7 +186,7 @@ impl InspectorSplit {
         let shadow = NSShadow::new();
         shadow.setShadowBlurRadius(OVERLAY_SHADOW_BLUR_RADIUS);
         shadow.setShadowOffset(NSSize::ZERO);
-        let preview = pane(preview, mtm);
+        let preview = layout::pane(preview, mtm);
         inspector.setFrame(NSRect::new(
             NSPoint::ZERO,
             NSSize::new(width.min(size.width), size.height),
@@ -315,27 +315,4 @@ impl InspectorSplit {
         });
         NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion));
     }
-}
-
-fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
-    let pane = NSView::new(mtm);
-    content.setTranslatesAutoresizingMaskIntoConstraints(false);
-    pane.addSubview(content);
-    for constraint in [
-        content
-            .leadingAnchor()
-            .constraintEqualToAnchor(&pane.leadingAnchor()),
-        content
-            .trailingAnchor()
-            .constraintEqualToAnchor(&pane.trailingAnchor()),
-        content
-            .topAnchor()
-            .constraintEqualToAnchor(&pane.topAnchor()),
-        content
-            .bottomAnchor()
-            .constraintEqualToAnchor(&pane.bottomAnchor()),
-    ] {
-        constraint.setActive(true);
-    }
-    pane
 }

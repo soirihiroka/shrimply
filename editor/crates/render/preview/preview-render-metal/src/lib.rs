@@ -72,6 +72,7 @@ pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
     pub(crate) texture: PreviewTexture,
     scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
+    ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub size: (u32, u32),
     contains_live_input: bool,
 }
@@ -111,6 +112,13 @@ impl Presenter {
 
     pub fn has_frame(&self) -> bool {
         self.frame.is_some()
+    }
+
+    pub fn ebi_sources(&self) -> Option<&Arc<shrimply_visual_core::ebi::inspection::FrameSources>> {
+        self.frame
+            .as_ref()
+            .and_then(PresentedFrame::image)
+            .map(|frame| &frame.ebi_sources)
     }
 
     /// Read CPU pixels only when the user explicitly captures the displayed frame.

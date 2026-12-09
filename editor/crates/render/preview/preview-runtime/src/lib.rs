@@ -32,6 +32,7 @@ pub fn spawn_worker(
 }
 
 pub use shrimply_preview_render_core::playback::toolbar;
+pub use shrimply_preview_render_core::scopes;
 
 pub mod preferences {
     pub use shrimply_editor_state::preferences as store;

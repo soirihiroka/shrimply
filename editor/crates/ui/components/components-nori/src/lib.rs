@@ -13,6 +13,7 @@ pub mod canvas;
 pub mod cursor;
 pub mod font_grid;
 pub mod spinner;
+pub mod tree;
 
 pub const OVERSHOOT_MAX_DISTANCE: f64 = 100.0;
 pub const OVERSHOOT_FRICTION: f64 = 20.0;

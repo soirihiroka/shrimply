@@ -16,6 +16,7 @@ use shrimply_preview_runtime::VideoEvent;
 use shrimply_preview_runtime::captions::CaptionAppearance;
 use shrimply_preview_runtime::preferences::store as preferences_store;
 use shrimply_preview_runtime::renderer::{Appearance, VideoRenderer};
+use shrimply_preview_runtime::scopes::{Mode as ScopeMode, Viewport as ScopeViewport};
 use shrimply_preview_runtime::toolbar;
 use shrimply_project_document::project::Project;
 use shrimply_surface_gl::GlAudioMeter;
@@ -588,21 +589,71 @@ pub extern "C" fn shrimply_qt_scope_needs_render() -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_render_scope(width: u32, height: u32, parade: bool) -> bool {
-    use shrimply_preview_runtime::renderer::WaveformMode;
+pub extern "C" fn shrimply_qt_render_scope(
+    width: u32,
+    height: u32,
+    scale: f32,
+    dark: bool,
+) -> bool {
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
             return missing("scopes");
         };
-        let mode = if parade {
-            WaveformMode::Parade
-        } else {
-            WaveformMode::Waveform
-        };
         render(
-            surfaces.preview.render_scope([width, height], mode),
+            surfaces.preview.render_scope(ScopeViewport {
+                size: [width, height],
+                scale,
+                dark,
+            }),
             "scopes",
         )
+    })
+}
+
+fn scope_menu() -> Vec<timeline_bridge::ffi::ScopeMenuItem> {
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return Vec::new();
+        };
+        let (context, active) = surfaces.preview.scope_menu();
+        ScopeMode::ALL
+            .into_iter()
+            .filter_map(|mode| {
+                Some(timeline_bridge::ffi::ScopeMenuItem {
+                    label: mode.menu_label(context)?.into_owned(),
+                    tag: mode as i32,
+                    checked: mode == active,
+                })
+            })
+            .collect()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_select_scope(tag: i32) {
+    SURFACES.with_borrow_mut(|surfaces| {
+        if let (Some(surfaces), Some(mode)) = (surfaces.as_mut(), ScopeMode::from_tag(tag)) {
+            surfaces.preview.select_scope(mode);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shrimply_qt_scope_input(
+    offset: f32,
+    height: f32,
+    click: bool,
+    lines: bool,
+) -> bool {
+    SURFACES.with_borrow_mut(|surfaces| {
+        let offset = if lines {
+            offset * shrimply_components_nori::tree::ROW_HEIGHT
+        } else {
+            offset
+        };
+        surfaces
+            .as_mut()
+            .is_some_and(|surfaces| surfaces.preview.scope_input(offset, height, click))
     })
 }
 

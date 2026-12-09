@@ -374,7 +374,7 @@ define_class!(
             }
             let [preview, ..] = &layout.canvases;
             let rendered = layout.canvases.iter().map(|canvas| canvas.render())
-                .chain(std::iter::once_with(|| layout.scopes.render(preview)));
+                .chain(std::iter::once_with(|| layout.scopes.render(preview, session)));
             for result in rendered {
                 if let Err(error) = result {
                     player_state::set_playing(&session.player_state, false);
