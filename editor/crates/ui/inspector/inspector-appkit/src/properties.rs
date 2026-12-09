@@ -137,13 +137,11 @@ impl Properties {
             self.context.polls.borrow_mut().clear();
             self.context.focus.prune();
             let content = column_stack(crate::CONTENT_SPACING, mtm);
-            control::append_section(
-                &content,
-                section,
-                &self.context,
-                Some(info::label_width(category, mtm)),
-                mtm,
-            );
+            if matches!(category.key, "info" | "file") {
+                info::append(&content, section, &self.context, mtm);
+            } else {
+                control::append_section(&content, section, &self.context, mtm);
+            }
             let padded = inset(
                 &content,
                 NSEdgeInsets {

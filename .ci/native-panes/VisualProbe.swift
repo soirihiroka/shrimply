@@ -67,6 +67,29 @@ struct Main {
             parent.endSheet(sheet)
             wait()
         }
+        let info = makeWindow(.editor, title: "Project and Clip Info", size: NSSize(width: 440, height: 350), minimum: .zero)
+        let infoRows = [["Tracks", "3 video tracks, 7 audio tracks, 0 caption tracks"], ["Duration", "122.07s"], ["Project File", "/Users/runner/Projects/Some very long filename for grouped metadata.shrimp", "Reveal in Finder"]] as NSArray
+        let group = Unmanaged<NSView>.fromOpaque(makeInfoGroup(pointer(infoRows))).takeRetainedValue()
+        let infoRoot = info.contentView!
+        group.translatesAutoresizingMaskIntoConstraints = false
+        infoRoot.addSubview(group)
+        NSLayoutConstraint.activate([
+            group.leadingAnchor.constraint(equalTo: infoRoot.leadingAnchor, constant: 18),
+            group.trailingAnchor.constraint(equalTo: infoRoot.trailingAnchor, constant: -18),
+            group.topAnchor.constraint(equalTo: infoRoot.topAnchor, constant: 18)
+        ])
+        info.center()
+        info.makeKeyAndOrderFront(nil)
+        wait()
+        log("Info group frame \(group.frame) fit \(group.fittingSize)")
+        try capture(info, "grouped-info")
+        precondition(group.frame.height >= 125)
+        for width in [280.0, 600.0] {
+            info.setContentSize(NSSize(width: width, height: 350))
+            wait()
+            log("Info group at \(width) frame \(group.frame)")
+            try capture(info, "grouped-info-\(Int(width))")
+        }
         let files = makeWindow(.editor, title: "Files", size: NSSize(width: 420, height: 460), minimum: .zero)
         let scroll = NSScrollView()
         scroll.drawsBackground = false

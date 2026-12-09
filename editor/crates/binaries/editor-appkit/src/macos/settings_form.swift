@@ -108,29 +108,6 @@ public func createSettingsForm() -> UnsafeMutableRawPointer {
 }
 
 @MainActor
-@_cdecl("shrimply_project_info")
-public func makeProjectInfo(_ rowsPointer: UnsafeRawPointer) -> UnsafeMutableRawPointer {
-    let rows = Unmanaged<NSArray>.fromOpaque(rowsPointer).takeUnretainedValue() as! [[String]]
-    let view = NSHostingView(rootView: Form {
-        Section {
-            ForEach(rows.indices, id: \.self) { index in
-                LabeledContent(rows[index][0]) {
-                    Text(rows[index][1])
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-    .formStyle(.grouped)
-    .scrollContentBackground(.hidden))
-    view.sizingOptions = []
-    return Unmanaged.passRetained(view).toOpaque()
-}
-
-@MainActor
 @_cdecl("shrimply_settings_form_update")
 public func updateSettingsForm(
     _ host: UnsafeRawPointer, _ page: UnsafeRawPointer, _ sections: UnsafeRawPointer, _ section: Int,

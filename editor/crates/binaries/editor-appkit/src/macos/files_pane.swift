@@ -12,6 +12,8 @@ final class SearchPane: NSView {
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             let searchRow = NSStackView(views: [search])
+            searchRow.distribution = .fill
+            searchRow.alignment = .centerY
             searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
             search.drawsBackground = false
             glass.contentView = searchRow
@@ -30,6 +32,7 @@ final class SearchPane: NSView {
         searchControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let toolbar = NSStackView(views: [searchControl] + (add.map { [$0] } ?? []))
+        toolbar.distribution = .fill
         toolbar.alignment = .centerY
         toolbar.spacing = 8
         let inset: CGFloat = add == nil ? 12 : 8
@@ -83,7 +86,6 @@ final class SearchPane: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
-
 }
 
 @MainActor

@@ -25,7 +25,7 @@ jobs:
           output="$RUNNER_TEMP/pane-captures"
           mkdir "$output"
           base=editor/crates/binaries/editor-appkit/src/macos
-          xcrun swiftc -target x86_64-apple-macos15.0 "$base/window_chrome.swift" "$base/settings_form.swift" "$base/files_pane.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$RUNNER_TEMP/visual-probe"
+          xcrun swiftc -target x86_64-apple-macos15.0 "$base/window_chrome.swift" "$base/settings_form.swift" "$base/files_pane.swift" "$base/info_rows.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$RUNNER_TEMP/visual-probe"
           "$RUNNER_TEMP/visual-probe" "$output"
       - uses: actions/upload-artifact@v7
         if: always()

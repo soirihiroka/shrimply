@@ -49,6 +49,22 @@ impl FrameSources {
         self.element_tree = Some((address, tree));
     }
 
+    pub fn transform_group(&mut self, group: &ItemAddress, transform: Option<panko::Mat3>) {
+        let Some((address, tree)) = &mut self.element_tree else {
+            return;
+        };
+        if address.sequence_path().strip_prefix(group.sequence_path())
+            .and_then(|path| path.first()) != Some(&group.item_id())
+        {
+            return;
+        }
+        if let Some(transform) = transform {
+            tree.transform = transform * tree.transform;
+        } else {
+            self.element_tree = None;
+        }
+    }
+
     /// Preserve repeated identical samples; omit an instance if it drew conflicting samples.
     pub fn insert(&mut self, address: ItemAddress, source: Arc<FrameSource>) {
         if self.ambiguous.contains(&address) {

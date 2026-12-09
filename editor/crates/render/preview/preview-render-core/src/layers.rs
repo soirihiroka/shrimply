@@ -789,6 +789,15 @@ impl Scene {
                 )),
                 morph_scene,
             };
+            if matches!(&layer.source, Source::Group(_)) {
+                let transform = (opacity > 0.0).then(|| {
+                    let local = layer.transitions.iter().fold(layer.transform, |matrix, stage| {
+                        stage.transform * matrix
+                    });
+                    layer.output_transform * local
+                });
+                self.ebi_sources.transform_group(&address, transform);
+            }
             if let Some(transition) = clip_transition.filter(|transition| {
                 paired_morph
                     && transition.definition.kind

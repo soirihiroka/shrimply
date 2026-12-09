@@ -78,11 +78,6 @@ unsafe extern "C" {
         button: *const NSButton,
         trailing: bool,
     ) -> *mut NSView;
-    fn shrimply_settings_list_row(
-        labels: *const NSView,
-        button: *const NSButton,
-        trailing: bool,
-    ) -> *mut NSView;
 }
 
 struct Layout {
