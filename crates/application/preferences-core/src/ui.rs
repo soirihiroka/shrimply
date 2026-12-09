@@ -75,7 +75,10 @@ impl PreferencePage {
     pub fn options(self, group: &str) -> impl Iterator<Item = PreferenceId> + '_ {
         PreferenceId::ALL.into_iter().filter(move |id| {
             let presentation = id.presentation();
-            presentation.available && presentation.page == Some(self) && presentation.group == group
+            presentation.in_settings
+                && presentation.available
+                && presentation.category == self
+                && presentation.group == group
         })
     }
 
@@ -292,108 +295,114 @@ impl PreferenceId {
     }
 
     pub fn presentation(self) -> PreferencePresentation {
-        let (page, label, subtitle, group, choices) = match self {
+        let (category, label, subtitle, group, choices) = match self {
             Self::CaptionFontSize => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Font Size",
                 "",
                 "Captions",
                 &[][..],
             ),
             Self::CaptionBackgroundColor => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Background Color",
                 "",
                 "Captions",
                 &[][..],
             ),
             Self::DefaultTextFontFamily => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Default Text Font",
                 "",
                 "Text",
                 &[][..],
             ),
             Self::DefaultVisualDuration => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Default Visual Duration",
                 "",
                 "Timeline",
                 &[][..],
             ),
             Self::TimelineSnapRadius => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Snap Attraction Radius",
                 "Distance in pixels for timeline, beat, and preview snapping",
                 "Timeline",
                 &[][..],
             ),
-            Self::PreviewControlsVisible => (None, "Show Preview Controls", "", "Preview", &[][..]),
+            Self::PreviewControlsVisible => (
+                PreferencePage::Appearance,
+                "Show Preview Controls",
+                "",
+                "Preview",
+                &[][..],
+            ),
             Self::TextSelectionColor => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Text Selection Color",
                 "",
                 "Preview",
                 &[][..],
             ),
             Self::PreviewZoomPan => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Preview zoom and pan",
                 "Scroll to zoom; middle-drag to pan; middle-click to fit.",
                 "Preview",
                 &[][..],
             ),
             Self::PreviewPadding => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Padding",
                 "Space around the video frame in pixels",
                 "Preview",
                 &[][..],
             ),
             Self::PreviewShadowSize => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Shadow Size",
                 "Drop shadow extent around the video frame in pixels",
                 "Preview",
                 &[][..],
             ),
             Self::PreviewUpsampleMethod => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Preview Upsample Method",
                 "Filter used when the preview is larger than the video",
                 "Preview",
                 &["Nearest", "Bilinear"][..],
             ),
             Self::PreviewDownsampleMethod => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Preview Downsample Method",
                 "Filter used when the preview is smaller than the video",
                 "Preview",
                 &["Nearest", "Bilinear", "Trilinear"][..],
             ),
             Self::PreviewVideoRecording => (
-                Some(PreferencePage::Appearance),
+                PreferencePage::Appearance,
                 "Show Video Recording in Preview",
                 "Composite active video recordings into the preview while recording",
                 "Preview",
                 &[][..],
             ),
             Self::TemporalDecoderPoolSize => (
-                Some(PreferencePage::Performance),
+                PreferencePage::Performance,
                 "Temporal Decoder Pool Size",
                 "Maximum number of active video decoder sessions",
                 "Decoding",
                 &[][..],
             ),
             Self::GpuHostMemory => (
-                Some(PreferencePage::Performance),
+                PreferencePage::Performance,
                 "GPU Host Memory Budget",
                 "Maximum system RAM available for CUDA spill and reconstructible GPU resources",
                 "Memory",
                 &[][..],
             ),
             Self::BlenderBinary => (
-                Some(PreferencePage::Integrations),
+                PreferencePage::Integrations,
                 "Blender Binary",
                 "",
                 "Blender",
@@ -405,7 +414,8 @@ impl PreferenceId {
             subtitle,
             group,
             choices,
-            page,
+            category,
+            in_settings: self != Self::PreviewControlsVisible,
             available: self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED,
         }
     }
@@ -417,7 +427,8 @@ pub struct PreferencePresentation {
     pub subtitle: &'static str,
     pub group: &'static str,
     pub choices: &'static [&'static str],
-    pub page: Option<PreferencePage>,
+    pub category: PreferencePage,
+    pub in_settings: bool,
     pub available: bool,
 }
 

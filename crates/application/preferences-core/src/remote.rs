@@ -144,10 +144,7 @@ pub trait SettingsEntry {
 
 impl SettingsEntry for Id {
     fn category(&self) -> String {
-        let page = self
-            .presentation()
-            .page
-            .expect("registered preference category");
+        let page = self.presentation().category;
         format!("preferences:{}", page.id())
     }
 
@@ -269,9 +266,9 @@ impl PreferencesUi {
         let mut groups = HashMap::<_, Vec<_>>::new();
         for id in Id::ALL {
             let presentation = id.presentation();
-            if let Some(page) = presentation.page {
+            if presentation.in_settings {
                 groups
-                    .entry((page.id(), presentation.group))
+                    .entry((presentation.category.id(), presentation.group))
                     .or_default()
                     .push(preference(store, id));
             }

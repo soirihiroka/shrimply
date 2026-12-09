@@ -35,9 +35,9 @@ public func layoutSettings(
     done.controlSize = .large
     done.setButtonType(.momentaryPushIn)
     done.bezelColor = .controlAccentColor
-    done.keyEquivalent = "\r"
     window.contentView = content
     window.defaultButtonCell = done.cell as? NSButtonCell
+    done.keyEquivalent = "\r"
     NSLayoutConstraint.activate([
         // AppKit fits a sheet to its content when attaching it to the parent window.
         content.widthAnchor.constraint(equalToConstant: bounds.width),
