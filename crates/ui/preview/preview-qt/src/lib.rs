@@ -2,6 +2,7 @@ mod preview;
 mod renderer;
 pub mod shortcuts;
 mod system_cursor;
+mod timeline_bridge;
 
 pub use preview::ToolkitPreview;
 
@@ -24,12 +25,13 @@ use std::rc::Rc;
 use panko::Color;
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_timeline_qt::{
-    ContextMenuControl, ContextMenuRequest, ExternalDrop, RenderedVideoFrame,
+    ClipSpeedAdjustment, ContextMenuControl, ContextMenuRequest, ExternalDrop, RenderedVideoFrame,
     TIMELINE_CLIPBOARD_MARKER, ToolkitPointerButton, ToolkitTimeline, TrackFileImport,
 };
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::path::PathBuf;
+use timeline_bridge::ffi::{ClipSpeedDialogValues, TimelineActionResult, TimelineMenuText};
 
 struct Surfaces {
     preferences: preferences_store::SharedPreferences,
@@ -46,6 +48,7 @@ struct Surfaces {
     context_frame: Option<RenderedVideoFrame>,
     context_open_path: String,
     context_delete_clip_count: usize,
+    clip_speed_adjustment: Option<ClipSpeedAdjustment>,
     context_action_error: String,
     preview: ToolkitPreview,
     audio_meter: GlAudioMeter,
@@ -95,6 +98,7 @@ pub fn install(session: &EditorSession) -> Result<(), String> {
             context_frame: None,
             context_open_path: String::new(),
             context_delete_clip_count: 0,
+            clip_speed_adjustment: None,
             context_action_error: String::new(),
             preview,
             audio_meter,
@@ -817,36 +821,24 @@ pub extern "C" fn shrimply_qt_timeline_prepare_context_menu(x: f32, y: f32) -> u
     entries.len()
 }
 
-#[unsafe(no_mangle)]
-/// # Safety
-///
-/// When `capacity` is nonzero, `output` must point to `capacity` writable bytes.
-pub unsafe extern "C" fn shrimply_qt_timeline_context_menu_label(
-    index: usize,
-    output: *mut u8,
-    capacity: usize,
-) -> usize {
-    let label = SURFACES.with_borrow(|surfaces| {
-        surfaces.as_ref().map_or_else(String::new, |surfaces| {
-            match surfaces.timeline_menu.entries().get(index) {
-                Some(shrimply_timeline_qt::MenuEntry::Action(item)) => {
-                    surfaces.timeline.context_menu().label(*item)
-                }
-                Some(shrimply_timeline_qt::MenuEntry::Control(control)) => control.label(),
-                Some(shrimply_timeline_qt::MenuEntry::Separator) | None => "",
-            }
-            .to_owned()
-        })
-    });
-    let bytes = label.as_bytes();
-    if capacity > 0 {
-        let length = bytes.len().min(capacity - 1);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, length);
-            output.add(length).write(0);
+fn timeline_context_menu_text(index: usize) -> TimelineMenuText {
+    use shrimply_timeline_qt::MenuEntry;
+    SURFACES.with_borrow(|surfaces| {
+        let Some(surfaces) = surfaces.as_ref() else {
+            return TimelineMenuText::default();
+        };
+        match surfaces.timeline_menu.entries().get(index) {
+            Some(MenuEntry::Action(item)) => TimelineMenuText {
+                label: surfaces.timeline.context_menu().label(*item).into_owned(),
+                icon: item.action.icon().unwrap_or_default().into(),
+            },
+            Some(MenuEntry::Control(control)) => TimelineMenuText {
+                label: control.label().into_owned(),
+                icon: String::new(),
+            },
+            Some(MenuEntry::Separator) | None => TimelineMenuText::default(),
         }
-    }
-    bytes.len()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -867,12 +859,7 @@ pub extern "C" fn shrimply_qt_timeline_context_menu_kind(index: usize) -> u8 {
             .map_or(0, |entry| match entry {
                 shrimply_timeline_qt::MenuEntry::Action(_) => 1,
                 shrimply_timeline_qt::MenuEntry::Separator => 2,
-                shrimply_timeline_qt::MenuEntry::Control(ContextMenuControl::PlaybackSpeed {
-                    ..
-                }) => 3,
-                shrimply_timeline_qt::MenuEntry::Control(ContextMenuControl::AudioTrackGain {
-                    ..
-                }) => 4,
+                shrimply_timeline_qt::MenuEntry::Control(_) => 3,
             })
     })
 }
@@ -963,16 +950,6 @@ pub extern "C" fn shrimply_qt_timeline_context_menu_step(index: usize) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_context_menu_mixed(index: usize) -> bool {
-    SURFACES.with_borrow(|surfaces| {
-        surfaces
-            .as_ref()
-            .and_then(|surfaces| surfaces.timeline_menu.control(index))
-            .is_some_and(ContextMenuControl::mixed)
-    })
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn shrimply_qt_timeline_set_context_menu_control(index: usize, value: f64) {
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
@@ -987,25 +964,24 @@ pub extern "C" fn shrimply_qt_timeline_set_context_menu_control(index: usize, va
     });
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(index: usize) -> u8 {
+fn activate_timeline_context_menu_item(index: usize) -> TimelineActionResult {
     tracing::debug!(index, "activating Qt timeline context menu item");
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return 0;
+            return TimelineActionResult::Completed;
         };
         surfaces.context_frame = None;
         surfaces.context_open_path.clear();
         surfaces.context_delete_clip_count = 0;
         surfaces.context_action_error.clear();
         let Some(action) = surfaces.timeline_menu.action(index) else {
-            return 0;
+            return TimelineActionResult::Completed;
         };
         let request = match surfaces.timeline.activate_context_menu_action(action) {
             Ok(request) => request,
             Err(error) => {
                 surfaces.context_action_error = error;
-                return 3;
+                return TimelineActionResult::Error;
             }
         };
         surfaces.timeline_menu = shrimply_timeline_qt::MenuModel::default();
@@ -1013,14 +989,12 @@ pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(index: usize) 
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_key(key: u32, flags: u32, cancel: bool) -> u8 {
+fn timeline_key(key: u32, flags: u32, cancel: bool) -> TimelineActionResult {
     use preferences_store::shortcuts::{self as bindings, Platform, Scope};
     use shrimply_timeline_qt::KeyAction;
-    const UNHANDLED_KEY: u8 = u8::MAX;
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return UNHANDLED_KEY;
+            return TimelineActionResult::Unhandled;
         };
         let action = if cancel {
             KeyAction::Cancel
@@ -1029,13 +1003,13 @@ pub extern "C" fn shrimply_qt_timeline_key(key: u32, flags: u32, cancel: bool) -
         }) {
             KeyAction::from_shortcut(command)
         } else {
-            return UNHANDLED_KEY;
+            return TimelineActionResult::Unhandled;
         };
         match surfaces.timeline.key_action(action) {
             Ok(request) => timeline_action_result(surfaces, request),
             Err(error) => {
                 surfaces.context_action_error = error;
-                3
+                TimelineActionResult::Error
             }
         }
     })
@@ -1054,15 +1028,19 @@ pub extern "C" fn shrimply_qt_preview_copy_shortcut(key: u32, flags: u32) -> boo
     })
 }
 
-fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRequest>) -> u8 {
-    let (selection, result_code) = match request {
-        None => return 0,
-        Some(ContextMenuRequest::CopyFrame(selection)) => (selection, 1),
-        Some(ContextMenuRequest::SaveFrame(selection)) => (selection, 2),
+fn timeline_action_result(
+    surfaces: &mut Surfaces,
+    request: Option<ContextMenuRequest>,
+) -> TimelineActionResult {
+    use TimelineActionResult as Result;
+    let (selection, result) = match request {
+        None => return Result::Completed,
+        Some(ContextMenuRequest::CopyFrame(selection)) => (selection, Result::CopyFrame),
+        Some(ContextMenuRequest::SaveFrame(selection)) => (selection, Result::SaveFrame),
         Some(ContextMenuRequest::ShowInFolder) => {
             let Some(path) = surfaces.timeline.context_file_path() else {
                 surfaces.context_action_error = "The selected item has no file.".to_string();
-                return 3;
+                return Result::Error;
             };
             match shrimply_cross_ui_core::desktop_open::prepare(&path, None) {
                 Ok(
@@ -1070,11 +1048,11 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
                     | shrimply_cross_ui_core::desktop_open::Action::FocusRevealed(path),
                 ) => {
                     surfaces.context_open_path = path.to_string_lossy().into_owned();
-                    return 4;
+                    return Result::ShowInFolder;
                 }
                 Err(error) => {
                     surfaces.context_action_error = error;
-                    return 3;
+                    return Result::Error;
                 }
             }
         }
@@ -1083,26 +1061,71 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
             | ContextMenuRequest::DeleteTracks { clip_count },
         ) => {
             surfaces.context_delete_clip_count = clip_count;
-            return 5;
+            return Result::ConfirmDeleteTrack;
         }
-        Some(ContextMenuRequest::SetTimelineClipboardMarker) => return 6,
-        Some(ContextMenuRequest::PasteFromClipboard) => return 7,
+        Some(ContextMenuRequest::SetTimelineClipboardMarker) => return Result::SetClipboardMarker,
+        Some(ContextMenuRequest::PasteFromClipboard) => return Result::PasteClipboard,
+        Some(ContextMenuRequest::AdjustClipSpeed) => {
+            return match surfaces.timeline.clip_speed_adjustment() {
+                Ok(adjustment) => {
+                    surfaces.clip_speed_adjustment = Some(adjustment);
+                    Result::AdjustClipSpeed
+                }
+                Err(error) => {
+                    surfaces.context_action_error = error;
+                    Result::Error
+                }
+            };
+        }
         Some(request) => {
             surfaces.context_action_error =
                 format!("{request:?} is not implemented by the Qt timeline adapter");
-            return 3;
+            return Result::Error;
         }
     };
     match surfaces.timeline.render_context_video_frame(selection) {
         Ok(frame) => {
             surfaces.context_frame = Some(frame);
-            result_code
+            result
         }
         Err(error) => {
             surfaces.context_action_error = error;
-            3
+            Result::Error
         }
     }
+}
+
+fn clip_speed_dialog_values() -> ClipSpeedDialogValues {
+    SURFACES.with_borrow(|surfaces| {
+        let adjustment = surfaces
+            .as_ref()
+            .and_then(|surfaces| surfaces.clip_speed_adjustment.as_ref())
+            .expect("Speed dialog requires an adjustment");
+        ClipSpeedDialogValues {
+            title: shrimply_timeline_qt::ContextMenuAction::AdjustClipSpeed
+                .text()
+                .into_owned(),
+            percentage: adjustment.percentage,
+            minimum: ClipSpeedAdjustment::MINIMUM,
+            maximum: ClipSpeedAdjustment::MAXIMUM,
+            step: ClipSpeedAdjustment::STEP,
+        }
+    })
+}
+
+fn finish_clip_speed_dialog(apply: bool, percentage: f64) {
+    SURFACES.with_borrow_mut(|surfaces| {
+        let Some(surfaces) = surfaces.as_mut() else {
+            return;
+        };
+        if let Some(adjustment) = surfaces.clip_speed_adjustment.take()
+            && apply
+            && let Err(error) = surfaces.timeline.apply_clip_speed(&adjustment, percentage)
+        {
+            surfaces.context_action_error = error;
+            surfaces.timeline_error_pending = true;
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

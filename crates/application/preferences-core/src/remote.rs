@@ -124,24 +124,71 @@ pub fn category_document(title: &str, controls: impl IntoIterator<Item = Value>)
     })
 }
 
+/// Registers a settings row under a category. The displayed name is always searchable.
+pub trait SettingsEntry {
+    fn category(&self) -> String;
+
+    fn name(&self) -> &str;
+
+    fn search_keywords(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn register(&self, mut row: Value) -> Value {
+        row["category"] = json!(self.category());
+        row["label"] = json!(text(self.name()));
+        row["search_keywords"] = json!(self.search_keywords());
+        row
+    }
+}
+
+impl SettingsEntry for Id {
+    fn category(&self) -> String {
+        let page = self.presentation().category;
+        format!("preferences:{}", page.id())
+    }
+
+    fn name(&self) -> &str {
+        self.presentation().label
+    }
+
+    fn search_keywords(&self) -> Vec<String> {
+        let aliases: &[&str] = match self {
+            Self::CaptionFontSize | Self::CaptionBackgroundColor => {
+                &["Subtitles", "Closed Captions"]
+            }
+            Self::DefaultTextFontFamily => &["Typeface", "Typography"],
+            Self::GpuHostMemory => &["RAM", "Memory"],
+            Self::TimelineSnapRadius => &["Magnet", "Snapping"],
+            _ => &[],
+        };
+        aliases
+            .iter()
+            .chain(self.presentation().choices)
+            .map(|word| text(word).into_owned())
+            .chain(std::iter::once(self.key().replace('-', " ")))
+            .collect()
+    }
+}
+
 fn preference(store: &SharedPreferences, id: Id) -> Value {
     let presentation = id.presentation();
     if !presentation.available {
-        return unavailable(presentation.label);
+        return id.register(unavailable(presentation.label));
     }
     let command = json!({"action":"set","key":id.key()});
     let mut control = match value(store, id) {
         StoredValue::Boolean(value) => {
             let mut command = command;
             command["value"] = json!(!value);
-            json!({"widget":"toggle","label":text(presentation.label),"selected":value,"command":command})
+            json!({"widget":"toggle","selected":value,"command":command})
         }
         StoredValue::Integer(value) if !presentation.choices.is_empty() => {
             let selected = usize::try_from(value)
                 .ok()
                 .and_then(|index| presentation.choices.get(index))
                 .map_or_else(String::new, |label| text(label).into_owned());
-            json!({"widget":"choice","choice_style":"row","label":text(presentation.label),"display":selected,"selected_index":value,"choices":presentation.choices.iter().enumerate().map(|(index,label)| {
+            json!({"widget":"choice","choice_style":"row","display":selected,"selected_index":value,"choices":presentation.choices.iter().enumerate().map(|(index,label)| {
                 let mut command = command.clone();
                 command["value"] = json!(index);
                 json!({"label":text(label),"command":command})
@@ -179,13 +226,13 @@ fn preference(store: &SharedPreferences, id: Id) -> Value {
             widget
         }
         StoredValue::FontFamily(family) => {
-            json!({"widget":"font","label":text(presentation.label),"display":family.name(),
+            json!({"widget":"font","display":family.name(),
                 "family":family,
                 "google":matches!(family, crate::FontFamily::GoogleFonts { .. }),"command":{"action":"font_open"}})
         }
     };
     control["subtitle"] = json!(text(presentation.subtitle));
-    control
+    id.register(control)
 }
 
 fn unavailable(label: &str) -> Value {
@@ -219,28 +266,31 @@ impl PreferencesUi {
         let mut groups = HashMap::<_, Vec<_>>::new();
         for id in Id::ALL {
             let presentation = id.presentation();
-            if presentation.page.is_some() {
+            if presentation.in_settings {
                 groups
-                    .entry(presentation.group)
+                    .entry((presentation.category.id(), presentation.group))
                     .or_default()
                     .push(preference(store, id));
             }
         }
         #[cfg(target_os = "android")]
         groups.extend([
-            ("Command Line", vec![unavailable("CLI")]),
-            ("Acceleration Device", vec![json!({"widget":"text","label":text("Acceleration Device"),"display":"Vulkan","editable":false})]),
+            ((PreferencePage::Integrations.id(), "Command Line"), vec![unavailable("CLI")]),
+            ((PreferencePage::Performance.id(), "Acceleration Device"), vec![json!({"widget":"text","label":text("Acceleration Device"),"display":"Vulkan","editable":false})]),
         ]);
         let mut groups = groups
             .into_iter()
-            .map(|(label, controls)| group(label, controls))
+            .map(|((category, label), controls)| ((category, label), group(label, controls).1))
             .collect::<HashMap<_, _>>();
-        groups.extend(self.compute_servers(store));
+        groups.extend(
+            self.compute_servers(store)
+                .map(|(label, group)| ((PreferencePage::Servers.id(), label), group)),
+        );
         let controls = PreferencePage::ALL.map(|id| {
             let controls = id
                 .groups()
                 .iter()
-                .filter_map(|label| groups.remove(label))
+                .filter_map(|label| groups.remove(&(id.id(), *label)))
                 .collect();
             page(id, controls)
         });

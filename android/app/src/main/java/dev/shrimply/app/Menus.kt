@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -276,13 +277,33 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
         command(request.getJSONObject("command").getString("op"), arguments)
     }
     if (clipboardRequest != null) return
+    menu.optJSONObject("clip_speed")?.let { speed ->
+        var value by remember(menu.getLong("serial")) { mutableIntStateOf(speed.getInt("value")) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            title = { Text(speed.getString("title")) },
+            text = {
+                NumberInput(speed.getString("title"), value, speed.getInt("minimum"), speed.getInt("maximum"),
+                    speed.getInt("step"), enabled, unit = speed.getString("unit"), showLabel = false) { value = it }
+            },
+            confirmButton = {
+                TextButton(enabled = enabled, onClick = { command("context_apply_speed", arrayOf("value" to value)) }) {
+                    Text(tr("Apply"))
+                }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text(tr("Cancel")) } },
+        )
+        return
+    }
     val bottomSheet = remember(menu.getLong("serial")) { menu.getBoolean("bottom_sheet") }
     val sections = menu.getJSONArray("sections")
     val activate: (JSONObject) -> Unit = { entry -> command("context_action", arrayOf("action" to entry.getString("action"))) }
     val content: @Composable () -> Unit = {
         if (menu.optBoolean("radio")) {
             val entries = sections.getJSONArray(0).objects()
-            ChoiceMenuItems(entries.map { tr(it.getString("label")) },
+            ChoiceMenuItems(entries.map { it.getString("label") },
                 selected = entries.indexOfFirst { it.optBoolean("checked") },
                 radioRows = true, enabled = enabled) { activate(entries[it]) }
         } else for (sectionIndex in 0 until sections.length()) {
@@ -290,12 +311,12 @@ internal fun TimelineContextMenu(menu: JSONObject, enabled: Boolean, origin: DpO
             val section = sections.getJSONArray(sectionIndex)
             for (index in 0 until section.length()) {
                 val entry = section.getJSONObject(index)
-                if (entry.has("action")) DropdownMenuItem(text = { Text(tr(entry.getString("label"))) },
+                if (entry.has("action")) DropdownMenuItem(text = { Text(entry.getString("label")) },
                     trailingIcon = if (entry.isNull("checked")) null else { { Checkbox(checked = entry.getBoolean("checked"), onCheckedChange = null) } },
                     enabled = enabled && entry.getBoolean("enabled"), onClick = { activate(entry) }) else {
                     var value by remember(menu.getLong("serial"), sectionIndex, index, entry.getDouble("value")) { mutableFloatStateOf(entry.getDouble("value").toFloat()) }
                     Column(Modifier.widthIn(min = 240.dp).padding(horizontal = 16.dp)) {
-                        Text(tr(entry.getString("label")))
+                        Text(entry.getString("label"))
                         Slider(value, { value = it }, enabled = enabled,
                             valueRange = entry.getDouble("minimum").toFloat()..entry.getDouble("maximum").toFloat(),
                             onValueChangeFinished = { command("context_control", arrayOf("section" to sectionIndex, "control" to entry.getInt("control"), "value" to value)) })

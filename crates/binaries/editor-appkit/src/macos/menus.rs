@@ -42,23 +42,6 @@ fn submenu(parent: &NSMenu, title: &str, mtm: MainThreadMarker) -> Retained<NSMe
     menu
 }
 
-pub fn export_menu(editor: &Editor) -> Retained<NSMenu> {
-    let mtm = editor.mtm();
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Export"));
-    menu.setAutoenablesItems(false);
-    let video = item(
-        &menu,
-        Command::Export.label(),
-        "",
-        Some(sel!(exportVideo:)),
-        mtm,
-    );
-    unsafe {
-        video.setTarget(Some(editor));
-    }
-    menu
-}
-
 pub fn install(editor: &Editor) {
     let mtm = editor.mtm();
     let app = NSApplication::sharedApplication(mtm);
@@ -95,11 +78,14 @@ pub fn install(editor: &Editor) {
     project(&file, Action::Save);
     project(&file, Action::SaveAs);
     file.addItem(&NSMenuItem::separatorItem(mtm));
-    let export = item(&file, "Export", "", None, mtm);
-    let export_menu = export_menu(editor);
-    let export_video = export_menu.itemAtIndex(0).expect("export menu item");
-    export.setSubmenu(Some(&export_menu));
-    export.setEnabled(true);
+    let export = item(
+        &file,
+        &shrimply_i18n::text(Command::Export.label()),
+        "",
+        Some(sel!(exportMedia:)),
+        mtm,
+    );
+    unsafe { export.setTarget(Some(editor)) };
     file.addItem(&NSMenuItem::separatorItem(mtm));
     let close = item(
         &file,
@@ -123,7 +109,7 @@ pub fn install(editor: &Editor) {
     let help = submenu(&main, "Help", mtm);
     project(&help, Action::Shortcuts);
     bind(Command::Quit, quit);
-    bind(Command::Export, export_video);
+    bind(Command::Export, export);
     bind(Command::Close, close);
 
     let mut view_items = Vec::new();
@@ -247,31 +233,23 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
         item.setLabel(ns_string!("Project"));
         return Some(item);
     }
-    let menu = match identifier_name.as_str() {
-        "export" => Some(("Export", "square.and.arrow.up", export_menu(editor))),
-        "project-options" => Some((
-            project_menu::LABEL,
-            "ellipsis.circle",
-            project_options(editor),
-        )),
-        _ => None,
-    };
-    if let Some((label, symbol, menu)) = menu {
+    if identifier_name == "project-options" {
         let item = NSMenuToolbarItem::initWithItemIdentifier(
             NSMenuToolbarItem::alloc(editor.mtm()),
             identifier,
         );
-        let label = shrimply_i18n::text(label);
+        let label = shrimply_i18n::text(project_menu::LABEL);
         let title = NSString::from_str(&label);
         item.setLabel(&title);
         item.setToolTip(Some(&title));
-        item.setImage(Some(&layout::symbol(symbol, &label)));
-        item.setMenu(&menu);
+        item.setImage(Some(&layout::symbol("ellipsis.circle", &label)));
+        item.setMenu(&project_options(editor));
         item.setShowsIndicator(true);
         item.setBordered(true);
         return Some(item.into_super());
     }
     let (label, symbol, action) = match identifier_name.as_str() {
+        "export" => ("Export", "square.and.arrow.up", sel!(exportMedia:)),
         "inspector" => ("Toggle Inspector", "sidebar.left", sel!(toggleInspector:)),
         "timeline" => (
             "Toggle Timeline",
@@ -282,10 +260,14 @@ pub fn toolbar_item(editor: &Editor, identifier: &NSString) -> Option<Retained<N
     };
     let item =
         NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(editor.mtm()), identifier);
-    item.setNavigational(true);
-    item.setLabel(&NSString::from_str(label));
-    item.setToolTip(Some(&NSString::from_str(label)));
-    item.setImage(Some(&layout::symbol(symbol, label)));
+    let is_export = identifier_name == "export";
+    item.setNavigational(!is_export);
+    item.setBordered(is_export);
+    let label = shrimply_i18n::text(label);
+    let title = NSString::from_str(&label);
+    item.setLabel(&title);
+    item.setToolTip(Some(&title));
+    item.setImage(Some(&layout::symbol(symbol, &label)));
     unsafe {
         item.setTarget(Some(editor));
         item.setAction(Some(action));

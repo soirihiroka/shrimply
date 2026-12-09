@@ -21,8 +21,8 @@ use shrimply_timeline_nori::{
     external_content::{ExternalDrop, ExternalDropAction},
     metrics::*,
     scene::{
-        Event, Frame, KeyAction, PointerButton, Scene, TimelineModifiers, TrackAddMenuRequest,
-        TrackDeletion,
+        ClipSpeedAdjustment, Event, Frame, KeyAction, PointerButton, Scene, TimelineModifiers,
+        TrackAddMenuRequest, TrackDeletion,
     },
     view::{TimelineCursor, TimelineScrollEvent, TimelineScrollInput},
 };
@@ -507,6 +507,16 @@ impl ToolkitTimeline {
         value: f64,
     ) -> Result<(), String> {
         self.scene.set_context_menu_control(control, value)
+    }
+    pub fn clip_speed_adjustment(&self) -> Result<ClipSpeedAdjustment, String> {
+        self.scene.clip_speed_adjustment()
+    }
+    pub fn apply_clip_speed(
+        &mut self,
+        adjustment: &ClipSpeedAdjustment,
+        percentage: f64,
+    ) -> Result<(), String> {
+        self.scene.apply_clip_speed(adjustment, percentage)
     }
     pub fn activate_context_menu_action(
         &mut self,

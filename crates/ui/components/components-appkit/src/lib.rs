@@ -39,3 +39,5 @@ pub use number_picker::{
 pub use scrolling::ScrollingColumn;
 pub use spinner::{ActivityIndicator, Spinner};
 pub use text_input::{MultilineTextInput, SingleLineTextInput};
+
+pub const PROJECT_FILE_PASTEBOARD_TYPE: &str = "dev.shrimply.project-file";

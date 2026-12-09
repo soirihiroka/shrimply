@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shrimply-preview-qt/src/timeline_bridge.cxx.h"
+
 #include <QQuickFramebufferObject>
 #include <QPoint>
 #include <QPointF>
@@ -36,6 +38,7 @@ public:
     Q_INVOKABLE void confirmTrackRemux(bool remux);
     Q_INVOKABLE void confirmSourceDeletion(bool remove);
     Q_INVOKABLE void setContextMenuControl(int index, qreal value);
+    Q_INVOKABLE void finishClipSpeedDialog(bool apply, qreal percentage);
     Q_INVOKABLE void saveContextFrame(const QUrl &url);
     Q_INVOKABLE void deleteContextFoldedTrack();
 
@@ -43,6 +46,8 @@ signals:
     void timelineLayoutChanged();
     void contextMenuItemsChanged();
     void contextMenuRequested(qreal x, qreal y, bool bottomSheet);
+    void clipSpeedDialogRequested(const QString &title, qreal percentage, qreal minimum,
+                                  qreal maximum, qreal step);
     void trackAddMenuItemsChanged();
     void trackAddMenuRequested(qreal x, qreal y, bool bottomSheet);
     void trackImportRequested();
@@ -75,7 +80,7 @@ protected:
 private:
     void previewDrop(QDropEvent *event, bool entering);
     bool handleFileImportResult(std::uint8_t result);
-    void handleActionResult(std::uint8_t result);
+    void handleActionResult(TimelineActionResult result);
     qreal tools_progress_ = 1.0;
     qreal audio_monitor_progress_ = 1.0;
     bool middle_mouse_grabbed_ = false;

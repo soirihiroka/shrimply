@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use shrimply_components_nori::Vec2;
 use shrimply_timeline_nori::{
     ContextMenu, ContextMenuAction, ContextMenuControl, ContextMenuEntry, ContextMenuRequest,
-    scene::{KeyAction, TrackDeletion},
+    scene::{ClipSpeedAdjustment, KeyAction, TrackDeletion},
 };
 
 pub(super) struct Menu {
@@ -14,6 +14,7 @@ pub(super) struct Menu {
     deletion: Option<TrackDeletion>,
     delete_count: Option<usize>,
     clipboard: Option<ContextMenuRequest>,
+    clip_speed: Option<ClipSpeedAdjustment>,
     keys: Vec<KeyAction>,
 }
 
@@ -21,7 +22,7 @@ impl Menu {
     pub fn snapshot(&self) -> Value {
         let sections: Vec<_> = self.model.sections.iter().map(|section| section.iter().enumerate().map(|(index, entry)| match entry {
             ContextMenuEntry::Action(item) => json!({"action":item.key(),"label":self.model.label(*item),"enabled":item.enabled,"checked":item.checked}),
-            ContextMenuEntry::Control(control) => json!({"control":index,"label":control.label(),"value":control.value(),"minimum":control.minimum(),"maximum":control.maximum(),"step":control.step(),"mixed":control.mixed()}),
+            ContextMenuEntry::Control(control) => json!({"control":index,"label":control.label(),"value":control.value(),"minimum":control.minimum(),"maximum":control.maximum()}),
         }).collect::<Vec<_>>()).collect();
         let clipboard = self.clipboard.map(|request| {
             json!({
@@ -34,7 +35,17 @@ impl Menu {
             .model
             .actions()
             .any(|item| matches!(item.action, ContextMenuAction::SelectRecordingSource(_)));
-        json!({"clipboard":clipboard,"serial":self.serial,"radio":radio,"bottom_sheet":!radio && shrimply_components_core::layout::menu_uses_bottom_sheet(if self.touch { "touch" } else { "pointer" }),"x":self.point.x,"y":self.point.y,"sections":sections,"delete_count":self.delete_count})
+        let clip_speed = self.clip_speed.as_ref().map(|adjustment| {
+            json!({
+                "title": ContextMenuAction::AdjustClipSpeed.text(),
+                "value": adjustment.percentage as i32,
+                "minimum": ClipSpeedAdjustment::MINIMUM as i32,
+                "maximum": ClipSpeedAdjustment::MAXIMUM as i32,
+                "step": ClipSpeedAdjustment::STEP as i32,
+                "unit": ClipSpeedAdjustment::UNIT,
+            })
+        });
+        json!({"clipboard":clipboard,"serial":self.serial,"radio":radio,"bottom_sheet":!radio && shrimply_components_core::layout::menu_uses_bottom_sheet(if self.touch { "touch" } else { "pointer" }),"x":self.point.x,"y":self.point.y,"sections":sections,"delete_count":self.delete_count,"clip_speed":clip_speed})
     }
 }
 
@@ -76,6 +87,7 @@ impl Runtime {
             deletion: None,
             delete_count: None,
             clipboard: None,
+            clip_speed: None,
             keys: Vec::new(),
         });
         self.inspector_stamp = None;
@@ -146,6 +158,16 @@ impl Runtime {
                         .ok_or("No track deletion awaits confirmation")?,
                 )?;
             }
+            "context_apply_speed" => {
+                let adjustment = menu
+                    .clip_speed
+                    .as_ref()
+                    .ok_or("The speed dialog is closed")?;
+                let percentage = request["value"]
+                    .as_f64()
+                    .ok_or("Enter a speed percentage")?;
+                scene.apply_clip_speed(adjustment, percentage)?;
+            }
             "context_control" => {
                 let section = request["section"]
                     .as_u64()
@@ -165,19 +187,8 @@ impl Runtime {
                     .as_f64()
                     .filter(|value| value.is_finite())
                     .ok_or("Invalid context control value")?;
-                if value < control.minimum() || value > control.maximum() {
-                    return Err("Context control is outside its range".into());
-                }
-                let next = match control {
-                    ContextMenuControl::PlaybackSpeed { .. } => ContextMenuControl::PlaybackSpeed {
-                        position: value,
-                        mixed: false,
-                    },
-                    ContextMenuControl::AudioTrackGain { .. } => {
-                        ContextMenuControl::AudioTrackGain { db: value as f32 }
-                    }
-                };
-                scene.set_context_menu_control(next, value)?;
+                scene.set_context_menu_control(*control, value)?;
+                let next = ContextMenuControl::AudioTrackGain { db: value as f32 };
                 menu.model.sections[section][index] = ContextMenuEntry::Control(next);
                 self.timeline_changed()?;
                 return Ok(result);
@@ -221,6 +232,12 @@ impl Runtime {
     ) -> Result<bool, String> {
         let scene = self.timeline.as_ref().ok_or("Open a project first")?;
         match request {
+            ContextMenuRequest::AdjustClipSpeed => {
+                let menu = self.context_menu.as_mut().expect("open context request");
+                menu.clip_speed = Some(scene.clip_speed_adjustment()?);
+                menu.model = ContextMenu::default();
+                return Ok(true);
+            }
             ContextMenuRequest::DeleteTracks { clip_count }
             | ContextMenuRequest::DeleteFoldedTrack { clip_count } => {
                 let menu = self.context_menu.as_mut().expect("open context request");

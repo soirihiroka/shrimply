@@ -1,6 +1,18 @@
 use panko_core::{BigFraction, fraction_from_f64};
 pub use panko_media::*;
 
+pub fn clip_speed_fraction(percentage: f64) -> panko_core::Fraction {
+    panko_core::fraction_snapped(
+        percentage / 100.0,
+        panko_core::FRACTION_ZERO,
+        panko_core::Fraction::new(1_u64, 100_u64),
+    )
+}
+
+pub fn clip_speed_percentage(speed: panko_core::Fraction) -> f64 {
+    (panko_core::fraction_as_f64(speed) * 100.0).round()
+}
+
 pub fn toggle_timeline_zoom(
     view: &mut crate::TimelineViewState,
     duration: Time,

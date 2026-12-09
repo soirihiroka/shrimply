@@ -4,7 +4,8 @@ use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nAlertDialogExt;
 use shrimply_components_gtk::ui::I18nFileFilterExt;
 use shrimply_export_core::job::{Job, Outcome, Update};
-use shrimply_timeline_nori::{ContextMenuControl, ContextMenuRequest, VideoFrameSelection};
+use shrimply_timeline_nori::scene::ClipSpeedAdjustment;
+use shrimply_timeline_nori::{ContextMenuRequest, VideoFrameSelection};
 
 pub(crate) fn show_timeline_item_context_menu(
     area: &gtk::GLArea,
@@ -70,7 +71,7 @@ pub(crate) fn show_timeline_item_context_menu(
     let custom_children = controls
         .map(|control| {
             let row = adw::ActionRow::builder()
-                .title(tr!(control.label()).as_ref())
+                .title(control.label().as_ref())
                 .build();
             let scale = gtk::Scale::with_range(
                 gtk::Orientation::Horizontal,
@@ -80,28 +81,13 @@ pub(crate) fn show_timeline_item_context_menu(
             );
             scale.set_width_request(260);
             scale.set_draw_value(false);
-            if matches!(control, ContextMenuControl::PlaybackSpeed { .. }) {
-                for (value, label) in [
-                    (-2.0, "0.25×"),
-                    (-1.0, "0.5×"),
-                    (0.0, "1×"),
-                    (1.0, "2×"),
-                    (2.0, "4×"),
-                ] {
-                    scale.add_mark(value, gtk::PositionType::Bottom, Some(label));
-                }
-            }
             scale.set_value(control.value());
-            if control.mixed() {
-                scale.add_css_class("dim-label");
-            }
             let area = area.downgrade();
             let runtime = Rc::downgrade(runtime);
             scale.connect_value_changed(move |scale| {
                 let (Some(runtime), Some(area)) = (runtime.upgrade(), area.upgrade()) else {
                     return;
                 };
-                scale.remove_css_class("dim-label");
                 let result = runtime
                     .borrow_mut()
                     .scene
@@ -145,6 +131,22 @@ pub(super) fn handle_action_result(
             .clipboard()
             .set_text(crate::clipboard::TIMELINE_MARKER),
         Ok(Some(R::PasteFromClipboard)) => crate::clipboard::paste(area, runtime),
+        Ok(Some(R::AdjustClipSpeed)) => {
+            let (adjustment, menu) = {
+                let mut runtime = runtime.borrow_mut();
+                (
+                    runtime.scene.clip_speed_adjustment(),
+                    runtime.active_context_menu.take(),
+                )
+            };
+            if let Some(menu) = menu {
+                menu.close();
+            }
+            match adjustment {
+                Ok(adjustment) => show_clip_speed_dialog(area, runtime, adjustment),
+                Err(error) => show_error_dialog(area, "Timeline edit failed", &error),
+            }
+        }
         Ok(Some(R::CopyFrame(selection) | R::SaveFrame(selection))) => {
             let actions = gio::SimpleActionGroup::new();
             add_video_frame_context_actions(
@@ -211,6 +213,50 @@ pub(super) fn handle_action_result(
         Err(error) => show_error_dialog(area, "Timeline edit failed", &error),
     }
     area.queue_render();
+}
+
+fn show_clip_speed_dialog(
+    area: &gtk::GLArea,
+    runtime: &Rc<RefCell<TimelineRuntime>>,
+    adjustment: ClipSpeedAdjustment,
+) {
+    let percentage = Rc::new(std::cell::Cell::new(adjustment.percentage));
+    let field = shrimply_components_gtk::ui::NumberPicker::builder(adjustment.percentage)
+        .accepted_range(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM)
+        .drag_step(ClipSpeedAdjustment::STEP)
+        .digits(ClipSpeedAdjustment::DIGITS)
+        .unit_name(ClipSpeedAdjustment::UNIT)
+        .on_commit({
+            let percentage = percentage.clone();
+            move |value| percentage.set(value)
+        })
+        .build();
+
+    let title = shrimply_timeline_nori::ContextMenuAction::AdjustClipSpeed.text();
+    let dialog = adw::AlertDialog::new(Some(title.as_ref()), None);
+    dialog.set_follows_content_size(false);
+    dialog.set_content_width(340);
+    dialog.set_extra_child(Some(&field));
+    dialog.add_responses_i18n(&[("cancel", "Cancel"), ("apply", "Apply")]);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("apply"));
+    dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    let runtime = Rc::downgrade(runtime);
+    let area_weak = area.downgrade();
+    dialog.choose(Some(area), None::<&gio::Cancellable>, move |response| {
+        if response == "apply"
+            && let (Some(runtime), Some(area)) = (runtime.upgrade(), area_weak.upgrade())
+        {
+            let result = runtime
+                .borrow_mut()
+                .scene
+                .apply_clip_speed(&adjustment, percentage.get());
+            if let Err(error) = result {
+                show_error_dialog(&area, "Timeline edit failed", &error);
+            }
+            area.queue_render();
+        }
+    });
 }
 
 fn add_video_frame_context_actions(

@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSTextView, NSWorkspace,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSString, NSURL, ns_string};
+use shrimply_timeline_nori::scene::ClipSpeedAdjustment;
 use shrimply_timeline_nori::{ContextMenuEntry, ContextMenuRequest, TIMELINE_CLIPBOARD_MARKER};
 use std::sync::mpsc::{self, TryRecvError};
 
@@ -80,9 +81,7 @@ impl CanvasView {
                         let item = unsafe {
                             NSMenuItem::initWithTitle_action_keyEquivalent(
                                 NSMenuItem::alloc(self.mtm()),
-                                &NSString::from_str(
-                                    shrimply_i18n::text(definition.label(action)).as_ref(),
-                                ),
+                                &NSString::from_str(definition.label(action).as_ref()),
                                 Some(sel!(chooseCanvasContext:)),
                                 ns_string!(""),
                             )
@@ -119,11 +118,7 @@ impl CanvasView {
                             ),
                         );
                         let label = NSTextField::labelWithString(
-                            &NSString::from_str(&format!(
-                                "{}{}",
-                                shrimply_i18n::text(control.label()),
-                                if control.mixed() { " — Mixed" } else { "" }
-                            )),
+                            &NSString::from_str(control.label().as_ref()),
                             self.mtm(),
                         );
                         label.setFrame(NSRect::new(
@@ -169,7 +164,7 @@ impl CanvasView {
                         let item = unsafe {
                             NSMenuItem::initWithTitle_action_keyEquivalent(
                                 NSMenuItem::alloc(self.mtm()),
-                                &NSString::from_str(shrimply_i18n::text(control.label()).as_ref()),
+                                &NSString::from_str(control.label().as_ref()),
                                 None,
                                 ns_string!(""),
                             )
@@ -267,6 +262,7 @@ impl CanvasView {
                 }
                 Err("The clipboard does not contain copied timeline items or media files".into())
             }
+            ContextMenuRequest::AdjustClipSpeed => self.show_clip_speed_dialog(),
             ContextMenuRequest::ShowInFolder => {
                 let path = {
                     let content = self.ivars().content.borrow();
@@ -323,6 +319,51 @@ impl CanvasView {
             ContextMenuRequest::RemoveSilences => self.remove_silences(),
             ContextMenuRequest::GenerateSpeech => self.generate_speech(),
         }
+    }
+
+    fn show_clip_speed_dialog(&self) -> Result<(), String> {
+        let adjustment = match &*self.ivars().content.borrow() {
+            Content::Timeline(scene) => scene.clip_speed_adjustment()?,
+            _ => return Err("Timeline is closed".into()),
+        };
+        let window = self.window().ok_or("Timeline window is closed")?;
+        let mtm = self.mtm();
+        let percentage = Rc::new(Cell::new(adjustment.percentage));
+        let field = shrimply_components_appkit::NumberPicker::builder(adjustment.percentage)
+            .accepted_range(ClipSpeedAdjustment::MINIMUM, ClipSpeedAdjustment::MAXIMUM)
+            .drag_step(ClipSpeedAdjustment::STEP)
+            .digits(ClipSpeedAdjustment::DIGITS)
+            .unit_name(ClipSpeedAdjustment::UNIT)
+            .on_change({
+                let percentage = percentage.clone();
+                move |value| percentage.set(value)
+            })
+            .build(mtm);
+        field.setFrameSize(NSSize::new(240.0, field.fittingSize().height));
+
+        let alert = NSAlert::new(mtm);
+        let title = shrimply_timeline_nori::ContextMenuAction::AdjustClipSpeed.text();
+        alert.setMessageText(&NSString::from_str(title.as_ref()));
+        alert.setAccessoryView(Some(&field));
+        alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Apply").as_ref()));
+        alert.addButtonWithTitle(&NSString::from_str(shrimply_i18n::text("Cancel").as_ref()));
+        let canvas = objc2::rc::Weak::new(self);
+        let completion = RcBlock::new(move |response| {
+            if response != NSAlertFirstButtonReturn {
+                return;
+            }
+            let Some(canvas) = canvas.load() else { return };
+            let result = match &mut *canvas.ivars().content.borrow_mut() {
+                Content::Timeline(scene) => scene.apply_clip_speed(&adjustment, percentage.get()),
+                _ => return,
+            };
+            if let Err(error) = result {
+                canvas.show_error(&error);
+            }
+            canvas.update_tracking();
+        });
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&completion));
+        Ok(())
     }
 
     fn remove_silences(&self) -> Result<(), String> {

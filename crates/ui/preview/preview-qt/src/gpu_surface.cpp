@@ -119,9 +119,6 @@ extern "C" std::size_t shrimply_qt_timeline_source_deletion_path(std::uint8_t *o
                                                                 std::size_t capacity);
 extern "C" bool shrimply_qt_timeline_confirm_source_deletion(bool remove);
 extern "C" std::size_t shrimply_qt_timeline_prepare_context_menu(float x, float y);
-extern "C" std::size_t shrimply_qt_timeline_context_menu_label(std::size_t index,
-                                                                 std::uint8_t *output,
-                                                                 std::size_t capacity);
 extern "C" std::size_t shrimply_qt_timeline_context_menu_count();
 extern "C" std::uint8_t shrimply_qt_timeline_context_menu_kind(std::size_t index);
 extern "C" bool shrimply_qt_timeline_context_menu_enabled(std::size_t index);
@@ -132,11 +129,8 @@ extern "C" double shrimply_qt_timeline_context_menu_value(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_minimum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_maximum(std::size_t index);
 extern "C" double shrimply_qt_timeline_context_menu_step(std::size_t index);
-extern "C" bool shrimply_qt_timeline_context_menu_mixed(std::size_t index);
 extern "C" void shrimply_qt_timeline_set_context_menu_control(std::size_t index, double value);
-extern "C" std::uint8_t shrimply_qt_timeline_key(std::uint32_t key, std::uint32_t modifiers, bool cancel);
 extern "C" bool shrimply_qt_preview_copy_shortcut(std::uint32_t key, std::uint32_t modifiers);
-extern "C" std::uint8_t shrimply_qt_timeline_activate_context_menu_item(std::size_t index);
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_width();
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_height();
 extern "C" std::size_t shrimply_qt_timeline_copy_context_frame(std::uint8_t *output,
@@ -625,13 +619,16 @@ QVariantList TimelineSurface::contextMenuItems() const {
     QVariantList items;
     const std::size_t count = shrimply_qt_timeline_context_menu_count();
     for (std::size_t index = 0; index < count; ++index) {
-        std::uint8_t buffer[256];
-        shrimply_qt_timeline_context_menu_label(index, buffer, sizeof(buffer));
+        const auto text = timeline_context_menu_text(index);
         QVariantMap item;
         item.insert(QStringLiteral("index"), static_cast<qulonglong>(index));
         item.insert(QStringLiteral("kind"), shrimply_qt_timeline_context_menu_kind(index));
         item.insert(QStringLiteral("label"),
-                    QString::fromUtf8(reinterpret_cast<const char *>(buffer)));
+                    QString::fromUtf8(text.label.data(),
+                                      static_cast<qsizetype>(text.label.size())));
+        item.insert(QStringLiteral("icon"),
+                    QString::fromUtf8(text.icon.data(),
+                                      static_cast<qsizetype>(text.icon.size())));
         item.insert(QStringLiteral("enabled"),
                     shrimply_qt_timeline_context_menu_enabled(index));
         const std::int8_t checked = shrimply_qt_timeline_context_menu_checked(index);
@@ -641,7 +638,6 @@ QVariantList TimelineSurface::contextMenuItems() const {
         item.insert(QStringLiteral("minimum"), shrimply_qt_timeline_context_menu_minimum(index));
         item.insert(QStringLiteral("maximum"), shrimply_qt_timeline_context_menu_maximum(index));
         item.insert(QStringLiteral("step"), shrimply_qt_timeline_context_menu_step(index));
-        item.insert(QStringLiteral("mixed"), shrimply_qt_timeline_context_menu_mixed(index));
         items.append(item);
     }
     return items;
@@ -768,7 +764,7 @@ void TimelineSurface::confirmSourceDeletion(bool remove) {
 }
 
 void TimelineSurface::setContextMenuControl(int index, qreal value) {
-    if (index < 0 || index >= contextMenuItems().size()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= shrimply_qt_timeline_context_menu_count()) {
         return;
     }
     shrimply_qt_timeline_set_context_menu_control(static_cast<std::size_t>(index), value);
@@ -776,20 +772,21 @@ void TimelineSurface::setContextMenuControl(int index, qreal value) {
 }
 
 void TimelineSurface::activateContextMenuItem(int index) {
-    if (index < 0 || index >= contextMenuItems().size()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= shrimply_qt_timeline_context_menu_count()) {
         return;
     }
-    const std::uint8_t result =
-        shrimply_qt_timeline_activate_context_menu_item(static_cast<std::size_t>(index));
-    handleActionResult(result);
-    emit contextMenuItemsChanged();
+    handleActionResult(activate_timeline_context_menu_item(static_cast<std::size_t>(index)));
+}
+
+void TimelineSurface::finishClipSpeedDialog(bool apply, qreal percentage) {
+    finish_clip_speed_dialog(apply, percentage);
+    update();
 }
 
 void TimelineSurface::keyPressEvent(QKeyEvent *event) {
-    const auto result = shrimply_qt_timeline_key(
+    const auto result = timeline_key(
         event->key(), event->modifiers().toInt(), event->key() == Qt::Key_Escape);
-    constexpr std::uint8_t unhandled_key = UINT8_MAX;
-    if (result == unhandled_key) {
+    if (result == TimelineActionResult::Unhandled) {
         event->ignore();
         return;
     }
@@ -797,33 +794,55 @@ void TimelineSurface::keyPressEvent(QKeyEvent *event) {
     event->accept();
 }
 
-void TimelineSurface::handleActionResult(std::uint8_t result) {
-    if (result == 1) {
+void TimelineSurface::handleActionResult(TimelineActionResult result) {
+    switch (result) {
+    case TimelineActionResult::Completed:
+    case TimelineActionResult::Unhandled:
+        break;
+    case TimelineActionResult::CopyFrame: {
         const QImage image = context_frame_image();
         if (image.isNull()) {
             emit contextActionFailed(QStringLiteral("Could not copy the selected frame."));
         } else {
             QGuiApplication::clipboard()->setImage(image);
         }
-    } else if (result == 2) {
+        break;
+    }
+    case TimelineActionResult::SaveFrame:
         emit saveFrameRequested();
-    } else if (result == 3) {
+        break;
+    case TimelineActionResult::Error:
         emit contextActionFailed(context_action_error());
-    } else if (result == 4) {
+        break;
+    case TimelineActionResult::ShowInFolder: {
         const QString path = context_open_path();
         if (path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
             emit contextActionFailed(QStringLiteral("Could not open the containing folder."));
         }
-    } else if (result == 5) {
+        break;
+    }
+    case TimelineActionResult::ConfirmDeleteTrack:
         emit deleteTrackRequested(
             static_cast<int>(shrimply_qt_timeline_context_delete_clip_count()));
-    } else if (result == 6) {
+        break;
+    case TimelineActionResult::SetClipboardMarker:
         QGuiApplication::clipboard()->setText(timeline_clipboard_marker());
-    } else if (result == 7) {
+        break;
+    case TimelineActionResult::PasteClipboard: {
         const QByteArray text = QGuiApplication::clipboard()->text().toUtf8();
         shrimply_qt_timeline_paste_clipboard_text(
             reinterpret_cast<const std::uint8_t *>(text.constData()),
             static_cast<std::size_t>(text.size()));
+        break;
+    }
+    case TimelineActionResult::AdjustClipSpeed: {
+        const auto values = clip_speed_dialog_values();
+        const auto title = QString::fromUtf8(values.title.data(),
+                                            static_cast<qsizetype>(values.title.size()));
+        emit clipSpeedDialogRequested(title, values.percentage, values.minimum, values.maximum,
+                                      values.step);
+        break;
+    }
     }
     emit contextMenuItemsChanged();
     update();

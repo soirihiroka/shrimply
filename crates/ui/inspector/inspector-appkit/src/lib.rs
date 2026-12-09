@@ -395,21 +395,7 @@ impl State {
                 column_append_intrinsic(&column, &row);
                 continue;
             }
-            let button = ActionButton::new(
-                &file.label,
-                {
-                    let row = Weak::new(&*row);
-                    let drop = Weak::new(&*drop);
-                    move || {
-                        if let (Some(row), Some(drop)) = (row.load(), drop.load()) {
-                            drop.select_row(&row);
-                        }
-                    }
-                },
-                mtm,
-            );
-            let button = button.view();
-            button.setBordered(false);
+            let button = drop.file_button(&file.label);
             button.setAlignment(NSTextAlignment::Natural);
             if !file.prefix_icon.is_empty() {
                 button.setImage(Some(&shrimply_components_appkit::symbol(
@@ -428,7 +414,7 @@ impl State {
                 NSLayoutPriorityDefaultLow,
                 NSLayoutConstraintOrientation::Horizontal,
             );
-            row.addArrangedSubview(button);
+            row.addArrangedSubview(&button);
             if !file.value.is_empty() {
                 let value =
                     NSTextField::labelWithString(&NSString::from_str(&text(&file.value)), mtm);
@@ -453,7 +439,7 @@ impl State {
             }
             drop.attach_row(
                 &row,
-                button,
+                &button,
                 file.path.clone(),
                 file.drag_payload.clone(),
                 mtm,
@@ -479,20 +465,23 @@ impl State {
             mtm,
         );
         toolbar.addArrangedSubview(search.view());
-        let add = ActionButton::symbol(
+        let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),
             {
                 let menu = menu.clone();
-                let toolbar = Weak::new(&*toolbar);
-                move || {
-                    if let Some(toolbar) = toolbar.load() {
-                        menu.popUpMenuPositioningItem_atLocation_inView(
-                            None,
-                            NSPoint::new(toolbar.bounds().size.width, 0.0),
-                            Some(&toolbar),
-                        );
-                    }
+                move |button| {
+                    let bounds = button.bounds();
+                    let bottom = if button.isFlipped() {
+                        bounds.max().y
+                    } else {
+                        bounds.min().y
+                    };
+                    menu.popUpMenuPositioningItem_atLocation_inView(
+                        None,
+                        NSPoint::new(bounds.min().x, bottom),
+                        Some(button),
+                    );
                 }
             },
             mtm,
