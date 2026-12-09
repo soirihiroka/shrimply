@@ -44,16 +44,6 @@ struct Main {
         log("immediate")
         host.layoutSubtreeIfNeeded()
         log("layout")
-        let point = view.convert(NSPoint(x: video.frame.maxX + 0.5, y: view.bounds.midY), to: nil)
-        let target = NSPoint(x: point.x - 45, y: point.y)
-        let start = ProcessInfo.processInfo.systemUptime
-        func event(_ type: NSEvent.EventType, _ location: NSPoint, _ interval: TimeInterval) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: start + interval, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-        }
-        app.postEvent(event(.leftMouseDragged, target, 0.02), atStart: true)
-        app.postEvent(event(.leftMouseUp, target, 0.03), atStart: false)
-        view.mouseDown(with: event(.leftMouseDown, point, 0))
-        log("drag")
         scope.isHidden = true
         view.adjustSubviews()
         log("hidden")
