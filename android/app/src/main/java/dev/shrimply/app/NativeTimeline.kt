@@ -40,7 +40,7 @@ internal object NativeTimeline {
     external fun request(handle: Long, request: String, descriptor: Int): String
     external fun surface(handle: Long, role: Int, surface: Surface?, width: Int, height: Int, density: Float, visible: Boolean)
     external fun visible(handle: Long, role: Int, visible: Boolean)
-    external fun resize(handle: Long, role: Int, width: Int, height: Int)
+    external fun resize(handle: Long, role: Int, width: Int, height: Int, coalesce: Boolean)
     external fun active(handle: Long, active: Boolean)
     external fun recordShortcut(key: Int, character: Int, modifiers: Int): String
     external fun input(handle: Long, role: Int, batch: FloatArray): Boolean
@@ -125,9 +125,9 @@ internal class TimelineSession(context: Context, stress: Boolean, benchmark: Boo
         val current = handle.get()
         if (current != 0L) NativeTimeline.visible(current, role, visible)
     }
-    fun resize(role: Int, width: Int, height: Int) {
+    fun resize(role: Int, width: Int, height: Int, coalesce: Boolean = false) {
         val current = handle.get()
-        if (current != 0L) NativeTimeline.resize(current, role, width, height)
+        if (current != 0L) NativeTimeline.resize(current, role, width, height, coalesce)
     }
     fun active(active: Boolean) {
         val current = handle.get()

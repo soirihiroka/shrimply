@@ -1,8 +1,9 @@
 package dev.shrimply.app
 
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,6 +28,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -37,30 +40,32 @@ internal fun PreviewWithScopes(
     divider: Dp,
     dividerColor: Color,
     modifier: Modifier,
-    scopes: @Composable () -> Unit,
-    preview: @Composable () -> Unit,
+    scopes: @Composable (Boolean) -> Unit,
+    preview: @Composable (Boolean) -> Unit,
 ) {
     var sideWidth by rememberSaveable { mutableFloatStateOf(0f) }
     var bottomHeight by rememberSaveable { mutableFloatStateOf(0f) }
     val duration = remember { NativeLayout.panelAnimationDuration() }
-    val progress by animateFloatAsState(if (open) 1f else 0f,
-        animationSpec = tween(duration, easing = LinearOutSlowInEasing), label = "Scopes")
+    val transition = updateTransition(open, label = "Scopes")
+    val progress by transition.animateFloat(transitionSpec = { tween(duration, easing = LinearOutSlowInEasing) }) {
+        if (it) 1f else 0f
+    }
+    val animating = transition.isRunning || transition.currentState != transition.targetState
     BoxWithConstraints(modifier.clipToBounds()) {
         val stacked = NativeLayout.scopesStacked(maxWidth.value)
         val total = if (stacked) maxHeight.value else maxWidth.value
         val extent = NativeLayout.scopesExtent(total, stacked, if (stacked) bottomHeight else sideWidth)
-        val size = (extent * progress).dp
         Layout(modifier = Modifier.fillMaxSize(), content = {
-            Box { preview() }
-            if (size > 0.dp) {
+            Box { preview(animating) }
+            if ((open || animating) && extent > 0f) {
                 Box(Modifier.background(dividerColor))
-                Box { scopes() }
+                Box { scopes(animating) }
             }
         }) { children, constraints ->
             val width = constraints.maxWidth
             val height = constraints.maxHeight
-            val scope = size.roundToPx()
-            val separator = if (children.size > 1) divider.roundToPx() else 0
+            val scope = (extent * progress).dp.roundToPx()
+            val separator = if (scope > 0) divider.roundToPx() else 0
             val previewWidth = if (stacked) width else (width - scope - separator).coerceAtLeast(0)
             val previewHeight = if (stacked) (height - scope - separator).coerceAtLeast(0) else height
             val video = children[0].measure(Constraints.fixed(previewWidth, previewHeight))
@@ -74,10 +79,10 @@ internal fun PreviewWithScopes(
                 plot?.place(if (stacked) 0 else width - scope, if (stacked) height - scope else 0)
             }
         }
-        if (open && progress == 1f && extent > 0f) {
+        if (open && !animating && extent > 0f) {
             val density = LocalDensity.current.density
             val interaction = remember { MutableInteractionSource() }
-            val center = PaneHandleTargetSize / 2 - size - divider / 2
+            val center = PaneHandleTargetSize / 2 - extent.dp - divider / 2
             Box(Modifier.align(if (stacked) Alignment.BottomCenter else Alignment.CenterEnd)
                 .offset(x = if (stacked) 0.dp else center, y = if (stacked) center else 0.dp)
                 .size(PaneHandleTargetSize)
@@ -97,7 +102,7 @@ internal fun PreviewWithScopes(
 
 @Composable
 internal fun ScopesPane(timeline: TimelineSession, parade: Boolean, onMode: (Boolean) -> Unit,
-    onError: (String) -> Unit, modifier: Modifier) {
+    onError: (String) -> Unit, modifier: Modifier, animateResize: Boolean) {
     var menu by remember { mutableStateOf<Pair<Offset, Boolean>?>(null) }
     val inputSource = LocalMenuInputSource.current
     LaunchedEffect(timeline, parade) {
@@ -115,7 +120,7 @@ internal fun ScopesPane(timeline: TimelineSession, parade: Boolean, onMode: (Boo
         .pointerInput(inputSource) {
             detectTapGestures(onLongPress = { menu = it to NativeLayout.menuUsesBottomSheet(inputSource.value) })
         }) {
-        NativeVideoSurface(timeline, Int.MAX_VALUE, Modifier.matchParentSize())
+        NativeVideoSurface(timeline, Int.MAX_VALUE, Modifier.matchParentSize(), animateResize)
         menu?.let { (point, bottomSheet) ->
             val offset = with(LocalDensity.current) { DpOffset(point.x.toDp(), point.y.toDp()) }
             AdaptiveMenu(expanded = true, bottomSheet = bottomSheet, dismiss = { menu = null }, offset = offset, atPoint = true) {
@@ -131,5 +136,3 @@ internal fun ScopesPane(timeline: TimelineSession, parade: Boolean, onMode: (Boo
         }
     }
 }
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp

@@ -29,6 +29,7 @@ impl ScopeLayout {
         let widget = adw::BreakpointBin::builder()
             .child(&split)
             .width_request(MIN_PREVIEW_WIDTH as i32)
+            .height_request(preview.measure(gtk::Orientation::Vertical, -1).0)
             .hexpand(true)
             .vexpand(true)
             .build();
