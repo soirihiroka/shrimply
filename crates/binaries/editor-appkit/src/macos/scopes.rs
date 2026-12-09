@@ -6,10 +6,10 @@ use ika::gpu::{
 };
 use objc2::{MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSBox, NSBoxType, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSGestureRecognizerState, NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem,
-    NSPressGestureRecognizer, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
-    NSSplitViewItemCollapseBehavior, NSTitlePosition, NSView,
+    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSGestureRecognizerState,
+    NSLayoutPriorityDefaultHigh, NSMenu, NSMenuItem, NSPressGestureRecognizer,
+    NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem,
+    NSSplitViewItemCollapseBehavior, NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString, ns_string};
 use shrimply_components_core::layout::{
@@ -81,13 +81,7 @@ impl Scopes {
             .splitView()
             .setDividerStyle(NSSplitViewDividerStyle::Thin);
         let video = layout::split_item(viewer, mtm);
-        let background = NSBox::new(mtm);
-        background.setBoxType(NSBoxType::Custom);
-        background.setTitlePosition(NSTitlePosition::NoTitle);
-        background.setBorderWidth(0.0);
-        background.setContentViewMargins(NSSize::ZERO);
-        background.setFillColor(&NSColor::blackColor());
-        background.setContentView(Some(&view));
+        let background = layout::filled_pane(&view, &NSColor::blackColor(), mtm);
         let item = layout::split_item(&background, mtm);
         item.setCanCollapse(true);
         item.setHoldingPriority(NSLayoutPriorityDefaultHigh);
