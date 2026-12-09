@@ -123,7 +123,7 @@ impl Sources {
             if layer.has_effects()
                 || parameters.opacity <= 0.
                 || source_size != image.size()
-                || parameters.sample_method != VideoSampleMethod::Bicubic
+                || parameters.sample_method != VideoSampleMethod::Bilinear
                 || aligned_rgba_region(parameters, target).is_some()
             {
                 continue;
