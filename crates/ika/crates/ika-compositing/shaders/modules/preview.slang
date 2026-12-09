@@ -997,18 +997,24 @@ void composite_normal_rgba(uint3 id : SV_DispatchThreadID,
         any(position >= float2(layer.source_width, layer.source_height)))
       continue;
     Color source = finish_rgba_sample(normal_rgba_sample(layer, position));
+    float alpha = clamp(source.a * layer.opacity, 0.0f, 1.0f);
+    if (alpha >= 1.0f) {
+      pixel = color_to_rgba(color_with_alpha(source, 1.0f));
+      continue;
+    }
     Color destination = color_from_rgba(pixel);
+    bool opaque_destination = destination.a == 1.0f;
 #if defined(SHRIMPLY_VULKAN)
-    if ((COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u) {
-      float alpha = clamp(source.a * layer.opacity, 0.0f, 1.0f);
+    opaque_destination = opaque_destination || (COMPOSITE_OPTIONS & OPAQUE_BASE) != 0u;
+#endif
+    if (opaque_destination) {
       float3 rgb = (1.0f - alpha) * float3(destination.r, destination.g, destination.b)
           + alpha * float3(source.r, source.g, source.b);
       pixel = color_to_rgba(color(rgb.x, rgb.y, rgb.z, 1.0f));
-      continue;
+    } else {
+      pixel = color_to_rgba(blend_over(source, destination,
+          LayerBlendMode::Normal, alpha, true));
     }
-#endif
-    pixel = color_to_rgba(blend_over(source, destination,
-        LayerBlendMode::Normal, source.a * layer.opacity, true));
   }
   output[id.y * width + id.x] = pixel;
 }
