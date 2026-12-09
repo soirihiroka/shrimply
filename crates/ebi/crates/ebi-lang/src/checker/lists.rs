@@ -6,11 +6,18 @@ impl Checker<'_> {
         args: &'a [TypeExpr],
         span: Span,
     ) -> Result<(&'a TypeExpr, ebi_core::ListLength), Diagnostic> {
-        match args {
-            [inner]=>Ok((inner,ebi_core::ListLength::Unknown)),
-            [inner,TypeExpr::ConstLength(length)]=>Ok((inner,ebi_core::ListLength::Exact(*length))),
-            [inner,TypeExpr::Named(name,args)] if name=="_" && args.is_empty()=>Ok((inner,ebi_core::ListLength::Unknown)),
-            _=>Err(self.error("S105","List requires an element type and optional fixed length: List<Number>, List<Number,3>, or List<Number,_>; named const generics are not declared by this syntax",span)),
+        let args = crate::ast::type_argument_slots(args, &["T", "length"])
+            .map_err(|message| self.error("S105", message, span))?;
+        match args.as_slice() {
+            [Some(inner), None] => Ok((inner, ebi_core::ListLength::Unknown)),
+            [Some(inner), Some(TypeExpr::NumericArgument(length))] => {
+                let length = length.usize().map_err(|message| self.error("S105", format!("List length {message}"), span))?;
+                Ok((inner, ebi_core::ListLength::Exact(length)))
+            }
+            [Some(inner), Some(TypeExpr::Named(name, args))] if name == "_" && args.is_empty() => {
+                Ok((inner, ebi_core::ListLength::Unknown))
+            }
+            _ => Err(self.error("S105", "List requires an element type and optional fixed length, for example List<Number,3>", span)),
         }
     }
     pub(super) fn list_literal(

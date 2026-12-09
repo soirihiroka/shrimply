@@ -10,7 +10,14 @@ export type ReflectedInput = {
   editor: EditorKind;
   default: string | null;
   color: string | null;
-  range?: { min: number; max: number; step: number; default: number; value: number; suffix: string } | null;
+  range?: {
+    min: number | null;
+    max: number | null;
+    step: number | null;
+    default: number;
+    value: number;
+    suffix: string;
+  } | null;
 };
 
 type Field = {
@@ -24,6 +31,20 @@ type Field = {
 };
 
 let nextId = 0;
+
+function numberConfig(range: ReflectedInput["range"]) {
+  const defaults = defaultNumberConfig();
+  if (!range) return defaults;
+  const step = range.step ?? defaults.step;
+  return {
+    min: range.min ?? -Number.MAX_SAFE_INTEGER,
+    max: range.max ?? Number.MAX_SAFE_INTEGER,
+    step,
+    suffix: range.suffix,
+    ranged: true,
+    digits: range.step === null ? defaults.digits : digitsForStep(step),
+  };
+}
 
 function defaultText({ default: value, editor, color, range }: ReflectedInput) {
   if (range) return String(range.default) + range.suffix;
@@ -81,21 +102,11 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       field.colorPicker = colorPicker;
       control.append(colorPicker.element);
     } else if (schema.editor === "number") {
-      const config = schema.range
-        ? {
-            min: schema.range.min,
-            max: schema.range.max,
-            step: schema.range.step,
-            suffix: schema.range.suffix,
-            ranged: true,
-            digits: digitsForStep(schema.range.step),
-          }
-        : defaultNumberConfig();
       const numberPicker = createNumberPicker({
         id,
         label: schema.label,
         title: schema.type,
-        config,
+        config: numberConfig(schema.range),
         initial: defaultText(schema),
         signal,
         onChange(value) {
@@ -150,15 +161,7 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
       if (field.colorPicker) field.colorPicker.setLabel(schema.label);
       if (field.numberPicker) {
         if (schema.range) {
-          field.numberPicker.configure({
-            min: schema.range.min,
-            max: schema.range.max,
-            step: schema.range.step,
-            suffix: schema.range.suffix,
-            ranged: true,
-            digits: digitsForStep(schema.range.step),
-            title: schema.type,
-          });
+          field.numberPicker.configure({ ...numberConfig(schema.range), title: schema.type });
         } else {
           field.numberPicker.configure({ ranged: false, title: schema.type });
         }

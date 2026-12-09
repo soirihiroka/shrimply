@@ -754,20 +754,29 @@ impl Checker<'_> {
                 .ok_or_else(|| self.error("S105", "generic type budget exceeded", span))?,
         );
         let depends = match expr {
-            TypeExpr::ConstLength(_)=>return Err(self.error("S105","a numeric length is only valid as the second List type argument, for example List<Number,3>",span)),
-            TypeExpr::Refined(inner, _, _) | TypeExpr::NumericRange(inner, _) => {
+            TypeExpr::NumericArgument(_) | TypeExpr::NamedArgument(..) => {
+                return Err(self.error("S105", "expected a type, found a type argument", span));
+            }
+            TypeExpr::Refined(inner, _, _) => {
                 self.validate_template(inner, variables, depth + 1, span)?
             }
             TypeExpr::StringLiteral(_) => false,
             TypeExpr::Signal(inner) => self.validate_template(inner, variables, depth + 1, span)?,
-            TypeExpr::Function(_,parameters,result) => {
-                for (_,_,ty) in parameters { self.validate_template(ty,variables,depth+1,span)?; }
-                self.validate_template(result,variables,depth+1,span)?
+            TypeExpr::Function(_, parameters, result) => {
+                for (_, _, ty) in parameters {
+                    self.validate_template(ty, variables, depth + 1, span)?;
+                }
+                self.validate_template(result, variables, depth + 1, span)?
             }
             TypeExpr::Named(name, args) => {
-                if matches!(prelude::types().get(name.as_str()).map(|declaration| &declaration.definition),Some(prelude::TypeDefinition::List)) {
-                    let (inner,_)=self.list_type_arguments(args,span)?;
-                    return self.validate_template(inner,variables,depth+1,span);
+                if matches!(
+                    prelude::types()
+                        .get(name.as_str())
+                        .map(|declaration| &declaration.definition),
+                    Some(prelude::TypeDefinition::List)
+                ) {
+                    let (inner, _) = self.list_type_arguments(args, span)?;
+                    return self.validate_template(inner, variables, depth + 1, span);
                 }
                 if variables.contains_key(name) {
                     if !args.is_empty() {
@@ -787,7 +796,10 @@ impl Checker<'_> {
                     }
                     let mut dependent = false;
                     for arg in args {
-                        dependent |= self.validate_template(arg, variables, depth + 1, span)?;
+                        let (_, arg) = arg.argument();
+                        if !matches!(arg, TypeExpr::NumericArgument(_)) {
+                            dependent |= self.validate_template(arg, variables, depth + 1, span)?;
+                        }
                     }
                     dependent
                 }
@@ -855,7 +867,9 @@ impl Checker<'_> {
                 .ok_or_else(|| self.error("S105", "resolved type budget exceeded", span))?,
         );
         match expr {
-            TypeExpr::ConstLength(_)=>Err(self.error("S105","a numeric length is only valid as the second List type argument, for example List<Number,3>",span)),
+            TypeExpr::NumericArgument(_) | TypeExpr::NamedArgument(..) => {
+                Err(self.error("S105", "expected a type, found a type argument", span))
+            }
             TypeExpr::Refined(inner, operator, bound) => {
                 let base = self.resolve(inner, variables, depth + 1, span)?;
                 let domain = base.numeric_domain().ok_or_else(|| {
@@ -870,14 +884,6 @@ impl Checker<'_> {
                 domain
                     .constrained(operator, *bound)
                     .map(Type::RefinedNumeric)
-                    .map_err(|reason| self.error("S106", reason, span))
-            }
-            TypeExpr::NumericRange(inner, bounds) => {
-                let base = self.resolve(inner, variables, depth + 1, span)?;
-                let domain = base.numeric_domain().ok_or_else(|| {
-                    self.error("S106", format!("numeric range requires a concrete numeric type, found {base}"), span)
-                })?;
-                domain.with_range(**bounds).map(Type::RefinedNumeric)
                     .map_err(|reason| self.error("S106", reason, span))
             }
             TypeExpr::StringLiteral(value) => {
@@ -921,9 +927,14 @@ impl Checker<'_> {
                 crate::type_algebra::difference(left, right, self.type_budget)
                     .map_err(|message| self.error("S105", message, span))
             }
-            TypeExpr::Function(capabilities, parameters, result) => {
-                self.resolve_callable_type(*capabilities, parameters, result, variables, depth, span)
-            }
+            TypeExpr::Function(capabilities, parameters, result) => self.resolve_callable_type(
+                *capabilities,
+                parameters,
+                result,
+                variables,
+                depth,
+                span,
+            ),
             TypeExpr::Record(fields) => {
                 let mut out = BTreeMap::new();
                 for (name, ty) in fields {
@@ -935,6 +946,43 @@ impl Checker<'_> {
                 Ok(Type::Record(out))
             }
             TypeExpr::Named(name, args) => {
+                if name != "List"
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg.argument().1, TypeExpr::NumericArgument(_)))
+                {
+                    let base = self.resolve(
+                        &TypeExpr::Named(name.clone(), vec![]),
+                        variables,
+                        depth + 1,
+                        span,
+                    )?;
+                    let domain = base.numeric_domain().ok_or_else(|| {
+                        self.error(
+                            "S106",
+                            format!("numeric range requires a concrete numeric type, found {base}"),
+                            span,
+                        )
+                    })?;
+                    let slots = crate::ast::type_argument_slots(args, &["min", "max", "step"])
+                        .map_err(|message| self.error("S105", message, span))?;
+                    let [min, max, step] = slots.as_slice() else {
+                        unreachable!("three numeric parameters")
+                    };
+                    let bound = |arg| match arg {
+                        Some(TypeExpr::NumericArgument(number)) => Ok(Some(*number)),
+                        Some(_) => Err(self.error(
+                            "S106",
+                            "numeric range arguments require fixed numeric literals",
+                            span,
+                        )),
+                        None => Ok(None),
+                    };
+                    return domain
+                        .with_range([bound(*min)?, bound(*max)?, bound(*step)?])
+                        .map(Type::RefinedNumeric)
+                        .map_err(|message| self.error("S106", message, span));
+                }
                 if let Some(ty) = variables.get(name).or_else(|| self.schemas.get(name)) {
                     if !args.is_empty() {
                         return Err(self.error(
@@ -945,33 +993,48 @@ impl Checker<'_> {
                     }
                     return self.copy_type(ty, span);
                 }
-                if let Some(definition) = prelude::types().get(name.as_str()).map(|declaration| &declaration.definition) {
-                    if matches!(definition,prelude::TypeDefinition::List) {
-                        let (inner,length)=self.list_type_arguments(args,span)?;
-                        return Ok(Type::List(Box::new(self.resolve(inner,variables,depth+1,span)?),length));
+                if let Some(definition) = prelude::types()
+                    .get(name.as_str())
+                    .map(|declaration| &declaration.definition)
+                {
+                    if matches!(definition, prelude::TypeDefinition::List) {
+                        let (inner, length) = self.list_type_arguments(args, span)?;
+                        return Ok(Type::List(
+                            Box::new(self.resolve(inner, variables, depth + 1, span)?),
+                            length,
+                        ));
                     }
-                    let args = args
-                        .iter()
-                        .map(|arg| self.resolve(arg, variables, depth + 1, span))
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let args = if matches!(definition, prelude::TypeDefinition::Container(_)) {
+                        crate::ast::type_argument_slots(args, &["T"])
+                            .map_err(|message| self.error("S105", message, span))?
+                            .into_iter()
+                            .flatten()
+                            .map(|arg| self.resolve(arg, variables, depth + 1, span))
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else if args.is_empty() {
+                        vec![]
+                    } else {
+                        return Err(self.error(
+                            "S105",
+                            format!("type '{name}' takes no arguments"),
+                            span,
+                        ));
+                    };
                     return definition
                         .instantiate(args)
                         .map_err(|e| self.error("S105", format!("type '{name}' {e}"), span));
                 }
                 if let Some(alias) = self.aliases.get(name) {
-                    if args.len() > alias.parameters.len() {
-                        return Err(self.error(
-                            "S105",
-                            format!(
-                                "type '{name}' accepts at most {} type arguments",
-                                alias.parameters.len()
-                            ),
-                            span,
-                        ));
-                    }
+                    let names: Vec<_> = alias
+                        .parameters
+                        .iter()
+                        .map(|param| param.name.as_str())
+                        .collect();
+                    let args = crate::ast::type_argument_slots(args, &names)
+                        .map_err(|message| self.error("S105", message, span))?;
                     let mut vars = variables.clone();
-                    for (index, param) in alias.parameters.iter().enumerate() {
-                        let actual = if let Some(arg) = args.get(index) {
+                    for (param, arg) in alias.parameters.iter().zip(args) {
+                        let actual = if let Some(arg) = arg {
                             self.resolve(arg, variables, depth + 1, span)?
                         } else if let Some(default) = &param.default {
                             self.substitute(default, &vars, span)?
@@ -1907,18 +1970,20 @@ impl Checker<'_> {
         let mut signature = first_signature.clone();
         let overloaded = ty.signatures().len() > 1;
         let mut substitutions = BTreeMap::new();
-        if types.len() > signature.generics.len() {
-            return Err(self.error(
-                "S123",
-                format!("expected {} type arguments", signature.generics.len()),
-                expr.span,
-            ));
-        }
+        let names: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|param| param.name.as_str())
+            .collect();
+        let types = crate::ast::type_argument_slots(types, &names)
+            .map_err(|message| self.error("S123", message, expr.span))?;
         for (parameter, ty) in signature.generics.iter().zip(types) {
-            substitutions.insert(
-                parameter.name.clone(),
-                self.resolve(ty, variables, 0, expr.span)?,
-            );
+            if let Some(ty) = ty {
+                substitutions.insert(
+                    parameter.name.clone(),
+                    self.resolve(ty, variables, 0, expr.span)?,
+                );
+            }
         }
         let xml = if markup.is_some() {
             let parameters = first_signature
@@ -2086,44 +2151,14 @@ impl Checker<'_> {
         parameters: &[(&str, Type, bool)],
         span: Span,
     ) -> Result<Vec<Option<&'a Expr>>, Diagnostic> {
-        let mut ordered = vec![None; parameters.len()];
-        let mut positional = 0;
-        for (name, value) in args.iter() {
-            let index = if let Some(name) = name {
-                parameters
-                    .iter()
-                    .position(|(n, _, _)| *n == name)
-                    .ok_or_else(|| {
-                        self.error(
-                            "S124",
-                            format!(
-                                "unknown argument '{name}'; accepted: {}",
-                                parameters
-                                    .iter()
-                                    .map(|p| p.0)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                            value.span,
-                        )
-                    })?
-            } else {
-                let i = positional;
-                positional += 1;
-                i
-            };
-            if index >= ordered.len() {
-                return Err(self.error("S124", "too many arguments", value.span));
-            }
-            if ordered[index].is_some() {
-                return Err(self.error(
-                    "S124",
-                    format!("argument '{}' supplied twice", parameters[index].0),
-                    value.span,
-                ));
-            }
-            ordered[index] = Some(value);
-        }
+        let names: Vec<_> = parameters.iter().map(|(name, _, _)| *name).collect();
+        let slots =
+            crate::ast::argument_slots(args.iter().map(|(name, _)| name.as_deref()), &names)
+                .map_err(|(index, message)| self.error("S124", message, args[index].1.span))?;
+        let ordered: Vec<_> = slots
+            .into_iter()
+            .map(|slot| slot.map(|index| &args[index].1))
+            .collect();
         for ((name, _, required), value) in parameters.iter().zip(&ordered) {
             if *required && value.is_none() {
                 return Err(self.error(

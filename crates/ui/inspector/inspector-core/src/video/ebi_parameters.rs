@@ -421,18 +421,22 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
         source::Value::Number(value) => {
             let (display, suffix) = value.display_parts()?;
             let spec = match input.ty.as_ref() {
-                source::Type::RefinedNumeric(domain) => domain.display_range(),
+                source::Type::RefinedNumeric(domain) => domain.display_controls(),
                 _ => None,
             }
             .map_or_else(
                 || Some(fraction_spec(suffix)),
-                |([min, max, step], _)| {
+                |([min, max], step, _)| {
                     use source::math::domain::editor_magnitude;
-                    let values = [min, max, step, display].map(editor_magnitude);
-                    let [Some(minimum), Some(maximum), Some(drag_step), Some(current)] = values
-                    else {
-                        return None;
+                    let fallback = fraction_spec(suffix);
+                    let magnitude = |value, default| match value {
+                        Some(value) => editor_magnitude(value),
+                        None => Some(default),
                     };
+                    let minimum = magnitude(min, fallback.minimum)?;
+                    let maximum = magnitude(max, fallback.maximum)?;
+                    let drag_step = magnitude(step, fallback.drag_step)?;
+                    let current = editor_magnitude(display)?;
                     let digits = [minimum, maximum, drag_step, current]
                         .iter()
                         .map(|value| {

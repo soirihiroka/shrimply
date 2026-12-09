@@ -135,6 +135,39 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
+      - name: Verify named Ebi type arguments
+        if: matrix.platform == 'linux'
+        run: |
+          work="$(mktemp -d)"
+          cat > "$work/named.ebi" <<'EBI'
+          type Pair<Left = Length, Right = String> = {left: Left, right: Right}
+          fn pair<Left = Length, Right = String>(left: Left, right: Right): Pair<Left, Right> {
+              return {left = left, right = right}
+          }
+          let size: Length<step=1pt> = reflect(120pt, key="size")
+          let bounded: Length<5pt, step=0.25pt> = reflect(5.5pt)
+          let speed: Number<max=5, step=0.1> = reflect(2)
+          let a: Pair<Right=Bool> = {left=size, right=True}
+          let b = pair<Right=Bool>(size, True)
+          let c: List<length=2, T=Length> = [2pt, 4pt]
+          let old_range: Length<12pt,48pt,1pt> = 24pt
+          let old_list: List<Number < 2, 1> = [1]
+          assert(a.left == b.left)
+          assert(a.right and b.right)
+          wait(100ms)
+          EBI
+          nix develop .#gtk --accept-flake-config --command bash -euo pipefail -c '
+            make -C crates/ebi run "ARGS=check $1/named.ebi --json" | grep ""ok":true"
+            make -C crates/ebi run "ARGS=check $1/named.ebi --set size=\"500pt\" --json" | grep ""ok":true"
+            for type in "Length<step=1s>" "Length<step=0pt>" "Length<step=1pt,step=2pt>" "Number<0, min=1>" "Number<max=4, 0>"; do
+              printf "let x: %s = reflect(1)\nwait(100ms)\n" "$type" > "$1/rejected.ebi"
+              if make -C crates/ebi run "ARGS=check $1/rejected.ebi --json"; then
+                echo "unexpectedly accepted $type" >&2
+                exit 1
+              fi
+            done
+          ' _ "$work"
+
       - name: Check
         run: ${{ matrix.command }}
 

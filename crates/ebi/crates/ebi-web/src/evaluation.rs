@@ -84,13 +84,13 @@ impl Evaluator {
                     "default": ebi_data::to_json(&input.default).ok().map(|value| value.to_string()),
                     "range": match (input.ty.as_ref(), &input.default, &input.value) {
                         (Type::RefinedNumeric(domain), Value::Number(default), Value::Number(current)) => {
-                            domain.display_range().and_then(|([min, max, step], suffix)| {
+                            domain.display_controls().and_then(|([min, max], step, suffix)| {
                                 use ebi_core::math::domain::editor_magnitude;
                                 let default = default.display_parts().ok()?.0;
                                 let current = current.display_parts().ok()?.0;
                                 Some(json!({
-                                    "min": editor_magnitude(min)?, "max": editor_magnitude(max)?,
-                                    "step": editor_magnitude(step)?, "default": editor_magnitude(default)?,
+                                    "min": min.and_then(editor_magnitude), "max": max.and_then(editor_magnitude),
+                                    "step": step.and_then(editor_magnitude), "default": editor_magnitude(default)?,
                                     "value": editor_magnitude(current)?, "suffix": suffix,
                                 }))
                             })

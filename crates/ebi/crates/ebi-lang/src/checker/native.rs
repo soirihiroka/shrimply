@@ -166,9 +166,16 @@ impl Checker<'_> {
                     expr.span,
                 ));
             }
-            let result = if types.len() == 1 {
-                self.resolve(&types[0], variables, 0, expr.span)?
-            } else if types.is_empty() {
+            let parameter = if matches!(builtin.execute, prelude::Execution::Query) {
+                "Row"
+            } else {
+                "T"
+            };
+            let slots = crate::ast::type_argument_slots(types, &[parameter])
+                .map_err(|message| self.error("S125", message, expr.span))?;
+            let result = if let Some(ty) = slots[0] {
+                self.resolve(ty, variables, 0, expr.span)?
+            } else {
                 let expected = expected.cloned().unwrap_or(Type::List(
                     Box::new(Type::Dict),
                     ebi_core::ListLength::Unknown,
@@ -181,12 +188,6 @@ impl Checker<'_> {
                 } else {
                     expected
                 }
-            } else {
-                return Err(self.error(
-                    "S125",
-                    format!("{name} requires one type argument"),
-                    expr.span,
-                ));
             };
             if !result.readable() || result == Type::Font {
                 return Err(self.error(
@@ -263,12 +264,12 @@ impl Checker<'_> {
             return Ok(result);
         }
         if matches!(builtin.execute, prelude::Execution::Read) {
-            let ty = if types.len() == 1 {
-                self.resolve(&types[0], variables, 0, expr.span)?
-            } else if types.is_empty() {
-                expected.cloned().ok_or_else(||self.error("S125","cannot infer read result. Write read<List<Row>>(\"file.csv\") or annotate the binding.",expr.span))?
+            let slots = crate::ast::type_argument_slots(types, &["T"])
+                .map_err(|message| self.error("S125", message, expr.span))?;
+            let ty = if let Some(ty) = slots[0] {
+                self.resolve(ty, variables, 0, expr.span)?
             } else {
-                return Err(self.error("S125", "read requires one type argument", expr.span));
+                expected.cloned().ok_or_else(||self.error("S125","cannot infer read result. Write read<List<Row>>(\"file.csv\") or annotate the binding.",expr.span))?
             };
             if ty == Type::Font {
                 return Err(self.error(
