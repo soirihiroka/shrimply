@@ -2,7 +2,7 @@
 use crate::CompositeAccuracy;
 use panko_core::{Fraction, Time};
 use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
-use shrimply_project_document::project::{CanvasSize, Project};
+use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use shrimply_project_evaluation::FrameAudioAnalysis;
 use std::{
     collections::VecDeque,
@@ -53,6 +53,7 @@ pub enum VideoCommand {
         live_preview: bool,
     },
     SetPreviewExclusion(Option<Uuid>),
+    SetScopeTarget(Option<Arc<ItemAddress>>),
     ConfigureResources(RenderResourceConfig),
     Render {
         position: Time,
@@ -182,6 +183,7 @@ impl VideoCommandSender {
                 self.cancel_generation.fetch_add(1, Ordering::AcqRel);
                 WorkerCommand::SetPreviewExclusion(item_id)
             }
+            VideoCommand::SetScopeTarget(target) => WorkerCommand::SetScopeTarget(target),
             VideoCommand::Render { position, accuracy } => {
                 if accuracy.continuous_playback() {
                     shrimply_profiling::increment(
@@ -237,6 +239,7 @@ impl VideoCommandSender {
                 WorkerCommand::SetPreviewExclusion(item_id) => {
                     VideoCommand::SetPreviewExclusion(item_id)
                 }
+                WorkerCommand::SetScopeTarget(target) => VideoCommand::SetScopeTarget(target),
                 WorkerCommand::Render {
                     position, accuracy, ..
                 } => VideoCommand::Render { position, accuracy },
@@ -256,6 +259,7 @@ pub enum WorkerCommand {
     SourcesChanged,
     SetProject,
     SetPreviewExclusion(Option<Uuid>),
+    SetScopeTarget(Option<Arc<ItemAddress>>),
     ConfigureResources(RenderResourceConfig),
     ScheduleSam2Analysis,
     Render {
@@ -604,6 +608,7 @@ pub fn run_gpu_worker<C, F>(
                     exclusion = item;
                     compositor.scene().set_exclusion(item);
                 }
+                WorkerCommand::SetScopeTarget(target) => compositor.scene().scope_target = target,
                 WorkerCommand::ConfigureResources(config) => {
                     compositor.set_decoder_limit(config.maximum_temporal_decoders);
                 }

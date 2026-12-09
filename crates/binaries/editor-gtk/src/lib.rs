@@ -183,7 +183,7 @@ fn build_ui(
         audio_levels,
         property_clipboard.clone(),
     );
-    let video_player = video_player::new(
+    let (video_player, scopes_toggle) = video_player::new(
         project.clone(),
         player_state.clone(),
         playback_performance,
@@ -317,6 +317,7 @@ fn build_ui(
     let panel_toggles = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     panel_toggles.append(&inspector_toggle);
     panel_toggles.append(&timeline_toggle);
+    panel_toggles.append(&scopes_toggle);
     header_bar.pack_start(&panel_toggles);
     shrimply_components_gtk::trust::handle_imports(window);
     let streaming = adw::Banner::builder()

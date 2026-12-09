@@ -317,6 +317,14 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         }
     }
 
+    pub fn set_scope_target(&self, target: Option<Arc<ItemAddress>>) {
+        let selected = target.is_some();
+        send(&self.inner.video_tx, VideoCommand::SetScopeTarget(target));
+        if selected {
+            self.request_current_frame();
+        }
+    }
+
     /// Apply a preview interaction response and dispatch any ready live base
     /// request directly, without holding the caller's surface borrow across
     /// synchronous player-state notifications.

@@ -18,6 +18,7 @@ fn live_recording_layer(
     let source_width = frame.width;
     let source_height = frame.height;
     Layer {
+        scope_source: false,
         stabilization: None,
         video_mask: None,
         alpha_mask: None,
@@ -720,6 +721,7 @@ impl Scene {
                 _padding_0: [0; 4],
             };
             let layer = Layer {
+                scope_source: self.scope_target.as_deref() == Some(&address),
                 stabilization,
                 video_mask: prepared
                     .video_mask
@@ -822,6 +824,7 @@ impl Scene {
                     color,
                 );
                 layers.push(Layer {
+                    scope_source: false,
                     stabilization: None,
                     video_mask: None,
                     alpha_mask: None,
@@ -905,6 +908,7 @@ impl Scene {
             return self.vector_morph_layer(project, key, outgoing, incoming, progress, cacheable);
         }
         Ok(Layer {
+            scope_source: false,
             stabilization: None,
             video_mask: None,
             alpha_mask: None,
@@ -1000,6 +1004,7 @@ impl Scene {
             return Err("Morph endpoints must remain generated vectors".into());
         }
         Ok(Layer {
+            scope_source: outgoing.scope_source || incoming.scope_source,
             stabilization: None,
             video_mask: None,
             alpha_mask: None,

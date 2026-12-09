@@ -28,6 +28,7 @@ struct PreviewFullscreenRestore {
     controls_vexpand: bool,
     controls_had_osd_class: bool,
     left_bar_visible: bool,
+    scopes_visible: bool,
 }
 
 #[derive(Clone)]
@@ -36,6 +37,7 @@ pub(super) struct Widgets {
     pub(super) video_overlay: gtk::Overlay,
     pub(super) controls: gtk::Box,
     pub(super) side_controls: gtk::Box,
+    pub(super) scopes: gtk::Box,
     pub(super) left_bar: gtk::Box,
     pub(super) button: gtk::Button,
     pub(super) video_surface: PreviewController,
@@ -138,6 +140,8 @@ fn enter_preview_fullscreen(widgets: &Widgets, state: &PreviewFullscreenState) {
     let controls_vexpand = widgets.controls.vexpands();
     let controls_had_osd_class = widgets.controls.has_css_class("osd");
     let left_bar_visible = widgets.left_bar.get_visible();
+    let scopes_visible = widgets.scopes.get_visible();
+    widgets.scopes.set_visible(false);
     widgets.layout.remove(&widgets.controls);
     widgets.controls.set_halign(gtk::Align::Fill);
     widgets.controls.set_valign(gtk::Align::End);
@@ -165,6 +169,7 @@ fn enter_preview_fullscreen(widgets: &Widgets, state: &PreviewFullscreenState) {
         controls_vexpand,
         controls_had_osd_class,
         left_bar_visible,
+        scopes_visible,
     });
     state.active.set(true);
     state.motion.reset();
@@ -218,6 +223,7 @@ fn restore_preview_fullscreen(
         sidebar.set_show_sidebar(shown);
     }
     widgets.left_bar.set_visible(restore.left_bar_visible);
+    widgets.scopes.set_visible(restore.scopes_visible);
     if !restore.controls_had_osd_class {
         widgets.controls.remove_css_class("osd");
     }

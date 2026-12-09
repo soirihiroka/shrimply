@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub use wgpu;
+pub mod waveform;
 
 #[cfg(feature = "scene")]
 pub mod canvas;

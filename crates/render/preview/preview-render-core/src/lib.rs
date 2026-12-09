@@ -28,6 +28,7 @@ use shrimply_project_evaluation::{
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 
 pub struct Layer {
+    pub scope_source: bool,
     pub parameters: Nv12LayerParams,
     pub transform: shrimply_render_core::math::Mat3,
     pub source: Source,
@@ -178,6 +179,7 @@ pub enum CaptureTarget {
 /// the shared Slang kernels dispatched by the selected GPU backend.
 #[derive(Default)]
 pub struct Scene {
+    pub scope_target: Option<std::sync::Arc<ItemAddress>>,
     paint_caches: std::collections::HashMap<
         uuid::Uuid,
         std::rc::Rc<std::cell::RefCell<shrimply_paint_render::PaintCache>>,

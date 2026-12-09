@@ -1,0 +1,184 @@
+//! GPU RGB scopes for Ika color textures.
+
+use wgpu::{BufferUsages, TextureUsages};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Mode {
+    #[default]
+    Waveform,
+    Parade,
+}
+
+/// How the sampled RGB values should be interpreted. Use `Linear` for
+/// linear-light values, including samples from an sRGB texture view.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Encoding {
+    #[default]
+    Display,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub mode: Mode,
+    pub encoding: Encoding,
+    pub premultiplied: bool,
+}
+
+pub struct Waveform {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+    options: wgpu::Buffer,
+    empty: wgpu::TextureView,
+    output: wgpu::TextureView,
+}
+
+impl Waveform {
+    const COLUMNS: u32 = 768;
+    const LEVELS: u32 = 256;
+
+    pub fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Ika RGB waveform"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/waveform.wgsl").into()),
+        });
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Ika waveform bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Ika waveform layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Ika waveform density"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("waveform"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let options = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ika waveform options"),
+            size: size_of::<u32>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let empty = crate::texture_2d(
+            device,
+            "Empty waveform source",
+            [1, 1],
+            format,
+            1,
+            TextureUsages::TEXTURE_BINDING,
+        );
+        let output = crate::texture_2d(
+            device,
+            "Ika RGB waveform plot",
+            [Self::COLUMNS, Self::LEVELS],
+            format,
+            1,
+            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        );
+        Self {
+            pipeline,
+            layout,
+            options,
+            empty: empty.create_view(&Default::default()),
+            output: output.create_view(&Default::default()),
+        }
+    }
+
+    /// Analyze the first mip of a sampleable, single-sampled 2D color view
+    /// with a floating-point sample type, including normalized color formats.
+    /// The input and output must belong to the same device.
+    pub fn update(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input: Option<&wgpu::TextureView>,
+        options: Options,
+    ) -> Result<(), String> {
+        let flags = u32::from(options.mode == Mode::Parade)
+            | (u32::from(matches!(options.encoding, Encoding::Linear)) << 1)
+            | (u32::from(options.premultiplied) << 2);
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ika waveform input and output"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(input.unwrap_or(&self.empty)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.output),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.options.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(Self::COLUMNS, 1, 1);
+        }
+        queue.write_buffer(&self.options, 0, &flags.to_le_bytes());
+        queue
+            .submit([encoder.finish()])
+            .ok_or("Compute Ika waveform")?;
+        Ok(())
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.output
+    }
+
+    #[cfg(feature = "scene")]
+    pub fn draw(&self, canvas: &crate::canvas::Canvas) {
+        let [width, height] = canvas.size();
+        canvas.image_view(
+            ika_2d::rect([0.0, 0.0, width as f32, height as f32]),
+            self.view(),
+            1.0,
+            crate::scene::ImageSampling::Linear,
+        );
+    }
+}
