@@ -21,7 +21,7 @@ pub(super) fn categories(project: &ProjectPresentation) -> Vec<InspectorCategory
             label: SETTINGS_PAGE.1,
             icon: CategoryIcon::Project,
             items: vec![InspectorListItem::Flat(InspectorSection {
-                controls: vec![tags, settings],
+                controls: vec![settings, tags],
             })],
         },
         InspectorCategory {

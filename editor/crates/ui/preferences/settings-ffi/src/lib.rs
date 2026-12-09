@@ -43,9 +43,9 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
             "sliders-symbolic",
             "#455DA5",
             &[
-                ("Tags", &[]),
                 ("Frame Rate", &["FPS"]),
                 ("Resolution", &["width", "height", "canvas"]),
+                ("Tags", &[]),
             ],
         ),
         page(
@@ -69,7 +69,7 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
             vec![],
         ));
     }
-    let mut document = category_document("Project Settings", pages);
+    let mut document = category_document("Project", pages);
     search::register(
         &mut document,
         &query.trim().to_lowercase(),

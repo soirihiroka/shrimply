@@ -430,7 +430,8 @@ pub fn ika_rect(bounds: Rect) -> draw::Rect {
 }
 
 fn rasterize_label(layout: &CachedText, scale: Vec2, color: Color) -> Glyphs {
-    const MAX_SIDE: f32 = 4096.0;
+    const PAD: f32 = 1.0;
+    const MAX_SIDE: f32 = 4096.0 - 2.0 * (PAD + 1.0);
     const MAX_PIXELS: f32 = 256.0 * 1024.0;
     let extent = layout.ink.size() * scale;
     let fit = (MAX_SIDE / extent.max_element())
@@ -458,8 +459,8 @@ fn rasterize_label(layout: &CachedText, scale: Vec2, color: Color) -> Glyphs {
 
     let scale = scale * fit;
     // Leave room for hinting and texture filtering beyond the measured ink.
-    let start = (layout.ink.min * scale).floor() - Vec2::ONE;
-    let end = (layout.ink.max * scale).ceil() + Vec2::ONE;
+    let start = (layout.ink.min * scale).floor() - Vec2::splat(PAD);
+    let end = (layout.ink.max * scale).ceil() + Vec2::splat(PAD);
     let size = end - start;
     let raster = native::rasterize_region(
         &layout.paragraph,

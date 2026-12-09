@@ -1,6 +1,10 @@
 package dev.shrimply.app
 
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.fonts.SystemFonts
+import android.graphics.text.TextRunShaper
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.DpOffset
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,10 +32,21 @@ internal interface TimelineListener {
 
 internal object NativeTimeline {
     init { System.loadLibrary("shrimply_android") }
+    val fontResources: String by lazy {
+        val paint = Paint().apply { typeface = Typeface.SANS_SERIF }
+        val sans = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, paint).getFont(0)
+        val file = requireNotNull(sans.file)
+        val directories = (SystemFonts.getAvailableFonts()
+            .mapNotNull { it.file?.parent } + requireNotNull(file.parent)).distinct().sorted()
+        JSONObject()
+            .put("directories", JSONArray(directories))
+            .put("sans_serif", JSONArray(listOf(file.absolutePath, sans.ttcIndex)))
+            .toString()
+    }
     val videoEncoderNames: String by lazy {
         val names = JSONObject()
         for ((kind, hardware) in listOf("hardware" to true, "software" to false)) {
-            names.put(kind, org.json.JSONArray(listOf("video/avc", "video/hevc").map { mime ->
+            names.put(kind, JSONArray(listOf("video/avc", "video/hevc").map { mime ->
                 videoEncoders(mime, hardware).firstOrNull()?.first?.name ?: JSONObject.NULL
             }))
         }

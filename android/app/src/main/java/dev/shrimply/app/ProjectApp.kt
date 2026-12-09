@@ -1067,7 +1067,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                 onError(error.message.orEmpty())
             }
         }
-        CategorySettingsDialog(settingsNavigation, tr("Project Settings"), null, close,
+        CategorySettingsDialog(settingsNavigation, tr("Project"), null, close,
             search = { command ->
                 try {
                     settingsNavigation = timeline.request("project_settings_navigation", "query" to command.getString("query"))

@@ -355,13 +355,21 @@ impl CategoryDialog {
             .build();
         let page_models = items(&document["controls"]);
         for model in page_models {
-            let row = adw::ActionRow::builder()
-                .title(text(&model["label"]))
-                .use_markup(false)
-                .activatable(true)
+            let item = gtk::Box::builder()
+                .spacing(12)
+                .margin_top(8)
+                .margin_bottom(8)
+                .margin_start(6)
+                .margin_end(6)
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name(text(&model["icon"])));
-            categories.append(&row);
+            item.append(&gtk::Image::from_icon_name(text(&model["icon"])));
+            item.append(
+                &gtk::Label::builder()
+                    .label(text(&model["label"]))
+                    .wrap(true)
+                    .build(),
+            );
+            categories.append(&gtk::ListBoxRow::builder().child(&item).build());
         }
         categories.select_row(categories.row_at_index(0).as_ref());
 
@@ -456,14 +464,10 @@ impl CategoryDialog {
         let placeholder = text(&search_model["placeholder"]);
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(placeholder)
-            .width_chars(9)
             .hexpand(true)
             .build();
-        let search_bar = gtk::SearchBar::builder()
-            .child(&entry)
-            .show_close_button(true)
-            .build();
-        search_bar.connect_entry(&entry);
+        let search_bar = gtk::SearchBar::builder().child(&entry).build();
+        sidebar.add_top_bar(&search_bar);
         let button = gtk::ToggleButton::builder()
             .icon_name("system-search-symbolic")
             .tooltip_text(placeholder)
@@ -474,35 +478,6 @@ impl CategoryDialog {
             .bind_property("search-mode-enabled", &button, "active")
             .bidirectional()
             .build();
-        let titles = gtk::Stack::builder().hhomogeneous(false).build();
-        titles.add_named(
-            &gtk::Label::builder()
-                .label(title)
-                .css_classes(["title"])
-                .build(),
-            Some("title"),
-        );
-        titles.add_named(&search_bar, Some("search"));
-        header.set_title_widget(Some(&titles));
-        search_bar.connect_search_mode_enabled_notify({
-            let titles = titles.downgrade();
-            let button = button.downgrade();
-            let entry = entry.downgrade();
-            move |bar| {
-                let active = bar.is_search_mode();
-                if let Some(titles) = titles.upgrade() {
-                    titles.set_visible_child_name(if active { "search" } else { "title" });
-                }
-                if let Some(button) = button.upgrade() {
-                    button.set_visible(!active);
-                }
-                if let Some(entry) = entry.upgrade()
-                    && active
-                {
-                    entry.grab_focus();
-                }
-            }
-        });
 
         let find = gtk::ShortcutController::new();
         find.set_scope(gtk::ShortcutScope::Managed);
