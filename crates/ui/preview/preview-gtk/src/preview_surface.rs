@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 use gtk::prelude::*;
@@ -38,6 +39,8 @@ mod ebi_inspector;
 mod geometry;
 #[path = "preview_surface/ocr.rs"]
 pub(crate) mod ocr;
+#[path = "preview_surface/scopes.rs"]
+pub(super) mod scopes;
 #[path = "preview_surface/touch.rs"]
 mod touch;
 
@@ -69,6 +72,8 @@ struct VideoSurfaceState {
     presentation: Option<Presentation>,
     renderer: Option<VideoRenderer>,
     frame: Option<PresentedFrame<CompositedVideoFrame>>,
+    scope_area: glib::WeakRef<gtk::GLArea>,
+    scope_target: Option<Arc<ItemAddress>>,
     surface: Surface,
     media: PreviewMedia,
     guides_visible: bool,
@@ -88,6 +93,12 @@ struct VideoSurfaceState {
 }
 
 impl VideoSurfaceState {
+    fn queue_scope(&self) {
+        if let Some(area) = self.scope_area.upgrade().filter(|area| area.is_mapped()) {
+            area.queue_render();
+        }
+    }
+
     fn configuration(&self, area: &gtk::GLArea) -> Configuration {
         Configuration {
             size: panko::vec2(area.width().max(1) as f32, area.height().max(1) as f32),
@@ -113,6 +124,19 @@ struct Presentation {
     position: Time,
     revision: u64,
     settled: bool,
+}
+
+fn gpu_area() -> gtk::GLArea {
+    let area = gtk::GLArea::builder()
+        .allowed_apis(gdk::GLAPI::GL)
+        .auto_render(false)
+        .has_depth_buffer(false)
+        .has_stencil_buffer(false)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    area.set_required_version(3, 3);
+    area
 }
 
 impl PreviewController {
@@ -147,22 +171,16 @@ impl PreviewController {
         media: PreviewMedia,
         read_only: bool,
     ) -> Self {
-        let area = gtk::GLArea::builder()
-            .allowed_apis(gdk::GLAPI::GL)
-            .auto_render(false)
-            .has_depth_buffer(false)
-            .has_stencil_buffer(false)
-            .hexpand(true)
-            .vexpand(true)
-            .focusable(true)
-            .build();
-        area.set_required_version(3, 3);
+        let area = gpu_area();
+        area.set_focusable(true);
         let preference = preferences_store::snapshot(&preferences);
         let state = Rc::new(RefCell::new(VideoSurfaceState {
             ebi_inspector: Default::default(),
             presentation: None,
             renderer: None,
             frame: None,
+            scope_area: glib::WeakRef::new(),
+            scope_target: None,
             surface: Surface::new(&selection_state),
             media,
             guides_visible: preference.preview_guides_visible,
@@ -234,6 +252,7 @@ impl PreviewController {
             let selection_area = area.clone();
             let selection_project = project.clone();
             let selection_surface = state.clone();
+            let scope_selection = Rc::downgrade(&selection_state);
             selection_state::connect_named(
                 &selection_state,
                 "preview provider selection",
@@ -241,9 +260,19 @@ impl PreviewController {
                     let area = selection_area.clone();
                     let project = selection_project.clone();
                     let surface = selection_surface.clone();
+                    let scope_selection = scope_selection.clone();
                     glib::idle_add_local_once(move || {
                         surface.borrow().ebi_inspector.dismiss();
                         cancel_provider(&area, &project, &surface, false);
+                        let mut state = surface.borrow_mut();
+                        if let Some(selection) = scope_selection.upgrade()
+                            && state
+                                .scope_area
+                                .upgrade()
+                                .is_some_and(|scope| scope.is_mapped())
+                        {
+                            scopes::sync_target(&mut state, &project.borrow(), &selection);
+                        }
                         area.queue_render();
                     });
                 },
@@ -396,6 +425,7 @@ impl PreviewController {
             settled,
         });
         state.frame = Some(PresentedFrame::Image(frame));
+        state.queue_scope();
         drop(state);
         self.area.queue_render();
     }
@@ -405,6 +435,7 @@ impl PreviewController {
         state.ebi_inspector.dismiss();
         state.presentation = None;
         state.frame = Some(PresentedFrame::Clear(size));
+        state.queue_scope();
         drop(state);
         self.area.queue_render();
     }
@@ -483,7 +514,10 @@ fn attach_render(
         let mut state = state.borrow_mut();
         if state.renderer.is_none() {
             match VideoRenderer::new() {
-                Ok(renderer) => state.renderer = Some(renderer),
+                Ok(renderer) => {
+                    state.renderer = Some(renderer);
+                    state.queue_scope();
+                }
                 Err(error) => {
                     tracing::error!("Could not initialize preview renderer: {error}");
                     return glib::Propagation::Stop;

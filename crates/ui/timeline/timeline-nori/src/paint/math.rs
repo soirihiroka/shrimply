@@ -1,4 +1,4 @@
-use crate::{drawing::row_screen_y, geometry::ruler_scale, view::TimelineViewState};
+use crate::{drawing::row_screen_y, math::time_to_x, view::TimelineViewState};
 use panko_core::{Fraction, fraction_as_f64};
 
 const TARGET_TICK_PIXELS: f64 = 120.0;
@@ -81,10 +81,9 @@ pub fn item_rect(
     x: f64,
     view: TimelineViewState,
 ) -> (f64, f64) {
-    let scale = ruler_scale(view);
-    let left = scale.time_to_x(start, x);
-    let right = scale.time_to_x(end, x);
-    (left, (right - left).max(super::MIN_ITEM_PIXEL_WIDTH))
+    let left = time_to_x(start.as_secs_f64(), x, view);
+    let width = end.signed_sub(start).as_secs_f64() / view.seconds_per_pixel;
+    (left, width.max(super::MIN_ITEM_PIXEL_WIDTH))
 }
 
 pub fn preview_media_time_offset(

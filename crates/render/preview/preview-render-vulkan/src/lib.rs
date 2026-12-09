@@ -22,7 +22,7 @@ pub use sam2::Sam2ProxyFrameSource;
 
 use gpu::{Buffer, Renderer, Submission};
 use panko_core::Time;
-use shrimply_preview_render_core::{FramePlan, Layer, Scene, Source};
+use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
 use std::{
@@ -39,6 +39,7 @@ pub struct Rendered {
     pub source_frame: Option<u64>,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub buffer: Buffer,
+    scope: Option<worker::ScopeFrame>,
     pub width: u32,
     pub height: u32,
     pub audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
@@ -282,7 +283,13 @@ impl Compositor {
         let mut external_masks = Vec::new();
         let size = (plan.width, plan.height);
         for external in &plan.external_layers {
-            let layers = self.layers(&external.layers, size, &external_masks, &mut submissions)?;
+            let layers = self.layers(
+                &external.layers,
+                size,
+                &external_masks,
+                &mut submissions,
+                None,
+            )?;
             let (buffer, submission) = self
                 .renderer
                 .composite_buffers(&layers, size.0, size.1, 0)?
@@ -290,7 +297,14 @@ impl Compositor {
             submissions.push(submission);
             external_masks.push((external.dependency.clone(), buffer));
         }
-        let layers = self.layers(&plan.layers, size, &external_masks, &mut submissions)?;
+        let mut scope = None;
+        let layers = self.layers(
+            &plan.layers,
+            size,
+            &external_masks,
+            &mut submissions,
+            Some(&mut scope),
+        )?;
         let buffer = if direct_video {
             shrimply_profiling::increment("Vulkan rendering / Video composition bypasses");
             layers[0].1.clone()
@@ -308,6 +322,15 @@ impl Compositor {
             source_frame,
             ebi_sources: plan.ebi_sources,
             buffer,
+            scope: scope.map(|(buffer, size)| worker::ScopeFrame {
+                target: self
+                    .scene
+                    .scope_target
+                    .clone()
+                    .expect("scope raster has a selected clip"),
+                buffer,
+                size,
+            }),
             width: size.0,
             height: size.1,
             audio_analysis: plan.audio_analysis,
@@ -357,12 +380,23 @@ impl Compositor {
         size: (u32, u32),
         external_masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
+        mut scope: Option<&mut Option<(Buffer, [u32; 2])>>,
     ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
         let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
         let mut result = Vec::with_capacity(layers.len());
         for layer in layers {
             if let Source::RasterMorph(morph) = &layer.source {
-                result.extend(self.raster_morph(morph, size, external_masks, submissions)?);
+                let layers = self.raster_morph(morph, size, external_masks, submissions)?;
+                if let Some(scope) = scope.as_deref_mut() {
+                    for (endpoint, layer) in
+                        [&morph.outgoing, &morph.incoming].into_iter().zip(&layers)
+                    {
+                        if endpoint.scope_source.is_some() {
+                            *scope = Some(scope_image(layer));
+                        }
+                    }
+                }
+                result.extend(layers);
                 continue;
             }
             let mut generated_region = None;
@@ -419,7 +453,13 @@ impl Compositor {
                     buffer
                 }
                 Source::Group(children) => {
-                    let children = self.layers(children, size, external_masks, submissions)?;
+                    let children = self.layers(
+                        children,
+                        size,
+                        external_masks,
+                        submissions,
+                        scope.as_deref_mut(),
+                    )?;
                     let (buffer, submission) = self
                         .renderer
                         .composite_buffers(&children, size.0, size.1, 0)?
@@ -464,36 +504,59 @@ impl Compositor {
                 }
                 Source::RasterMorph(_) => unreachable!("handled before source rendering"),
             };
-            if let Some(region) = generated_region {
+            let rendered = if let Some(region) = generated_region {
                 let mut parameters = layer.parameters;
                 shrimply_render_core::place_canvas_region(&mut parameters, region);
                 parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
-                result.push((parameters, buffer));
-                continue;
+                (parameters, buffer)
+            } else {
+                let (mut parameters, buffer) = effects::apply_layer(
+                    &mut self.renderer,
+                    layer,
+                    (layer.parameters, buffer),
+                    effects::LayerResources {
+                        sources: &mut self.sources,
+                        external_masks,
+                        canvas_size: size,
+                        sam2_target: self.sam2_target.as_ref(),
+                        sam2_proxy: &mut self.sam2_proxy,
+                    },
+                    submissions,
+                )?;
+                // Native YCbCr decoder and live-camera imports have no alpha channel.
+                // Effects may introduce transparency, so only untouched sources retain this fact.
+                let opaque_native = matches!(layer.source, Source::Video(_));
+                #[cfg(target_os = "android")]
+                let opaque_native = opaque_native || opaque_live;
+                if opaque_native && !layer.has_effects() {
+                    parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
+                }
+                (parameters, buffer)
+            };
+            if let Some(scope) = scope.as_deref_mut() {
+                match &layer.scope_source {
+                    Some(ScopeSource::Current) => *scope = Some(scope_image(&rendered)),
+                    Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {
+                        self.layers(
+                            std::slice::from_ref(endpoint.as_ref()),
+                            size,
+                            external_masks,
+                            submissions,
+                            Some(scope),
+                        )?;
+                    }
+                    None => {}
+                }
             }
-            let (mut parameters, buffer) = effects::apply_layer(
-                &mut self.renderer,
-                layer,
-                (layer.parameters, buffer),
-                effects::LayerResources {
-                    sources: &mut self.sources,
-                    external_masks,
-                    canvas_size: size,
-                    sam2_target: self.sam2_target.as_ref(),
-                    sam2_proxy: &mut self.sam2_proxy,
-                },
-                submissions,
-            )?;
-            // Native YCbCr decoder and live-camera imports have no alpha channel.
-            // Effects may introduce transparency, so only untouched sources retain this fact.
-            let opaque_native = matches!(layer.source, Source::Video(_));
-            #[cfg(target_os = "android")]
-            let opaque_native = opaque_native || opaque_live;
-            if opaque_native && !layer.has_effects() {
-                parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
-            }
-            result.push((parameters, buffer));
+            result.push(rendered);
         }
         Ok(result)
     }
+}
+
+fn scope_image((parameters, buffer): &(Nv12LayerParams, Buffer)) -> (Buffer, [u32; 2]) {
+    (
+        buffer.clone(),
+        [parameters.source_width, parameters.source_height],
+    )
 }

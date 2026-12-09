@@ -27,11 +27,16 @@ pub fn draw_collaborator_selection(
     bounds: Rect,
     color: Color,
     fill_alpha: f32,
+    locally_selected: bool,
 ) {
     // Keep the local selection outline visible when a collaborator selects the same item.
-    let inset = ITEM_BORDER_STROKE_WIDTH;
-    let horizontal = inset.min((bounds.width() - MIN_ITEM_PIXEL_WIDTH as f32).max(0.0) * 0.5);
-    let bounds = bounds.outset(-vec2(horizontal, inset));
+    let bounds = if locally_selected {
+        let inset = ITEM_BORDER_STROKE_WIDTH;
+        let horizontal = inset.min((bounds.width() - MIN_ITEM_PIXEL_WIDTH as f32).max(0.0) * 0.5);
+        bounds.outset(-vec2(horizontal, inset))
+    } else {
+        bounds
+    };
     painter.rect_filled(bounds, 0, color.alpha_multiply(fill_alpha));
     draw_item_border(painter, bounds, Some(color));
 }

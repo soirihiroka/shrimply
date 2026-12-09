@@ -4,7 +4,6 @@ mod audio;
 mod decoration;
 use crate::paint::visual_items as visual;
 
-pub use audio::item_rect;
 pub use audio::*;
 pub use decoration::*;
 pub use decoration::{row_screen_y, row_y};

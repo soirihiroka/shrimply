@@ -5,6 +5,11 @@ use ika_wgpu::{canvas::Canvas, scene::GpuRenderer};
 use panko::Color;
 use shrimply_gpu_vulkan::ExternalImage as WebGpuImage;
 
+#[path = "waveform.rs"]
+mod waveform;
+use waveform::Waveform;
+pub use waveform::{WaveformInput, WaveformMode};
+
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 mod mip_shader {
@@ -27,6 +32,43 @@ impl SharedImage {
             native,
         })
     }
+
+    fn new_input(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+    ) -> Result<Self, String> {
+        let image = Self::new(device, size)?;
+        let mut command = device.create_command_encoder(&Default::default());
+        command.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &image.webgpu.output.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        queue
+            .submit([command.finish()])
+            .ok_or("Initialize Ika video bridge")?;
+        Ok(image)
+    }
+
+    fn upload(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &Renderer,
+        buffer: &Buffer,
+    ) -> Result<(), String> {
+        let ready = self.webgpu.release_after_rendering(device, queue)?;
+        renderer.copy_to_external(&self.native, buffer, ready)?;
+        self.webgpu.acquire_for_rendering(device, queue)
+    }
 }
 
 struct VideoImage {
@@ -47,6 +89,8 @@ pub struct Composition {
     mipmaps: Mipmaps,
     video: Option<VideoImage>,
     output: Option<SharedImage>,
+    waveform: Option<Waveform>,
+    scope_output: Option<SharedImage>,
 }
 
 impl Composition {
@@ -64,6 +108,8 @@ impl Composition {
             mipmaps,
             video: None,
             output: None,
+            waveform: None,
+            scope_output: None,
         })
     }
 
@@ -77,19 +123,67 @@ impl Composition {
         if let Some((frame, size)) = video {
             self.update_video(frame, size, needs_mipmaps)?;
         }
-        if self.output.as_ref().is_none_or(|image| image.size != size) {
-            self.output = Some(SharedImage::new(&self.device, size)?);
+        let recording = Canvas::new(size);
+        draw(
+            &recording,
+            video.and(self.video.as_ref()).map(|image| &image.view),
+        );
+        self.present_canvas(recording, false)
+    }
+
+    pub fn waveform(
+        &mut self,
+        size: [u32; 2],
+        input: WaveformInput<'_>,
+        mode: WaveformMode,
+    ) -> Result<DisplayFrame, String> {
+        if let WaveformInput::Composite(buffer, size) = input {
+            self.update_video(buffer, size, false)?;
+        }
+        let waveform = self
+            .waveform
+            .get_or_insert_with(|| Waveform::new(&self.device));
+        let sample = match input {
+            WaveformInput::Composite(buffer, _) => self
+                .video
+                .as_ref()
+                .map(|video| (buffer, video.bridge.webgpu.output.clone())),
+            WaveformInput::Clip(buffer, size) => {
+                let texture = if let Some(video) = &self.video
+                    && video.bridge.size == size
+                    && video
+                        .previous
+                        .as_ref()
+                        .is_some_and(|current| current.address() == buffer.address())
+                {
+                    video.bridge.webgpu.output.clone()
+                } else {
+                    waveform.clip_texture(&self.device, &self.queue, &self.native, buffer, size)?
+                };
+                Some((buffer, texture))
+            }
+            WaveformInput::Empty => None,
+        };
+        let recording = Canvas::new(size);
+        waveform.draw(&self.device, &self.queue, &recording, sample, mode)?;
+        self.present_canvas(recording, true)
+    }
+
+    fn present_canvas(&mut self, recording: Canvas, scope: bool) -> Result<DisplayFrame, String> {
+        let size = recording.size();
+        let surface = if scope {
+            &mut self.scope_output
+        } else {
+            &mut self.output
+        };
+        if surface.as_ref().is_none_or(|image| image.size != size) {
+            *surface = Some(SharedImage::new(&self.device, size)?);
         }
         let result = (|| {
-            let output = self.output.as_ref().expect("initialized preview surface");
+            let output = surface.as_ref().expect("initialized preview surface");
             output
                 .webgpu
                 .acquire_for_rendering(&self.device, &self.queue)?;
-            let recording = Canvas::new(size);
-            draw(
-                &recording,
-                video.and(self.video.as_ref()).map(|image| &image.view),
-            );
             recording.render(
                 &mut self.canvas,
                 &output.webgpu.output.create_view(&Default::default()),
@@ -103,7 +197,7 @@ impl Composition {
                 .map(DisplayFrame)
         })();
         if result.is_err() {
-            self.output = None;
+            *surface = None;
         }
         result
     }
@@ -146,25 +240,7 @@ impl Composition {
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
-            let bridge = SharedImage::new(&self.device, size)?;
-            let mut command = self.device.create_command_encoder(&Default::default());
-            {
-                command.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &bridge.webgpu.output.create_view(&Default::default()),
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-            }
-            self.queue
-                .submit([command.finish()])
-                .ok_or("Initialize Ika video bridge")?;
+            let bridge = SharedImage::new_input(&self.device, &self.queue, size)?;
             let passes = self
                 .mipmaps
                 .prepare(&self.device, &bridge.webgpu.output, &texture);
@@ -186,16 +262,9 @@ impl Composition {
         }
         let result = (|| {
             if !unchanged {
-                let ready = video
-                    .bridge
-                    .webgpu
-                    .release_after_rendering(&self.device, &self.queue)?;
-                self.native
-                    .copy_to_external(&video.bridge.native, buffer, ready)?;
                 video
                     .bridge
-                    .webgpu
-                    .acquire_for_rendering(&self.device, &self.queue)?;
+                    .upload(&self.device, &self.queue, &self.native, buffer)?;
             }
             let mut command = self.device.create_command_encoder(&Default::default());
             if !unchanged {

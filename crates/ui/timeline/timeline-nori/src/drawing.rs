@@ -10,8 +10,9 @@ mod previews;
 use crate::paint::track_controls;
 mod tracks;
 
+pub use crate::paint::math::item_rect;
 use clip_items::*;
-pub use clip_items::{item_rect, row_screen_y, row_y};
+pub use clip_items::{row_screen_y, row_y};
 use folded::{draw_expanded_audio_tracks, draw_expanded_video_tracks};
 use icons::*;
 pub use previews::active_virtual_tracks;
@@ -31,6 +32,7 @@ pub struct TimelineInput<'a, 'b> {
     pub beat_grid_enabled: bool,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
+    pub selected_item_addresses: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
@@ -73,6 +75,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         beat_grid_enabled,
         selected_items,
         selected_nested_items,
+        selected_item_addresses,
         selected_tracks,
         selected_gap,
         track_control_draw,
@@ -272,8 +275,10 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             &playhead_painter,
             project,
             collaborators,
+            selected_item_addresses,
+            selected_tracks,
             view,
-            playhead_clip,
+            track_clip,
         );
         draw_playhead(
             &playhead_painter,
@@ -455,8 +460,10 @@ fn draw_collaborators(
     painter: &TimelinePainter,
     project: &Project,
     collaborators: &[shrimply_player_core::Collaborator],
+    local_items: &[crate::project::ItemAddress],
+    local_tracks: &[crate::project::TrackAddress],
     view: TimelineViewState,
-    bounds: Rect,
+    track_clip: Rect,
 ) {
     use crate::paint::decoration::draw_collaborator_selection;
 
@@ -470,14 +477,8 @@ fn draw_collaborators(
         Color::new(0.96, 0.51, 0.58, 1.0),
         Color::new(0.55, 0.69, 1.0, 1.0),
     ];
-    let origin = f64::from(bounds.min.x);
-    let right = f64::from(bounds.max.x);
-    let track_clip = rect(
-        origin,
-        RULER_HEIGHT,
-        right - origin,
-        f64::from(bounds.height()) - RULER_HEIGHT,
-    );
+    let origin = timeline_x(view);
+    let right = f64::from(track_clip.max.x);
     for peer in collaborators {
         let color = COLORS[(peer.id % COLORS.len() as u128) as usize];
         let tracks = painter.with_clip_rect(track_clip);
@@ -489,34 +490,38 @@ fn draw_collaborators(
                     right - origin,
                     TRACK_HEIGHT - 1.0,
                 );
-                draw_collaborator_selection(&tracks, track, color, TRACK_SELECTION_ALPHA);
+                draw_collaborator_selection(
+                    &tracks,
+                    track,
+                    color,
+                    TRACK_SELECTION_ALPHA,
+                    local_tracks.contains(selected),
+                );
             }
         }
         for selected in &peer.selected {
-            let track = selected.track();
-            let Some(item) = project.item(selected) else {
+            let Some(row) = items::row_for_address(project, &selected.track()) else {
                 continue;
             };
-            let Some(row) = items::row_for_address(project, &track) else {
-                continue;
-            };
-            let (start, end) = item.times();
-            let (Some(start), Some(end)) = (
-                project.sequence_time_to_timeline(&track, start),
-                project.sequence_time_to_timeline(&track, end),
-            ) else {
+            let Some((start, end)) = project.timeline_item_times(selected) else {
                 continue;
             };
             let (left, width) = item_rect(start, end, origin, view);
             let clip = rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0);
-            draw_collaborator_selection(&tracks, clip, color, CLIP_SELECTION_ALPHA);
+            draw_collaborator_selection(
+                &tracks,
+                clip,
+                color,
+                CLIP_SELECTION_ALPHA,
+                local_items.contains(selected),
+            );
         }
         drop(tracks);
         let x = time_to_x(peer.position.as_secs_f64(), origin, view);
         if x < origin || x > right {
             continue;
         }
-        painter.rect_filled(rect(x, 0.0, 1.0, f64::from(bounds.height())), 0, color);
+        painter.rect_filled(rect(x, 0.0, 1.0, f64::from(track_clip.max.y)), 0, color);
         let in_sequence = project
             .sequence_id_for_scope(&peer.scope)
             .flatten()

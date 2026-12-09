@@ -241,19 +241,26 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
     let selected_nested_items = selection_state::selected_nested_items(selection_state);
     let selected_tracks = selection_state::selected_track_addresses(selection_state, project);
     let selected_gap = selection_state::selected_gap(selection_state);
+    let collaborators = player_state::collaborators(player_state);
+    let selected_item_addresses = if collaborators.is_empty() {
+        Vec::new()
+    } else {
+        selection_state::selected_item_addresses(selection_state, project)
+    };
     let waveform_demand = RefCell::new(hashbrown::HashSet::new());
     draw_timeline(TimelineInput {
         painter,
         project,
         playback_performance: &playback_performance,
         current_time,
-        collaborators: &player_state::collaborators(player_state),
+        collaborators: &collaborators,
         waveforms: &runtime.waveforms.values,
         waveform_demand: &waveform_demand,
         beats: &runtime.beats,
         beat_grid_enabled: runtime.beat_grid_enabled,
         selected_items: &selected_items,
         selected_nested_items: &selected_nested_items,
+        selected_item_addresses: &selected_item_addresses,
         selected_tracks: &selected_tracks,
         selected_gap,
         track_control_draw: &mut track_control_draw,

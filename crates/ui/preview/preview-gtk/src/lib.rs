@@ -67,16 +67,17 @@ pub fn new(
     preview_focus: SharedPreviewFocus,
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
-) -> gtk::Widget {
-    player(
+) -> (gtk::Widget, gtk::ToggleButton) {
+    let scopes = gtk::ToggleButton::with_label(tr!("Scopes").as_ref());
+    let view = player(
         project,
         player_state,
         playback_performance,
-        Some((selection_state, preview_focus)),
+        Some((selection_state, preview_focus, &scopes)),
         preferences,
         audio_player,
-    )
-    .upcast()
+    );
+    (view.upcast(), scopes)
 }
 
 pub fn snapshot(
@@ -115,7 +116,7 @@ fn player(
     project: Rc<RefCell<Project>>,
     player_state: SharedPlayerState,
     playback_performance: playback_performance::SharedCollector,
-    editing: Option<(SharedSelectionState, SharedPreviewFocus)>,
+    editing: Option<(SharedSelectionState, SharedPreviewFocus, &gtk::ToggleButton)>,
     preferences: preferences_store::SharedPreferences,
     audio_player: Rc<AudioPlayer>,
 ) -> gtk::Overlay {
@@ -123,8 +124,10 @@ fn player(
     if !read_only {
         fullscreen::install_css();
     }
-    let (selection_state, preview_focus) =
-        editing.unwrap_or_else(|| (selection_state::new(), preview_focus::new()));
+    let ((selection_state, preview_focus), scope_toggle) = editing.map_or_else(
+        || ((selection_state::new(), preview_focus::new()), None),
+        |(selection, focus, toggle)| ((selection, focus), Some(toggle)),
+    );
     let media = PreviewMedia::new(
         project.clone(),
         player_state.clone(),
@@ -288,7 +291,36 @@ fn player(
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
     layout.set_hexpand(true);
     layout.set_vexpand(true);
-    layout.append(&controls_host);
+    let scopes = scope_toggle.map(|toggle| {
+        let pane = preview_surface::scopes::pane(&video_surface);
+        let split = gtk::Paned::new(gtk::Orientation::Horizontal);
+        controls_host
+            .set_width_request(shrimply_components_gtk::layout::MIN_PREVIEW_WIDTH as i32 / 2);
+        split.set_start_child(Some(&controls_host));
+        split.set_end_child(Some(&pane));
+        split.set_shrink_start_child(false);
+        split.set_shrink_end_child(false);
+        split.set_resize_start_child(true);
+        split.set_resize_end_child(false);
+        layout.append(&split);
+        let weak = split.downgrade();
+        toggle.connect_toggled(move |button| {
+            if let Some(split) = weak.upgrade()
+                && let Some(pane) = split.end_child()
+            {
+                if button.is_active() && !split.is_position_set() {
+                    split.set_position(
+                        (split.width() - preview_surface::scopes::DEFAULT_WIDTH).max(0),
+                    );
+                }
+                pane.set_visible(button.is_active());
+            }
+        });
+        pane
+    });
+    if scopes.is_none() {
+        layout.append(&controls_host);
+    }
     layout.append(&playbar_controls);
     playback_shortcuts::attach(video_surface.widget(), Some(preferences.clone()), {
         let player = player_state.clone();
@@ -369,13 +401,14 @@ fn player(
 
     attach_step_button(&step_back_button, player_state.clone(), -1);
     attach_step_button(&step_forward_button, player_state.clone(), 1);
-    if !read_only {
+    if let Some(scopes) = scopes {
         fullscreen::attach(
             fullscreen::Widgets {
                 layout: layout.clone(),
                 video_overlay,
                 controls: playbar_controls,
                 side_controls,
+                scopes,
                 left_bar,
                 button: fullscreen_button.clone(),
                 video_surface: video_surface.clone(),

@@ -3,15 +3,20 @@ use crate::{
     preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod},
 };
 use ika::draw::Corners;
-use ika_video_render::{
-    opengl::Presenter,
-    preview::{Composition, ImageSampling},
-};
+use ika_video_render::preview::{Composition, ImageSampling, WaveformInput};
 use panko::{Affine2, Color, IVec2, Vec2};
 use shrimply_preview_interaction_nori::surface::{
     BackgroundAppearance, draw_background, video_sampling,
 };
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
+use shrimply_project_document::project::ItemAddress;
+
+pub use ika_video_render::opengl::Presenter;
+pub use ika_video_render::preview::WaveformMode;
+
+pub fn presenter() -> Result<Presenter, String> {
+    Presenter::new(gl_loader::context(), gl_loader::proc_address)
+}
 
 #[derive(Clone, Copy)]
 pub struct Appearance {
@@ -27,10 +32,7 @@ pub struct VideoRenderer(Option<(Composition, Presenter)>);
 
 impl VideoRenderer {
     pub fn new() -> Result<Self, String> {
-        Ok(Self(Some((
-            Composition::new()?,
-            Presenter::new(gl_loader::context(), gl_loader::proc_address)?,
-        ))))
+        Ok(Self(Some((Composition::new()?, presenter()?))))
     }
 
     pub fn render(
@@ -88,5 +90,30 @@ impl VideoRenderer {
         if let Some((_composition, presenter)) = self.0.take() {
             presenter.destroy();
         }
+    }
+
+    pub fn render_scope(
+        &mut self,
+        presenter: &mut Presenter,
+        size: [u32; 2],
+        frame: Option<&Frame>,
+        target: Option<&ItemAddress>,
+        mode: WaveformMode,
+    ) -> Result<(), String> {
+        let (composition, _) = self.0.as_mut().ok_or("Preview display was closed")?;
+        let input = match (frame, target) {
+            (Some(frame), None) => {
+                WaveformInput::Composite(&frame.rendered, [frame.width, frame.height])
+            }
+            (Some(frame), Some(target)) => frame
+                .scope
+                .as_ref()
+                .filter(|scope| scope.target.as_ref() == target)
+                .map_or(WaveformInput::Empty, |scope| {
+                    WaveformInput::Clip(&scope.buffer, scope.size)
+                }),
+            (None, _) => WaveformInput::Empty,
+        };
+        presenter.present(&composition.waveform(size, input, mode)?)
     }
 }

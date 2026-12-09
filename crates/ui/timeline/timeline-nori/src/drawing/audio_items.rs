@@ -467,10 +467,3 @@ pub(in crate::drawing) fn draw_loading_waveform_bar(
         Color::new(0.56, 0.78, 0.64, (0.32 + 0.68 * pulse) as f32),
     );
 }
-
-pub fn item_rect(start: Time, end: Time, x: f64, view: TimelineViewState) -> (f64, f64) {
-    let item_x = time_to_x(start.as_secs_f64(), x, view);
-    let item_width = ((end.as_secs_f64() - start.as_secs_f64()) / view.seconds_per_pixel)
-        .max(crate::paint::MIN_ITEM_PIXEL_WIDTH);
-    (item_x, item_width)
-}

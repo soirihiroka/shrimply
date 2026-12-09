@@ -3,17 +3,25 @@ use ika_video_render::Buffer;
 use shrimply_preview_render_core::{
     CompositeAccuracy, FrameAudioAnalysis, Scene, capture::RgbaFrame, worker::*,
 };
-use shrimply_project_document::project::{Project, Time};
+use shrimply_project_document::project::{ItemAddress, Project, Time};
 use std::sync::{Arc, mpsc::Receiver};
 
 #[derive(Clone)]
 pub struct Frame {
     pub source_frame: Option<u64>,
     pub rendered: Buffer,
+    pub scope: Option<ScopeFrame>,
     pub width: u32,
     pub height: u32,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     contains_live_input: bool,
+}
+
+#[derive(Clone)]
+pub struct ScopeFrame {
+    pub target: Arc<ItemAddress>,
+    pub buffer: Buffer,
+    pub size: [u32; 2],
 }
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
@@ -58,6 +66,7 @@ impl PendingGpuFrame for PreviewFrame {
             Frame {
                 source_frame: rendered.source_frame,
                 rendered: rendered.buffer,
+                scope: rendered.scope,
                 width: rendered.width,
                 height: rendered.height,
                 ebi_sources: rendered.ebi_sources,
