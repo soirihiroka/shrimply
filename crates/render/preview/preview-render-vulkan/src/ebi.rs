@@ -66,19 +66,29 @@ impl Output {
         extent: CanvasExtent,
         submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region, Option<Mat3>), String> {
-        #[cfg(target_os = "android")]
-        if extent == CanvasExtent::Tiled
-            && frame.viewport_raster
-            && frame.render_size != frame.canvas_size
-            && let Some((buffer, region, inverse)) =
-                self.render_local(renderer, frame, submissions)?
-        {
-            return Ok((buffer, region, Some(inverse)));
-        }
         let key = frame.canvas_key(extent);
-        if let Some(output) = self.canvases.get(key.as_ref()) {
+        #[cfg(not(target_os = "android"))]
+        let inverse = None;
+        #[cfg(target_os = "android")]
+        let (key, recording, inverse) =
+            if let Some((local_key, transform, inverse)) = local_raster(frame, extent) {
+                if let Some((buffer, region)) = self.canvases.get(Some(&local_key)) {
+                    shrimply_profiling::increment(
+                        "Vulkan rendering / Retained transformed Ika canvases",
+                    );
+                    return Ok((buffer, region, Some(inverse)));
+                }
+                if let Some(recording) = frame.record_local_canvas(transform)? {
+                    (Some(local_key), Some(recording), Some(inverse))
+                } else {
+                    (key, None, None)
+                }
+            } else {
+                (key, None, None)
+            };
+        if let Some((buffer, region)) = self.canvases.get(key.as_ref()) {
             shrimply_profiling::increment("Vulkan rendering / Retained Ika canvases");
-            return Ok((output.0, output.1, None));
+            return Ok((buffer, region, inverse));
         }
         let (buffer, region, submission) = render_native(
             &mut self.native,
@@ -86,49 +96,37 @@ impl Output {
             frame,
             extent,
             #[cfg(target_os = "android")]
-            None,
+            recording,
         )?;
         submissions.push(submission);
         let output = (buffer, region);
         self.canvases.insert(key, &output, output.0.len());
-        Ok((output.0, output.1, None))
+        Ok((output.0, output.1, inverse))
     }
+}
 
-    #[cfg(target_os = "android")]
-    fn render_local(
-        &mut self,
-        renderer: &mut Renderer,
-        frame: &GeneratedFrame,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<Option<(Buffer, Region, Mat3)>, String> {
-        let size = |size: shrimply_project_document::project::CanvasSize| [size.width, size.height];
-        let Some((transform, inverse)) = frame.canvas_transform().and_then(|transform| {
-            shrimply_preview_render_core::math::rigid_preview_sampling(
-                transform,
-                size(frame.canvas_size),
-                size(frame.render_size),
-            )
-        }) else {
-            return Ok(None);
-        };
-        let extent = CanvasExtent::LocalRaster;
-        let Some(key) = frame.canvas_key_at(extent, transform) else {
-            return Ok(None);
-        };
-        if let Some((buffer, region)) = self.canvases.get(Some(&key)) {
-            shrimply_profiling::increment("Vulkan rendering / Retained transformed Ika canvases");
-            return Ok(Some((buffer, region, inverse)));
-        }
-        let Some(recording) = frame.record_local_canvas(transform)? else {
-            return Ok(None);
-        };
-        let (buffer, region, submission) =
-            render_native(&mut self.native, renderer, frame, extent, Some(recording))?;
-        submissions.push(submission);
-        let output = (buffer, region);
-        self.canvases.insert(Some(key), &output, output.0.len());
-        Ok(Some((output.0, output.1, inverse)))
+#[cfg(target_os = "android")]
+fn local_raster(
+    frame: &GeneratedFrame,
+    extent: CanvasExtent,
+) -> Option<(shrimply_visual_core::generated::CanvasKey, Mat3, Mat3)> {
+    if extent != CanvasExtent::Tiled
+        || !frame.viewport_raster
+        || frame.render_size == frame.canvas_size
+    {
+        return None;
     }
+    let size = |size: shrimply_project_document::project::CanvasSize| [size.width, size.height];
+    let (transform, inverse) = shrimply_preview_render_core::math::rigid_preview_sampling(
+        frame.canvas_transform()?,
+        size(frame.canvas_size),
+        size(frame.render_size),
+    )?;
+    Some((
+        frame.canvas_key_at(CanvasExtent::LocalRaster, transform)?,
+        transform,
+        inverse,
+    ))
 }
 
 #[cfg(target_os = "android")]

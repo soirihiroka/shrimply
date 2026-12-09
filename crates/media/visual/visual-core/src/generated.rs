@@ -32,6 +32,10 @@ pub trait GeneratedVisual {
     fn cache_key(&self) -> Option<CanvasContentKey> {
         None
     }
+
+    fn supports_local_raster(&self) -> bool {
+        false
+    }
 }
 
 pub enum Source {
@@ -208,6 +212,10 @@ pub struct GeneratedTransition {
     pub effect_angle_degrees: f32,
     pub effect_fade: bool,
     pub effect_seed: u32,
+}
+
+pub(crate) fn has_shadow(offset: panko::Vec2, width: f32, blur: f32) -> bool {
+    !(offset.length_squared() <= f32::EPSILON && width <= 0. && blur <= 0.)
 }
 
 pub(crate) fn size(size: CanvasSize) -> [u32; 2] {

@@ -108,6 +108,7 @@ pub fn rigid_preview_sampling(
     let x = transform.x_axis.truncate();
     let y = transform.y_axis.truncate();
     const RIGID_TOLERANCE: f32 = 0.001;
+    const LOCAL_RASTER_INSET: f32 = 4.;
     if !transform.is_finite()
         || authored.contains(&0)
         || preview.contains(&0)
@@ -124,10 +125,10 @@ pub fn rigid_preview_sampling(
     }
     let viewport_scale = Vec2::from_array(preview.map(|side| side as f32))
         / Vec2::from_array(authored.map(|side| side as f32));
-    let local = Mat3::from_translation(Vec2::splat(4.) / viewport_scale);
+    let local = Mat3::from_translation(Vec2::splat(LOCAL_RASTER_INSET) / viewport_scale);
     let viewport = Mat3::from_scale(viewport_scale);
     let inverse = viewport * local * transform.inverse() * viewport.inverse();
-    Some((local, inverse))
+    inverse.is_finite().then_some((local, inverse))
 }
 
 #[cfg(test)]
