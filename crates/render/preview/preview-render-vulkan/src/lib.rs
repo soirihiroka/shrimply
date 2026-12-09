@@ -25,6 +25,7 @@ use panko_core::Time;
 use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
 use shrimply_project_document::project::Project;
 use shrimply_render_core::Nv12LayerParams;
+use shrimply_visual_core::generated::CanvasExtent;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -87,8 +88,8 @@ pub struct Compositor {
     live_native: Option<(u64, Buffer, bool)>,
     #[cfg(target_os = "android")]
     used_live_native: bool,
-    layered_sources: HashMap<(String, usize), Buffer>,
-    used_layered_sources: HashSet<(String, usize)>,
+    layered_sources: layered_image::SourceCache,
+    used_layered_sources: HashSet<String>,
     sam2_proxy: Option<Buffer>,
     sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
@@ -407,7 +408,7 @@ impl Compositor {
             self.live_native = None;
         }
         self.layered_sources
-            .retain(|key, _| self.used_layered_sources.contains(key));
+            .retain(|(source, _), _| self.used_layered_sources.contains(source));
         #[cfg(any(target_os = "linux", windows))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {
@@ -486,11 +487,18 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     // Viewport filtering can sample outside the recorded content region.
-                    let bounded = viewport_canvases.is_none_or(|canvases| canvases[index])
-                        && frame.canvas_bounds_supported()
-                        && layer.accepts_bounded_canvas();
-                    let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
-                    generated_region = bounded.then_some(region);
+                    let extent = layer.canvas_extent(
+                        viewport_canvases.is_none_or(|canvases| canvases[index])
+                            && frame.canvas_bounds_supported(),
+                    );
+                    let (buffer, region) = ebi::render_generated(
+                        &mut self.renderer,
+                        &mut self.ebi_gpu,
+                        frame,
+                        extent,
+                        submissions,
+                    )?;
+                    generated_region = (extent != CanvasExtent::Full).then_some(region);
                     buffer
                 }
                 Source::Background(uniforms) => {
@@ -520,6 +528,16 @@ impl Compositor {
                     &mut self.layered_sources,
                     &mut self.used_layered_sources,
                     submissions,
+                    |renderer, frame, submissions| {
+                        let (buffer, region) = ebi::render_generated(
+                            renderer,
+                            &mut self.ebi_gpu,
+                            frame,
+                            CanvasExtent::Full,
+                            submissions,
+                        )?;
+                        Ok((buffer, region.size[0] as usize * size_of::<u32>()))
+                    },
                 )?,
                 Source::Gaussian(plan) => self.renderer.gaussian(
                     &plan.session,

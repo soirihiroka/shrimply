@@ -107,6 +107,7 @@ mod tests {
         CanvasSize, Color, Project, VideoItem, VideoItemContent, VisualTrack,
     };
     use shrimply_property_model::timeline_value::TimelineValue;
+    use shrimply_visual_core::generated::CanvasExtent;
 
     #[test]
     fn playback_retains_static_shapes_and_replaces_them_at_a_cut() {
@@ -136,7 +137,9 @@ mod tests {
             let Source::Generated(frame) = &layer.source else {
                 panic!("expected a native Ika canvas");
             };
-            frame.canvas_key(true).expect("static shape cache key")
+            frame
+                .canvas_key(CanvasExtent::Tiled)
+                .expect("static shape cache key")
         };
         let mut scene = Scene::default();
         let mut render = |time, accuracy| {
@@ -172,8 +175,18 @@ mod tests {
         ));
         assert!(key(&next_clip.layers[0]) != viewport_key);
 
-        let captured = render(Time::ZERO, CompositeAccuracy::FULLY_ACCURATE);
+        let mut captured = render(Time::ZERO, CompositeAccuracy::FULLY_ACCURATE);
         assert_eq!(playback_extent(&captured, Some([960, 540])), authored);
         assert!(key(&captured.layers[0]) == authored_key);
+
+        let focused = &mut captured.layers[0];
+        focused.scope_source = Some(crate::ScopeSource::Current);
+        let extent = focused.canvas_extent(true);
+        let Source::Generated(frame) = &focused.source else {
+            panic!("expected a native Ika canvas");
+        };
+        let (_, waveform) = frame.record_canvas(extent).unwrap().unwrap();
+        let (_, padded) = frame.record_canvas(CanvasExtent::Tiled).unwrap().unwrap();
+        assert!((0..2).all(|axis| waveform.size[axis] < padded.size[axis]));
     }
 }

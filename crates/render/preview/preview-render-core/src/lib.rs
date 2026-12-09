@@ -84,6 +84,21 @@ impl Layer {
                 .sample_method
                 .samples_texel_centers_exactly()
     }
+
+    pub fn canvas_extent(
+        &self,
+        bounds_supported: bool,
+    ) -> shrimply_visual_core::generated::CanvasExtent {
+        use shrimply_visual_core::generated::CanvasExtent;
+        if !bounds_supported || !self.accepts_bounded_canvas() {
+            CanvasExtent::Full
+        } else if self.scope_source.is_some() {
+            // The waveform uses the clip's exact extent for its sampling grid.
+            CanvasExtent::Tight
+        } else {
+            CanvasExtent::Tiled
+        }
+    }
 }
 
 pub struct VideoMask {
