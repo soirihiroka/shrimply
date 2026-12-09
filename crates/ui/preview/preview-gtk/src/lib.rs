@@ -502,7 +502,7 @@ fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlaye
                 VideoEvent::Clear { size, .. } => {
                     video_surface.clear_frame(size);
                 }
-                VideoEvent::Loading { .. } | VideoEvent::Manim(_) | VideoEvent::Error(_) => {
+                VideoEvent::Manim(_) | VideoEvent::Error(_) => {
                     unreachable!()
                 }
             }

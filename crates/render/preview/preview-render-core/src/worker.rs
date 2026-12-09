@@ -274,12 +274,6 @@ pub enum WorkerCommand {
 }
 
 pub enum VideoEvent<F> {
-    Loading {
-        position: Time,
-        show_spinner: bool,
-        render_elapsed: Duration,
-        render_generation: u64,
-    },
     Frame {
         frame: F,
         audio_analysis: FrameAudioAnalysis,
@@ -288,6 +282,7 @@ pub enum VideoEvent<F> {
         excluded_item_id: Option<Uuid>,
         accuracy: CompositeAccuracy,
         settled: bool,
+        loading: bool,
         render_elapsed: Duration,
         render_generation: u64,
     },
@@ -302,24 +297,6 @@ pub enum VideoEvent<F> {
     },
     Manim(shrimply_manim_state::Update),
     Error(String),
-}
-
-pub fn publish_render_event<F>(
-    event_tx: &EventSender<VideoEvent<F>>,
-    event: VideoEvent<F>,
-    accuracy: CompositeAccuracy,
-) {
-    if accuracy.continuous_playback() && !accuracy.content_accurate() {
-        if matches!(&event, VideoEvent::Frame { .. } | VideoEvent::Clear { .. }) {
-            if event_tx.replace_preview(event) {
-                shrimply_profiling::increment("Preview / Superseded playback frames");
-            }
-        } else {
-            let _ = event_tx.try_send(event);
-        }
-    } else {
-        let _ = event_tx.send(event);
-    }
 }
 
 pub fn channels<F>(
@@ -645,6 +622,7 @@ pub fn run_gpu_worker<C, F>(
                                 excluded_item_id: exclusion,
                                 accuracy: current.accuracy,
                                 settled,
+                                loading,
                                 render_elapsed: elapsed,
                                 render_generation: current.generation,
                             },
@@ -674,19 +652,15 @@ pub fn run_gpu_worker<C, F>(
                         project_fps: project.fps,
                     });
                 }
-                publish_render_event(&channels.event_tx, event, current.accuracy);
-                if loading {
-                    publish_render_event(
-                        &channels.event_tx,
-                        VideoEvent::Loading {
-                            position: current.position,
-                            show_spinner: true,
-                            render_elapsed: elapsed,
-                            render_generation: current.generation,
-                        },
-                        current.accuracy,
-                    );
-                } else if request.is_some_and(|request| request.id == current.id)
+                if current.accuracy.continuous_playback() && !current.accuracy.content_accurate() {
+                    if channels.event_tx.replace_preview(event) {
+                        shrimply_profiling::increment("Preview / Superseded playback frames");
+                    }
+                } else {
+                    let _ = channels.event_tx.send(event);
+                }
+                if !loading
+                    && request.is_some_and(|request| request.id == current.id)
                     && !compositor.needs_update()
                 {
                     request = None;
@@ -869,7 +843,6 @@ mod cancellation_tests {
         let next_frame = || loop {
             match events.recv_timeout(timeout).expect("preview event") {
                 VideoEvent::Frame { frame, .. } => break frame,
-                VideoEvent::Loading { .. } => {}
                 _ => panic!("unexpected preview event"),
             }
         };
