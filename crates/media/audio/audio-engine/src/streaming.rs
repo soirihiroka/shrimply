@@ -72,6 +72,16 @@ struct AudioDecoderSession {
     effects: super::effects::Processor,
     processed_until_frame: Option<u64>,
     effect_input_until_frame: Option<u64>,
+    clip_tempo: Option<ClipTempo>,
+}
+
+struct ClipTempo {
+    filter: TempoFilter,
+    samples: VecDeque<f32>,
+    next_timeline_frame: u64,
+    requested_source: Time,
+    source_cursor: u64,
+    source_limit: u64,
 }
 
 pub fn mix_project_range(
@@ -908,6 +918,7 @@ impl AudioDecoderSession {
             effects: super::effects::Processor::new(item, sample_rate)?,
             processed_until_frame: None,
             effect_input_until_frame: None,
+            clip_tempo: None,
         })
     }
 
@@ -999,6 +1010,7 @@ impl AudioDecoderSession {
         frame_count: usize,
     ) -> Result<Vec<f32>, String> {
         if playback_speed_is_zero(item.playback_speed) {
+            self.clip_tempo = None;
             return Ok(vec![0.0; frame_count * CHANNELS]);
         }
         let playback_speed = playback_speed_or_default(item.playback_speed);
@@ -1010,11 +1022,84 @@ impl AudioDecoderSession {
         let Some((source_start_time, source_end_time)) =
             contiguous_source_range(item, timeline_start, timeline_end)
         else {
+            self.clip_tempo = None;
             return self.decode_repeated_item_frames(item, timeline_start_frame, frame_count);
         };
         let source_start = source_start_time.as_sample_frame(self.sample_rate);
         let source_end = source_end_time.as_sample_frame(self.sample_rate);
         let backwards = playback_speed_is_negative(playback_speed);
+        let processing_speed = if backwards {
+            -playback_speed
+        } else {
+            playback_speed
+        };
+        if item.speed_method == AudioSpeedMethod::PreservePitch
+            && !is_default_speed(processing_speed)
+            && let Some((_, source_limit)) = contiguous_source_range(item, timeline_start, item.end)
+        {
+            let reverse_offset = u64::from(backwards);
+            let source_limit = source_limit
+                .as_sample_frame(self.sample_rate)
+                .saturating_add(reverse_offset);
+            let result = (|| {
+                let mut tempo = match self.clip_tempo.take() {
+                    Some(tempo)
+                        if tempo.next_timeline_frame == timeline_start_frame
+                            && tempo.requested_source == source_start_time
+                            && tempo.source_limit == source_limit
+                            && tempo.filter.speed == processing_speed =>
+                    {
+                        tempo
+                    }
+                    _ => ClipTempo {
+                        filter: TempoFilter::new(processing_speed, self.sample_rate)?,
+                        samples: VecDeque::new(),
+                        next_timeline_frame: timeline_start_frame,
+                        requested_source: source_start_time,
+                        source_cursor: source_start.saturating_add(reverse_offset),
+                        source_limit,
+                    },
+                };
+                let needed = frame_count * CHANNELS;
+                while tempo.samples.len() < needed && tempo.source_cursor != tempo.source_limit {
+                    let frames = tempo
+                        .source_cursor
+                        .abs_diff(tempo.source_limit)
+                        .min(u64::from((self.sample_rate / 10).max(1)));
+                    let (start, next) = if backwards {
+                        let start = tempo.source_cursor - frames;
+                        (start, start)
+                    } else {
+                        (tempo.source_cursor, tempo.source_cursor + frames)
+                    };
+                    let mut samples = self.decode_frames(start, frames as usize)?;
+                    if backwards {
+                        samples.as_chunks_mut::<CHANNELS>().0.reverse();
+                    }
+                    tempo
+                        .samples
+                        .extend(tempo.filter.process(&samples, next == tempo.source_limit)?);
+                    tempo.source_cursor = next;
+                }
+                let samples = tempo
+                    .samples
+                    .drain(..needed.min(tempo.samples.len()))
+                    .collect();
+                tempo.next_timeline_frame = timeline_start_frame.saturating_add(frame_count as u64);
+                tempo.requested_source = source_end_time;
+                self.clip_tempo = Some(tempo);
+                Ok::<_, String>(trim_or_pad_samples(samples, frame_count))
+            })();
+            match result {
+                Ok(samples) => return Ok(samples),
+                Err(error) => tracing::warn!(
+                    "Could not stream pitch-preserving audio for {} audio {}: {error}",
+                    item.file.display(),
+                    item.track_id
+                ),
+            }
+        }
+        self.clip_tempo = None;
         let (decode_start, source_frames) = if backwards {
             let decode_start = source_end.saturating_sub(2);
             (
@@ -1035,16 +1120,8 @@ impl AudioDecoderSession {
         };
         let mut samples = self.decode_frames(decode_start, source_frames)?;
         if backwards {
-            samples.reverse();
-            for frame in samples.as_chunks_mut::<CHANNELS>().0 {
-                frame.swap(0, 1);
-            }
+            samples.as_chunks_mut::<CHANNELS>().0.reverse();
         }
-        let processing_speed = if backwards {
-            -playback_speed
-        } else {
-            playback_speed
-        };
         if is_default_speed(processing_speed) {
             return Ok(trim_or_pad_samples(samples, frame_count));
         }
@@ -1685,6 +1762,70 @@ fn append_frame_samples(frame: &ffmpeg::frame::Audio, samples: &mut Vec<f32>) {
 #[cfg(test)]
 mod tempo_tests {
     use super::*;
+
+    #[test]
+    fn playback_pitch_preserving_media_is_contiguous_in_both_directions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.wav");
+        let sample_rate = 48_000_u32;
+        let frames = sample_rate * 2;
+        let bytes = frames * 2;
+        let mut wave = Vec::new();
+        wave.extend(b"RIFF");
+        wave.extend((36 + bytes).to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16_u32.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(sample_rate.to_le_bytes());
+        wave.extend((sample_rate * 2).to_le_bytes());
+        wave.extend(2_u16.to_le_bytes());
+        wave.extend(16_u16.to_le_bytes());
+        wave.extend(b"data");
+        wave.extend(bytes.to_le_bytes());
+        for frame in 0..frames {
+            let phase = std::f32::consts::TAU * 440.0 * frame as f32 / sample_rate as f32;
+            wave.extend(((phase.sin() * 16_384.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&path, wave).unwrap();
+
+        for direction in [1, -1] {
+            let item = AudioItem::builder(Time::ZERO, Time::from_seconds(1))
+                .source_duration(Time::from_seconds(2))
+                .time_offset(if direction < 0 {
+                    Time::from_fraction(7, 4)
+                } else {
+                    Time::ZERO
+                })
+                .playback_speed(Fraction::new_raw(3 * direction, 2))
+                .speed_method(AudioSpeedMethod::PreservePitch)
+                .file(path.as_path())
+                .build();
+            let mut decoder = AudioDecoderSession::new(&item, sample_rate, || false).unwrap();
+            let mut stream = Vec::new();
+            let chunk = 3840;
+            for frame in (0..44_000).step_by(chunk) {
+                let next = decoder.decode_item_frames(&item, frame, chunk).unwrap();
+                assert!(
+                    next[..100 * CHANNELS]
+                        .iter()
+                        .any(|sample| sample.abs() > 0.1)
+                );
+                stream.extend(next);
+            }
+            let mut reference = AudioDecoderSession::new(&item, sample_rate, || false).unwrap();
+            assert_eq!(
+                stream,
+                reference
+                    .decode_item_frames(&item, 0, stream.len() / CHANNELS)
+                    .unwrap()
+            );
+            assert_eq!(
+                decoder.decode_item_frames(&item, 4000, chunk).unwrap(),
+                reference.decode_item_frames(&item, 4000, chunk).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn playback_tempo_keeps_audio_contiguous_across_input_batches() {
