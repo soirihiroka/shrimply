@@ -941,7 +941,7 @@ float4 normal_rgba_sample(Nv12LayerParams p, float2 position) {
     return normal_rgba_texel(rgba, pitch, size, int2(position));
   if (all(fraction == float2(0.0f)))
     return normal_rgba_texel(rgba, pitch, size, base);
-  if (method == VideoSampleMethod::Bilinear) {
+  if (!SAMPLE_ENABLED(Bicubic) || method == VideoSampleMethod::Bilinear) {
     float4 a = normal_rgba_texel(rgba, pitch, size, base);
     float4 b = normal_rgba_texel(rgba, pitch, size, base + int2(1, 0));
     float4 c = normal_rgba_texel(rgba, pitch, size, base + int2(0, 1));

@@ -280,7 +280,8 @@ impl Renderer {
         Ok(())
     }
     pub fn warmup(&mut self) -> Result<(), String> {
-        let arguments = self.arguments("composite_normal_rgba")?;
+        let mut arguments = self.arguments("composite_normal_rgba")?;
+        arguments.specialization = 0;
         self.kernel(&arguments, self.pipeline_layout).map(|_| ())
     }
     fn kernel(
@@ -878,6 +879,11 @@ impl Renderer {
             .set("output", &output.address().to_ne_bytes())?
             .set("background", &background.to_ne_bytes())?;
         if normal {
+            arguments.specialization = parameters
+                .iter()
+                .any(|p| p.sample_method == shrimply_render_core::VideoSampleMethod::Bicubic)
+                .then_some(1 << shrimply_render_core::VideoSampleMethod::Bicubic as u32)
+                .unwrap_or_default();
             arguments
                 .set("width", &width.to_ne_bytes())?
                 .set("height", &height.to_ne_bytes())?;
