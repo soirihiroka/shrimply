@@ -1,0 +1,23 @@
+name: Verify macOS 15 panel toolbar fallback
+on:
+  push:
+    branches: ['verify/macos15-panel-toolbar-*']
+permissions:
+  contents: read
+jobs:
+  native-preview:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare native compact toolbars
+        run: |
+          xcrun swiftc -target "$(uname -m)-apple-macosx15.0" crates/binaries/editor-appkit/src/macos/window_chrome.swift .ci/toolbar-probe/ToolbarProbe.swift -o "$RUNNER_TEMP/toolbar-probe"
+          "$RUNNER_TEMP/toolbar-probe" "$GITHUB_WORKSPACE/.ci/toolbar-probe"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos15-panel-toolbar
+          path: .ci/toolbar-probe/*.png
