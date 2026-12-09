@@ -144,9 +144,11 @@ struct ClipSpeedDialogValues {
 };
 extern "C" ClipSpeedDialogValues shrimply_qt_clip_speed_dialog_values();
 extern "C" void shrimply_qt_finish_clip_speed_dialog(bool apply, double percentage);
-extern "C" std::uint8_t shrimply_qt_timeline_key(std::uint32_t key, std::uint32_t modifiers, bool cancel);
+extern "C" shrimply::TimelineActionResult shrimply_qt_timeline_key(
+    std::uint32_t key, std::uint32_t modifiers, bool cancel);
 extern "C" bool shrimply_qt_preview_copy_shortcut(std::uint32_t key, std::uint32_t modifiers);
-extern "C" std::uint8_t shrimply_qt_timeline_activate_context_menu_item(std::size_t index);
+extern "C" shrimply::TimelineActionResult shrimply_qt_timeline_activate_context_menu_item(
+    std::size_t index);
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_width();
 extern "C" std::int32_t shrimply_qt_timeline_context_frame_height();
 extern "C" std::size_t shrimply_qt_timeline_copy_context_frame(std::uint8_t *output,
@@ -792,15 +794,9 @@ void TimelineSurface::activateContextMenuItem(int index) {
     if (index < 0 || index >= items.size()) {
         return;
     }
-    const std::uint8_t result =
+    const auto result =
         shrimply_qt_timeline_activate_context_menu_item(static_cast<std::size_t>(index));
-    if (result == 8) {
-        const auto values = shrimply_qt_clip_speed_dialog_values();
-        const auto title = items.at(index).toMap().value(QStringLiteral("label")).toString();
-        emit clipSpeedDialogRequested(title, values.percentage, values.minimum, values.maximum,
-                                      values.step);
-    }
-    handleActionResult(result);
+    handleActionResult(result, items.at(index).toMap().value(QStringLiteral("label")).toString());
 }
 
 void TimelineSurface::finishClipSpeedDialog(bool apply, qreal percentage) {
@@ -811,8 +807,7 @@ void TimelineSurface::finishClipSpeedDialog(bool apply, qreal percentage) {
 void TimelineSurface::keyPressEvent(QKeyEvent *event) {
     const auto result = shrimply_qt_timeline_key(
         event->key(), event->modifiers().toInt(), event->key() == Qt::Key_Escape);
-    constexpr std::uint8_t unhandled_key = UINT8_MAX;
-    if (result == unhandled_key) {
+    if (result == TimelineActionResult::Unhandled) {
         event->ignore();
         return;
     }
@@ -820,33 +815,53 @@ void TimelineSurface::keyPressEvent(QKeyEvent *event) {
     event->accept();
 }
 
-void TimelineSurface::handleActionResult(std::uint8_t result) {
-    if (result == 1) {
+void TimelineSurface::handleActionResult(TimelineActionResult result, const QString &menuLabel) {
+    switch (result) {
+    case TimelineActionResult::Completed:
+    case TimelineActionResult::Unhandled:
+        break;
+    case TimelineActionResult::CopyFrame: {
         const QImage image = context_frame_image();
         if (image.isNull()) {
             emit contextActionFailed(QStringLiteral("Could not copy the selected frame."));
         } else {
             QGuiApplication::clipboard()->setImage(image);
         }
-    } else if (result == 2) {
+        break;
+    }
+    case TimelineActionResult::SaveFrame:
         emit saveFrameRequested();
-    } else if (result == 3) {
+        break;
+    case TimelineActionResult::Error:
         emit contextActionFailed(context_action_error());
-    } else if (result == 4) {
+        break;
+    case TimelineActionResult::ShowInFolder: {
         const QString path = context_open_path();
         if (path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
             emit contextActionFailed(QStringLiteral("Could not open the containing folder."));
         }
-    } else if (result == 5) {
+        break;
+    }
+    case TimelineActionResult::ConfirmDeleteTrack:
         emit deleteTrackRequested(
             static_cast<int>(shrimply_qt_timeline_context_delete_clip_count()));
-    } else if (result == 6) {
+        break;
+    case TimelineActionResult::SetClipboardMarker:
         QGuiApplication::clipboard()->setText(timeline_clipboard_marker());
-    } else if (result == 7) {
+        break;
+    case TimelineActionResult::PasteClipboard: {
         const QByteArray text = QGuiApplication::clipboard()->text().toUtf8();
         shrimply_qt_timeline_paste_clipboard_text(
             reinterpret_cast<const std::uint8_t *>(text.constData()),
             static_cast<std::size_t>(text.size()));
+        break;
+    }
+    case TimelineActionResult::AdjustClipSpeed: {
+        const auto values = shrimply_qt_clip_speed_dialog_values();
+        emit clipSpeedDialogRequested(menuLabel, values.percentage, values.minimum, values.maximum,
+                                      values.step);
+        break;
+    }
     }
     emit contextMenuItemsChanged();
     update();

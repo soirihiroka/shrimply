@@ -1000,25 +1000,42 @@ pub extern "C" fn shrimply_qt_timeline_set_context_menu_control(index: usize, va
     });
 }
 
+// Matches TimelineActionResult in gpu_surface.h.
+#[repr(u8)]
+pub enum TimelineActionResult {
+    Completed,
+    CopyFrame,
+    SaveFrame,
+    Error,
+    ShowInFolder,
+    ConfirmDeleteTrack,
+    SetClipboardMarker,
+    PasteClipboard,
+    AdjustClipSpeed,
+    Unhandled,
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(index: usize) -> u8 {
+pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(
+    index: usize,
+) -> TimelineActionResult {
     tracing::debug!(index, "activating Qt timeline context menu item");
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return 0;
+            return TimelineActionResult::Completed;
         };
         surfaces.context_frame = None;
         surfaces.context_open_path.clear();
         surfaces.context_delete_clip_count = 0;
         surfaces.context_action_error.clear();
         let Some(action) = surfaces.timeline_menu.action(index) else {
-            return 0;
+            return TimelineActionResult::Completed;
         };
         let request = match surfaces.timeline.activate_context_menu_action(action) {
             Ok(request) => request,
             Err(error) => {
                 surfaces.context_action_error = error;
-                return 3;
+                return TimelineActionResult::Error;
             }
         };
         surfaces.timeline_menu = shrimply_timeline_qt::MenuModel::default();
@@ -1027,13 +1044,16 @@ pub extern "C" fn shrimply_qt_timeline_activate_context_menu_item(index: usize) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn shrimply_qt_timeline_key(key: u32, flags: u32, cancel: bool) -> u8 {
+pub extern "C" fn shrimply_qt_timeline_key(
+    key: u32,
+    flags: u32,
+    cancel: bool,
+) -> TimelineActionResult {
     use preferences_store::shortcuts::{self as bindings, Platform, Scope};
     use shrimply_timeline_qt::KeyAction;
-    const UNHANDLED_KEY: u8 = u8::MAX;
     SURFACES.with_borrow_mut(|surfaces| {
         let Some(surfaces) = surfaces.as_mut() else {
-            return UNHANDLED_KEY;
+            return TimelineActionResult::Unhandled;
         };
         let action = if cancel {
             KeyAction::Cancel
@@ -1042,13 +1062,13 @@ pub extern "C" fn shrimply_qt_timeline_key(key: u32, flags: u32, cancel: bool) -
         }) {
             KeyAction::from_shortcut(command)
         } else {
-            return UNHANDLED_KEY;
+            return TimelineActionResult::Unhandled;
         };
         match surfaces.timeline.key_action(action) {
             Ok(request) => timeline_action_result(surfaces, request),
             Err(error) => {
                 surfaces.context_action_error = error;
-                3
+                TimelineActionResult::Error
             }
         }
     })
@@ -1067,15 +1087,19 @@ pub extern "C" fn shrimply_qt_preview_copy_shortcut(key: u32, flags: u32) -> boo
     })
 }
 
-fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRequest>) -> u8 {
-    let (selection, result_code) = match request {
-        None => return 0,
-        Some(ContextMenuRequest::CopyFrame(selection)) => (selection, 1),
-        Some(ContextMenuRequest::SaveFrame(selection)) => (selection, 2),
+fn timeline_action_result(
+    surfaces: &mut Surfaces,
+    request: Option<ContextMenuRequest>,
+) -> TimelineActionResult {
+    use TimelineActionResult as Result;
+    let (selection, result) = match request {
+        None => return Result::Completed,
+        Some(ContextMenuRequest::CopyFrame(selection)) => (selection, Result::CopyFrame),
+        Some(ContextMenuRequest::SaveFrame(selection)) => (selection, Result::SaveFrame),
         Some(ContextMenuRequest::ShowInFolder) => {
             let Some(path) = surfaces.timeline.context_file_path() else {
                 surfaces.context_action_error = "The selected item has no file.".to_string();
-                return 3;
+                return Result::Error;
             };
             match shrimply_cross_ui_core::desktop_open::prepare(&path, None) {
                 Ok(
@@ -1083,11 +1107,11 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
                     | shrimply_cross_ui_core::desktop_open::Action::FocusRevealed(path),
                 ) => {
                     surfaces.context_open_path = path.to_string_lossy().into_owned();
-                    return 4;
+                    return Result::ShowInFolder;
                 }
                 Err(error) => {
                     surfaces.context_action_error = error;
-                    return 3;
+                    return Result::Error;
                 }
             }
         }
@@ -1096,36 +1120,36 @@ fn timeline_action_result(surfaces: &mut Surfaces, request: Option<ContextMenuRe
             | ContextMenuRequest::DeleteTracks { clip_count },
         ) => {
             surfaces.context_delete_clip_count = clip_count;
-            return 5;
+            return Result::ConfirmDeleteTrack;
         }
-        Some(ContextMenuRequest::SetTimelineClipboardMarker) => return 6,
-        Some(ContextMenuRequest::PasteFromClipboard) => return 7,
+        Some(ContextMenuRequest::SetTimelineClipboardMarker) => return Result::SetClipboardMarker,
+        Some(ContextMenuRequest::PasteFromClipboard) => return Result::PasteClipboard,
         Some(ContextMenuRequest::AdjustClipSpeed) => {
             return match surfaces.timeline.clip_speed_adjustment() {
                 Ok(adjustment) => {
                     surfaces.clip_speed_adjustment = Some(adjustment);
-                    8
+                    Result::AdjustClipSpeed
                 }
                 Err(error) => {
                     surfaces.context_action_error = error;
-                    3
+                    Result::Error
                 }
             };
         }
         Some(request) => {
             surfaces.context_action_error =
                 format!("{request:?} is not implemented by the Qt timeline adapter");
-            return 3;
+            return Result::Error;
         }
     };
     match surfaces.timeline.render_context_video_frame(selection) {
         Ok(frame) => {
             surfaces.context_frame = Some(frame);
-            result_code
+            result
         }
         Err(error) => {
             surfaces.context_action_error = error;
-            3
+            Result::Error
         }
     }
 }
