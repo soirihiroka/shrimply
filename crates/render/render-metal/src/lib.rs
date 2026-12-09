@@ -286,7 +286,7 @@ impl Renderer {
         Ok((output, submission))
     }
 
-    /// Compile the complete built-in pipeline set on the renderer's owning worker.
+    /// Compile the common playback kernels on the renderer's owning worker.
     pub fn warmup(&mut self) -> Result<(), String> {
         for kernel in [
             "video_texture_to_rgba",
