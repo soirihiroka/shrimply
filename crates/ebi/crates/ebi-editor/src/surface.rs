@@ -566,13 +566,13 @@ impl Editor {
             return true;
         }
         pointer.y -= self.find_panel_height();
-        if self.buffer.mouse == Some(pointer.id) {
+        if !pointer.touch && self.buffer.mouse == Some(pointer.id) {
             self.selection_drag = None;
-            if !pointer.touch {
-                self.update_selection_drag(pointer);
-            }
+            self.update_selection_drag(pointer);
         }
-        self.scroll_press = None;
+        if self.scroll_press.take().is_some() {
+            self.hover_pointer = (!pointer.touch).then_some(pointer);
+        }
         if self.buffer.pointer_is_tap(pointer) && self.pointer_controls(pointer.x, pointer.y, false)
         {
             self.buffer.pointer_cancel(pointer);
@@ -593,7 +593,7 @@ impl Editor {
         self.find_drag = false;
         self.scroll_press = None;
         self.hover_pointer = None;
-        if self.buffer.mouse == Some(pointer.id) {
+        if !pointer.touch && self.buffer.mouse == Some(pointer.id) {
             self.selection_drag = None;
         }
         self.buffer.pointer_cancel(pointer);
@@ -669,7 +669,10 @@ impl Editor {
             );
             if self.scroll(dx, dy) {
                 self.selection_drag = Some((pointer, now));
-                self.update_selection_drag(pointer);
+                self.update_selection_drag(Pointer {
+                    autoscroll: true,
+                    ..pointer
+                });
                 redraw = true;
             } else if !elapsed.is_zero() {
                 self.selection_drag = None;

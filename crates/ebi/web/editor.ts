@@ -842,8 +842,8 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     draw();
     return true;
   }
-  function pointerHit(event: PointerEvent) {
-    const { row, x } = pointerPosition(event);
+  function pointerHit(event: PointerEvent, clampToViewport = false) {
+    const { row, x } = pointerPosition(event, clampToViewport);
     return offsetAt(row, x);
   }
   function glyphAt(row: number, x: number, allowLineEnd = false) {
@@ -873,8 +873,12 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   function scrollSelection(now: number) {
     dragFrame = 0;
     if (!dragPointer || signal.aborted) return;
+    if (now <= dragTime) {
+      dragFrame = requestAnimationFrame(scrollSelection);
+      return;
+    }
     const point = new Float32Array([dragPointer.clientX, dragPointer.clientY]);
-    const delta = model.selection_drag_delta(point, new Float32Array(dragBounds()), Math.max(0, now - dragTime));
+    const delta = model.selection_drag_delta(point, new Float32Array(dragBounds()), now - dragTime);
     dragTime = now;
     const available = [scroller.scrollWidth - scroller.clientWidth, scroller.scrollHeight - scroller.clientHeight];
     let moving = false;
@@ -891,7 +895,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (changed) {
       const { row, x } = pointerPosition(dragPointer, true);
       const hit = offsetAt(row, x);
-      if (!model.pointer_move(pointerInput(dragPointer, hit))) {
+      if (!model.pointer_move(pointerInput(dragPointer, hit, undefined, true))) {
         stopDragScroll();
         return;
       }
@@ -900,7 +904,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     }
     if (moving) dragFrame = requestAnimationFrame(scrollSelection);
   }
-  function pointerInput(event: PointerEvent, hit?: Hit, glyphOffset?: number) {
+  function pointerInput(event: PointerEvent, hit?: Hit, glyphOffset?: number, autoscroll = false) {
     return JSON.stringify({
       id: event.pointerId,
       x: event.clientX,
@@ -910,10 +914,11 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
       ...modifiers(event),
       offset: hit?.offset,
       glyph_offset: glyphOffset,
+      autoscroll,
     });
   }
   function revealPointer(hit: Hit) {
-    canvas.focus();
+    canvas.focus({ preventScroll: true });
     caretHit = model.selection()[1] === hit.offset ? hit : undefined;
     draw(true);
   }
@@ -968,11 +973,16 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
   }, options);
   canvas.addEventListener("pointerup", (event) => {
     stopDragScroll();
-    const hit = pointerHit(event);
+    const mouse = event.pointerType !== "touch";
+    const hit = pointerHit(event, mouse);
     const input = pointerInput(event, hit);
-    if (event.pointerType === "touch" && model.pointer_is_tap(input) && toggleFold(event)) {
+    if (!mouse && model.pointer_is_tap(input) && toggleFold(event)) {
       model.pointer_cancel(input);
-    } else if (model.pointer_up(input)) revealPointer(hit);
+      return;
+    }
+    if (mouse && model.pointer_move(input)) caretHit = hit;
+    if (model.pointer_up(input)) revealPointer(hit);
+    else if (mouse) draw();
   }, options);
   for (const type of ["pointercancel", "lostpointercapture"] as const) {
     canvas.addEventListener(type, (event) => {

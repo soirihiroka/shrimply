@@ -29,6 +29,9 @@ pub struct Pointer {
     pub offset: usize,
     #[serde(default)]
     pub glyph_offset: Option<usize>,
+    /// The viewport moved while the pointer extended a selection.
+    #[serde(default)]
+    pub autoscroll: bool,
 }
 
 impl Pointer {
@@ -114,6 +117,11 @@ impl EditorBuffer {
         if !pointer.touch {
             if self.mouse != Some(pointer.id) {
                 return PointerMove::Ignored;
+            }
+            if pointer.autoscroll
+                && let Some(press) = &mut self.press
+            {
+                press.dragged = true;
             }
             self.pointer_drag(pointer.offset, pointer.position());
             return PointerMove::Selection;

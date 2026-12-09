@@ -380,8 +380,8 @@ void CodeEditorItem::touchEvent(QTouchEvent *event) {
             if (state_->editor->pointer_up(utf8(json))) {
                 forceActiveFocus(Qt::MouseFocusReason);
                 QGuiApplication::inputMethod()->show();
-                refresh();
             }
+            refresh();
         } else if (state_->editor->pointer_move(utf8(json))) {
             refresh();
         } else {
