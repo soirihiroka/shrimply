@@ -135,32 +135,6 @@ jobs:
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
           echo "XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/ebi-runtime.XXXXXX")" >> "$GITHUB_ENV"
 
-      - name: Verify the launcher SVG in AppKit
-        if: matrix.platform == 'macos'
-        run: |
-          cat > "$RUNNER_TEMP/launcher-art.swift" <<'SWIFT'
-          import AppKit
-
-          let url = URL(fileURLWithPath: "assets/icons/dev.shrimply.Shrimply-macos.svg")
-          let image = NSImage(data: try Data(contentsOf: url))!
-          let size = 56
-          let bitmap = NSBitmapImageRep(
-              bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
-              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-          )!
-          NSGraphicsContext.saveGraphicsState()
-          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-          image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
-          NSGraphicsContext.restoreGraphicsState()
-          let shrimpPixels = (0..<size).flatMap { y in (0..<size).compactMap { x in
-              bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
-          }}.filter { $0.alphaComponent > 0.9 && $0.redComponent > 0.65 && $0.blueComponent < 0.7 }.count
-          precondition(shrimpPixels > 150, "Bundled SVG produced only \(shrimpPixels) coral pixels")
-          print("AppKit rendered the bundled SVG with \(shrimpPixels) coral pixels")
-          SWIFT
-          swift "$RUNNER_TEMP/launcher-art.swift"
-
       - name: Check
         run: ${{ matrix.command }}
 
@@ -181,3 +155,42 @@ jobs:
           name: android-lint
           path: android/app/build/reports/lint-results-release.html
           if-no-files-found: error
+
+  appkit-artwork:
+    name: AppKit SVG smoke test
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the launcher SVG in AppKit
+        run: |
+          cat > "$RUNNER_TEMP/launcher-art.swift" <<'SWIFT'
+          import AppKit
+
+          let url = URL(fileURLWithPath: "assets/icons/dev.shrimply.Shrimply-macos.svg")
+          let image = NSImage(data: try Data(contentsOf: url))!
+          let size = 56
+          let bitmap = NSBitmapImageRep(
+              bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+          )!
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+          image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+          NSGraphicsContext.restoreGraphicsState()
+          var shrimpPixels = 0
+          for y in 0..<size {
+              for x in 0..<size {
+                  guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                  if color.alphaComponent > 0.9 && color.redComponent > 0.65 && color.blueComponent < 0.7 {
+                      shrimpPixels += 1
+                  }
+              }
+          }
+          precondition(shrimpPixels > 150, "Bundled SVG produced only \(shrimpPixels) coral pixels")
+          print("AppKit rendered the bundled SVG with \(shrimpPixels) coral pixels")
+          SWIFT
+          swift "$RUNNER_TEMP/launcher-art.swift"

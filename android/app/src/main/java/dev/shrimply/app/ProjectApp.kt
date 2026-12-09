@@ -151,7 +151,6 @@ internal fun ProjectApp(
         tags = settings.optJSONArray("tags")?.let { values -> (0 until values.length()).joinToString(", ") { values.getString(it) } } ?: ""
     }
     var choices by remember { mutableStateOf<List<File>>(emptyList()) }
-    var choicesBottomSheet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var versionOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var loadingName by remember { mutableStateOf<String?>(null) }
     var confirmClose by rememberSaveable(projectPath) { mutableStateOf(false) }
@@ -284,10 +283,7 @@ internal fun ProjectApp(
         projectServer = ""
         create = true
     }
-    fun showOpenProject() {
-        choicesBottomSheet = NativeLayout.menuUsesBottomSheet(menuInputSource.value)
-        openFolder.launch(null)
-    }
+    val showOpenProject = { openFolder.launch(null) }
     val exportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null && projectPath != null) action {
             if (localProjectPath != null) {
@@ -486,7 +482,7 @@ internal fun ProjectApp(
                 .semantics { if (workspaceVisible) hideFromAccessibility() }) {
                 Launcher(projects, projectFilters, version, !workspaceVisible && !busy && schema.has("defaults"),
                     refreshingProjects, { if (!workspaceVisible && !busy && !refreshingProjects) catalogRevision++ },
-                    ::showCreateProject, ::showOpenProject, openSettings,
+                    ::showCreateProject, showOpenProject, openSettings,
                     { entry -> action {
                         if (!entry.isNull("remote")) projectServerAccess()
                         timeline.request("delete_project", "project" to entry)
@@ -673,8 +669,23 @@ internal fun ProjectApp(
             }
         }) { Text(tr("Create")) } },
         dismissButton = { TextButton(onClick = { create = false }) { Text(tr("Cancel")) } })
-    if (choices.isNotEmpty()) AdaptiveMenu(expanded = true, bottomSheet = checkNotNull(choicesBottomSheet), dismiss = { choices = emptyList(); files.cancelOpen() }) {
-        ChoiceMenuItems(choices.map { it.nameWithoutExtension }) { index -> val file = choices[index]; choices = emptyList(); open(file.absolutePath) }
+    if (choices.isNotEmpty()) {
+        val dismiss = {
+            choices = emptyList()
+            files.cancelOpen()
+        }
+        AlertDialog(onDismissRequest = dismiss,
+            title = { Text(tr("Open Project")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ChoiceMenuItems(choices.map { it.nameWithoutExtension }) { index ->
+                        val file = choices[index]
+                        choices = emptyList()
+                        open(file.absolutePath)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(tr("Cancel")) } })
     }
     if (comment) AlertDialog(
         modifier = Modifier.imePadding(),
