@@ -1048,7 +1048,7 @@ fn shared_wgpu() -> Result<&'static shrimply_gpu_vulkan::SharedContext, String> 
 fn create_presenter(
     context: &shrimply_gpu_vulkan::SharedContext,
     window: &NativeWindow,
-    role: usize,
+    mode: wgpu::PresentMode,
 ) -> Result<SurfacePresenter, String> {
     use wgpu::rwh;
     let handle = rwh::AndroidNdkWindowHandle::new(window.ptr().cast());
@@ -1070,11 +1070,7 @@ fn create_presenter(
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureFormat::Bgra8Unorm,
         ],
-        if role == PREVIEW_ROLE {
-            wgpu::PresentMode::Mailbox
-        } else {
-            wgpu::PresentMode::Fifo
-        },
+        mode,
     )
 }
 
@@ -1135,8 +1131,13 @@ impl RenderState {
             && let Some(window) = self.window.as_ref()
         {
             let context = shared_wgpu().expect("initialize Android WebGPU context");
+            let mode = if self.role == PREVIEW_ROLE {
+                wgpu::PresentMode::Mailbox
+            } else {
+                wgpu::PresentMode::Fifo
+            };
             let presenter =
-                create_presenter(context, window, self.role).expect("create Android surface");
+                create_presenter(context, window, mode).expect("create Android surface");
             let format = presenter.format();
             if self.gpu.as_ref().is_none_or(|gpu| gpu.format() != format) {
                 self.gpu = Some(GpuRenderer::new(

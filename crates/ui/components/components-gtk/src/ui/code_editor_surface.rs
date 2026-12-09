@@ -1,7 +1,6 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use ika::gpu::canvas::Canvas;
-use panko::{Affine2, Color, Vec2};
+use panko::Color;
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Modifiers, Pointer};
 use shrimply_surface_gl::CanvasPresenter;
 use std::{
@@ -9,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use shrimply_code_editor_ffi::copilot::{Inline, PropertyExpression};
+use shrimply_code_editor_ffi::copilot::Inline;
 use std::time::Duration;
 
 fn modifiers(state: gdk::ModifierType) -> Modifiers {
@@ -69,9 +68,9 @@ pub fn code_editor_surface(
     changed: Rc<dyn Fn(String)>,
     committed: Rc<dyn Fn()>,
     height: i32,
-    copilot: Option<PropertyExpression>,
+    copilot: Option<Inline>,
 ) -> gtk::GLArea {
-    let inline = copilot.map(|context| Rc::new(RefCell::new(Inline::new(context))));
+    let inline = copilot.map(|inline| Rc::new(RefCell::new(inline)));
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .focusable(true)
@@ -102,10 +101,9 @@ pub fn code_editor_surface(
             let width = area.width().max(1) as f32;
             let height = area.height().max(1) as f32;
             let dark = adw::StyleManager::for_display(&area.display()).is_dark();
-            let canvas = Canvas::new([(width * scale) as u32, (height * scale) as u32]);
-            canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
             let mut editor = model.borrow_mut();
-            editor.viewport(width, height, dark);
+            let pixels = [(width * scale) as u32, (height * scale) as u32];
+            let canvas = editor.prepare_canvas(pixels, scale, dark);
             editor.set_scroll_animations(area.settings().is_gtk_enable_animations());
             if !ticking.get() && editor.tick().1 {
                 ticking.set(true);

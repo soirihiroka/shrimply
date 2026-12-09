@@ -1,5 +1,5 @@
 use ika::gpu::canvas::Canvas;
-use panko::{Affine2, Color, Vec2};
+use panko::Color;
 use shrimply_code_editor_ffi::{Command, Editor, KeyInput, Pointer, copilot::Inline};
 use shrimply_surface_gl::CanvasPresenter;
 
@@ -252,10 +252,7 @@ impl QtCodeEditor {
         [rect.left(), rect.top(), rect.width(), rect.height()]
     }
     fn record(&mut self, width: u32, height: u32, scale: f32, dark: bool) -> Box<QtCodeCanvas> {
-        let canvas = Canvas::new([width, height]);
-        canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-        self.0
-            .viewport(width as f32 / scale, height as f32 / scale, dark);
+        let canvas = self.0.prepare_canvas([width, height], scale, dark);
         let ghost = self.1.as_mut().and_then(|inline| inline.ghost(&mut self.0));
         if let Err(error) = self.0.draw_with_inline(&canvas, ghost) {
             tracing::error!(%error, "Could not render expression editor");

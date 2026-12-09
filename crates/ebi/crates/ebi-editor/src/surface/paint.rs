@@ -1,4 +1,4 @@
-use super::{BitmapStyle, Editor, PixelOrder};
+use super::Editor;
 use crate::{
     CaretHighlights, DisplayText, FindControl, LintSeverity, byte_at_utf16, utf16_at_byte,
 };
@@ -281,60 +281,12 @@ impl Editor {
         }
     }
 
-    pub fn draw_bitmap(
-        &mut self,
-        pixels: &mut [u8],
-        size: (i32, i32),
-        stride: usize,
-        scale: f32,
-        dark: bool,
-        order: PixelOrder,
-    ) -> Result<(), String> {
-        self.draw_bitmap_styled(
-            pixels,
-            size,
-            stride,
-            scale,
-            BitmapStyle {
-                dark,
-                order,
-                inline: None,
-            },
-        )
-    }
-
-    pub fn draw_bitmap_styled(
-        &mut self,
-        pixels: &mut [u8],
-        size: (i32, i32),
-        stride: usize,
-        scale: f32,
-        style: BitmapStyle<'_>,
-    ) -> Result<(), String> {
-        if size.0 <= 0 || size.1 <= 0 || !scale.is_finite() || scale <= 0. {
-            return Err("invalid editor framebuffer size or scale".into());
-        }
-        let row_size = size.0 as usize * 4;
-        if stride < row_size || pixels.len() / stride < size.1 as usize {
-            return Err("editor framebuffer exceeds its backing pixels".into());
-        }
-        let canvas = Canvas::new([size.0 as u32, size.1 as u32]);
+    pub fn prepare_canvas(&mut self, size: [u32; 2], scale: f32, dark: bool) -> Canvas {
+        let [width, height] = size;
+        self.viewport(width as f32 / scale, height as f32 / scale, dark);
+        let canvas = Canvas::new(size);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-        self.viewport(size.0 as f32 / scale, size.1 as f32 / scale, style.dark);
-        self.draw_with_inline(&canvas, style.inline)?;
-        let rgba = canvas.read_rgba(Color::TRANSPARENT)?;
-        for (dst, src) in pixels
-            .chunks_exact_mut(stride)
-            .zip(rgba.chunks_exact(row_size))
-        {
-            dst[..row_size].copy_from_slice(src);
-            if matches!(style.order, PixelOrder::Bgra) {
-                for pixel in dst[..row_size].as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
-            }
-        }
-        Ok(())
+        canvas
     }
 
     pub fn draw(&mut self, canvas: &Canvas) -> Result<(), String> {

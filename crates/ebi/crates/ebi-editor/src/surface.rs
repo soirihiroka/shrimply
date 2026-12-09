@@ -11,18 +11,6 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub enum PixelOrder {
-    Rgba,
-    Bgra,
-}
-
-pub struct BitmapStyle<'a> {
-    pub dark: bool,
-    pub order: PixelOrder,
-    pub inline: Option<&'a str>,
-}
-
-#[derive(Clone, Copy)]
 pub struct Gutter {
     pub line_numbers: bool,
     pub fold_controls: bool,
