@@ -99,6 +99,8 @@ impl Arguments {
 
 pub use shrimply_gpu_metal::{Buffer, Submission};
 
+type PresentationTexture = Retained<ProtocolObject<dyn MTLTexture>>;
+
 pub struct Frame {
     submission: Submission,
     output: Buffer,
@@ -133,7 +135,7 @@ impl Renderer {
         &self,
         buffer: &Buffer,
         size: (u32, u32),
-    ) -> Result<(Retained<ProtocolObject<dyn MTLTexture>>, Submission), String> {
+    ) -> Result<(PresentationTexture, Submission), String> {
         let row_bytes = (size.0 as usize)
             .checked_mul(size_of::<u32>())
             .ok_or("Presentation row size overflow")?;
@@ -143,8 +145,7 @@ impl Renderer {
         if size.0 == 0 || size.1 == 0 || length != buffer.metal().length() {
             return Err("Presentation dimensions do not match the composite buffer".into());
         }
-        let texture =
-            self.new_presentation_texture(size, mipmapped, MTLTextureUsage::ShaderRead)?;
+        let texture = self.new_presentation_texture(size, MTLTextureUsage::ShaderRead)?;
         let command = self
             .context
             .queue
@@ -179,9 +180,8 @@ impl Renderer {
     fn new_presentation_texture(
         &self,
         size: (u32, u32),
-        mipmapped: bool,
         usage: MTLTextureUsage,
-    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>, String> {
+    ) -> Result<PresentationTexture, String> {
         let descriptor = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::RGBA8Unorm,
@@ -730,7 +730,7 @@ impl Renderer {
         layers: &[(Nv12LayerParams, Buffer)],
         size: (u32, u32),
         background: u32,
-    ) -> Result<Option<(Retained<ProtocolObject<dyn MTLTexture>>, Vec<Submission>)>, String> {
+    ) -> Result<Option<(PresentationTexture, Vec<Submission>)>, String> {
         if layers.is_empty()
             || !layers
                 .iter()
@@ -743,7 +743,6 @@ impl Renderer {
         }
         let texture = self.new_presentation_texture(
             size,
-            true,
             MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
         )?;
         let (_, composite) =

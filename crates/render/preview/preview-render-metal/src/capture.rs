@@ -30,8 +30,9 @@ pub(super) fn texture(
         .newCommandQueue()
         .ok_or("create Metal capture queue")?;
     let row_bytes = width as usize * size_of::<u32>();
+    const ROW_ALIGNMENT: usize = 256;
     let pitch = row_bytes
-        .checked_next_multiple_of(256)
+        .checked_next_multiple_of(ROW_ALIGNMENT)
         .ok_or("Metal capture row alignment overflow")?;
     let length = pitch
         .checked_mul(height as usize)
@@ -70,4 +71,50 @@ pub(super) fn texture(
         .flat_map(|row| row[..row_bytes].iter().copied())
         .collect();
     RgbaFrame::from_dimensions(width, height, packed)
+}
+
+#[cfg(test)]
+#[test]
+fn presentation_texture_matches_buffer() {
+    use shrimply_render_core::{
+        LayerBlendMode, LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod,
+        math::{Mat3, Vec2},
+    };
+    let mut renderer = shrimply_render_metal::Renderer::new().unwrap();
+    let source = [6, 5];
+    let pixels: Vec<u8> = (0..source[0] * source[1])
+        .flat_map(|index| [67, (index * 7) as u8, 196, (index * 5) as u8])
+        .collect();
+    let input = renderer.upload(&pixels).unwrap();
+    let parameters = Nv12LayerParams {
+        kind: LayerKind::Rgba,
+        source_width: source[0],
+        source_height: source[1],
+        rgba_pitch: source[0] as usize * size_of::<u32>(),
+        inverse: Mat3::from_translation(Vec2::new(-2.25, -1.5)),
+        opacity: 0.7,
+        address_mode: TextureAddressMode::Transparent,
+        blend_mode: LayerBlendMode::Normal,
+        sample_method: VideoSampleMethod::Bicubic,
+        ..Default::default()
+    };
+    let layers = [(parameters, input)];
+    let size = (13, 9);
+    let background = 0xff30_180c;
+    let (buffer, rendered) = renderer
+        .composite_buffers(&layers, size.0, size.1, background)
+        .unwrap()
+        .into_parts();
+    let (output, submissions) = renderer
+        .composite_presentation_texture(&layers, size, background)
+        .unwrap()
+        .expect("direct Metal preview texture");
+    rendered.wait().unwrap();
+    for submission in submissions {
+        submission.wait().unwrap();
+    }
+    assert_eq!(
+        texture(&output, size).unwrap().pixels,
+        rgba(&buffer, size).unwrap().pixels
+    );
 }

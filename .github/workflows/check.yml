@@ -55,7 +55,9 @@ jobs:
               "ARGS=-p shrimply-preview-render-core -p ika-video --lib playback"
           - platform: macos
             runner: macos-26
-            command: make check
+            command: |
+              make check
+              make test "ARGS=-p shrimply-preview-render-metal --lib presentation_texture_matches_buffer"
           - platform: windows
             runner: windows-2022
             timeout: 180

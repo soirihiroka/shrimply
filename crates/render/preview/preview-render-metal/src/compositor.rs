@@ -456,7 +456,7 @@ impl Compositor {
                 buffer
             };
             let texture = if display {
-                let (texture, presentation) = compute.presentation_texture(&buffer, size, true)?;
+                let (texture, presentation) = compute.presentation_texture(&buffer, size)?;
                 effect_submissions.push(presentation);
                 Some(texture)
             } else {
