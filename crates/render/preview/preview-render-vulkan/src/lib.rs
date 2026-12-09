@@ -274,7 +274,7 @@ impl Compositor {
     }
 
     pub fn render_gpu(&mut self, plan: FramePlan, background: u32) -> Result<Rendered, String> {
-        let direct_video = shrimply_preview_render_core::math::is_unmodified_video(&plan);
+        let direct = shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
         let mut external_masks = Vec::new();
@@ -302,8 +302,8 @@ impl Compositor {
             &mut submissions,
             Some(&mut scope),
         )?;
-        let buffer = if direct_video {
-            shrimply_profiling::increment("Vulkan rendering / Video composition bypasses");
+        let buffer = if direct {
+            shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
             layers[0].1.clone()
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
@@ -439,7 +439,7 @@ impl Compositor {
                 Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
                 Source::Generated(frame) => {
                     let bounded = frame.canvas_bounds_supported() && layer.accepts_bounded_canvas();
-                    let (buffer, region) = self.render_generated(frame, bounded)?;
+                    let (buffer, region) = self.render_generated(frame, bounded, submissions)?;
                     generated_region = bounded.then_some(region);
                     buffer
                 }

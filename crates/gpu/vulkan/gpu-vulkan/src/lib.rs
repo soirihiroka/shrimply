@@ -267,21 +267,17 @@ impl ExternalImage {
         self.transfer_ownership(encoder, false)
     }
 
-    pub fn acquire_for_rendering(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<(), String> {
-        self.acquire_after_transfer(device, queue, None)
-    }
-
     /// Release the image to native Vulkan and reserve its return timeline signal.
     pub fn release_for_transfer(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(u64, u64), String> {
-        let ready = self.release_after_rendering(device, queue)?;
+        let mut layout = device.create_command_encoder(&Default::default());
+        self.prepare_external_layout(&mut layout);
+        let mut release = device.create_command_encoder(&Default::default());
+        self.release_external(&mut release)?;
+        let ready = self.submit(queue, [layout.finish(), release.finish()], true)?;
         let done = self
             .next_semaphore_value
             .get()
@@ -310,18 +306,6 @@ impl ExternalImage {
             }
         }
         Ok(())
-    }
-
-    pub fn release_after_rendering(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<u64, String> {
-        let mut layout = device.create_command_encoder(&Default::default());
-        self.prepare_external_layout(&mut layout);
-        let mut release = device.create_command_encoder(&Default::default());
-        self.release_external(&mut release)?;
-        self.submit(queue, [layout.finish(), release.finish()], true)
     }
 
     fn transfer_ownership(

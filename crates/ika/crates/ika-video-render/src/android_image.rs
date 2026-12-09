@@ -180,7 +180,7 @@ impl Renderer {
         &mut self,
         buffer: &HardwareBuffer,
         ready: SyncFd,
-    ) -> Result<(Buffer, SyncFd), String> {
+    ) -> Result<(Buffer, SyncFd, Submission), String> {
         self.retire_native_transfers()?;
         let done = unsafe { SyncSemaphore::new(&self.device.instance, &self.device.raw, true) }?;
         let description = buffer.describe();
@@ -194,10 +194,9 @@ impl Renderer {
             None,
             Some(&done),
         )?;
-        let fence = done.export();
+        let fence = done.export()?;
         submission._native_semaphores.push(done);
-        self.native_transfers.push_back(submission);
-        Ok((output, fence?))
+        Ok((output, fence, submission))
     }
 
     pub fn copy_video_to_hardware(

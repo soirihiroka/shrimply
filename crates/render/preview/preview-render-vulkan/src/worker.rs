@@ -98,6 +98,10 @@ impl GpuCompositor for Compositor {
         Compositor::take_manim_updates(self)
     }
 
+    fn poll_deferred(&mut self) -> Result<(), String> {
+        self.renderer.retire_native_transfers()
+    }
+
     fn schedule_analysis<F: Send + 'static>(
         &self,
         project: &Project,

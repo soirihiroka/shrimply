@@ -1,5 +1,5 @@
 //! Ebi's WebGPU output handed off to the native Vulkan renderer.
-use super::{Buffer, Compositor, Renderer, Scene};
+use super::{Buffer, Compositor, Renderer, Scene, Submission};
 #[cfg(any(target_os = "linux", windows))]
 use shrimply_visual_core::generated::Source;
 use shrimply_visual_core::generated::{CanvasCache, GeneratedFrame, Region};
@@ -24,6 +24,7 @@ impl Compositor {
         &mut self,
         frame: &GeneratedFrame,
         bounded: bool,
+        submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
         if self.ebi_gpu.is_none() {
             self.ebi_gpu = Some(Output::new(self.renderer.device_uuid())?);
@@ -32,7 +33,7 @@ impl Compositor {
             .ebi_gpu
             .as_mut()
             .expect("initialized Ebi GPU output")
-            .render(&mut self.renderer, frame, bounded);
+            .render(&mut self.renderer, frame, bounded, submissions);
         if result.is_err() {
             self.ebi_gpu = None;
         }
@@ -62,12 +63,16 @@ impl Output {
         renderer: &mut Renderer,
         frame: &GeneratedFrame,
         bounded: bool,
+        submissions: &mut Vec<Submission>,
     ) -> Result<(Buffer, Region), String> {
         let key = frame.canvas_key(bounded);
         if let Some(output) = self.canvases.get(key.as_ref()) {
             return Ok(output);
         }
-        let output = render_native(&mut self.native, renderer, frame, bounded)?;
+        let (buffer, region, submission) =
+            render_native(&mut self.native, renderer, frame, bounded)?;
+        submissions.push(submission);
+        let output = (buffer, region);
         self.canvases.insert(key, &output, output.0.len());
         Ok(output)
     }
@@ -82,13 +87,13 @@ fn render_native(
     native: &mut Renderer,
     frame: &GeneratedFrame,
     bounded: bool,
-) -> Result<(Buffer, Region), String> {
+) -> Result<(Buffer, Region, Submission), String> {
     let (target, region, ready) = output.render(frame, bounded, |input, target, ready| {
         native.copy_video_to_hardware(&input.frame, &target.buffer, ready)
     })?;
-    let (buffer, ready) = native.import_rgba_hardware(&target.buffer, ready)?;
+    let (buffer, ready, submission) = native.import_rgba_hardware(&target.buffer, ready)?;
     output.complete_transfer(ready);
-    Ok((buffer, region))
+    Ok((buffer, region, submission))
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -100,7 +105,7 @@ fn render_native(
     native: &mut Renderer,
     frame: &GeneratedFrame,
     bounded: bool,
-) -> Result<(Buffer, Region), String> {
+) -> Result<(Buffer, Region, Submission), String> {
     let ((image, ready, done), region) = match &frame.visual {
         Source::Canvas(_) => {
             let (canvas, region) = frame.record_canvas(bounded)?.expect("generated canvas");
@@ -127,6 +132,6 @@ fn render_native(
             )
         }
     };
-    let buffer = native.copy_external_async(&image, ready, done)?;
-    Ok((buffer, region))
+    let (buffer, submission) = native.copy_external_async(&image, ready, done)?;
+    Ok((buffer, region, submission))
 }

@@ -266,12 +266,11 @@ impl Renderer {
         source: &Rc<ExternalImage>,
         ready: u64,
         done: u64,
-    ) -> Result<Buffer, String> {
+    ) -> Result<(Buffer, Submission), String> {
         self.retire_native_transfers()?;
         let (output, mut transfer) = self.read_external(source, ready, Some(done))?;
         transfer._external_image = Some(source.clone());
-        self.native_transfers.push_back(transfer);
-        Ok(output)
+        Ok((output, transfer))
     }
 
     fn read_external(

@@ -270,7 +270,7 @@ impl Renderer {
         self.native_images.clear();
     }
     #[cfg(any(target_os = "linux", windows, feature = "android-media"))]
-    fn retire_native_transfers(&mut self) -> Result<(), String> {
+    pub fn retire_native_transfers(&mut self) -> Result<(), String> {
         while let Some(transfer) = self.native_transfers.front() {
             if !transfer.completed()? {
                 break;
