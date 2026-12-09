@@ -93,19 +93,21 @@ pub fn snapshot() -> BenchmarkSnapshot {
     BenchmarkSnapshot {
         timings: registry
             .timings
-            .iter()
-            .filter_map(|(&name, samples)| {
+            .into_iter()
+            .filter_map(|(name, mut samples)| {
                 let last = samples.back().copied()?;
+                let count = samples.len();
                 let total_ns = samples.iter().fold(0_u128, |total, sample| {
                     total.saturating_add(sample.as_nanos())
                 });
-                let average_ns = total_ns / samples.len() as u128;
-                let mut values: Vec<_> = samples.iter().copied().collect();
+                let average_ns = total_ns / count as u128;
+                let minimum = *samples.iter().min().expect("samples are not empty");
+                let maximum = *samples.iter().max().expect("samples are not empty");
                 let rank = |percentile| {
-                    panko_core::nearest_rank_index(samples.len(), percentile)
+                    panko_core::nearest_rank_index(count, percentile)
                         .expect("samples are not empty")
                 };
-                let (below_p99, p99, _) = values.select_nth_unstable(rank(99));
+                let (below_p99, p99, _) = samples.make_contiguous().select_nth_unstable(rank(99));
                 let p99 = *p99;
                 let p95_index = rank(95);
                 let p95 = if p95_index < below_p99.len() {
@@ -115,11 +117,11 @@ pub fn snapshot() -> BenchmarkSnapshot {
                 };
                 Some(TimingSnapshot {
                     name,
-                    samples: samples.len(),
+                    samples: count,
                     last,
                     average: Duration::from_nanos(average_ns.min(u128::from(u64::MAX)) as u64),
-                    minimum: *samples.iter().min().expect("samples are not empty"),
-                    maximum: *samples.iter().max().expect("samples are not empty"),
+                    minimum,
+                    maximum,
                     p95,
                     p99,
                 })
@@ -155,7 +157,9 @@ pub fn report() -> impl Serialize {
     let snapshot = snapshot();
     Report {
         window_samples: SAMPLE_LIMIT,
-        timing_columns: ["samples", "last", "average", "minimum", "maximum", "p95", "p99"],
+        timing_columns: [
+            "samples", "last", "average", "minimum", "maximum", "p95", "p99",
+        ],
         timings_ns: snapshot
             .timings
             .into_iter()

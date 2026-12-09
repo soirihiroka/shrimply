@@ -33,7 +33,10 @@ impl PerformanceRows {
 pub fn rows() -> Vec<PerformanceRow> {
     let mut snapshot = shrimply_profiling::snapshot();
     snapshot.timings.sort_by_key(|timing| {
-        (timing.name != PREVIEW_FRAME_RENDER, std::cmp::Reverse(timing.average))
+        (
+            timing.name != PREVIEW_FRAME_RENDER,
+            std::cmp::Reverse(timing.average),
+        )
     });
     snapshot.counters.sort_by_key(|counter| counter.name);
     let mut rows = Vec::with_capacity(snapshot.timings.len() + snapshot.counters.len());
