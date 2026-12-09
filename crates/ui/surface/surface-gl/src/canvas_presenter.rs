@@ -24,8 +24,10 @@ impl CanvasPresenter {
     pub fn present(&mut self, canvas: &Canvas, clear: Color) -> Result<(), String> {
         #[cfg(any(target_os = "linux", windows))]
         if self.resources.is_none() {
+            let already_presented = self.native.is_some();
             match self.present_native(canvas, clear) {
                 Ok(()) => return Ok(()),
+                Err(error) if already_presented => return Err(error),
                 Err(error) => {
                     if let Some((_, presenter)) = self.native.take() {
                         presenter.destroy();
