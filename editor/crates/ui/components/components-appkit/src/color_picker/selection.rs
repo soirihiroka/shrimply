@@ -4,10 +4,11 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::Bool;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSColor, NSCompositingOperation, NSDownArrowFunctionKey,
-    NSEvent, NSGradient, NSGradientDrawingOptions, NSGraphicsContext, NSImage,
-    NSLeftArrowFunctionKey, NSRectFill, NSRectFillUsingOperation, NSRightArrowFunctionKey,
-    NSUpArrowFunctionKey, NSView,
+    NSAccessibility, NSBezierPath, NSColor, NSCompositingOperation,
+    NSDownArrowFunctionKey as DOWN_ARROW_KEY, NSEvent, NSGradient, NSGradientDrawingOptions,
+    NSGraphicsContext, NSImage, NSLeftArrowFunctionKey as LEFT_ARROW_KEY, NSRectFill,
+    NSRectFillUsingOperation, NSRightArrowFunctionKey as RIGHT_ARROW_KEY,
+    NSUpArrowFunctionKey as UP_ARROW_KEY, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -54,10 +55,10 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let key = match event.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next()).map(u32::from) {
-                Some(NSLeftArrowFunctionKey) => "left",
-                Some(NSRightArrowFunctionKey) => "right",
-                Some(NSUpArrowFunctionKey) => "up",
-                Some(NSDownArrowFunctionKey) => "down",
+                Some(LEFT_ARROW_KEY) => "left",
+                Some(RIGHT_ARROW_KEY) => "right",
+                Some(UP_ARROW_KEY) => "up",
+                Some(DOWN_ARROW_KEY) => "down",
                 _ => {
                     unsafe { let _: () = msg_send![super(self), keyDown: event]; }
                     return;
