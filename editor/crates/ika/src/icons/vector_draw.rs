@@ -1,12 +1,13 @@
 use crate::{
     draw::{self, Rect},
     gpu::{
-        canvas::Canvas,
+        canvas::{Canvas, TileSampling, VectorTile},
         scene::{Brush, Command, DrawCommand, Geometry, Region},
     },
 };
 use panko::{Affine2, Color, Vec2};
-use std::sync::Arc;
+use shrimply_resource_pipeline::cache::Cache;
+use std::{cell::RefCell, sync::Arc};
 
 const ICON_WORK: usize = 128 * 1024;
 
@@ -45,43 +46,125 @@ impl DrawCommand for IconDraw {
 
 /// Draw bundled symbolic artwork in the canvas's current coordinate space.
 pub fn draw(canvas: &Canvas, name: &str, bounds: Rect, color: Color) -> Result<(), String> {
-    fn record(canvas: &Canvas, commands: Vec<IconDraw>) {
-        for command in commands {
-            match command {
-                IconDraw::Path(path) => {
-                    let Geometry {
-                        transform,
-                        mesh,
-                        mut brush,
-                        opacity,
-                        ..
-                    } = *path;
-                    for stop in &mut brush.stops {
-                        stop[3] *= opacity;
-                    }
-                    canvas.save();
-                    canvas.transform(transform);
-                    canvas.mesh(mesh, brush, None);
-                    canvas.restore();
-                }
-                IconDraw::Group {
-                    commands, opacity, ..
-                } if opacity < 1. => {
-                    canvas.save_layer(opacity);
-                    record(canvas, commands);
-                    canvas.restore();
-                }
-                IconDraw::Group { commands, .. } => record(canvas, commands),
-            }
+    draw_with_stylesheet(canvas, name, bounds, color, None)
+}
+
+/// Draw bundled symbolic artwork with an optional SVG stylesheet override.
+pub fn draw_with_stylesheet(
+    canvas: &Canvas,
+    name: &str,
+    bounds: Rect,
+    color: Color,
+    stylesheet: Option<&str>,
+) -> Result<(), String> {
+    let transform = canvas.local_to_device();
+    let axes = transform.matrix2;
+    let density = axes.x_axis.x;
+    let extent = Vec2::new(bounds.width(), bounds.height()) * density;
+    if density > 0.
+        && axes.y_axis.y == density
+        && axes.x_axis.y == 0.
+        && axes.y_axis.x == 0.
+        && extent.is_finite()
+        && extent.min_element() > 0.
+        && extent.max_element() <= 64.
+        && color.is_finite()
+    {
+        let origin = Vec2::new(bounds.min.x, bounds.min.y);
+        let device = transform.transform_point2(origin);
+        if device.is_finite() {
+            let min = origin + (device.round() - device) / density;
+            let pixels = extent.round().max(Vec2::ONE);
+            let max = min + pixels / density;
+            let sampling = TileSampling::Resolve4x;
+            let size = pixels.to_array().map(|side| side as u32 * sampling.scale());
+            let tile = icon_tile(name, stylesheet, color, size)?;
+            canvas.image_tile(
+                draw::rect([min.x, min.y, max.x, max.y]),
+                &tile,
+                sampling,
+                color.a,
+            );
+            return Ok(());
         }
     }
 
-    let commands = prepare_commands(name, bounds, color, || Region {
+    let commands = prepare_commands(name, bounds, color, stylesheet, || Region {
         origin: [0, 0],
         size: canvas.size(),
     })?;
     record(canvas, commands);
     Ok(())
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct IconKey {
+    name: String,
+    stylesheet: Option<String>,
+    color: [u32; 3],
+    size: [u32; 2],
+}
+
+fn icon_tile(
+    name: &str,
+    stylesheet: Option<&str>,
+    color: Color,
+    size: [u32; 2],
+) -> Result<Arc<VectorTile>, String> {
+    thread_local! {
+        static ICONS: RefCell<Cache<IconKey, VectorTile>> =
+            RefCell::new(Cache::new(8 * 1024 * 1024, 256));
+    }
+    let color = color.with_alpha(1.);
+    let key = IconKey {
+        name: name.into(),
+        stylesheet: stylesheet.map(str::to_owned),
+        color: color.to_rgb_array().map(f32::to_bits),
+        size,
+    };
+    ICONS.with_borrow_mut(|cache| {
+        if let Some(tile) = cache.get(&key) {
+            return Ok(tile);
+        }
+        let bounds = draw::rect([0., 0., size[0] as f32, size[1] as f32]);
+        let commands = prepare_commands(name, bounds, color, stylesheet, || Region::full(size))?;
+        let canvas = Canvas::new(size);
+        record(&canvas, commands);
+        let tile = Arc::new(canvas.into_tile());
+        cache.insert(key, tile.clone(), tile.retained_bytes());
+        Ok(tile)
+    })
+}
+
+fn record(canvas: &Canvas, commands: Vec<IconDraw>) {
+    for command in commands {
+        match command {
+            IconDraw::Path(path) => {
+                let Geometry {
+                    transform,
+                    mesh,
+                    mut brush,
+                    opacity,
+                    ..
+                } = *path;
+                for stop in &mut brush.stops {
+                    stop[3] *= opacity;
+                }
+                canvas.save();
+                canvas.transform(transform);
+                canvas.mesh(mesh, brush, None);
+                canvas.restore();
+            }
+            IconDraw::Group {
+                commands, opacity, ..
+            } if opacity < 1. => {
+                canvas.save_layer(opacity);
+                record(canvas, commands);
+                canvas.restore();
+            }
+            IconDraw::Group { commands, .. } => record(canvas, commands),
+        }
+    }
 }
 
 /// Prepare bundled symbolic vector paths for Ika. Native hosts can load the
@@ -92,7 +175,7 @@ pub fn draw_commands(
     color: Color,
     target: [u32; 2],
 ) -> Result<Vec<IconDraw>, String> {
-    prepare_commands(name, bounds, color, || {
+    prepare_commands(name, bounds, color, None, || {
         let first = [bounds.min.x, bounds.min.y];
         let last = [bounds.max.x, bounds.max.y];
         let origin = std::array::from_fn(|axis| (first[axis].floor() as u32).min(target[axis]));
@@ -109,6 +192,7 @@ fn prepare_commands(
     name: &str,
     bounds: Rect,
     color: Color,
+    stylesheet: Option<&str>,
     region: impl FnOnce() -> Region,
 ) -> Result<Vec<IconDraw>, String> {
     if !color.is_finite() {
@@ -116,7 +200,11 @@ fn prepare_commands(
     }
     let color = color.map(|channel| channel.clamp(0., 1.));
     let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
-    let tree = usvg::Tree::from_str(source, &usvg::Options::default())
+    let options = usvg::Options {
+        style_sheet: stylesheet.map(str::to_owned),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(source, &options)
         .map_err(|error| format!("parse symbolic icon {name}: {error}"))?;
     let art = Vec2::new(tree.size().width(), tree.size().height());
     let size = Vec2::new(bounds.width(), bounds.height());

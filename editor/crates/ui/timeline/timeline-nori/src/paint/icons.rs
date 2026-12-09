@@ -24,13 +24,24 @@ pub fn draw_track_toggle_icon(
 }
 
 pub fn draw_icon(painter: &TimelinePainter, rect: Rect, icon: Icon, color: Color) {
+    draw_icon_with_stylesheet(painter, rect, icon, color, None);
+}
+
+pub(super) fn draw_icon_with_stylesheet(
+    painter: &TimelinePainter,
+    rect: Rect,
+    icon: Icon,
+    color: Color,
+    stylesheet: Option<&str>,
+) {
     let size = rect.width().min(rect.height()).min(16.0);
     let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
-    ika::icons::draw(
+    ika::icons::draw_with_stylesheet(
         painter.canvas(),
         icon.0,
         shrimply_components_nori::canvas::ika_rect(icon_rect),
         color,
+        stylesheet,
     )
     .expect("draw bundled timeline icon");
 }

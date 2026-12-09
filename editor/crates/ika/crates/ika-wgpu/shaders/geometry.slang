@@ -53,6 +53,20 @@ float4 shade(Vertex input) {
     let mode = draw.image.x & 0xffu;
     let premultiplied = (draw.image.x & 0x100u) != 0u;
 
+    if (mode == 6u) {
+        uint width, height;
+        image.GetDimensions(width, height);
+        let texel = 1.0 / float2(width, height);
+        // Four bilinear taps average the sixteen texels covered by one output pixel.
+        let uv = input.uv;
+        let color = (
+            image.SampleLevel(image_sampler, uv + texel * float2(-1.0, -1.0), 0.0)
+            + image.SampleLevel(image_sampler, uv + texel * float2(1.0, -1.0), 0.0)
+            + image.SampleLevel(image_sampler, uv + texel * float2(-1.0, 1.0), 0.0)
+            + image.SampleLevel(image_sampler, uv + texel * float2(1.0, 1.0), 0.0)
+        ) * 0.25;
+        return shade_image(color, draw, opacity);
+    }
     if (mode == 5u) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
     }
