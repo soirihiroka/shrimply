@@ -33,7 +33,9 @@ jobs:
         run: |
           gh run download -R "${GITHUB_REPOSITORY}" 48197337871 -n shrimply-android-arm64 -D "${RUNNER_TEMP}/native-apk"
           unzip -j "${RUNNER_TEMP}/native-apk/shrimply-android-arm64.zip" 'shrimply-android-arm64.apk' -d "${RUNNER_TEMP}/native-apk"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
           unzip -j "${RUNNER_TEMP}/native-apk/shrimply-android-arm64.apk" 'lib/arm64-v8a/*.so' -d android/app/src/main/jniLibs/arm64-v8a
+          test -f android/app/src/main/jniLibs/arm64-v8a/libshrimply_android.so
       - name: Package final Kotlin with the native build
         run: |
           sed -i '/release {/a\            applicationIdSuffix = ".launcherqa"' android/app/build.gradle.kts
