@@ -14,6 +14,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
+#include <QPointer>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
 #include <QTouchEvent>
@@ -38,7 +39,7 @@ struct CodeEditorState {
 class CodeEditorRenderer final : public QQuickFramebufferObject::Renderer {
 public:
     ~CodeEditorRenderer() override {
-        if (QOpenGLContext::currentContext()) presenter_->destroy();
+        if (context_ && context_.data() == QOpenGLContext::currentContext()) presenter_->destroy();
     }
 
     void synchronize(QQuickFramebufferObject *item) override {
@@ -55,6 +56,7 @@ public:
     }
 
     void render() override {
+        if (!context_) context_ = QOpenGLContext::currentContext();
         if (!canvas_ || !presenter_->present(**canvas_)) {
             auto *gl = QOpenGLContext::currentContext()->functions();
             gl->glDisable(GL_SCISSOR_TEST);
@@ -67,6 +69,7 @@ public:
 
 private:
     rust::Box<QtCodePresenter> presenter_ = new_code_presenter();
+    QPointer<QOpenGLContext> context_;
     std::shared_ptr<rust::Box<QtCodeCanvas>> canvas_;
     QSize size_;
 };

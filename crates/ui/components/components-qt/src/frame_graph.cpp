@@ -9,6 +9,7 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QPalette>
+#include <QPointer>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -37,7 +38,8 @@ public:
     }
 
     ~FrameGraphRenderer() override {
-        shrimply_qt_frame_graph_renderer_free(renderer_, QOpenGLContext::currentContext() != nullptr);
+        shrimply_qt_frame_graph_renderer_free(
+            renderer_, context_ && context_.data() == QOpenGLContext::currentContext());
     }
 
     QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
@@ -52,6 +54,7 @@ public:
     }
 
     void render() override {
+        if (!context_) context_ = QOpenGLContext::currentContext();
         const QSize size = framebufferObject()->size();
         const QColor background = QGuiApplication::palette().color(QPalette::Base);
         const int render_state = shrimply_qt_frame_graph_render(
@@ -70,6 +73,7 @@ public:
 
 private:
     void *renderer_ = nullptr;
+    QPointer<QOpenGLContext> context_;
     qreal scale_ = 1.0;
 };
 
