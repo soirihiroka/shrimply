@@ -72,6 +72,48 @@ impl Region {
         })
     }
 
+    /// The canvas pixels potentially covered by an affine texture.
+    #[cfg(feature = "native")]
+    pub fn from_inverse_affine(
+        inverse: panko::Mat3,
+        source: [u32; 2],
+        target: [u32; 2],
+    ) -> Option<Self> {
+        use panko::{DAffine2, DMat2, DVec2};
+        let columns = DMat2::from_cols(
+            inverse.x_axis.truncate().as_dvec2(),
+            inverse.y_axis.truncate().as_dvec2(),
+        );
+        let translation = inverse.z_axis.truncate().as_dvec2();
+        let forward = DAffine2 {
+            matrix2: columns,
+            translation,
+        }
+        .inverse();
+        if !forward.is_finite() {
+            return None;
+        }
+        let limit = DVec2::from_array(target.map(f64::from));
+        // Bound the rounding of the GPU's two products and two sums before
+        // projecting the source rectangle back to the canvas.
+        let error =
+            (columns.x_axis.abs() * limit.x + columns.y_axis.abs() * limit.y + translation.abs())
+                * (4. * f64::from(f32::EPSILON));
+        let min = -error;
+        let max = DVec2::from_array(source.map(f64::from)) + error;
+        let corners = [min, DVec2::new(max.x, min.y), DVec2::new(min.x, max.y), max]
+            .map(|corner| forward.transform_point2(corner));
+        let min = corners.into_iter().reduce(DVec2::min)?;
+        let max = corners.into_iter().reduce(DVec2::max)?;
+        let origin = min.floor().max(DVec2::ZERO).min(limit);
+        let end = max.ceil().max(origin).min(limit);
+        let region = Self {
+            origin: origin.to_array().map(|coordinate| coordinate as u32),
+            size: (end - origin).to_array().map(|extent| extent as u32),
+        };
+        region.fits(target).then_some(region)
+    }
+
     /// A texture placed by an integer translation, with no resampling.
     pub fn from_inverse_translation(
         inverse: panko::Mat3,
@@ -99,16 +141,44 @@ impl Region {
     }
 }
 
+#[cfg(all(test, feature = "native"))]
+#[test]
+fn affine_region_contains_gpu_samples_under_a_near_singular_transform() {
+    let inverse = panko::Mat3::from_cols_array(&[
+        8_201_577.,
+        -7_590_801.,
+        0.,
+        -516_958.125,
+        478_460.4375,
+        0.,
+        -13_307_505_664.,
+        12_316_487_680.,
+        1.,
+    ]);
+    let region = Region::from_inverse_affine(inverse, [368, 509], [1920, 1080]).unwrap();
+    for (axis, coordinate) in [1686, 1014].into_iter().enumerate() {
+        assert!(region.origin[axis] <= coordinate);
+        assert!(coordinate < region.origin[axis] + region.size[axis]);
+    }
+}
+
 /// Retain immutable GPU layers until their byte or layer budget is reached.
 pub struct RetainedLayers<K, T>(Cache<K, T, (T, Region)>);
 
+const RETAINED_LAYER_BYTES: usize = 64 * 1024 * 1024;
+const RETAINED_LAYER_COUNT: usize = 32;
+
 impl<K: Eq + std::hash::Hash + Clone, T: Clone> Default for RetainedLayers<K, T> {
     fn default() -> Self {
-        Self(Cache::new(64 * 1024 * 1024, 32))
+        Self(Cache::new(RETAINED_LAYER_BYTES, RETAINED_LAYER_COUNT))
     }
 }
 
 impl<K: Eq + std::hash::Hash + Clone, T: Clone> RetainedLayers<K, T> {
+    pub fn can_retain(bytes: usize, layers: usize) -> bool {
+        bytes <= RETAINED_LAYER_BYTES && layers <= RETAINED_LAYER_COUNT
+    }
+
     pub fn get(&mut self, key: Option<&K>) -> Option<(T, Region)> {
         self.0.get(key?)
     }

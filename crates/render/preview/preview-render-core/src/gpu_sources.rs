@@ -1,12 +1,27 @@
-use crate::gpu::{Buffer, ImportedFrame, Renderer};
-use shrimply_preview_render_core::{DecodedImage, Raster};
+use crate::gpu::{Buffer, ImportedFrame, Renderer, Submission};
+use shrimply_preview_render_core::{DecodedImage, Layer, Raster, Source};
+use shrimply_render_core::{
+    LayerBlendMode, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
+    aligned_rgba_region,
+    math::{Mat3, Vec2},
+    normal_rgba_layer, place_canvas_region,
+};
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SampledImage {
+    raster: u64,
+    inverse: [u32; 9],
+    target: [u32; 2],
+}
+
 #[derive(Default)]
 pub(super) struct Sources {
     images: HashMap<u64, Buffer>,
+    sampled_images: RetainedLayers<SampledImage, Buffer>,
+    recent_samples: HashMap<SampledImage, u8>,
     videos: HashMap<usize, ImportedFrame>,
     live_rgba: HashMap<u64, Buffer>,
     luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
@@ -80,6 +95,101 @@ impl Sources {
         let buffer = renderer.upload(image.rgba8()?.as_ref())?;
         self.images.insert(key, buffer.clone());
         Ok(buffer)
+    }
+
+    /// Rasterize stable stills into their clipped canvas region once per
+    /// transform. Only the interactive preview uses the intermediate RGBA8.
+    pub(super) fn reuse_still_samples(
+        &mut self,
+        renderer: &mut Renderer,
+        source: &[Layer],
+        layers: &mut [(Nv12LayerParams, Buffer)],
+        target: [u32; 2],
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(), String> {
+        let previous = std::mem::take(&mut self.recent_samples);
+        if source.len() != layers.len()
+            || !layers
+                .iter()
+                .all(|(parameters, _)| normal_rgba_layer(parameters))
+        {
+            return Ok(());
+        }
+        let mut retained_bytes = 0usize;
+        let mut retained_layers = 0;
+        for (layer, (parameters, buffer)) in source.iter().zip(layers) {
+            let Source::Image(image) = &layer.source else {
+                continue;
+            };
+            let source_size = [parameters.source_width, parameters.source_height];
+            if layer.has_effects()
+                || parameters.opacity <= 0.
+                || source_size != image.size()
+                || parameters.sample_method != VideoSampleMethod::Bicubic
+                || aligned_rgba_region(parameters, target).is_some()
+            {
+                continue;
+            }
+            let key = SampledImage {
+                raster: image.identity(),
+                inverse: parameters.inverse.to_cols_array().map(f32::to_bits),
+                target,
+            };
+            let seen = previous.get(&key).copied().unwrap_or(0);
+            self.recent_samples.insert(key, (seen + 1).min(2));
+            let cached = self.sampled_images.get(Some(&key));
+            let region = if let Some((_, region)) = &cached {
+                *region
+            } else {
+                if seen < 2 {
+                    continue;
+                }
+                let Some(region) =
+                    Region::from_inverse_affine(parameters.inverse, source_size, target)
+                else {
+                    continue;
+                };
+                region
+            };
+            let [width, height] = region.size;
+            let pitch = width as usize * size_of::<u32>();
+            let Some(bytes) = pitch.checked_mul(height as usize) else {
+                continue;
+            };
+            // A crowded scene must not evict its own active stills on every tick.
+            if !RetainedLayers::<SampledImage, Buffer>::can_retain(
+                retained_bytes.saturating_add(bytes),
+                retained_layers + 1,
+            ) {
+                continue;
+            }
+            retained_bytes += bytes;
+            retained_layers += 1;
+            let samples = if let Some((samples, _)) = cached {
+                samples
+            } else {
+                let mut input = *parameters;
+                let origin = Vec2::from_array(region.origin.map(|coordinate| coordinate as f32));
+                input.inverse *= Mat3::from_translation(origin);
+                input.opacity = 1.;
+                input.blend_mode = LayerBlendMode::Normal;
+                let (samples, submission) = renderer
+                    .composite_buffers(&[(input, buffer.clone())], width, height, 0)?
+                    .into_parts();
+                submissions.push(submission);
+                self.sampled_images
+                    .insert(Some(key), &(samples.clone(), region), bytes);
+                #[cfg(not(target_os = "macos"))]
+                shrimply_profiling::increment("Preview / Filtered images cached");
+                samples
+            };
+            parameters.inverse = Mat3::IDENTITY;
+            place_canvas_region(parameters, region);
+            parameters.sample_method = VideoSampleMethod::Nearest;
+            parameters.rgba_pitch = pitch;
+            *buffer = samples;
+        }
+        Ok(())
     }
 
     pub(super) fn video(

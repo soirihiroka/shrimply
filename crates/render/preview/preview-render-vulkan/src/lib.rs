@@ -295,7 +295,7 @@ impl Compositor {
             external_masks.push((external.dependency.clone(), buffer));
         }
         let mut scope = None;
-        let layers = self.layers(
+        let mut layers = self.layers(
             &plan.layers,
             size,
             &external_masks,
@@ -307,6 +307,15 @@ impl Compositor {
             layers[0].1.clone()
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
+            if plan.accuracy.continuous_playback() && !plan.accuracy.content_accurate() {
+                self.sources.reuse_still_samples(
+                    &mut self.renderer,
+                    &plan.layers,
+                    &mut layers,
+                    [size.0, size.1],
+                    &mut submissions,
+                )?;
+            }
             let (buffer, composite) = self
                 .renderer
                 .composite_buffers(&layers, size.0, size.1, background)?

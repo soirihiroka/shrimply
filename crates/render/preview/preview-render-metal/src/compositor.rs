@@ -443,6 +443,15 @@ impl Compositor {
         {
             layers.swap_remove(0).1
         } else {
+            if display && plan.accuracy.continuous_playback() && !plan.accuracy.content_accurate() {
+                self.sources.reuse_still_samples(
+                    compute,
+                    &plan.layers,
+                    &mut layers,
+                    [plan.width, plan.height],
+                    &mut effect_submissions,
+                )?;
+            }
             let (buffer, submission) = compute
                 .composite_buffers(&layers, plan.width, plan.height, background)?
                 .into_parts();
