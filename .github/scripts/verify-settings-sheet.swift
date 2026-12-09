@@ -65,7 +65,10 @@ struct SettingsSheetCheck {
                     sheet.standardWindowButton($0)?.isHidden ?? true
                 })
                 precondition(sheet.defaultButtonCell === done.cell)
+                sheet.makeKey()
                 sheet.makeFirstResponder(nil)
+                sheet.enableKeyEquivalentForDefaultButtonCell()
+                FileHandle.standardError.write(Data("Sheet is key: \(app.keyWindow === sheet)\n".utf8))
                 let key = Array(done.keyEquivalent.utf8)
                 FileHandle.standardError.write(Data("Done keyboard bytes \(key), bezel \(String(describing: done.bezelColor))\n".utf8))
                 precondition(done.keyEquivalent == "\r" || key.isEmpty, "default keyboard bytes: \(key)")
@@ -90,7 +93,7 @@ struct SettingsSheetCheck {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
                 )!
-                sheet.sendEvent(keyDown)
+                app.sendEvent(keyDown)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                     fatalError("Return did not dismiss the Settings sheet")
                 }
