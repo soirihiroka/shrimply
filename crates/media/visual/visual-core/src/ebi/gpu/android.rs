@@ -4,9 +4,8 @@ use crate::generated::Source;
 use ebi_runtime::ebi_render::VideoFrame;
 use ika::gpu::scene::Region;
 use shrimply_gpu_vulkan::{HardwareInput, HardwareOutput, SyncFd, device_for_uuid};
-use std::{collections::VecDeque, num::NonZeroU32};
+use std::collections::VecDeque;
 
-const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
 const MAX_TARGETS: usize = 8;
 const MAX_TARGET_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -41,7 +40,7 @@ impl AndroidOutput {
         let recording = frame.record_canvas(bounded)?;
         let region = recording.as_ref().map_or_else(
             || Region::full(generated::size(frame.render_size)),
-            |(canvas, region)| region.padded_to(TARGET_ALIGNMENT, canvas.size()),
+            |(_, region)| *region,
         );
         let size = region.size;
         let renderer = &mut self.renderer;

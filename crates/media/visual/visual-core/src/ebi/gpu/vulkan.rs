@@ -3,7 +3,7 @@ use ebi_runtime::ebi_render::VideoFrame;
 use shrimply_gpu_vulkan::{ExportedFrame, ExternalImage, device_for_uuid};
 use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 struct Bridge<T> {
     native: Rc<T>,
@@ -28,13 +28,14 @@ impl<T> Bridge<T> {
 struct Target<T> {
     size: [u32; 2],
     bridge: Bridge<T>,
-    completion: Option<u64>,
+    completion: Cell<Option<u64>>,
 }
 
 pub struct VulkanOutput<T> {
     renderer: Renderer,
     import: fn(ExportedFrame) -> Result<T, String>,
-    target: Option<Target<T>>,
+    target: Option<Rc<Target<T>>>,
+    targets: Cache<[u32; 2], Target<T>, Rc<Target<T>>>,
     bridges: Cache<[u32; 2], Bridge<T>, Rc<Bridge<T>>>,
     video: Cache<u64, wgpu::TextureView>,
 }
@@ -49,6 +50,7 @@ impl<T> VulkanOutput<T> {
             renderer: Renderer::new(device, queue),
             import,
             target: None,
+            targets: Cache::new(64 * 1024 * 1024, 8),
             bridges: Cache::new(64 * 1024 * 1024, 4),
             video: Cache::new(128 * 1024 * 1024, 4),
         })
@@ -156,14 +158,20 @@ impl<T> VulkanOutput<T> {
             .as_ref()
             .is_none_or(|target| target.size != size)
         {
-            let (bridge, _) = Bridge::new(device, size, self.import)?;
-            self.target = Some(Target {
-                size,
-                bridge,
-                completion: None,
+            self.target = Some(if let Some(target) = self.targets.get(&size) {
+                target
+            } else {
+                let (bridge, bytes) = Bridge::new(device, size, self.import)?;
+                let target = Rc::new(Target {
+                    size,
+                    bridge,
+                    completion: Cell::new(None),
+                });
+                self.targets.insert(size, target.clone(), bytes);
+                target
             });
         }
-        let target = self.target.as_mut().expect("Ebi Vulkan target");
+        let target = self.target.as_ref().expect("Ebi Vulkan target");
         let image = &target.bridge.image;
         image.acquire_after_transfer(device, &self.renderer.queue, target.completion.take())?;
         draw(
@@ -172,7 +180,7 @@ impl<T> VulkanOutput<T> {
         )?;
         let (ready, done) =
             image.release_for_transfer(&self.renderer.device, &self.renderer.queue)?;
-        target.completion = Some(done);
+        target.completion.set(Some(done));
         Ok((target.bridge.native.clone(), ready, done))
     }
 }
