@@ -305,12 +305,12 @@ pub struct GpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
+    geometry_shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
-    backdrop_composite: wgpu::RenderPipeline,
-    spatial_pipeline: wgpu::RenderPipeline,
+    backdrop_composite: std::cell::OnceCell<wgpu::RenderPipeline>,
+    spatial_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     stroke_pipeline: Option<wgpu::RenderPipeline>,
-    translucent_pipeline: wgpu::RenderPipeline,
-    transparency: transparency::Composite,
+    transparency: std::cell::OnceCell<(wgpu::RenderPipeline, transparency::Composite)>,
     materials: materials::Renderer,
     meshes: mesh::Renderer,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
@@ -379,52 +379,23 @@ impl GpuRenderer {
             bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
             immediate_size: 0,
         });
-        let shader = slang_shader(
+        let geometry_shader = slang_shader(
             &device,
             "Ika geometry",
             include_str!(concat!(env!("OUT_DIR"), "/geometry.wgsl")),
         );
-        let color_target = [Some(color_target(format))];
-        let scene_pipeline = |entry, depth, targets: &[Option<wgpu::ColorTargetState>]| {
-            geometry_pipeline(
-                &device,
-                &layout,
-                &shader,
-                (geometry_bindings::VERTEX_ENTRY, entry),
-                Vertex::LAYOUT,
-                depth,
-                targets,
-            )
-        };
-        let pipeline = scene_pipeline(geometry_bindings::FRAGMENT_ENTRY, None, &color_target);
-        let weighted = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Constant,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let backdrop_composite = scene_pipeline(
-            geometry_bindings::FRAGMENT_ENTRY,
+        let pipeline = geometry_pipeline(
+            &device,
+            &layout,
+            &geometry_shader,
+            (
+                geometry_bindings::VERTEX_ENTRY,
+                geometry_bindings::FRAGMENT_ENTRY,
+            ),
+            Vertex::LAYOUT,
             None,
-            &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState {
-                    color: weighted,
-                    alpha: weighted,
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            &[Some(color_target(format))],
         );
-        let spatial_pipeline = scene_pipeline(
-            geometry_bindings::SPATIAL_OPAQUE_ENTRY,
-            Some(depth_state(true)),
-            &color_target,
-        );
-        let translucent_pipeline = scene_pipeline(
-            geometry_bindings::TRANSLUCENT_ENTRY,
-            Some(depth_state(false)),
-            &transparency::targets(),
-        );
-        let transparency = transparency::Composite::new(&device, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Ika linear image"),
@@ -456,12 +427,12 @@ impl GpuRenderer {
             device,
             queue,
             format,
+            geometry_shader,
             pipeline,
-            backdrop_composite,
-            spatial_pipeline,
+            backdrop_composite: Default::default(),
+            spatial_pipeline: Default::default(),
             stroke_pipeline: None,
-            translucent_pipeline,
-            transparency,
+            transparency: Default::default(),
             materials,
             pixel_pipeline: std::cell::OnceCell::new(),
             scene_layout,
@@ -483,6 +454,45 @@ impl GpuRenderer {
             scratch: scratch::Scratch::default(),
             meshes: mesh::Renderer::new(),
         }
+    }
+
+    fn scene_pipeline(
+        &self,
+        entry: &str,
+        depth: Option<wgpu::DepthStencilState>,
+        targets: &[Option<wgpu::ColorTargetState>],
+    ) -> wgpu::RenderPipeline {
+        geometry_pipeline(
+            &self.device,
+            &self.pipeline_layout,
+            &self.geometry_shader,
+            (geometry_bindings::VERTEX_ENTRY, entry),
+            Vertex::LAYOUT,
+            depth,
+            targets,
+        )
+    }
+
+    fn backdrop_composite_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.backdrop_composite.get_or_init(|| {
+            let weighted = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                operation: wgpu::BlendOperation::Add,
+            };
+            self.scene_pipeline(
+                geometry_bindings::FRAGMENT_ENTRY,
+                None,
+                &[Some(wgpu::ColorTargetState {
+                    format: self.format,
+                    blend: Some(wgpu::BlendState {
+                        color: weighted,
+                        alpha: weighted,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            )
+        })
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -768,6 +778,13 @@ impl GpuRenderer {
             let depth = self
                 .scratch
                 .target(&self.device, self.format, depth_kind, pass.size, 0);
+            let spatial_pipeline = self.spatial_pipeline.get_or_init(|| {
+                self.scene_pipeline(
+                    geometry_bindings::SPATIAL_OPAQUE_ENTRY,
+                    Some(depth_state(true)),
+                    &[Some(color_target(self.format))],
+                )
+            });
             {
                 let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ika layer"),
@@ -801,7 +818,7 @@ impl GpuRenderer {
                 gpu_pass.set_scissor_rect(0, 0, width, height);
                 buffers.draw(
                     &mut gpu_pass,
-                    &self.spatial_pipeline,
+                    spatial_pipeline,
                     pass.draws
                         .iter()
                         .filter(|draw| draw.coverage() != Coverage::Translucent),
@@ -812,6 +829,16 @@ impl GpuRenderer {
                 );
             }
             if translucent {
+                let (pipeline, composite) = self.transparency.get_or_init(|| {
+                    (
+                        self.scene_pipeline(
+                            geometry_bindings::TRANSLUCENT_ENTRY,
+                            Some(depth_state(false)),
+                            &transparency::targets(),
+                        ),
+                        transparency::Composite::new(&self.device, self.format),
+                    )
+                });
                 let layer =
                     transparency::Layer::new(&self.scratch, &self.device, self.format, pass.size);
                 {
@@ -831,7 +858,7 @@ impl GpuRenderer {
                     gpu_pass.set_scissor_rect(0, 0, width, height);
                     buffers.draw(
                         &mut gpu_pass,
-                        &self.translucent_pipeline,
+                        pipeline,
                         pass.draws
                             .iter()
                             .filter(|draw| draw.coverage() != Coverage::Opaque),
@@ -839,7 +866,7 @@ impl GpuRenderer {
                         true,
                     );
                 }
-                self.transparency.draw(
+                composite.draw(
                     &self.device,
                     &mut encoder,
                     &layer,
