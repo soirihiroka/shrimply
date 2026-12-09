@@ -1077,30 +1077,46 @@ impl AudioDecoderSession {
     }
 
     fn decode_frames(&mut self, start_frame: u64, frame_count: usize) -> Result<Vec<f32>, String> {
-        if frame_count == 0 {
-            return Ok(Vec::new());
+        let mut samples = vec![0.; frame_count * CHANNELS];
+        self.decode_frames_into(start_frame, samples.as_chunks_mut::<CHANNELS>().0)?;
+        Ok(samples)
+    }
+
+    fn decode_frames_into(
+        &mut self,
+        start_frame: u64,
+        output: &mut [[f32; CHANNELS]],
+    ) -> Result<(), String> {
+        if output.is_empty() {
+            return Ok(());
         }
         if !self.can_read_or_decode_forward(start_frame) {
             self.seek(start_frame)?;
         }
 
-        let end_frame = start_frame.saturating_add(frame_count as u64);
-        self.decode_until(end_frame)?;
-
-        let mut output = vec![0.0; frame_count * CHANNELS];
+        let end_frame = start_frame.saturating_add(output.len() as u64);
+        if end_frame > self.buffer_end_frame() && !self.eof {
+            self.decode_until(end_frame)?;
+        }
         let buffer_end = self.buffer_end_frame();
-        for frame in start_frame..end_frame.min(buffer_end) {
-            if frame < self.buffer_start_frame {
-                continue;
-            }
+        let first = start_frame.max(self.buffer_start_frame);
+        let limit = end_frame.min(buffer_end);
+        if first >= limit {
+            output.fill([0.; CHANNELS]);
+        } else {
+            let written_start = (first - start_frame) as usize;
+            let written_end = (limit - start_frame) as usize;
+            output[..written_start].fill([0.; CHANNELS]);
+            output[written_end..].fill([0.; CHANNELS]);
+        }
+        for frame in first..limit {
             let source = frame.saturating_sub(self.buffer_start_frame) as usize * CHANNELS;
-            let destination = frame.saturating_sub(start_frame) as usize * CHANNELS;
-            output[destination] = self.samples.get(source).copied().unwrap_or(0.0);
-            output[destination + 1] = self.samples.get(source + 1).copied().unwrap_or(0.0);
+            output[(frame - start_frame) as usize] =
+                [self.samples[source], self.samples[source + 1]];
         }
 
         self.trim_before(start_frame.saturating_sub(BUFFER_LOOKBEHIND_FRAMES));
-        Ok(output)
+        Ok(())
     }
 
     fn decode_repeated_item_frames(
@@ -1117,35 +1133,14 @@ impl AudioDecoderSession {
                 .div_ceil(u128::from(speed_denominator)))
             .min(usize::MAX as u128) as usize;
             let timeline_start = time_from_sample_frame(timeline_start_frame, self.sample_rate);
-            let mut samples = vec![0.0; source_frames * CHANNELS];
-            let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
-            let mut cached_source = None;
-            let mut cached_samples = [0.0; CHANNELS];
-            for frame in 0..source_frames {
+            let delta_denominator = u64::from(self.sample_rate).saturating_mul(speed_numerator);
+            let samples = self.decode_sampled_item_frames(item, source_frames, |frame| {
                 let delta_numerator = (frame as u64).saturating_mul(speed_denominator);
-                let delta_denominator = u64::from(self.sample_rate).saturating_mul(speed_numerator);
-                let timeline = timeline_start.saturating_add(Time::from_fraction(
+                timeline_start.saturating_add(Time::from_fraction(
                     delta_numerator.min(i64::MAX as u64) as i64,
                     delta_denominator.min(i64::MAX as u64) as i64,
-                ));
-                let Some(source_time) = audio_source_time_at(item, timeline) else {
-                    continue;
-                };
-                if source_end_frame == 0 {
-                    continue;
-                }
-                let source_frame = source_time
-                    .as_sample_frame(self.sample_rate)
-                    .min(source_end_frame.saturating_sub(1));
-                if cached_source != Some(source_frame) {
-                    let frame_samples = self.decode_frames(source_frame, 1)?;
-                    cached_samples[0] = frame_samples.first().copied().unwrap_or(0.0);
-                    cached_samples[1] = frame_samples.get(1).copied().unwrap_or(0.0);
-                    cached_source = Some(source_frame);
-                }
-                let destination = frame * CHANNELS;
-                samples[destination..destination + CHANNELS].copy_from_slice(&cached_samples);
-            }
+                ))
+            })?;
             let processing_speed = if playback_speed_is_negative(playback_speed) {
                 -playback_speed
             } else {
@@ -1175,35 +1170,40 @@ impl AudioDecoderSession {
         timeline_start_frame: u64,
         frame_count: usize,
     ) -> Result<Vec<f32>, String> {
+        let sample_rate = self.sample_rate;
+        self.decode_sampled_item_frames(item, frame_count, |frame| {
+            time_from_sample_frame(
+                timeline_start_frame.saturating_add(frame as u64),
+                sample_rate,
+            )
+        })
+    }
+
+    fn decode_sampled_item_frames(
+        &mut self,
+        item: &AudioItem,
+        frame_count: usize,
+        position: impl Fn(usize) -> Time,
+    ) -> Result<Vec<f32>, String> {
         let mut output = vec![0.0; frame_count * CHANNELS];
-        if frame_count == 0 {
+        let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
+        if source_end_frame == 0 {
             return Ok(output);
         }
-        let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
         let mut cached_source = None;
-        let mut cached_samples = [0.0; CHANNELS];
-        for frame in 0..frame_count {
-            let timeline = time_from_sample_frame(
-                timeline_start_frame.saturating_add(frame as u64),
-                self.sample_rate,
-            );
-            let Some(source_time) = audio_source_time_at(item, timeline) else {
+        let mut cached_samples = [[0.0; CHANNELS]];
+        for (frame, samples) in output.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
+            let Some(source_time) = audio_source_time_at(item, position(frame)) else {
                 continue;
             };
-            if source_end_frame == 0 {
-                continue;
-            }
             let source_frame = source_time
                 .as_sample_frame(self.sample_rate)
                 .min(source_end_frame.saturating_sub(1));
             if cached_source != Some(source_frame) {
-                let samples = self.decode_frames(source_frame, 1)?;
-                cached_samples[0] = samples.first().copied().unwrap_or(0.0);
-                cached_samples[1] = samples.get(1).copied().unwrap_or(0.0);
+                self.decode_frames_into(source_frame, &mut cached_samples)?;
                 cached_source = Some(source_frame);
             }
-            let destination = frame * CHANNELS;
-            output[destination..destination + CHANNELS].copy_from_slice(&cached_samples);
+            *samples = cached_samples[0];
         }
         Ok(output)
     }
