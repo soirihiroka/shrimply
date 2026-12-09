@@ -71,8 +71,6 @@ pub fn settings_dialog(
     size: (i32, i32),
     page: &impl gtk::prelude::IsA<gtk::Widget>,
 ) -> (adw::Dialog, adw::HeaderBar) {
-    use adw::prelude::*;
-
     let header = adw::HeaderBar::new();
     let content = adw::ToolbarView::new();
     content.add_top_bar(&header);
