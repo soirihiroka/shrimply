@@ -35,7 +35,7 @@ jobs:
             gh run download "$run" -n shrimply-macos-arm64 -D "$directory"
             ditto -x -k "$directory/shrimply-macos-arm64.zip" "$directory"
           done
-      - name: Compare dual 1080p60 playback
+      - name: Compare dual video with native vector overlays
         run: |
           system_profiler SPDisplaysDataType
           bash .github/scripts/playback-benchmark.sh \
