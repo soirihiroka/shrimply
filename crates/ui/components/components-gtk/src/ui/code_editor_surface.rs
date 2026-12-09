@@ -9,7 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use shrimply_code_editor_ffi::copilot::{Inline, PropertyExpression};
+use shrimply_code_editor_ffi::copilot::Inline;
 use std::time::Duration;
 
 fn modifiers(state: gdk::ModifierType) -> Modifiers {
@@ -69,9 +69,9 @@ pub fn code_editor_surface(
     changed: Rc<dyn Fn(String)>,
     committed: Rc<dyn Fn()>,
     height: i32,
-    copilot: Option<PropertyExpression>,
+    copilot: Option<Inline>,
 ) -> gtk::GLArea {
-    let inline = copilot.map(|context| Rc::new(RefCell::new(Inline::new(context))));
+    let inline = copilot.map(|inline| Rc::new(RefCell::new(inline)));
     let area = gtk::GLArea::builder()
         .auto_render(false)
         .focusable(true)
