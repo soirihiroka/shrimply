@@ -1,8 +1,10 @@
 use crate::{
     Frame, gl_loader,
     preferences::store::{PreviewDownsampleMethod, PreviewUpsampleMethod},
+    scopes::{Pane, Viewport},
 };
 use ika::draw::Corners;
+use ika::gpu::audio_scope::AudioScope;
 use ika_video_render::preview::{Composition, ImageSampling, WaveformInput};
 use panko::{Affine2, Color, IVec2, Vec2};
 use shrimply_preview_interaction_nori::surface::{
@@ -12,7 +14,6 @@ use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 use shrimply_project_document::project::ItemAddress;
 
 pub use ika_video_render::opengl::Presenter;
-pub use ika_video_render::preview::WaveformMode;
 
 pub fn presenter() -> Result<Presenter, String> {
     Presenter::new(gl_loader::context(), gl_loader::proc_address)
@@ -28,11 +29,17 @@ pub struct Appearance {
     pub downsample_method: PreviewDownsampleMethod,
 }
 
-pub struct VideoRenderer(Option<(Composition, Presenter)>);
+pub struct VideoRenderer {
+    video: Option<(Composition, Presenter)>,
+    audio_scope: Option<AudioScope>,
+}
 
 impl VideoRenderer {
     pub fn new() -> Result<Self, String> {
-        Ok(Self(Some((Composition::new()?, presenter()?))))
+        Ok(Self {
+            video: Some((Composition::new()?, presenter()?)),
+            audio_scope: None,
+        })
     }
 
     pub fn render(
@@ -43,7 +50,7 @@ impl VideoRenderer {
         appearance: Appearance,
         draw_overlay: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
-        let (composition, presenter) = self.0.as_mut().ok_or("Preview display was closed")?;
+        let (composition, presenter) = self.video.as_mut().ok_or("Preview display was closed")?;
         let sampling = frame.map(|frame| {
             video_sampling(
                 appearance.content_rect.size(),
@@ -87,7 +94,8 @@ impl VideoRenderer {
     }
 
     pub fn destroy(&mut self) {
-        if let Some((_composition, presenter)) = self.0.take() {
+        self.audio_scope = None;
+        if let Some((_composition, presenter)) = self.video.take() {
             presenter.destroy();
         }
     }
@@ -95,12 +103,18 @@ impl VideoRenderer {
     pub fn render_scope(
         &mut self,
         presenter: &mut Presenter,
-        size: [u32; 2],
+        viewport: Viewport,
         frame: Option<&Frame>,
         target: Option<&ItemAddress>,
-        mode: WaveformMode,
+        pane: &Pane,
     ) -> Result<(), String> {
-        let (composition, _) = self.0.as_mut().ok_or("Preview display was closed")?;
+        let (composition, _) = self.video.as_mut().ok_or("Preview display was closed")?;
+        let Some(mode) = pane.menu().1.rgb() else {
+            let (device, queue) = composition.gpu();
+            let canvas = pane.canvas(viewport, &mut self.audio_scope, device, queue)?;
+            return presenter
+                .present(&composition.render_scope_canvas(&canvas, viewport.background())?);
+        };
         let input = frame.and_then(|frame| frame.scope_source(target)).map_or(
             WaveformInput::Empty,
             |(buffer, size)| {
@@ -111,6 +125,6 @@ impl VideoRenderer {
                 }
             },
         );
-        presenter.present(&composition.waveform(size, input, mode)?)
+        presenter.present(&composition.waveform(viewport.size, input, mode)?)
     }
 }

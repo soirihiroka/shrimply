@@ -162,18 +162,16 @@ private:
 
 class ScopeSurface : public QQuickFramebufferObject {
     Q_OBJECT
-    Q_PROPERTY(bool parade MEMBER parade_ NOTIFY modeChanged)
 
 public:
     explicit ScopeSurface(QQuickItem *parent = nullptr);
     Renderer *createRenderer() const override;
-    bool parade() const { return parade_; }
+    Q_INVOKABLE QVariantList menuEntries() const;
+    Q_INVOKABLE void selectMode(int tag);
+    Q_INVOKABLE void toggleElement(float y);
 
-signals:
-    void modeChanged();
-
-private:
-    bool parade_ = false;
+protected:
+    void wheelEvent(QWheelEvent *event) override;
 };
 
 class AudioMeterSurface : public QQuickFramebufferObject {

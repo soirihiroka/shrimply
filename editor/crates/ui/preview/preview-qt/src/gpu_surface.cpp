@@ -76,7 +76,9 @@ extern "C" bool shrimply_qt_render_preview(std::uint32_t width, std::uint32_t he
                                             float blue, float alpha, bool dark,
                                             bool fullscreen, bool scopes_visible);
 extern "C" bool shrimply_qt_render_scope(std::uint32_t width, std::uint32_t height,
-                                         bool parade);
+                                         float scale, bool dark);
+extern "C" void shrimply_qt_select_scope(std::int32_t tag);
+extern "C" bool shrimply_qt_scope_input(float offset, float height, bool click, bool lines);
 extern "C" bool shrimply_qt_scope_needs_render();
 extern "C" bool shrimply_qt_render_audio_meter(std::uint32_t width, std::uint32_t height,
                                                 float scale, bool dark);
@@ -444,17 +446,19 @@ public:
         const QSize size = framebufferObject()->size();
         const ShrimplyPlatformPalette palette = platform_palette();
         shrimply_qt_set_platform_palette(&palette);
+        const bool dark = dark_palette();
         if (!shrimply_qt_render_preview(
                 static_cast<std::uint32_t>(size.width()),
                 static_cast<std::uint32_t>(size.height()), scale_,
                 palette.window_bg.red, palette.window_bg.green, palette.window_bg.blue,
-                palette.window_bg.alpha, dark_palette(), fullscreen_, scopes_visible_)) {
+                palette.window_bg.alpha, dark, fullscreen_, scopes_visible_)) {
             qFatal("Shrimply could not draw the preview");
         }
         QQuickOpenGLUtils::resetOpenGLState();
-        if (scopes_ && scopes_visible_ && shrimply_qt_scope_needs_render()) {
+        if (scopes_ && scopes_visible_ && (scope_dark_ != dark || shrimply_qt_scope_needs_render())) {
             scopes_->update();
         }
+        scope_dark_ = dark;
         const auto text = shrimply_qt_preview_text_state();
         if (surface_ && text != text_state_) {
             text_state_ = text;
@@ -470,6 +474,7 @@ private:
     float scale_ = 1.0f;
     bool fullscreen_ = false;
     bool scopes_visible_ = false;
+    bool scope_dark_ = false;
 };
 
 class ScopeRenderer final : public QQuickFramebufferObject::Renderer {
@@ -479,19 +484,19 @@ public:
     }
 
     void synchronize(QQuickFramebufferObject *item) override {
-        parade_ = static_cast<shrimply::ScopeSurface *>(item)->parade();
+        scale_ = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0f;
     }
 
     void render() override {
         const QSize size = framebufferObject()->size();
-        if (!shrimply_qt_render_scope(size.width(), size.height(), parade_)) {
-            qFatal("Shrimply could not draw the color scopes");
+        if (!shrimply_qt_render_scope(size.width(), size.height(), scale_, dark_palette())) {
+            qFatal("Shrimply could not draw the scopes");
         }
         QQuickOpenGLUtils::resetOpenGLState();
     }
 
 private:
-    bool parade_ = false;
+    float scale_ = 1.0f;
 };
 
 class AudioMeterRenderer final : public QQuickFramebufferObject::Renderer {
@@ -1352,11 +1357,41 @@ void PreviewSurface::mouseUngrabEvent() {
 
 ScopeSurface::ScopeSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     setMirrorVertically(true);
-    connect(this, &ScopeSurface::modeChanged, this, [this] { update(); });
 }
 
 QQuickFramebufferObject::Renderer *ScopeSurface::createRenderer() const {
     return new ScopeRenderer();
+}
+
+QVariantList ScopeSurface::menuEntries() const {
+    QVariantList entries;
+    for (const auto &mode : scope_menu()) {
+        entries.append(QVariantMap{
+            {QStringLiteral("label"), QString::fromUtf8(mode.label.data(), static_cast<qsizetype>(mode.label.size()))},
+            {QStringLiteral("tag"), mode.tag},
+            {QStringLiteral("checked"), mode.checked},
+        });
+    }
+    return entries;
+}
+
+void ScopeSurface::selectMode(int tag) {
+    shrimply_qt_select_scope(tag);
+    update();
+}
+
+void ScopeSurface::toggleElement(float y) {
+    if (shrimply_qt_scope_input(y, height(), true, false)) update();
+}
+
+void ScopeSurface::wheelEvent(QWheelEvent *event) {
+    constexpr float wheel_angle_per_step = 120.0f;
+    const bool lines = event->pixelDelta().isNull();
+    const float offset = lines ? -event->angleDelta().y() / wheel_angle_per_step
+                               : -event->pixelDelta().y();
+    const bool handled = shrimply_qt_scope_input(offset, height(), false, lines);
+    event->setAccepted(handled);
+    if (handled) update();
 }
 
 AudioMeterSurface::AudioMeterSurface(QQuickItem *parent) : QQuickFramebufferObject(parent) {

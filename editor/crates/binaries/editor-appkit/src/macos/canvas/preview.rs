@@ -123,6 +123,15 @@ impl Drop for State {
 }
 
 impl CanvasView {
+    pub(in crate::macos) fn scope_sources(
+        &self,
+    ) -> Option<std::sync::Arc<shrimply_visual_core::ebi::inspection::FrameSources>> {
+        match &*self.ivars().content.borrow() {
+            Content::Preview(preview) => preview.presenter.ebi_sources().cloned(),
+            _ => None,
+        }
+    }
+
     pub(in crate::macos) fn scope_texture(
         &self,
         visible: bool,

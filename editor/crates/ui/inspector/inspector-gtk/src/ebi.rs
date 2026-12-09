@@ -2,7 +2,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use shrimply_code_editor_ffi::{Editor, copilot::Inline};
 use shrimply_components_gtk::{canvas::TimelineRenderer, tr, ui::code_editor_surface};
-use shrimply_components_nori::canvas::{Color, FontId, Rect, TimelinePainter, UVec2, vec2};
+use shrimply_components_nori::{
+    canvas::{Color, Rect, TimelinePainter, UVec2},
+    tree::{ROW_HEIGHT, Row as NoriRow},
+};
 use shrimply_inspector_core::{
     InspectorTarget,
     list::InspectorListState,
@@ -207,7 +210,7 @@ fn status(text: &str) -> gtk::Label {
         .build()
 }
 
-const ROW: i32 = 26;
+const ROW: i32 = ROW_HEIGHT as i32;
 const MAX_ROWS: i32 = 13;
 
 struct Row {
@@ -469,31 +472,11 @@ fn draw_tree(
         let y = index as f64 * row_height - offset;
         let bounds = Rect::from_xywh(0.0, y as f32, width, ROW as f32);
         let hovered = hover.is_some_and(|hover| (y..y + row_height).contains(&hover));
-        let row = nori::button::Button::default().draw(
-            nori::button::Config::new(bounds, foreground)
-                .style(nori::button::Style::Flat)
-                .interaction(hovered, false),
-        );
-        painter.canvas().rounded_rect(row.background);
-        let x = (entry.depth as f32 * 14.0 + 5.0).min((width - 40.0).max(0.0));
-        if !node.children.is_empty() {
-            let center = vec2(x + 6.0, y as f32 + ROW as f32 / 2.0);
-            let direction = if entry.expanded {
-                [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]
-            } else {
-                [vec2(-2.0, -4.0), vec2(-2.0, 4.0), vec2(3.0, 0.0)]
-            };
-            painter.convex_polygon(
-                &direction.map(|point| center + point),
-                foreground,
-                shrimply_components_nori::canvas::Stroke::none(),
-            );
+        NoriRow {
+            label: &entry.label(),
+            depth: entry.depth,
+            expanded: (!node.children.is_empty()).then_some(entry.expanded),
         }
-        painter.system_text_ellipsized(
-            Rect::from_xywh(x + 16.0, y as f32, (width - x - 20.0).max(0.0), ROW as f32),
-            entry.label(),
-            FontId::proportional(12.0),
-            foreground,
-        );
+        .draw(painter, bounds, foreground, hovered);
     }
 }

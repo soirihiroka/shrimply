@@ -5,6 +5,7 @@ use shrimply_preview_provider_nori::{
     Cursor, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerInput,
     PointerSample, PointerTool, PreviewResponse,
 };
+use shrimply_preview_runtime::scopes::{Mode, Pane, Viewport};
 use shrimply_preview_runtime::surface::{Clock, Configuration, Surface};
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use std::cell::Cell;
@@ -22,6 +23,8 @@ pub struct ToolkitPreview {
     frame: Option<CompositedVideoFrame>,
     fullscreen: bool,
     scopes_visible: bool,
+    scopes: Pane,
+    scopes_changed: bool,
     provider_invalidated: Rc<Cell<bool>>,
 }
 
@@ -68,6 +71,8 @@ impl ToolkitPreview {
             frame: None,
             fullscreen: false,
             scopes_visible: false,
+            scopes: Pane::default(),
+            scopes_changed: false,
             provider_invalidated,
         })
     }
@@ -130,6 +135,9 @@ impl ToolkitPreview {
             self.scopes_visible = scopes_visible;
             self.media
                 .sync_scope_selection(scopes_visible.then_some(&self.selection_state));
+            if !scopes_visible {
+                self.scopes.suspend();
+            }
         }
         self.prepare_invalidation();
         let background_color =
@@ -142,6 +150,9 @@ impl ToolkitPreview {
             Some(VideoEvent::Clear { .. }) => self.frame = None,
             Some(_) => unreachable!(),
             None => {}
+        }
+        if scopes_visible {
+            self.sync_scopes();
         }
         if self.renderer.is_none() {
             self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
@@ -249,28 +260,63 @@ impl ToolkitPreview {
         self.renderer = None;
     }
 
-    pub(crate) fn scope_needs_render(&self) -> bool {
-        self.renderer.as_ref().is_none_or(|renderer| {
-            renderer.scope_needs_render(self.frame.as_ref(), self.media.scope_target().as_deref())
-        })
+    fn sync_scopes(&mut self) {
+        self.scopes_changed |= self.scopes.sync(
+            &self.project.borrow(),
+            &self.selection_state,
+            player_state::snapshot(&self.player_state),
+            self.frame.as_ref().map(|frame| frame.ebi_sources.as_ref()),
+        );
     }
 
-    pub(crate) fn render_scope(
+    pub(crate) fn scope_menu(
         &mut self,
-        size: [u32; 2],
-        mode: shrimply_preview_runtime::renderer::WaveformMode,
-    ) -> Result<(), String> {
+    ) -> (Option<shrimply_preview_runtime::scopes::Context>, Mode) {
+        self.sync_scopes();
+        self.scopes.menu()
+    }
+
+    pub(crate) fn select_scope(&mut self, mode: Mode) {
+        self.scopes.select(mode);
+        self.scopes_changed = true;
+    }
+
+    pub(crate) fn scope_input(&mut self, offset: f32, height: f32, click: bool) -> bool {
+        let handled = if click {
+            self.scopes.toggle(offset, height)
+        } else {
+            self.scopes.scroll(offset, height)
+        };
+        self.scopes_changed |= handled;
+        handled
+    }
+
+    pub(crate) fn scope_needs_render(&self) -> bool {
+        self.scopes_changed
+            || self.scopes.pending()
+            || self.scopes.menu().1.rgb().is_some()
+                && self.renderer.as_ref().is_none_or(|renderer| {
+                    renderer.scope_needs_render(
+                        self.frame.as_ref(),
+                        self.media.scope_target().as_deref(),
+                    )
+                })
+    }
+
+    pub(crate) fn render_scope(&mut self, viewport: Viewport) -> Result<(), String> {
         if self.renderer.is_none() {
             self.renderer = Some(renderer::ToolkitPreviewRenderer::new()?);
         }
+        self.sync_scopes();
+        self.scopes_changed = false;
         self.renderer
             .as_mut()
             .expect("initialized Qt preview renderer")
             .render_scope(
-                size,
+                viewport,
                 self.frame.as_ref(),
                 self.media.scope_target().as_deref(),
-                mode,
+                &self.scopes,
             )
     }
 

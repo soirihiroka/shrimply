@@ -8,6 +8,7 @@ mod effects;
 pub mod modifier_cache;
 mod opus_cache;
 pub mod pneuma;
+pub mod spectrogram;
 pub mod streaming;
 pub mod waveform;
 

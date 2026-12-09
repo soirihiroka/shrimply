@@ -32,7 +32,6 @@ DesktopWindow {
     readonly property bool timelineVisible: backend.timelineVisible
     property bool fullscreenPreview: false
     property bool scopesVisible: false
-    property bool rgbParade: false
     property int visibilityBeforeFullscreen: Window.Windowed
     property string destinationTitle
     property string destinationName
@@ -938,10 +937,10 @@ DesktopWindow {
                                 id: scopeSurface
                                 width: scopeSplit.stacked || scopeSplit.progress === 1 ? scopePane.width : scopeSplit.openExtent
                                 height: !scopeSplit.stacked || scopeSplit.progress === 1 ? scopePane.height : scopeSplit.openExtent
-                                parade: window.rgbParade
                             }
 
                             function openMenu(point, touch) {
+                                scopeMenu.entries = scopeSurface.menuEntries()
                                 scopeMenuAnchor.x = point.x
                                 scopeMenuAnchor.y = point.y
                                 scopeMenu.presentForInput(scopeMenuAnchor, touch)
@@ -952,26 +951,27 @@ DesktopWindow {
                                 onTapped: function(point) { scopePane.openMenu(point.position, false) }
                             }
                             TapHandler {
+                                onTapped: function(point) { scopeSurface.toggleElement(point.position.y) }
                                 onLongPressed: scopePane.openMenu(point.position, point.device.type !== PointerDevice.Mouse)
                             }
                             Item { id: scopeMenuAnchor; width: 1; height: 1; visible: false }
                             ButtonGroup { id: scopeModes }
                             AdaptiveMenu {
                                 id: scopeMenu
+                                property var entries: []
                                 pointerPopupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Window
-                                MenuItem {
-                                    text: backend.translate("Waveform")
-                                    checkable: true
-                                    checked: !window.rgbParade
-                                    ButtonGroup.group: scopeModes
-                                    onTriggered: window.rgbParade = false
-                                }
-                                MenuItem {
-                                    text: backend.translate("RGB Parade")
-                                    checkable: true
-                                    checked: window.rgbParade
-                                    ButtonGroup.group: scopeModes
-                                    onTriggered: window.rgbParade = true
+                                Instantiator {
+                                    model: scopeMenu.entries
+                                    delegate: MenuItem {
+                                        required property var modelData
+                                        text: modelData.label
+                                        checkable: true
+                                        checked: modelData.checked
+                                        ButtonGroup.group: scopeModes
+                                        onTriggered: scopeSurface.selectMode(modelData.tag)
+                                    }
+                                    onObjectAdded: (index, object) => scopeMenu.insertItem(index, object)
+                                    onObjectRemoved: (index, object) => scopeMenu.takeItem(index)
                                 }
                             }
                         }

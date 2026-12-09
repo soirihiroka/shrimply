@@ -1,5 +1,6 @@
 //! Event-driven rendered-item inspection. The UI submits clicks; this worker owns the inspection cache.
 use ebi_core::Fraction;
+pub use ebi_runtime::ebi_render::RenderedElement;
 use ebi_runtime::{
     Observation,
     ebi_lang::{Prepared, SourceLocation},
@@ -27,11 +28,22 @@ pub struct FrameSource {
 pub struct FrameSources {
     sources: std::collections::HashMap<ItemAddress, Arc<FrameSource>>,
     ambiguous: std::collections::HashSet<ItemAddress>,
+    element_tree: Option<(ItemAddress, Arc<[RenderedElement]>)>,
 }
 impl FrameSources {
     pub fn get(&self, address: &ItemAddress) -> Option<&Arc<FrameSource>> {
         self.sources.get(address)
     }
+
+    pub fn element_tree(&self, address: &ItemAddress) -> Option<&Arc<[RenderedElement]>> {
+        let (target, tree) = self.element_tree.as_ref()?;
+        (target == address && self.sources.contains_key(address)).then_some(tree)
+    }
+
+    pub fn set_element_tree(&mut self, address: ItemAddress, tree: Arc<[RenderedElement]>) {
+        self.element_tree = Some((address, tree));
+    }
+
     /// Preserve repeated identical samples; omit an instance if it drew conflicting samples.
     pub fn insert(&mut self, address: ItemAddress, source: Arc<FrameSource>) {
         if self.ambiguous.contains(&address) {

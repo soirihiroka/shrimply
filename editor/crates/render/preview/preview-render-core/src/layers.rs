@@ -419,6 +419,12 @@ impl Scene {
                         shrimply_visual_core::ebi::Status::Failed(frame)
                         | shrimply_visual_core::ebi::Status::Ready(frame) => frame,
                     };
+                    if self.scope_target.as_deref() == Some(&address)
+                        && self.ebi_sources.get(&address).is_some()
+                    {
+                        self.ebi_sources
+                            .set_element_tree(address.clone(), frame.element_tree());
+                    }
                     let width = frame.width;
                     let height = frame.height;
                     let matrix = transform.matrix();

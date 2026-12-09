@@ -10,6 +10,7 @@ mod layers;
 pub mod math;
 mod media;
 pub mod playback;
+pub mod scopes;
 pub mod worker;
 pub use worker::ProjectInvalidation;
 

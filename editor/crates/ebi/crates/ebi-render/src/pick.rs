@@ -1,10 +1,11 @@
 //! Hit-test the same tessellated commands passed to WebGPU.
 use crate::{
-    Options, Renderer, Scene,
+    Options, Recording, Renderer, Scene,
     draw::{Command, Image, Primitive},
 };
 use ebi_core::Fraction;
 use panko::Vec2;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -19,6 +20,74 @@ pub struct Hit {
 impl Hit {
     pub(crate) fn bytes(&self) -> usize {
         self.id.len() + self.ancestors.iter().map(String::len).sum::<usize>()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RenderedElement {
+    pub id: String,
+    pub kind: Option<&'static str>,
+    pub depth: usize,
+}
+
+impl Recording {
+    /// Elements submitted for drawing, with each ancestor listed before its children.
+    pub fn element_tree(&self) -> Arc<[RenderedElement]> {
+        self.element_tree
+            .get_or_init(|| {
+                #[derive(Default)]
+                struct Node<'a> {
+                    id: &'a str,
+                    kind: Option<&'static str>,
+                    children: Vec<usize>,
+                }
+
+                fn visit<'a>(commands: &'a [Command], emit: &mut impl FnMut(&'a Hit)) {
+                    for command in commands {
+                        match command {
+                            Command::Draw(draw) => {
+                                if let Some(hit) = draw.hit.as_deref() {
+                                    emit(hit);
+                                }
+                            }
+                            Command::Canvas { hit, .. } | Command::Mesh(_, _, hit) => emit(hit),
+                            Command::Layer { commands, .. } => visit(commands, emit),
+                            Command::Replay(recording) => visit(&recording.commands, emit),
+                        }
+                    }
+                }
+
+                fn flatten(nodes: &[Node<'_>], parent: usize, depth: usize, out: &mut Vec<RenderedElement>) {
+                    for &index in &nodes[parent].children {
+                        let node = &nodes[index];
+                        out.push(RenderedElement {
+                            id: node.id.to_owned(),
+                            kind: node.kind,
+                            depth,
+                        });
+                        flatten(nodes, index, depth + 1, out);
+                    }
+                }
+
+                let mut nodes = vec![Node::default()];
+                let mut indices = HashMap::new();
+                visit(&self.commands, &mut |hit| {
+                    let mut parent = 0;
+                    for id in hit.ancestors.iter().chain(std::iter::once(&hit.id)) {
+                        parent = *indices.entry((parent, id.as_str())).or_insert_with(|| {
+                            let index = nodes.len();
+                            nodes[parent].children.push(index);
+                            nodes.push(Node { id, ..Default::default() });
+                            index
+                        });
+                    }
+                    nodes[parent].kind = Some(hit.kind);
+                });
+                let mut elements = Vec::with_capacity(nodes.len() - 1);
+                flatten(&nodes, 0, 0, &mut elements);
+                elements.into()
+            })
+            .clone()
     }
 }
 

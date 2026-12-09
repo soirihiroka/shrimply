@@ -126,6 +126,10 @@ pub struct Composition {
 }
 
 impl Composition {
+    pub fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
+
     pub fn new() -> Result<Self, String> {
         let native = Renderer::new()?;
         let (device, queue) = shrimply_gpu_vulkan::device_for_uuid(native.device_uuid())?;
@@ -164,6 +168,14 @@ impl Composition {
 
     pub fn render_canvas(&mut self, canvas: &Canvas, clear: Color) -> Result<DisplayFrame, String> {
         self.present_canvas(canvas, clear, false)
+    }
+
+    pub fn render_scope_canvas(
+        &mut self,
+        canvas: &Canvas,
+        clear: Color,
+    ) -> Result<DisplayFrame, String> {
+        self.present_canvas(canvas, clear, true)
     }
 
     pub fn waveform(

@@ -541,20 +541,30 @@ impl Renderer {
     pub unsafe fn dispatch_batch<'a>(
         &mut self,
         stages: impl IntoIterator<Item = &'a Arguments>,
-        mut resources: Vec<Buffer>,
+        resources: Vec<Buffer>,
         extent: [usize; 3],
     ) -> Result<Submission, String> {
-        if extent.contains(&0) {
-            return Err("Metal dispatch dimensions must be nonzero".into());
+        unsafe {
+            self.dispatch_batch_extents(stages.into_iter().map(|stage| (stage, extent)), resources)
         }
-        let stages: Vec<&Arguments> = stages.into_iter().collect();
-        if stages.is_empty() {
-            return Err("Metal compute batch is empty".into());
-        }
+    }
+
+    /// Encode dependent compute stages with independent dimensions.
+    /// # Safety
+    /// Every GPU address in the stages must reference a retained buffer in `resources`.
+    pub unsafe fn dispatch_batch_extents<'a>(
+        &mut self,
+        stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
+        mut resources: Vec<Buffer>,
+    ) -> Result<Submission, String> {
         // Prepare all argument buffers and pipelines before opening the encoder
         // so an early `?` can never drop an unended MTLComputeCommandEncoder.
-        let mut prepared = Vec::with_capacity(stages.len());
-        for stage in stages {
+        let stages = stages.into_iter();
+        let mut prepared = Vec::with_capacity(stages.size_hint().0);
+        for (stage, extent) in stages {
+            if extent.contains(&0) {
+                return Err("Metal dispatch dimensions must be nonzero".into());
+            }
             let argument_buffer = self.upload(&stage.bytes)?;
             let kernel = self.kernel(stage.layout.name)?;
             prepared.push((
@@ -562,7 +572,11 @@ impl Renderer {
                 kernel.pipeline.clone(),
                 kernel.binding,
                 kernel.layout.group,
+                extent,
             ));
+        }
+        if prepared.is_empty() {
+            return Err("Metal compute batch is empty".into());
         }
         let command = self
             .context
@@ -577,7 +591,7 @@ impl Renderer {
                 ProtocolObject::from_ref(&**buffer.metal());
             encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
         }
-        for (index, (argument_buffer, pipeline, binding, [x, y, z])) in
+        for (index, (argument_buffer, pipeline, binding, [x, y, z], extent)) in
             prepared.into_iter().enumerate()
         {
             if index > 0 {
