@@ -456,18 +456,6 @@ define_class!(
                 println!("Editor window dragged Scopes {before:.1}pt -> {after:.1}pt, stacked={stacked}");
             };
             if timer.userInfo().is_none() {
-                window.setContentSize(NSSize::new(1340.0, 800.0));
-                window.contentView().unwrap().layoutSubtreeIfNeeded();
-                layout.scopes.toggle();
-                check(1340.0, false);
-                window.setContentSize(NSSize::new(900.0, 800.0));
-                unsafe {
-                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                        0.8, self, sel!(verifyScopeDivider:), Some(self), false,
-                    );
-                }
-            } else {
-                check(900.0, true);
                 self.show_project_settings();
                 let wait = || objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(
                     &objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.75)
@@ -477,7 +465,7 @@ define_class!(
                 let content = sheet.contentView().unwrap();
                 fn find<T: objc2::DowncastTarget>(view: &NSView) -> Option<objc2::rc::Retained<T>> {
                     if let Some(view) = view.downcast_ref::<T>() {
-                        return Some(view.into());
+                        return Some(objc2::Message::retain(view));
                     }
                     view.subviews().iter().find_map(|child| find(&child))
                 }
@@ -501,6 +489,18 @@ define_class!(
                 wait();
                 screenshot("actual-project-info");
                 window.endSheet(&sheet);
+                window.setContentSize(NSSize::new(1340.0, 800.0));
+                window.contentView().unwrap().layoutSubtreeIfNeeded();
+                layout.scopes.toggle();
+                check(1340.0, false);
+                window.setContentSize(NSSize::new(900.0, 800.0));
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                        0.8, self, sel!(verifyScopeDivider:), Some(self), false,
+                    );
+                }
+            } else {
+                check(900.0, true);
                 window.performClose(None);
                 std::process::exit(0);
             }
