@@ -37,9 +37,9 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 if (Test-Path $archive) { Remove-Item -Force $archive }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-$source = Join-Path $release "shrimply.exe"
+$source = Join-Path $release "shrimply-nori.exe"
 if (!(Test-Path $source)) { throw "Missing release executable: $source" }
-Copy-Item $source $stage
+Copy-Item $source (Join-Path $stage "shrimply.exe")
 $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source -Parent) -Parent
 Push-Location (Join-Path $root "vendor/nonfree-codec")
 try {
@@ -50,19 +50,6 @@ try {
 }
 Copy-Item (Join-Path $root "target/nonfree-codec/shrimply-red-worker.exe") $stage
 Copy-Item (Join-Path $root "target/nonfree-codec/shrimply-braw-worker.exe") $stage
-foreach ($qmlDir in @(
-    "editor/crates/binaries/launcher-qt/qml"
-    "editor/crates/binaries/editor-qt/qml"
-    "editor/crates/ui/components/components-qt/qml"
-    "editor/crates/ui/export/export-qt/qml"
-    "editor/crates/ui/inspector/inspector-qt/qml"
-    "editor/crates/ui/preferences/preferences-qt/qml"
-)) {
-    $qmlPath = Join-Path $root $qmlDir
-    & windeployqt.exe --release --include-plugins "qgif,qsvg" --qmldir $qmlPath (Join-Path $stage "shrimply.exe")
-    if ($LASTEXITCODE -ne 0) { throw "windeployqt failed while scanning $qmlPath" }
-}
-
 if (!(Test-Path $vcpkgBin)) { throw "Missing vcpkg runtime directory: $vcpkgBin" }
 foreach ($name in $ffmpegDlls) {
     if (!(Test-Path (Join-Path $vcpkgBin $name))) {

@@ -8,6 +8,8 @@ pub mod button;
 pub mod input;
 #[cfg(feature = "widgets")]
 mod math;
+#[cfg(feature = "widgets")]
+pub mod navigation;
 pub mod overlay;
 #[cfg(feature = "widgets")]
 pub mod scrollbar;
@@ -53,3 +55,9 @@ fn thumb(track: f64, viewport: f64, range: f64, value: f64, minimum: f64) -> (f6
     };
     (offset, length)
 }
+
+#[cfg(feature = "widgets")]
+pub mod split;
+
+#[cfg(feature = "widgets")]
+pub mod virtual_list;

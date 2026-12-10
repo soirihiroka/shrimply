@@ -8,7 +8,7 @@ audio engine, Pango/Cairo, shared Rust vision, Poppler, and Vulkan compositor cr
 excluding GTK and CUDA host code. Video export uses the shared export pipeline.
 
 The Rust `shrimply-timeline-nori::scene::Scene` owns the same timeline drawing,
-selection, editing, media jobs and input behavior as GTK, AppKit and Qt. Compose owns
+selection, editing, media jobs and input behavior as GTK, AppKit and Nori. Compose owns
 Android's native launcher, header, transport, menus, and adaptive panes.
 
 ## Build
@@ -91,7 +91,7 @@ destruction acknowledge completion before the native window is released.
 Pending UI snapshots and watch notifications are coalesced. The worker waits
 on its mailbox when state is unchanged. Waveform, beat and performance
 completion wake the worker. Animation and active jobs use
-bounded timers. Touchscreen contacts on Android, GTK, AppKit and Qt enter the
+bounded timers. Touchscreen contacts on Android, GTK, AppKit and Nori enter the
 same input recognizer. A direct drag moves an item; two contacts pan and pinch
 the timeline. Native mouse and keyboard events enter the existing Scene input
 and key bindings. The left rail uses the GTK tool descriptions, preferences and

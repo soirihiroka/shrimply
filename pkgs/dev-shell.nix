@@ -23,7 +23,6 @@
   pipewire,
   poppler_gi,
   python3,
-  qt6,
   ripgrep,
   rustToolchain,
   shrimply-slang,
@@ -33,17 +32,8 @@
   vte-gtk4,
   vulkan-headers,
   vulkan-loader,
-  withQt ? true,
   zlib,
 }:
-let
-  qtEnv = qt6.env "shrimply-qt" [
-    qt6.qtbase
-    qt6.qtdeclarative
-    qt6.qtwayland
-  ];
-  qtPackages = lib.optional withQt qtEnv;
-in
 mkShell {
   packages = [
     rustToolchain
@@ -75,7 +65,7 @@ mkShell {
     vte-gtk4
     vulkan-headers
     vulkan-loader
-  ] ++ qtPackages;
+  ];
 
   CARGO = "cargo";
   RUSTC = "rustc";
@@ -84,7 +74,6 @@ mkShell {
   NIX_CC_USE_RESPONSE_FILE = "1";
   NIX_LDFLAGS = "-L${shrimply-slang}/lib";
   PKG_CONFIG = "pkg-config";
-  QT_QMAKE = lib.optionalString withQt "${qtEnv}/bin/qmake";
   SLANG_INCLUDE_DIR = "${shrimply-slang}/include";
   SLANG_LIBRARY_DIR = "${shrimply-slang}/lib";
 
@@ -99,7 +88,7 @@ mkShell {
         shrimply-oidn
         libglvnd
         vulkan-loader
-      ] ++ qtPackages)
+      ])
     }:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   '';
 }

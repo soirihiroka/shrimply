@@ -85,6 +85,7 @@ internal fun iconVector(name: String): ImageVector = bundledIconCache.computeIfA
 
 internal object NativeLayout {
     init { System.loadLibrary("shrimply_android") }
+    external fun noriTheme(id: String, dark: Boolean): FloatArray
     external fun panelDividerWidth(): Float
     external fun menuUsesBottomSheet(inputSource: String): Boolean
     external fun compactControls(width: Float, height: Float): Boolean

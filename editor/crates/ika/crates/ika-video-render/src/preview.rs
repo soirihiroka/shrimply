@@ -117,7 +117,7 @@ pub struct Composition {
     native: Renderer,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    canvas: GpuRenderer,
+    canvas: Option<GpuRenderer>,
     mipmaps: Option<Mipmaps>,
     video: Option<VideoImage>,
     output: Option<SharedImage>,
@@ -130,16 +130,19 @@ impl Composition {
         (&self.device, &self.queue)
     }
 
+    pub fn device_uuid(&self) -> [u8; 16] {
+        self.native.device_uuid()
+    }
+
     pub fn new() -> Result<Self, String> {
         let native = Renderer::new()?;
         let (device, queue) = shrimply_gpu_vulkan::device_for_uuid(native.device_uuid())?;
         ika_wgpu::scene::set_shared_device(device.clone(), queue.clone());
-        let canvas = GpuRenderer::new(device.clone(), queue.clone(), RGBA);
         Ok(Self {
             native,
             device,
             queue,
-            canvas,
+            canvas: None,
             mipmaps: None,
             video: None,
             output: None,
@@ -155,15 +158,23 @@ impl Composition {
         needs_mipmaps: bool,
         draw: impl FnOnce(&Canvas, Option<&wgpu::TextureView>),
     ) -> Result<DisplayFrame, String> {
-        if let Some((frame, size)) = video {
-            self.update_video(frame, size, needs_mipmaps)?;
-        }
         let recording = Canvas::new(size);
-        draw(
-            &recording,
-            video.and(self.video.as_ref()).map(|image| &image.view),
-        );
+        draw(&recording, self.video_view(video, needs_mipmaps)?);
         self.render_canvas(&recording, Color::TRANSPARENT)
+    }
+
+    /// Sample the compositor's GPU buffer from another Ika render target on
+    /// this composition's device, such as a window swapchain.
+    pub fn video_view(
+        &mut self,
+        video: Option<(&Buffer, [u32; 2])>,
+        needs_mipmaps: bool,
+    ) -> Result<Option<&wgpu::TextureView>, String> {
+        let Some((buffer, size)) = video else {
+            return Ok(None);
+        };
+        self.update_video(buffer, size, needs_mipmaps)?;
+        Ok(self.video.as_ref().map(|image| &image.view))
     }
 
     pub fn render_canvas(&mut self, canvas: &Canvas, clear: Color) -> Result<DisplayFrame, String> {
@@ -235,7 +246,9 @@ impl Composition {
             let output = surface.as_mut().expect("initialized preview surface");
             output.acquire(&self.device, &self.queue)?;
             recording.render(
-                &mut self.canvas,
+                self.canvas.get_or_insert_with(|| {
+                    GpuRenderer::new(self.device.clone(), self.queue.clone(), RGBA)
+                }),
                 &output.webgpu.output.create_view(&Default::default()),
                 clear,
             )?;

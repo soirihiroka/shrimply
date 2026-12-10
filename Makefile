@@ -30,7 +30,6 @@ FFMPEG_PREFIX = $(FFMPEG_DIR)
 FFMPEG_RUNTIME_ENV = FFMPEG_DIR="$(FFMPEG_PREFIX)" PATH="$(FFMPEG_PREFIX)/bin:$(PATH)"
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) INCLUDE="$(FFMPEG_DIR)/include;$$INCLUDE" LIB="$(FFMPEG_DIR)/lib;$$LIB"
 endif
-QT_QMAKE ?= $(if $(filter Windows_NT,$(HOST_OS)),qmake.exe,qmake6)
 BUILD_ENV = PKG_CONFIG="$(PKG_CONFIG)"
 ifeq ($(HOST_OS),Linux)
 # Native dependencies can add /usr/lib64 ahead of ffmpeg-sys's link search path.
@@ -57,9 +56,7 @@ DEV_BUILD_ENV = $(BUILD_ENV) RUSTFLAGS="$(strip $(FFMPEG_LINK_FLAG) $(DEV_RUSTFL
 APP_NAME := Shrimply
 BIN_NAME := shrimply
 EDITOR_PACKAGE := shrimply-editor-gtk
-QT_EDITOR_PACKAGE := shrimply-editor-qt
 LAUNCHER_PACKAGE := shrimply-launcher-gtk
-QT_LAUNCHER_PACKAGE := shrimply-launcher-qt
 APPKIT_LAUNCHER_PACKAGE := shrimply-launcher-appkit
 APPKIT_EDITOR_PACKAGE := shrimply-editor-appkit
 APPKIT_COMPONENT_METAL_PACKAGE := shrimply-framegraph-appkit
@@ -67,21 +64,18 @@ FRAMEGRAPH_CORE_PACKAGE := shrimply-framegraph-nori
 APPKIT_COMPONENTS_PACKAGE := shrimply-components-appkit
 APPKIT_COMPONENTS_DEMO_PACKAGE := shrimply-components-demo-appkit
 GTK_COMPONENTS_DEMO_PACKAGE := shrimply-components-demo-gtk
-QT_COMPONENTS_DEMO_PACKAGE := shrimply-components-demo-qt
-QT_TARGET_DIR ?= $(if $(filter Linux,$(HOST_OS)),$(CARGO_TARGET_DIR)/qt,$(CARGO_TARGET_DIR))
+NORI_PACKAGE := shrimply-editor-nori
+NORI_BIN := shrimply-nori
 BINARY_PACKAGES := \
 	$(EDITOR_PACKAGE) \
-	$(QT_EDITOR_PACKAGE) \
 	$(LAUNCHER_PACKAGE) \
-	$(QT_LAUNCHER_PACKAGE) \
 	$(APPKIT_LAUNCHER_PACKAGE) \
 	$(APPKIT_EDITOR_PACKAGE) \
 	$(APPKIT_COMPONENTS_DEMO_PACKAGE) \
 	$(GTK_COMPONENTS_DEMO_PACKAGE) \
-	$(QT_COMPONENTS_DEMO_PACKAGE)
-RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_launcher_qt=debug,shrimply_timeline_gtk=debug
+	$(NORI_PACKAGE)
+RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_nori=debug,shrimply_timeline_gtk=debug
 DEV_LOG ?= target/$(BIN_NAME)-dev.log
-QT_DEV_LOG ?= $(QT_TARGET_DIR)/$(BIN_NAME)-dev.log
 CRASH_CORE ?= target/$(BIN_NAME).core
 CRASH_STACK ?= target/$(BIN_NAME).stack
 CRASH_PROFILE ?= debug
@@ -145,8 +139,6 @@ FEDORA_PACKAGES := \
 	vte291-gtk4-devel \
 	poppler-glib-devel \
 	freetype-devel \
-	qt6-qtbase-devel \
-	qt6-qtdeclarative-devel \
 	spirv-tools
 
 ifeq ($(HOST_OS),Linux)
@@ -163,27 +155,18 @@ native-deps:
 	@$(PKG_CONFIG) --exists libpipewire-0.3 || { echo "Missing PipeWire development files (pkg-config: libpipewire-0.3)" >&2; exit 1; }
 	@$(PKG_CONFIG) --exists poppler-glib || { echo "Missing Poppler GLib development files (pkg-config: poppler-glib)" >&2; exit 1; }
 
-windows-native-deps: qt-native-deps
+windows-native-deps:
 	@test "$(HOST_OS)" = Windows_NT || { echo "Windows targets require native Windows" >&2; exit 1; }
 	@command -v cl.exe >/dev/null 2>&1 || { echo "Missing MSVC compiler (cl.exe)" >&2; exit 1; }
 	@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/verify-ffmpeg.ps1 -FfmpegRoot "$(FFMPEG_DIR)" -DevelopmentFilesOnly
 	@$(PKG_CONFIG) --exists poppler-glib pango pangocairo || { echo "Missing vcpkg application libraries" >&2; exit 1; }
 
-qt-native-deps:
-	@command -v $(QT_QMAKE) >/dev/null 2>&1 || { echo "Missing Qt 6 qmake ($(QT_QMAKE))" >&2; exit 1; }
-	@version="$$($(QT_QMAKE) -query QT_VERSION)"; case "$$version" in 6.*) echo "Using Qt $$version via $(QT_QMAKE)" ;; *) echo "$(QT_QMAKE) selected unsupported Qt $$version; Qt 6 is required" >&2; exit 1 ;; esac
-	@if test "$(HOST_OS)" != Windows_NT; then $(PKG_CONFIG) --exists Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2 Qt6OpenGL || { echo "Missing Qt 6 Quick/OpenGL development files" >&2; exit 1; }; fi
-
 ifeq ($(HOST_OS),Linux)
 dev: build
-dev-qt: qt-build
-dev: private DEV_TARGET_DIR = $(CARGO_TARGET_DIR)
-dev-qt: private DEV_TARGET_DIR = $(QT_TARGET_DIR)
-dev-qt: private DEV_LOG = $(QT_DEV_LOG)
-dev dev-qt: SHELL := /bin/bash
-dev dev-qt:
+dev: SHELL := /bin/bash
+dev:
 	@started="$$(date --iso-8601=seconds)"; \
-	$(BUILD_ENV) RUST_LOG=$(RUST_LOG) "$(DEV_TARGET_DIR)/debug/$(BIN_NAME)" 2>&1 \
+	$(BUILD_ENV) RUST_LOG=$(RUST_LOG) "$(CARGO_TARGET_DIR)/debug/$(BIN_NAME)" 2>&1 \
 		| tee >(sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' > "$(DEV_LOG)"); \
 	status=$${PIPESTATUS[0]}; \
 	if [[ $$status -ne 0 ]]; then \
@@ -246,8 +229,25 @@ appkit-components-showcase: appkit-ffmpeg
 	@test "$$(uname -s)" = Darwin || { echo "AppKit components require macOS" >&2; exit 1; }
 	$(APPKIT_BUILD_ENV) $(CARGO) run -p $(APPKIT_COMPONENTS_DEMO_PACKAGE)
 
-qt-build qt-release: native-deps qt-native-deps
-	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) build --target-dir "$(QT_TARGET_DIR)" $(if $(filter qt-release,$@),--release) -p $(QT_LAUNCHER_PACKAGE) --bins
+ifeq ($(HOST_OS),Darwin)
+NORI_DEPS := appkit-ffmpeg
+NORI_ENV = $(APPKIT_BUILD_ENV)
+else ifeq ($(HOST_OS),Windows_NT)
+NORI_DEPS := windows-native-deps
+NORI_ENV = $(BUILD_ENV)
+else
+NORI_DEPS := native-deps
+NORI_ENV = $(DEV_BUILD_ENV)
+endif
+
+nori-build nori-release: $(NORI_DEPS)
+	$(NORI_ENV) $(CARGO) build --locked -p $(NORI_PACKAGE) $(if $(filter nori-release,$@),--release)
+
+dev-nori: nori-build
+	$(NORI_ENV) $(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)$(if $(filter Windows_NT,$(HOST_OS)),.exe)" $(ARGS)
+
+nori-check: $(NORI_DEPS)
+	$(NORI_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --bins -- -D warnings
 
 dev-compute-server:
 	uv run --project compute-server --locked compute-server/src/main.py
@@ -262,9 +262,9 @@ ifeq ($(HOST_OS),Linux)
 build release: native-deps
 	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
 
-check: fmt-check lint ebi-check project-server-check compute-server-check manim-python-check docs-check
+check: fmt-check lint nori-check ebi-check project-server-check compute-server-check manim-python-check docs-check
 else ifeq ($(HOST_OS),Darwin)
-check: appkit-check fmt-check
+check: appkit-check nori-check fmt-check
 else ifeq ($(HOST_OS),Windows_NT)
 build: windows-build
 dev: windows-dev
@@ -278,10 +278,10 @@ endif
 
 ifeq ($(HOST_OS),Windows_NT)
 windows-build: windows-native-deps
-	$(BUILD_ENV) QMAKE="$(QT_QMAKE)" CARGO_TERM_COLOR=always $(CARGO) build --target-dir "$(QT_TARGET_DIR)" -p $(QT_LAUNCHER_PACKAGE) --bins
+	$(BUILD_ENV) CARGO_TERM_COLOR=always $(CARGO) build --locked -p $(NORI_PACKAGE) --bins
 
 windows-dev: windows-build
-	$(BUILD_ENV) $(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" $(QT_TARGET_DIR)/debug/$(BIN_NAME).exe
+	$(BUILD_ENV) $(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" $(CARGO_TARGET_DIR)/debug/$(NORI_BIN).exe
 else
 windows-build windows-dev:
 	@echo "$@ requires Windows; current host: $(HOST_OS)" >&2
@@ -289,7 +289,7 @@ windows-build windows-dev:
 endif
 
 windows-check: windows-native-deps fmt-check
-	$(BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) clippy -p $(QT_EDITOR_PACKAGE) -p $(QT_LAUNCHER_PACKAGE) --lib --bins -- -D warnings
+	$(BUILD_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --lib --bins -- -D warnings
 
 ifeq ($(HOST_OS),Windows_NT)
 # GNU Make tracks Windows shell mode globally, so choose it once per invocation.
@@ -302,15 +302,12 @@ endif
 endif
 
 windows-package:
-	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "packaging/windows/windows-release.ps1" -VcpkgRoot "$(VCPKG_ROOT)" -InstalledDir "$(VCPKG_INSTALLED_DIR)" -Qmake "$(QT_QMAKE)" -CargoTargetDir "$(CARGO_TARGET_DIR)" -QtLauncherPackage "$(QT_LAUNCHER_PACKAGE)"
+	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "packaging/windows/windows-release.ps1" -VcpkgRoot "$(VCPKG_ROOT)" -InstalledDir "$(VCPKG_INSTALLED_DIR)" -CargoTargetDir "$(CARGO_TARGET_DIR)" -NoriPackage "$(NORI_PACKAGE)"
 
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1
 
 gtk-components-showcase: native-deps
 	$(DEV_BUILD_ENV) $(CARGO) run -p $(GTK_COMPONENTS_DEMO_PACKAGE)
-
-qt-components-showcase: qt-native-deps
-	$(DEV_BUILD_ENV) QMAKE=$(QT_QMAKE) $(CARGO) run -p $(QT_COMPONENTS_DEMO_PACKAGE)
 
 ebi-check:
 	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
@@ -378,10 +375,6 @@ crash-report:
 
 clean:
 	$(CARGO) clean $(foreach package,$(BINARY_PACKAGES),--package $(package))
-ifneq ($(QT_TARGET_DIR),$(CARGO_TARGET_DIR))
-	$(CARGO) clean --target-dir "$(QT_TARGET_DIR)" -p $(QT_EDITOR_PACKAGE) -p $(QT_LAUNCHER_PACKAGE)
-endif
-
 deps-fedora:
 	$(DNF) install $(FEDORA_PACKAGES)
 
@@ -494,10 +487,12 @@ ANDROID_MEDIA_PREFIX = $(abspath $(CARGO_TARGET_DIR)/android-native/$(ANDROID_AB
 ANDROID_MEDIA_PKG_CONFIG = $(ANDROID_MEDIA_PREFIX)/../pkgconfig-$(shell cat "$(ANDROID_MEDIA_PREFIX)/../build.sha256" 2>/dev/null)
 ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="$(ANDROID_MEDIA_PKG_CONFIG)" PKG_CONFIG_PATH="$(ANDROID_MEDIA_PKG_CONFIG)" BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(ANDROID_TOOLCHAIN)/sysroot --target=$(ANDROID_TARGET)33"
 
-.PHONY: build release dev dev-qt dev-mac qt-build qt-release install uninstall clean
-.PHONY: native-deps linux-ffmpeg qt-native-deps deps-fedora crash-report
+.PHONY: build release dev dev-mac install uninstall clean
+.PHONY: native-deps linux-ffmpeg deps-fedora crash-report
 .PHONY: appkit-ffmpeg appkit-icon appkit-release appkit-check appkit-components-showcase
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: gtk-components-showcase qt-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+.PHONY: gtk-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+
+.PHONY: nori-build nori-release nori-check dev-nori

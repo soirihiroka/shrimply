@@ -8,7 +8,6 @@ $stage = Join-Path $root "dist/shrimply-windows-x86_64"
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
 $release = Join-Path $target "release"
 $dumpbin = (Get-Command dumpbin.exe -ErrorAction Stop).Source
-$env:QT_QPA_PLATFORM = "windows"
 $ffmpegDlls = @(
     "avcodec-63.dll",
     "avdevice-63.dll",
@@ -104,9 +103,6 @@ function Assert-FfmpegPackage([string]$directory) {
 
 function Use-PackagedRuntime {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    foreach ($name in @("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH")) {
-        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
-    }
 }
 
 function Assert-ArgumentFailures([string]$directory) {
@@ -129,7 +125,7 @@ function Assert-ArgumentFailures([string]$directory) {
     }
 }
 
-function Assert-QmlStartup([string]$directory) {
+function Assert-NoriStartup([string]$directory) {
     $stdout = Join-Path $env:RUNNER_TEMP "shrimply-windows-startup.stdout"
     $stderr = Join-Path $env:RUNNER_TEMP "shrimply-windows-startup.stderr"
     $process = Start-Process (Join-Path $directory "shrimply.exe") `
@@ -138,13 +134,13 @@ function Assert-QmlStartup([string]$directory) {
     Start-Sleep -Seconds 8
     if ($process.HasExited) {
         $output = (Get-Content $stdout, $stderr -ErrorAction SilentlyContinue) -join "`n"
-        throw "Launcher exited before its QML root remained loaded (code $($process.ExitCode))`n$output"
+        throw "Launcher exited during Nori startup (code $($process.ExitCode))`n$output"
     }
     if (!$process.CloseMainWindow()) { Stop-Process -Id $process.Id }
     elseif (!$process.WaitForExit(2000)) { Stop-Process -Id $process.Id }
 }
 
-Assert-PeX64 (Join-Path $release "shrimply.exe")
+Assert-PeX64 (Join-Path $release "shrimply-nori.exe")
 if (!(Test-Path $archive) -or !(Test-Path $checksum)) { throw "Windows archive is missing" }
 $expected = ((Get-Content $checksum -Raw) -split '\s+')[0]
 $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -154,7 +150,7 @@ Inspect-Imports $stage
 Assert-FfmpegPackage $stage
 Use-PackagedRuntime
 Assert-ArgumentFailures $stage
-Assert-QmlStartup $stage
+Assert-NoriStartup $stage
 
 $unpacked = Join-Path $env:RUNNER_TEMP "shrimply-windows-unpacked"
 if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
@@ -162,5 +158,5 @@ Expand-Archive $archive $unpacked
 Inspect-Imports $unpacked
 Assert-FfmpegPackage $unpacked
 Assert-ArgumentFailures $unpacked
-Assert-QmlStartup $unpacked
+Assert-NoriStartup $unpacked
 exit 0

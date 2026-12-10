@@ -42,6 +42,7 @@ pub fn launch_project_dialog(action: Action) -> Result<(), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
     let mut child = Command::new(&executable)
+        .env_remove("SHRIMPLY_NORI_INSPECT")
         .env(PROJECT_DIALOG_ENV, action.id())
         .spawn()
         .map_err(|error| format!("could not launch {}: {error}", executable.display()))?;
@@ -326,6 +327,7 @@ fn launch(configure: impl FnOnce(&mut Command)) -> Result<EditorProcess, String>
     let editor = std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
     let mut command = Command::new(&editor);
     command
+        .env_remove("SHRIMPLY_NORI_INSPECT")
         .env_remove(PROJECT_DIALOG_ENV)
         .env(EDITOR_CHILD_ENV, "1");
     configure(&mut command);

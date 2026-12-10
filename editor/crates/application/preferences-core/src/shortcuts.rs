@@ -9,12 +9,12 @@ const SETTINGS_KEY: &str = "keyboard_shortcuts";
 pub enum Platform {
     Gtk,
     AppKit,
-    Qt,
+    Nori,
     Android,
 }
 
 impl Platform {
-    const ALL: [Self; 4] = [Self::Gtk, Self::AppKit, Self::Qt, Self::Android];
+    const ALL: [Self; 4] = [Self::Gtk, Self::AppKit, Self::Nori, Self::Android];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,11 +112,11 @@ macro_rules! commands {
             fn defaults(self, platform: Platform) -> impl Iterator<Item = Chord> {
                 let defaults: &[&str] = match self { $(Self::$name => &[$($default),*],)+ };
                 let alias = match (self, platform) {
-                    (Self::Redo, Platform::Gtk | Platform::Qt | Platform::Android) => Some("Primary+Y"),
+                    (Self::Redo, Platform::Gtk | Platform::Nori | Platform::Android) => Some("Primary+Y"),
                     (Self::Shortcuts, Platform::AppKit) => Some("Primary+Alt+/"),
-                    (Self::Shortcuts, Platform::Gtk | Platform::Qt) => Some("Primary+?"),
+                    (Self::Shortcuts, Platform::Gtk | Platform::Nori) => Some("Primary+?"),
                     (Self::Fullscreen, Platform::AppKit) => Some("Primary+Secondary+F"),
-                    (Self::Fullscreen, Platform::Gtk | Platform::Qt) => Some("F11"),
+                    (Self::Fullscreen, Platform::Gtk | Platform::Nori) => Some("F11"),
                     _ => None,
                 };
                 defaults.iter().copied().chain(alias).map(|key| key.parse().expect("valid shortcut default"))
@@ -126,38 +126,38 @@ macro_rules! commands {
 }
 
 commands! {
-    NewProject Editor "new-project" "New Project" ["Primary+N"] Gtk AppKit Qt;
-    OpenProject Editor "open-project" "Open Project…" ["Primary+O"] Gtk AppKit Qt;
-    Save Editor "save" "Save" ["Primary+S"] Gtk AppKit Qt;
-    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"] Gtk AppKit Qt;
+    NewProject Editor "new-project" "New Project" ["Primary+N"] Gtk AppKit Nori;
+    OpenProject Editor "open-project" "Open Project…" ["Primary+O"] Gtk AppKit Nori;
+    Save Editor "save" "Save" ["Primary+S"] Gtk AppKit Nori;
+    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"] Gtk AppKit Nori;
     Import Editor "import" "Import" ["Primary+I"] AppKit;
-    Export Editor "export" "Export media" ["Primary+E"] Gtk AppKit Qt;
-    Undo Editor "undo" "Undo" ["Primary+Z"] Gtk AppKit Qt Android;
-    Redo Editor "redo" "Redo" ["Primary+Shift+Z"] Gtk AppKit Qt Android;
-    Preferences Editor "preferences" "Settings" ["Primary+,"] Gtk AppKit Qt;
-    Shortcuts Editor "show-shortcuts" "Shortcuts" [] Gtk AppKit Qt;
-    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] Gtk AppKit Qt;
-    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] Gtk AppKit Qt;
-    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] Gtk AppKit Qt;
-    Close Editor "close" "Close Window" ["Primary+W"] Gtk AppKit Qt;
-    Quit Editor "quit" "Quit Shrimply" ["Primary+Q"] AppKit Qt;
-    PlayPause Playback "play-pause" "Play / Pause" ["Space"] Gtk AppKit Qt Android;
-    StepPlayback Playback "step-playback" "Step playback" ["L"] Gtk AppKit Qt Android;
-    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"] Gtk AppKit Qt Android;
-    NextFrame Playback "next-frame" "Next Frame" ["Right"] Gtk AppKit Qt Android;
-    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"] Gtk AppKit Qt Android;
-    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"] Gtk AppKit Qt Android;
-    Paste Timeline "timeline-paste" "Paste" ["Primary+V"] Gtk AppKit Qt Android;
-    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"] Gtk AppKit Qt Android;
-    Group Timeline "timeline-group" "Group selection" ["Primary+G"] Gtk AppKit Qt Android;
-    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"] Gtk AppKit Qt Android;
-    Split Timeline "timeline-split" "Split all clips at playhead" ["S"] Gtk AppKit Qt Android;
-    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"] Gtk AppKit Qt Android;
-    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"] Gtk AppKit Qt Android;
-    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"] Gtk AppKit Qt Android;
-    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"] Gtk AppKit Qt Android;
-    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"] Gtk AppKit Qt Android;
-    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"] Gtk AppKit Qt Android;
+    Export Editor "export" "Export media" ["Primary+E"] Gtk AppKit Nori;
+    Undo Editor "undo" "Undo" ["Primary+Z"] Gtk AppKit Nori Android;
+    Redo Editor "redo" "Redo" ["Primary+Shift+Z"] Gtk AppKit Nori Android;
+    Preferences Editor "preferences" "Settings" ["Primary+,"] Gtk AppKit Nori;
+    Shortcuts Editor "show-shortcuts" "Shortcuts" [] Gtk AppKit Nori;
+    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] Gtk AppKit Nori;
+    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] Gtk AppKit Nori;
+    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] Gtk AppKit Nori;
+    Close Editor "close" "Close Window" ["Primary+W"] Gtk AppKit Nori;
+    Quit Editor "quit" "Quit Shrimply" ["Primary+Q"] AppKit Nori;
+    PlayPause Playback "play-pause" "Play / Pause" ["Space"] Gtk AppKit Nori Android;
+    StepPlayback Playback "step-playback" "Step playback" ["L"] Gtk AppKit Nori Android;
+    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"] Gtk AppKit Nori Android;
+    NextFrame Playback "next-frame" "Next Frame" ["Right"] Gtk AppKit Nori Android;
+    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"] Gtk AppKit Nori Android;
+    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"] Gtk AppKit Nori Android;
+    Paste Timeline "timeline-paste" "Paste" ["Primary+V"] Gtk AppKit Nori Android;
+    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"] Gtk AppKit Nori Android;
+    Group Timeline "timeline-group" "Group selection" ["Primary+G"] Gtk AppKit Nori Android;
+    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"] Gtk AppKit Nori Android;
+    Split Timeline "timeline-split" "Split all clips at playhead" ["S"] Gtk AppKit Nori Android;
+    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"] Gtk AppKit Nori Android;
+    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"] Gtk AppKit Nori Android;
+    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"] Gtk AppKit Nori Android;
+    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"] Gtk AppKit Nori Android;
+    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"] Gtk AppKit Nori Android;
+    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"] Gtk AppKit Nori Android;
 }
 
 impl Command {

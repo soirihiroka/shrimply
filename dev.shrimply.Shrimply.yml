@@ -215,9 +215,7 @@ modules:
         "$uv" lock --python /usr/bin/python3.14 --no-python-downloads --project "$worker"
         install -Dm755 "$uv" /app/bin/uv
         rm -rf /app/share/shrimply/external/manim
-      - test ! -e /app/libexec/shrimply/qt/shrimply
       - test ! -e /app/bin/shrimply-editor
-      - test ! -e /app/share/applications/dev.shrimply.Shrimply.Qt.desktop
     sources:
       - type: archive
         path: '@SHRIMPLY_SOURCE@'

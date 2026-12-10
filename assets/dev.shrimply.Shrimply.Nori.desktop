@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimply Nori
+GenericName=Video Editor
+Comment=A simple video editor
+Exec=shrimply-nori %f
+TryExec=shrimply-nori
+Icon=dev.shrimply.Shrimply
+Terminal=false
+StartupNotify=true
+PrefersNonDefaultGPU=true
+Categories=AudioVideo;Video;
+MimeType=application/x-shrimply-project;
+Keywords=video;audio;editor;timeline;

@@ -1,6 +1,6 @@
 # GitHub Copilot
 
-The GTK, Windows Qt, and macOS AppKit editors can show GitHub Copilot inline
+The GTK and macOS AppKit editors can show GitHub Copilot inline
 suggestions when editing [property expressions](../../ebi/expressions.md).
 In GTK, the clip inspector's **Code** tab also offers suggestions for
 `.ebi` files imported into or linked from the project.

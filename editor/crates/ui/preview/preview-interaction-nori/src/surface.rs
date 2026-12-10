@@ -844,7 +844,7 @@ impl Surface {
         self.core.project_committed(revision);
     }
 
-    /// Live overlay used by GTK, Qt, and AppKit.
+    /// Live overlay used by GTK, Nori, and AppKit.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_overlay(
         &mut self,

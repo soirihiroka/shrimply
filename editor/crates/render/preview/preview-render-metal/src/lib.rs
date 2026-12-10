@@ -82,6 +82,13 @@ pub struct Frame {
 // publication on; no command encoder or drawing context crosses threads.
 unsafe impl Send for Frame {}
 
+impl Frame {
+    /// Completed, immutable texture ready for GPU presentation.
+    pub fn texture(&self) -> &PreviewTexture {
+        &self.texture
+    }
+}
+
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
     fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
         if self.contains_live_input {

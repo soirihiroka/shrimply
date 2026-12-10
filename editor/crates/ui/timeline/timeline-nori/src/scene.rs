@@ -456,7 +456,7 @@ impl Scene {
     }
 
     /// Event-driven native hosts use this to schedule completed media work.
-    /// GTK/Qt hosts may retain their existing frame-clock polling.
+    /// Desktop hosts may retain their existing frame-clock polling.
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.performance.set_wake(Arc::downgrade(&wake));
         self.source_events.set_wake(Arc::downgrade(&wake));

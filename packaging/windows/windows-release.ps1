@@ -4,11 +4,10 @@ param(
     [string]$VcpkgRoot,
     [Parameter(Mandatory = $true)]
     [string]$InstalledDir,
-    [string]$Qmake = "qmake.exe",
     [Parameter(Mandatory = $true)]
     [string]$CargoTargetDir,
     [Parameter(Mandatory = $true)]
-    [string]$QtLauncherPackage
+    [string]$NoriPackage
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,12 +47,6 @@ $linkerInfo = (Get-Item -LiteralPath $linker).VersionInfo
 if ($linkerInfo.CompanyName -notlike "Microsoft*") {
     throw "MSVC link.exe not found: $linker"
 }
-$qmakePath = (Get-Command $Qmake -ErrorAction Stop).Source
-$qtVersion = (& $qmakePath -query QT_VERSION).Trim()
-if ($LASTEXITCODE -ne 0 -or $qtVersion -notmatch '^6\.') {
-    throw "$qmakePath selected unsupported Qt $qtVersion; Qt 6 is required"
-}
-
 $env:VCPKG_ROOT = $VcpkgRoot
 $env:VCPKG_INSTALLED_DIR = $InstalledDir
 $env:VCPKGRS_DYNAMIC = "1"
@@ -64,7 +57,6 @@ $env:PATH = "$(Join-Path $ffmpegRoot 'bin');$env:PATH"
 $env:CARGO_TARGET_DIR = $CargoTargetDir
 $env:CARGO_TERM_COLOR = "always"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
-$env:QMAKE = $qmakePath
 
 & (Join-Path $PSScriptRoot "verify-ffmpeg.ps1") -FfmpegRoot $ffmpegRoot -DevelopmentFilesOnly
 
@@ -82,14 +74,13 @@ function Invoke-Cargo([string[]]$Arguments) {
 
 Write-Host "MSVC compiler: $compiler"
 Write-Host "MSVC linker: $linker"
-Write-Host "Qt: $qtVersion via $qmakePath"
 Write-Host "Windows dependencies: $ffmpegRoot"
 
 Push-Location $root
 try {
     Invoke-Cargo @(
         "build", "--release",
-        "-p", $QtLauncherPackage
+        "-p", $NoriPackage
     )
 } finally {
     Pop-Location

@@ -232,7 +232,7 @@ pub struct InspectorController {
     pub(crate) project: Rc<RefCell<Project>>,
     pub(crate) player_state: SharedPlayerState,
     pub(crate) selection_state: SharedSelectionState,
-    project_dialog: bool,
+    fixed_target: Option<InspectorTarget>,
     pub(crate) preferences: Option<shrimply_editor_state::preferences::SharedPreferences>,
     pub(crate) project_fonts: Rc<RefCell<Option<crate::font_cache::ProjectFontActivation>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
@@ -297,7 +297,7 @@ impl InspectorController {
             project,
             player_state,
             selection_state,
-            project_dialog: false,
+            fixed_target: None,
             preferences: None,
             project_fonts: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
@@ -383,15 +383,19 @@ impl InspectorController {
     }
 
     pub fn target(&self) -> InspectorTarget {
-        if self.project_dialog {
-            return InspectorTarget::Project;
-        }
-        crate::target::resolve(&self.project.borrow(), &self.selection_state)
+        self.fixed_target.clone().unwrap_or_else(|| {
+            crate::target::resolve(&self.project.borrow(), &self.selection_state)
+        })
     }
 
     pub fn for_project_dialog(mut self) -> Self {
-        self.project_dialog = true;
+        self.fixed_target = Some(InspectorTarget::Project);
         self.project_settings = Rc::default();
+        self
+    }
+
+    pub fn for_media_bin(mut self) -> Self {
+        self.fixed_target = Some(InspectorTarget::MediaBin);
         self
     }
 

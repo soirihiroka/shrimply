@@ -1,7 +1,7 @@
 //! Shared colors for custom-drawn UI.
 //!
 //! Adwaita colors provide the defaults. Platform adapters may supply their
-//! native palette without coupling shared drawing code to GTK or Qt.
+//! native palette without coupling shared drawing code to a window toolkit.
 
 use panko::Color;
 use std::cell::Cell;

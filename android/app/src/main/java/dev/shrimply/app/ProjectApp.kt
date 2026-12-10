@@ -821,8 +821,12 @@ private fun Launcher(projects: List<JSONObject>, filters: List<ProjectFilter>?, 
     create: () -> Unit, open: () -> Unit, settings: () -> Unit, delete: (JSONObject) -> Unit, select: (JSONObject) -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<JSONObject?>(null) }
+    val appearance = LocalNoriAppearance.current
     val settingsButton: @Composable () -> Unit = {
-        ActionIcon("applications-system-symbolic", "Settings", enabled, action = settings)
+        Row {
+            ActionIcon("applications-system-symbolic", "Settings", enabled, action = settings)
+            TextButton(enabled = enabled, onClick = appearance) { Text(tr("Appearance")) }
+        }
     }
     var source by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(filters) {
@@ -985,6 +989,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
     activateProjectMenu: (String) -> Unit, export: () -> Unit, viewChange: (JSONObject, () -> Unit) -> Unit,
     pendingOperation: String? = null, windowCaption: WindowCaption = WindowCaption(),
     onFullscreenChanged: (Boolean) -> Unit = {}) {
+    val appearance = LocalNoriAppearance.current
     var fullscreen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     var scopesOpen by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
     var rgbParade by rememberSaveable(project.getString("path")) { mutableStateOf(false) }
@@ -1152,6 +1157,7 @@ private fun Editor(timeline: TimelineSession, files: ProjectFiles, project: JSON
                             Icon(iconVector(menu.getString("icon")), menu.getString("label"), Modifier.size(16.dp))
                         }) { dismiss ->
                             ProjectMenuItems(menu, dismiss, activateProjectMenu)
+                            DropdownMenuItem(text = { Text(tr("Appearance")) }, onClick = { dismiss(); appearance() })
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text(tr("Export")) }, enabled = enabled, onClick = { dismiss(); export() })
                         }

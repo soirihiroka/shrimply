@@ -19,6 +19,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.KeyEvent
@@ -43,6 +45,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.window.embedding.RuleController
 import java.lang.ref.WeakReference
+
+internal val LocalNoriAppearance = staticCompositionLocalOf<() -> Unit> { {} }
 
 internal class EditorModel(
     context: android.content.Context, stress: Boolean, benchmark: Boolean, private val task: Int,
@@ -141,8 +145,24 @@ class MainActivity : ComponentActivity() {
             val currentFocus = focusGeneration
             val context = LocalContext.current
             val dark = isSystemInDarkTheme()
-            val colors = if (dark) dynamicDarkColorScheme(context)
-                else dynamicLightColorScheme(context)
+            val themeStore = remember(context) { context.getSharedPreferences("nori", android.content.Context.MODE_PRIVATE) }
+            var style by remember(themeStore) {
+                mutableStateOf(themeStore.getString("theme", "material-expressive") ?: "material-expressive")
+            }
+            var appearanceOpen by remember { mutableStateOf(false) }
+            val theme = remember(style, dark) { NativeLayout.noriTheme(style, dark) }
+            fun color(index: Int): Color {
+                val offset = 1 + index * 4
+                return Color(theme[offset], theme[offset + 1], theme[offset + 2], theme[offset + 3])
+            }
+            val systemColors = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            val colors = systemColors.copy(
+                background = color(0), onBackground = color(1), surface = color(2), onSurface = color(1),
+                surfaceContainerLowest = color(0), surfaceContainerLow = color(2), surfaceContainer = color(3),
+                surfaceContainerHigh = color(4), surfaceContainerHighest = color(4), outlineVariant = color(5),
+                primary = color(6), onPrimary = color(7),
+                secondaryContainer = color(4), onSecondaryContainer = color(1),
+            )
             LaunchedEffect(window, fullscreen, dark, colors.primary, colors.surfaceContainerLowest, currentCaption.height > 0, currentFocus) {
                 fun applySystemBars() {
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -178,24 +198,36 @@ class MainActivity : ComponentActivity() {
                         .setStatusBarColor(colors.surfaceContainerLowest.toArgb()).build())
                 }
             }
-            val palette = arrayOf(
-                "window_bg" to colors.previewBackground, "window_fg" to colors.onSurface,
-                "view_bg" to colors.surfaceContainerLow, "view_fg" to colors.onSurface,
-                "alternate_bg" to colors.surfaceContainer, "button_bg" to colors.surfaceContainerHigh,
-                "button_fg" to colors.onSurface, "border" to colors.outlineVariant,
-                "accent_bg" to colors.primary, "accent_fg" to colors.onPrimary,
-            ).map { (key, color) -> key to color.toArgb().toUInt().toLong() }
-            LaunchedEffect(timeline.identity, dark, palette) {
-                timeline.request("native_palette", "dark" to dark, *palette.toTypedArray())
+            LaunchedEffect(timeline.identity, dark, style) {
+                timeline.request("native_palette", "dark" to dark, "style" to style)
             }
-            MaterialTheme(colorScheme = colors) {
-                Surface(Modifier.fillMaxSize()) {
-                    if (benchmark) NativeSurface(timeline, Modifier.fillMaxSize())
-                    else {
-                        ProjectApp(timeline, projects, currentCaption) { previewFullscreen = it }
-                        CrashDumpPrompt()
+            val shape = RoundedCornerShape(theme[0].dp)
+            MaterialTheme(colorScheme = colors, shapes = Shapes(small = shape, medium = shape, large = shape)) {
+                CompositionLocalProvider(LocalNoriAppearance provides { appearanceOpen = true }) {
+                    Surface(Modifier.fillMaxSize()) {
+                        if (benchmark) NativeSurface(timeline, Modifier.fillMaxSize())
+                        else {
+                            ProjectApp(timeline, projects, currentCaption) { previewFullscreen = it }
+                            CrashDumpPrompt()
+                        }
                     }
                 }
+                if (appearanceOpen) AlertDialog(
+                    onDismissRequest = { appearanceOpen = false },
+                    title = { Text(tr("Appearance")) },
+                    text = {
+                        Column {
+                            for ((id, label) in listOf("adwaita" to "Adwaita", "fluent" to "Fluent", "material-expressive" to "Material Expressive")) {
+                                TextButton(onClick = {
+                                    style = id
+                                    themeStore.edit().putString("theme", id).apply()
+                                    appearanceOpen = false
+                                }) { Text(if (id == style) "✓  $label" else label) }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { appearanceOpen = false }) { Text(tr("Close")) } },
+                )
             }
         }
         window.decorView.requestApplyInsets()

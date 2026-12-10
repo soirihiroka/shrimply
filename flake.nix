@@ -111,7 +111,7 @@
       };
       devShells.${system} = {
         default = devShell;
-        gtk = devShell.override { withQt = false; };
+        gtk = devShell;
       };
     };
 }

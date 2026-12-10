@@ -1,5 +1,6 @@
 use crate::animation::{Instant, Timing, Transition};
 use panko_interpolation::cubic_bezier;
+use std::cell::Cell;
 use std::time::Duration;
 
 use super::{Color, Rect, rounded_rect};
@@ -9,6 +10,35 @@ const BACKGROUND_TIMING: Timing = Timing {
     easing: |progress| f64::from(cubic_bezier(progress as f32, 0.25, 0.46, 0.45, 0.94)),
 };
 pub const DEFAULT_CORNER_RADIUS: f32 = 9.0;
+
+#[derive(Clone, Copy)]
+pub struct Appearance {
+    pub radius: f32,
+    pub timing: Timing,
+    pub spatial_timing: Timing,
+    pub pressed_scale: f32,
+    pub pressed_radius: Option<f32>,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            radius: DEFAULT_CORNER_RADIUS,
+            timing: BACKGROUND_TIMING,
+            spatial_timing: BACKGROUND_TIMING,
+            pressed_scale: 1.0,
+            pressed_radius: None,
+        }
+    }
+}
+
+thread_local! {
+    static APPEARANCE: Cell<Appearance> = Cell::new(Appearance::default());
+}
+
+pub fn set_appearance(appearance: Appearance) {
+    APPEARANCE.set(appearance);
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Style {
@@ -120,6 +150,8 @@ pub struct Button {
     hovered: bool,
     pressed: bool,
     background: Option<Transition>,
+    scale: Option<Transition>,
+    corner: Option<Transition>,
 }
 
 impl Button {
@@ -153,6 +185,7 @@ impl Button {
 
     pub fn draw(&mut self, config: Config) -> Draw {
         let now = Instant::now();
+        let appearance = APPEARANCE.get();
         let (hovered, pressed) = config.interaction.unwrap_or((self.hovered, self.pressed));
         let target = f64::from(background_alpha(
             config.style,
@@ -163,16 +196,40 @@ impl Button {
         let background = self
             .background
             .get_or_insert_with(|| Transition::new(target));
-        let animating = background.advance(now, target, BACKGROUND_TIMING);
+        let animating = background.advance(now, target, appearance.timing);
+        let scale = self.scale.get_or_insert_with(|| Transition::new(1.0));
+        let scaling = scale.advance(
+            now,
+            if pressed {
+                f64::from(appearance.pressed_scale)
+            } else {
+                1.0
+            },
+            appearance.spatial_timing,
+        );
+        let size = config.bounds.size() * scale.value() as f32;
+        let center = config.bounds.center();
+        let bounds = Rect::from_min_max(center - size * 0.5, center + size * 0.5);
+        let normal_radius = radius(config.style, config.radius, bounds, appearance.radius);
+        let target_radius = if matches!(config.radius, Radius::Style) && (pressed || config.checked)
+        {
+            appearance.pressed_radius.unwrap_or(normal_radius)
+        } else {
+            normal_radius
+        };
+        let corner = self
+            .corner
+            .get_or_insert_with(|| Transition::new(f64::from(normal_radius)));
+        let rounding = corner.advance(now, f64::from(target_radius), appearance.spatial_timing);
         Draw {
             background: rounded_rect(
-                config.bounds,
-                radius(config.style, config.radius, config.bounds),
+                bounds,
+                (corner.value() as f32).clamp(0.0, bounds.width().min(bounds.height()) * 0.5),
                 config.color.alpha_multiply(background.value() as f32),
                 None,
             ),
-            animating,
-            content_bounds: content_bounds(config.bounds, config.style, config.padding),
+            animating: animating || scaling || rounding,
+            content_bounds: content_bounds(bounds, config.style, config.padding),
         }
     }
 }
@@ -195,7 +252,7 @@ fn background_alpha(style: Style, checked: bool, hovered: bool, pressed: bool) -
     }
 }
 
-fn radius(style: Style, radius: Radius, bounds: Rect) -> f32 {
+fn radius(style: Style, radius: Radius, bounds: Rect, default_radius: f32) -> f32 {
     match radius {
         Radius::Fixed(radius) => radius.max(0.0),
         Radius::Full => bounds.width().min(bounds.height()) / 2.0,
@@ -207,7 +264,7 @@ fn radius(style: Style, radius: Radius, bounds: Rect) -> f32 {
         {
             bounds.width().min(bounds.height()) / 2.0
         }
-        Radius::Style => DEFAULT_CORNER_RADIUS,
+        Radius::Style => default_radius,
     }
 }
 
