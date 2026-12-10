@@ -25,7 +25,7 @@ impl Playbar {
             let button = gtk::Button::from_icon_name(icon);
             button.set_tooltip_i18n(label);
             button.add_css_class("flat");
-            attach_step_button(&button, player.clone(), delta);
+            attach_step_button(&button, player.clone(), delta, range.clone());
             button
         };
         let back = step(preview_toolbar::STEP_BACK_ICON, "Step back one frame", -1);
@@ -55,10 +55,14 @@ impl Playbar {
                 let snapshot = player_state::snapshot(&state);
                 let bound = range.as_ref().and_then(|range| range.get());
                 let enabled = range.is_none() || bound.is_some();
-                let [start, end] = bound.unwrap_or([Time::ZERO, snapshot.duration]);
+                let (position, duration) = if enabled {
+                    shrimply_preview_render_core::playback::visible_times(snapshot, bound)
+                } else {
+                    (Time::ZERO, Time::ZERO)
+                };
                 time.set_label(&crate::time_format::playback_readout(
-                    snapshot.position.clamp(start, end).saturating_sub(start),
-                    end.saturating_sub(start),
+                    position,
+                    duration,
                     time.width_chars() == 0,
                 ));
                 progress.set_sensitive(enabled);
@@ -389,45 +393,71 @@ fn controls(
     host
 }
 
-fn attach_step_button(button: &gtk::Button, player_state: SharedPlayerState, delta: i32) {
-    let press_generation = Rc::new(Cell::new(0u64));
-    let click = gtk::GestureClick::new();
-    click.set_button(1);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
-
-    let pressed_state = player_state.clone();
-    let pressed_generation = press_generation.clone();
-    click.connect_pressed(move |_, _, _, _| {
-        let generation = pressed_generation.get().wrapping_add(1);
-        pressed_generation.set(generation);
-        player_state::set_playing(&pressed_state, false);
-        player_state::step_frames(&pressed_state, delta);
-
-        let repeat_state = pressed_state.clone();
-        let repeat_generation = pressed_generation.clone();
-        glib::timeout_add_local(
-            shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK,
-            move || {
-                if repeat_generation.get() != generation {
-                    return glib::ControlFlow::Break;
-                }
-
-                player_state::set_playing(&repeat_state, false);
-                player_state::step_frames(&repeat_state, delta);
-                glib::ControlFlow::Continue
-            },
+fn attach_step_button(
+    button: &gtk::Button,
+    player: SharedPlayerState,
+    delta: i32,
+    range: Option<ClipRange>,
+) {
+    let step = Rc::new(move || {
+        shrimply_preview_render_core::playback::step_in_range(
+            &player,
+            delta,
+            range.as_ref().and_then(|range| range.get()),
         );
     });
-
-    let released_generation = press_generation.clone();
-    click.connect_released(move |_, _, _, _| {
-        released_generation.set(released_generation.get().wrapping_add(1));
+    let pointer = Rc::new(Cell::new(None));
+    let generation = Rc::new(Cell::new(0_u64));
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed({
+        let step = step.clone();
+        let pointer = pointer.clone();
+        let generation = generation.clone();
+        move |_, _, _, _| {
+            let id = generation.get().wrapping_add(1);
+            generation.set(id);
+            pointer.set(Some(id));
+            step();
+            let step = step.clone();
+            let generation = generation.clone();
+            glib::timeout_add_local(
+                shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK,
+                move || {
+                    if generation.get() != id {
+                        return glib::ControlFlow::Break;
+                    }
+                    step();
+                    glib::ControlFlow::Continue
+                },
+            );
+        }
     });
-
-    let cancelled_generation = press_generation.clone();
-    click.connect_cancel(move |_, _| {
-        cancelled_generation.set(cancelled_generation.get().wrapping_add(1));
+    let finish = {
+        let pointer = pointer.clone();
+        move || {
+            generation.set(generation.get().wrapping_add(1));
+            let id = pointer.get();
+            let pointer = pointer.clone();
+            glib::idle_add_local_once(move || {
+                if pointer.get() == id {
+                    pointer.set(None);
+                }
+            });
+        }
+    };
+    let release = finish.clone();
+    click.connect_released(move |_, _, _, _| release());
+    let cancel = finish.clone();
+    click.connect_cancel(move |_, _| cancel());
+    button.connect_unmap(move |_| finish());
+    button.connect_clicked(move |_| {
+        // Native mouse activation follows the capture-phase press; keyboard
+        // and accessibility activation still need to take the step.
+        if pointer.get().is_none() {
+            step();
+        }
     });
-
     button.add_controller(click);
 }

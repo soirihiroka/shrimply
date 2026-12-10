@@ -44,7 +44,7 @@ public func layoutSettings(
     let bounds = window.contentView!.bounds
     let content = SettingsContent(frame: bounds)
     content.search = search
-    let sidebar = SearchPane(scroll: navigation, search: search)
+    let sidebar = SearchPane(scroll: navigation, search: search, topInset: 8)
     let footer = NSView()
     let footerLine = NSBox()
     footerLine.boxType = .separator
@@ -581,7 +581,7 @@ private struct SettingsEditorSheet: View {
     }
 }
 
-private struct AppKitControl: NSViewRepresentable {
+struct AppKitControl: NSViewRepresentable {
     let view: NSView
     let fullWidth: Bool
     var fullHeight = false

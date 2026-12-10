@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 @MainActor
 final class SearchPane: NSView {
@@ -7,21 +8,32 @@ final class SearchPane: NSView {
     private let fade = CAGradientLayer()
     private let headerHeight: CGFloat
 
-    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
+    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil, topInset: CGFloat = 0) {
         search.controlSize = .large
         let searchControl: NSView
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
             let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
-            let searchRow = NSStackView(views: [search])
+            let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
+            icon.contentTintColor = .secondaryLabelColor
+            icon.addGestureRecognizer(NSClickGestureRecognizer(target: search, action: #selector(NSTextField.selectText(_:))))
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let searchRow = NSStackView(views: [icon, search])
             searchRow.distribution = .fill
             searchRow.alignment = .centerY
-            searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+            searchRow.spacing = 6
+            searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+            (search.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+            search.setContentHuggingPriority(.defaultLow, for: .horizontal)
             search.isBezeled = false
             search.drawsBackground = false
-            glass.contentView = searchRow
+            search.heightAnchor.constraint(equalToConstant: height).isActive = true
+            let glass = NSHostingView(rootView: AppKitControl(view: searchRow, fullWidth: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .glassEffect(.regular.interactive(), in: .capsule))
+            glass.sizingOptions = []
             glass.heightAnchor.constraint(equalToConstant: height).isActive = true
-            glass.cornerRadius = height / 2
             searchControl = glass
         } else {
             searchControl = search
@@ -41,7 +53,7 @@ final class SearchPane: NSView {
         toolbar.distribution = .fill
         toolbar.alignment = .centerY
         toolbar.spacing = 6
-        toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        toolbar.edgeInsets = NSEdgeInsets(top: topInset, left: 6, bottom: 0, right: 6)
         headerHeight = toolbar.fittingSize.height
         super.init(frame: .zero)
 

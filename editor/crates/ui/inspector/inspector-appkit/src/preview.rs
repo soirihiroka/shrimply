@@ -235,7 +235,7 @@ impl Playback {
             };
             self.range.set(range);
             transport.set_range(range);
-            transport.sync();
+            transport.sync(snapshot);
         }
         let changed = self.previous.as_ref() != Some(model);
         if changed {
