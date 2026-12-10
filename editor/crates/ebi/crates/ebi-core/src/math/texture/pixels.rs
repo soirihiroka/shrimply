@@ -1,3 +1,4 @@
+use half::f16;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::{
@@ -8,12 +9,13 @@ use std::sync::{
 pub const MAX_TEXTURE_DIMENSION: u32 = 4096;
 const CHANNELS: usize = 4;
 
-/// Immutable shared raster. Pixels are straight RGBA8, including continuous alpha.
+/// Immutable shared raster with display pixels and optional linear RGBA16F samples.
 #[derive(Clone, Debug)]
 pub struct Texture {
     width: u32,
     height: u32,
     pixels: Arc<[u8]>,
+    linear: Option<Arc<[u8]>>,
     has_partial_alpha: bool,
     revision: u64,
 }
@@ -42,7 +44,38 @@ impl Texture {
                 })
                 .expect("texture revision counter overflowed"),
             pixels,
+            linear: None,
         })
+    }
+
+    pub fn from_linear(width: u32, height: u32, rgba: &[f32]) -> Result<Self, String> {
+        let samples = texture_bytes(width, height)?;
+        if rgba.len() != samples {
+            return Err("linear texture samples do not match its dimensions".into());
+        }
+        let mut pixels = Vec::with_capacity(samples);
+        let mut linear = Vec::with_capacity(samples * 2);
+        let limit = f16::MAX.to_f32();
+        for &pixel in rgba.as_chunks::<4>().0 {
+            let [r, g, b, a] = pixel.map(|channel| {
+                if channel.is_nan() {
+                    0.
+                } else {
+                    channel.clamp(-limit, limit)
+                }
+            });
+            let pixel = [r, g, b, a.clamp(0., 1.)];
+            let srgb = panko::Color::from(pixel)
+                .linear_to_srgb::<true>()
+                .to_array();
+            pixels.extend(panko::Color::<u8>::from_srgba(srgb).to_array());
+            for channel in pixel {
+                linear.extend(f16::from_f32(channel).to_le_bytes());
+            }
+        }
+        let mut texture = Self::new(width, height, pixels.into())?;
+        texture.linear = Some(linear.into());
+        Ok(texture)
     }
     pub fn width(&self) -> u32 {
         self.width
@@ -52,6 +85,12 @@ impl Texture {
     }
     pub fn pixels(&self) -> &Arc<[u8]> {
         &self.pixels
+    }
+    pub fn linear_pixels(&self) -> Option<&[u8]> {
+        self.linear.as_deref()
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.pixels.len() + self.linear.as_deref().map_or(0, <[u8]>::len)
     }
     pub fn has_partial_alpha(&self) -> bool {
         self.has_partial_alpha
@@ -66,14 +105,19 @@ impl PartialEq for Texture {
         self.revision == other.revision
             || (self.width == other.width
                 && self.height == other.height
-                && self.pixels == other.pixels)
+                && self.pixels == other.pixels
+                && self.linear == other.linear)
     }
 }
 impl Eq for Texture {}
 
 impl Serialize for Texture {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (&self.width, &self.height, &self.pixels).serialize(serializer)
+        if let Some(linear) = &self.linear {
+            (&self.width, &self.height, &self.pixels, linear).serialize(serializer)
+        } else {
+            (&self.width, &self.height, &self.pixels).serialize(serializer)
+        }
     }
 }
 impl<'de> Deserialize<'de> for Texture {
@@ -82,7 +126,7 @@ impl<'de> Deserialize<'de> for Texture {
         impl<'de> Visitor<'de> for EncodedTexture {
             type Value = Texture;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("[width, height, RGBA8 pixels]")
+                formatter.write_str("[width, height, RGBA8 pixels, optional linear RGBA16F pixels]")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Texture, A::Error> {
                 let width = seq
@@ -95,13 +139,28 @@ impl<'de> Deserialize<'de> for Texture {
                 let pixels = seq
                     .next_element_seed(Pixels(expected))?
                     .ok_or_else(|| serde::de::Error::custom("texture pixels are missing"))?;
+                let linear = seq.next_element_seed(Pixels(expected * 2))?;
                 if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
                     return Err(serde::de::Error::custom("texture has extra fields"));
                 }
-                Texture::new(width, height, pixels).map_err(serde::de::Error::custom)
+                if linear.as_deref().is_some_and(|bytes| {
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .any(|&sample| !f16::from_le_bytes(sample).is_finite())
+                }) {
+                    return Err(serde::de::Error::custom(
+                        "linear texture samples must be finite",
+                    ));
+                }
+                let mut texture =
+                    Texture::new(width, height, pixels).map_err(serde::de::Error::custom)?;
+                texture.linear = linear;
+                Ok(texture)
             }
         }
-        deserializer.deserialize_tuple(3, EncodedTexture)
+        deserializer.deserialize_seq(EncodedTexture)
     }
 }
 

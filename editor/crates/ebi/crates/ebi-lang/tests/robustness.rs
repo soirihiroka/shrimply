@@ -218,14 +218,23 @@ fn source_changes_during_prepare_discard_revision() {
 #[test]
 fn all_guide_scenes_prepare() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
-    let sources = FileSources::new(&root).unwrap();
-    let mut examples = std::fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".ebi") && name != "theme.ebi")
-        .collect::<Vec<_>>();
-    examples.sort();
-    for path in &examples {
+    let mut sources = MemorySources::default();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        sources.insert(
+            entry.file_name().to_string_lossy(),
+            std::fs::read(entry.path()).unwrap(),
+        );
+    }
+    sources.insert(
+        "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloppenheim_06_puresky_1k.hdr",
+        b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x80\x82",
+    );
+    for path in sources
+        .files
+        .keys()
+        .filter(|name| name.ends_with(".ebi") && *name != "theme.ebi")
+    {
         let p = Engine::default()
             .prepare(path, &sources, &BTreeMap::new())
             .unwrap_or_else(|e| panic!("{path}: {e}"));

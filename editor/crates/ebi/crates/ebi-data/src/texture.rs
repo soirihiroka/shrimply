@@ -12,7 +12,12 @@ pub(crate) fn decode_bitmap(bytes: &[u8], limits: Limits) -> Result<Option<Arc<T
     decode_with_limits(bytes, codec_limits(limits))?
         .map(|raster| {
             let [width, height] = raster.size();
-            Texture::new(width, height, raster.rgba8()?).map(Arc::new)
+            if raster.has_float_samples() {
+                Texture::from_linear(width, height, &raster.linear_rgba()?)
+            } else {
+                Texture::new(width, height, raster.rgba8()?)
+            }
+            .map(Arc::new)
         })
         .transpose()
 }

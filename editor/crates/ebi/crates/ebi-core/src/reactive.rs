@@ -159,7 +159,7 @@ impl ReactiveGraph {
             });
             for value in constants.chain(cells) {
                 if let Value::Texture(texture) = value
-                    && texture.pixels().len() > limit
+                    && texture.retained_bytes() > limit
                 {
                     return Err("retained texture exceeds the host byte budget".into());
                 }
@@ -597,7 +597,7 @@ impl ReactiveGraph {
             operation
         };
         if let Node::Constant(Value::Texture(texture)) = &operation
-            && texture.pixels().len() > self.native_byte_limit
+            && texture.retained_bytes() > self.native_byte_limit
         {
             return Err("retained texture exceeds the host byte budget".into());
         }

@@ -206,6 +206,7 @@ pub const UNARY: &[Function] = unary![
     "ceil" => Numeric, "Round toward positive infinity.",
     "round" => Numeric, "Round to the nearest integer.",
     "trunc" => Numeric, "Discard the fractional part by rounding toward zero.",
+    "fract" => Numeric, "Return the value minus its floor.",
     "sign" => Numeric, "Return -1 for negative input, 0 for zero, and 1 for positive input.",
 ];
 pub const MULTI: &[Function] = &[
@@ -226,6 +227,12 @@ pub const MULTI: &[Function] = &[
         documentation: "Constrain a value to the inclusive low and high bounds.",
         parameters: &[("value", true), ("low", true), ("high", true)],
         domain: Domain::Numeric,
+    },
+    Function {
+        name: "smoothstep",
+        documentation: "Interpolate from zero to one with a cubic transition between increasing edges.",
+        parameters: &[("low", true), ("high", true), ("value", true)],
+        domain: Domain::Scalar,
     },
     Function {
         name: "log",
@@ -316,7 +323,7 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     }
     if matches!(
         name,
-        "abs" | "min" | "max" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "sign"
+        "abs" | "min" | "max" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sign"
     ) {
         let argument = |index: usize| {
             values
@@ -345,6 +352,17 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
             "ceil" => first.value.ceil(),
             "round" => first.value.round(),
             "trunc" => first.value.trunc(),
+            "fract" => {
+                first
+                    .binary(
+                        "-",
+                        Number {
+                            value: first.value.floor(),
+                            unit,
+                        },
+                    )?
+                    .value
+            }
             _ => Fraction::from(if first.value.is_zero() {
                 0
             } else if first.value < Fraction::zero() {
@@ -390,6 +408,14 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
             x.log(base)
         }
         "hypot" => x.hypot(second()?),
+        "smoothstep" => {
+            let high = second()?;
+            if high <= x {
+                return Err("smoothstep edges must be increasing".into());
+            }
+            let t = ((to_f64(values[2].value)? - x) / (high - x)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        }
         _ => return Err(format!("unknown math function '{name}'")),
     };
     approximate(value)

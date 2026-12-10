@@ -11,6 +11,7 @@ shrimply-resource-pipeline.workspace = true
 imbl.workspace = true
 fraction.workspace = true
 num-traits.workspace = true
+half = "2"
 serde.workspace = true
 serde_json.workspace = true
 panko.workspace = true

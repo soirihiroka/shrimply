@@ -57,7 +57,17 @@ pub fn write(output: &Path) {
 pub fn write_mesh(output: &Path) {
     let mut module = read_module(output, "mesh_geometry");
     let hooks = ["ika_mesh_vertex", "ika_mesh_fragment"];
-    preserve_functions(&mut module, hooks);
+    preserve_functions(
+        &mut module,
+        [
+            hooks[0],
+            hooks[1],
+            "ika_mesh_sample",
+            "ika_mesh_footprint",
+            "ika_perlin_noise",
+            "ika_simplex_noise",
+        ],
+    );
     let output_type = module
         .functions
         .iter()

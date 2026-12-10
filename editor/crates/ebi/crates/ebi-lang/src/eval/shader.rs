@@ -48,6 +48,8 @@ struct Compiler<'a, 'b, 'c> {
     next_local: usize,
     uses_power: bool,
     mesh: bool,
+    mesh_draw: bool,
+    fragment: bool,
     structs: BTreeMap<String, String>,
     strings: Vec<u8>,
     helpers: BTreeMap<String, String>,
@@ -130,6 +132,8 @@ impl Runtime<'_, '_> {
             next_local: 0,
             uses_power: false,
             mesh: matches!(target, ShaderTarget::Mesh(_)),
+            mesh_draw: matches!(target, ShaderTarget::Mesh(Stage::Vertex | Stage::Fragment)),
+            fragment: target == ShaderTarget::Mesh(Stage::Fragment),
             structs: BTreeMap::new(),
             strings: Vec::new(),
             helpers: BTreeMap::new(),
@@ -225,7 +229,7 @@ impl Runtime<'_, '_> {
                     });
                     writeln!(source, "fn ika_mesh_fragment(position: vec3f, normal: vec3f, front: bool, base: vec4f,
     smooth0: vec4f, smooth1: vec4f, flat0: vec4u, flat1: vec4u, lit: bool) -> vec4f {{
-    let ctx = {context}(front, array<f32, 3>(normal.x, normal.y, normal.z), array<f32, 3>(position.x, position.y, position.z));
+    let ctx = {context}(front, array<f32, 3>(normal.x, normal.y, normal.z), ika_mesh_footprint(position), array<f32, 3>(position.x, position.y, position.z));
     {varying}
     return {call};
 }}").unwrap();
@@ -369,10 +373,7 @@ fn generate(@builtin(global_invocation_id) id: vec3u) {{
 
 ",
         );
-        if compiler.uses_power {
-            source.push_str(POWER);
-        }
-        source.push_str(&compiler.source);
+        compiler.write_functions(&mut source);
         if material {
             source.push_str(
                 "fn material(input: SurfaceInput) -> vec4f {
@@ -436,6 +437,7 @@ impl ShaderType {
             Self::Number => "f32".into(),
             Self::Bool => "bool".into(),
             Self::Color => "vec4f".into(),
+            Self::Texture => "u32".into(),
             Self::List(count) => format!("array<f32, {count}>"),
             Self::Context => "EbiShaderContext".into(),
             Self::Record(fields) => {
@@ -623,7 +625,20 @@ impl Compiler<'_, '_, '_> {
         scope: &mut Scope<'_>,
         locals: &Locals,
     ) -> Result<(ShaderType, String), Diagnostic> {
-        scope.work = scope.work.saturating_add(1);
+        // Fixed indexing, like field access, is folded into the instruction that uses it.
+        let executes = match &expr.kind {
+            ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Conditional { .. }
+            | ExprKind::Call { .. } => true,
+            ExprKind::Index(_, index) => {
+                crate::list_functions::constant_count(Some(index), None).is_none()
+            }
+            _ => false,
+        };
+        if executes {
+            scope.work = scope.work.saturating_add(1);
+        }
         self.runtime.work(expr.span)?;
         let error = |message| Diagnostic::new("S170", message, scope.module, expr.span);
         use ShaderType::*;
@@ -634,7 +649,7 @@ impl Compiler<'_, '_, '_> {
             ExprKind::String(value) if self.mesh => self
                 .literal(&Value::String(value.as_str().into()))
                 .map_err(|message| scope.error(message, expr.span)),
-            ExprKind::List(items) if self.mesh => {
+            ExprKind::List(items) => {
                 let mut values = Vec::new();
                 for item in items {
                     values.push(self.expression(item, scope, locals)?);
@@ -642,10 +657,10 @@ impl Compiler<'_, '_, '_> {
                 let Some((ty, _)) = values.first() else {
                     return Err(error("empty shader list needs a fixed representation"));
                 };
-                let ty = if *ty == Number {
-                    List(values.len())
-                } else {
-                    Sequence(Box::new(ty.clone()), values.len())
+                let ty = match ty {
+                    Number => List(values.len()),
+                    ty if self.mesh => Sequence(Box::new(ty.clone()), values.len()),
+                    _ => return Err(error("this shader target requires numeric list elements")),
                 };
                 Ok((ty.clone(), format!("{}({})", ty.wgsl(), arguments(values))))
             }
@@ -806,6 +821,34 @@ impl Compiler<'_, '_, '_> {
             }
             ExprKind::Call { callee, args, .. } => {
                 let args = self.runtime.call_arguments(scope.module, expr, args);
+                if let ExprKind::Member(receiver, method) = &callee.kind
+                    && method == "sample"
+                {
+                    if !self.fragment {
+                        return Err(error(
+                            "Texture.sample requires a mesh fragment function in shaders",
+                        ));
+                    }
+                    let (ty, texture) = self.expression(receiver, scope, locals)?;
+                    if ty != Texture {
+                        return Err(error("Texture.sample requires a bound Texture"));
+                    }
+                    let uv = crate::timing::argument(args, 0, "uv")
+                        .ok_or_else(|| error("Texture.sample requires normalized coordinates"))?;
+                    let (_, uv) = self.expression(uv, scope, locals)?;
+                    let repeat = crate::timing::argument(args, 1, "repeat_x")
+                        .map(|arg| self.expression(arg, scope, locals).map(|(_, value)| value))
+                        .transpose()?
+                        .unwrap_or_else(|| "false".into());
+                    scope.work = scope.work.saturating_add(3);
+                    self.helpers.entry("ebi_sample".into()).or_insert_with(|| {
+                        "fn ebi_sample(index: u32, uv: array<f32, 2>, repeat_x: bool) -> array<f32, 4> {
+    let sample = ika_mesh_sample(index, vec2f(uv[0], uv[1]), repeat_x);
+    return array<f32, 4>(sample.r, sample.g, sample.b, sample.a);
+}\n".into()
+                    });
+                    return Ok((List(4), format!("ebi_sample({texture}, {uv}, {repeat})")));
+                }
                 if self.mesh
                     && let ExprKind::Member(option, method) = &callee.kind
                     && method == "unwrap"
@@ -930,6 +973,84 @@ impl Compiler<'_, '_, '_> {
                 _ => Err(error("len requires a shader String, Array, or List")),
             };
         }
+        if matches!(builtin.name, "perlin_noise" | "simplex_noise") {
+            let name = builtin.name;
+            if !self.mesh_draw {
+                return Err(error(&format!(
+                    "GPU {name} requires a mesh vertex or fragment function"
+                )));
+            }
+            let [(List(2), point)] = values.as_slice() else {
+                return Err(error(&format!(
+                    "{name} requires a two-dimensional Number vector"
+                )));
+            };
+            let wrapper = format!("ebi_{name}");
+            self.helpers.entry(wrapper.clone()).or_insert_with(|| {
+                format!(
+                    "fn {wrapper}(point: array<f32, 2>) -> array<f32, 3> {{
+    let sample = ika_{name}(vec2f(point[0], point[1]));
+    return array<f32, 3>(sample.x, sample.y, sample.z);
+}}\n"
+                )
+            });
+            scope.work = scope.work.saturating_add(48);
+            return Ok((List(3), format!("{wrapper}({point})")));
+        }
+        if matches!(builtin.name, "dot" | "norm" | "cross" | "normalize") {
+            let Some((List(count @ 2..=4), _)) = values.first() else {
+                return Err(error(
+                    "shader vector math requires fixed-size lists of 2 to 4 numbers",
+                ));
+            };
+            if values.iter().any(|(ty, _)| *ty != List(*count)) {
+                return Err(error("shader vector arguments must have the same length"));
+            }
+            if builtin.name == "cross" && *count != 3 {
+                return Err(error("cross requires Lists of length 3"));
+            }
+            let vector = format!("vec{count}f");
+            let convert = format!("ebi_vec{count}");
+            self.helpers.entry(convert.clone()).or_insert_with(|| {
+                let components = (0..*count)
+                    .map(|i| format!("value[{i}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("fn {convert}(value: array<f32, {count}>) -> {vector} {{ return {vector}({components}); }}\n")
+            });
+            let args = values
+                .iter()
+                .map(|(_, value)| format!("{convert}({value})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let function = match builtin.name {
+                "norm" => return Ok((Number, format!("length({args})"))),
+                "dot" => return Ok((Number, format!("dot({args})"))),
+                "normalize" => {
+                    let name = format!("ebi_normalize{count}");
+                    self.helpers.entry(name.clone()).or_insert_with(|| {
+                        format!(
+                            "fn {name}(value: {vector}) -> {vector} {{
+    let magnitude = length(value);
+    if (magnitude == 0.0) {{ return {vector}(0.0); }}
+    return value / magnitude;
+}}\n"
+                        )
+                    });
+                    name
+                }
+                _ => "cross".into(),
+            };
+            let convert_back = format!("ebi_array{count}");
+            self.helpers.entry(convert_back.clone()).or_insert_with(|| {
+                let components = (0..*count)
+                    .map(|i| format!("value[{i}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("fn {convert_back}(value: {vector}) -> array<f32, {count}> {{ return array<f32, {count}>({components}); }}\n")
+            });
+            return Ok((List(*count), format!("{convert_back}({function}({args}))")));
+        }
         if !values.iter().all(|(ty, _)| *ty == Number) {
             return Err(error(
                 "this shader builtin requires unitless Number arguments",
@@ -945,7 +1066,7 @@ impl Compiler<'_, '_, '_> {
             }
             "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "abs" | "floor"
             | "ceil" | "trunc" | "sign" | "sqrt" | "exp" | "exp2" | "log2" | "min" | "max"
-            | "clamp" => name,
+            | "clamp" | "fract" | "smoothstep" => name,
             "pow" => {
                 self.uses_power = true;
                 "ebi_pow"
@@ -1040,6 +1161,7 @@ impl Compiler<'_, '_, '_> {
             List(_) | Number | Bool | Color => return Ok(()),
             Context if !self.mesh => return Ok(()),
             String | Array(_) if self.mesh => return Ok(()),
+            Texture if self.fragment => return Ok(()),
             _ => {
                 return Err(Diagnostic::new(
                     "S170",
@@ -1214,6 +1336,10 @@ impl Compiler<'_, '_, '_> {
 
 ",
         );
+        self.write_functions(source);
+    }
+
+    fn write_functions(&self, source: &mut String) {
         if self.uses_power {
             source.push_str(POWER);
         }
@@ -1237,6 +1363,7 @@ impl StageIo {
         let ty = ShaderType::from(input.clone()).wgsl();
         match input {
             Input::Scalar(_) => self.float(value, interpolate),
+            Input::Texture => unreachable!("textures cannot be mesh varyings"),
             Input::Bool => {
                 let bits = value.map(|value| format!("select(0u, 1u, {value})"));
                 format!("({} != 0u)", self.component(bits, false))
@@ -1323,6 +1450,7 @@ fn load_input(input: &Input, offset: &str) -> String {
     let read = |index| format!("ebi_word(({offset}) + {index}u)");
     match input {
         Input::Scalar(_) => format!("bitcast<f32>({})", read(0)),
+        Input::Texture => read(0),
         Input::Bool => format!("({} != 0u)", read(0)),
         Input::String => format!("vec3u({}, {}, {})", read(0), read(1), read(2)),
         Input::Color | Input::Array(_) | Input::DynamicList(_) => {

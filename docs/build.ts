@@ -19,6 +19,7 @@ const iconLicenses = new Map(["Fluent-LICENSE", "Material-LICENSE"].map((file) =
 const playgroundModes = new Map<string, PlaygroundMode>([
   ["ebi-demo", "expression"],
   ["ebi-demo-open", "animation"],
+  ["ebi-scene", "animation"],
 ]);
 
 export async function renderSite() {
@@ -68,7 +69,7 @@ export async function renderSite() {
       let animationCount = 0;
       const html = new HTMLRewriter()
         .on("pre", {
-          element(element) {
+          async element(element) {
             const block = codeBlocks[codeIndex++];
             if (!block) throw new Error(file + " contains code outside a Markdown fence");
             const { language } = block;
@@ -77,6 +78,14 @@ export async function renderSite() {
             let code = block.code;
             let html: string;
             try {
+              if (language === "ebi-scene") {
+                const scene = posix.normalize(posix.join(posix.dirname(file), code.trim()));
+                if (!scene.startsWith("ebi/scenes/") || !scene.endsWith(".ebi") || !files.has(scene)) {
+                  throw new Error("Unknown Ebi scene " + scene);
+                }
+                assets.add(scene);
+                code = await Bun.file(source + "/" + scene).text();
+              }
               if (mode || language === "ebi") code = ebiCodeTools.format_source(code);
               html = highlightCode(code, mode ? "ebi" : language);
             } catch (cause) {

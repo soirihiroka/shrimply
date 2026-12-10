@@ -212,7 +212,7 @@ pub fn charge_with_budget(
         take(
             bytes,
             items,
-            SHARED_ENTRY_BYTES + std::mem::size_of_val(texture.as_ref()) + texture.pixels().len(),
+            SHARED_ENTRY_BYTES + std::mem::size_of_val(texture.as_ref()) + texture.retained_bytes(),
         )?;
         budget.textures.insert(key, Arc::downgrade(texture));
         Ok(())

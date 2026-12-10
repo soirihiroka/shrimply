@@ -53,6 +53,9 @@ pub fn list_cross(a: &crate::List, b: &crate::List) -> Result<crate::List, Strin
 pub enum ListFunction {
     Dot,
     Norm,
+    Normalize,
+    PerlinNoise,
+    SimplexNoise,
     Cross,
     Concat,
     Transpose,
@@ -68,6 +71,21 @@ pub const LIST_FUNCTIONS: &[(&str, ListFunction, &str)] = &[
         "norm",
         ListFunction::Norm,
         "Calculate the Euclidean length of a numeric vector.",
+    ),
+    (
+        "normalize",
+        ListFunction::Normalize,
+        "Scale a numeric vector to unit length, leaving a zero vector at zero.",
+    ),
+    (
+        "perlin_noise",
+        ListFunction::PerlinNoise,
+        "Return the value and two analytic derivatives of improved 2D Perlin noise.",
+    ),
+    (
+        "simplex_noise",
+        ListFunction::SimplexNoise,
+        "Return the value and two analytic derivatives of 2D simplex noise.",
     ),
     (
         "cross",
@@ -98,13 +116,24 @@ pub fn list_function(name: &str) -> Option<ListFunction> {
 }
 impl ListFunction {
     pub fn arity(self) -> usize {
-        if matches!(self, Self::Norm | Self::Transpose | Self::Inverse) {
+        if matches!(
+            self,
+            Self::Norm
+                | Self::Normalize
+                | Self::PerlinNoise
+                | Self::SimplexNoise
+                | Self::Transpose
+                | Self::Inverse
+        ) {
             1
         } else {
             2
         }
     }
     pub fn argument_type(self) -> crate::Type {
+        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+            return super::projection::vector_type(crate::Type::Numeric(crate::Unit::Number), 2);
+        }
         if matches!(self, Self::Transpose | Self::Inverse) {
             let scalar = crate::Type::union([
                 crate::Type::Numeric(crate::Unit::Number),
@@ -146,6 +175,15 @@ impl ListFunction {
         if matches!(self, Self::Transpose | Self::Inverse) {
             return matrix::function_type(self, &actuals[0]);
         }
+        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+            if !self.argument_type().accepts(&actuals[0]) {
+                return Err("gradient noise requires a two-dimensional Number vector".into());
+            }
+            return Ok(super::projection::vector_type(
+                Type::Numeric(Unit::Number),
+                3,
+            ));
+        }
         let mut length = None;
         for ty in actuals {
             let Type::List(_, current) = ty else {
@@ -172,6 +210,11 @@ impl ListFunction {
                 Box::new(Type::Numeric(Unit::Number)),
                 ListLength::Exact(3),
             ))
+        } else if matches!(self, Self::Normalize) {
+            Ok(Type::List(
+                Box::new(Type::Numeric(Unit::Number)),
+                length.map_or(ListLength::Unknown, ListLength::Exact),
+            ))
         } else {
             Ok(Type::Numeric(Unit::Number))
         }
@@ -187,11 +230,41 @@ impl ListFunction {
         if matches!(self, Self::Transpose | Self::Inverse) {
             return matrix::evaluate(self, a);
         }
-        if matches!(self, Self::Norm) {
-            return Ok(crate::Value::Number(super::functions::evaluate(
-                "sqrt",
-                &[list_dot(a, a)?],
-            )?));
+        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+            let point = super::projection::read_vector(&values[0], crate::Unit::Number)?;
+            let point = panko::DVec2::from_array(point).as_vec2();
+            let sample = match self {
+                Self::PerlinNoise => super::noise::perlin(point),
+                _ => super::noise::simplex(point),
+            };
+            return super::projection::output_vector(
+                sample.map(f64::from).to_vec(),
+                crate::Unit::Number,
+            );
+        }
+        if matches!(self, Self::Norm | Self::Normalize) {
+            let length = super::functions::evaluate("sqrt", &[list_dot(a, a)?])?;
+            if matches!(self, Self::Norm) {
+                return Ok(crate::Value::Number(length));
+            }
+            let zero = length.value == crate::Fraction::from(0);
+            let values = a
+                .iter()
+                .map(|component| {
+                    if zero {
+                        Ok(crate::Value::Number(crate::Number::scalar(0)))
+                    } else {
+                        component
+                            .number()?
+                            .binary("/", length)
+                            .map(crate::Value::Number)
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            return Ok(crate::Value::List(crate::List::typed(
+                crate::Type::Numeric(crate::Unit::Number),
+                values,
+            )));
         }
         let crate::Value::List(b) = &values[1] else {
             return Err("numeric List required".into());
@@ -199,7 +272,13 @@ impl ListFunction {
         match self {
             Self::Dot => list_dot(a, b).map(crate::Value::Number),
             Self::Cross => list_cross(a, b).map(crate::Value::List),
-            Self::Norm | Self::Concat | Self::Transpose | Self::Inverse => {
+            Self::Norm
+            | Self::Normalize
+            | Self::PerlinNoise
+            | Self::SimplexNoise
+            | Self::Concat
+            | Self::Transpose
+            | Self::Inverse => {
                 unreachable!("handled before numeric binary operations")
             }
         }

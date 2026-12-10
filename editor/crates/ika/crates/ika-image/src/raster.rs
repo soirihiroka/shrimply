@@ -119,6 +119,10 @@ impl Raster {
         self.0.size
     }
 
+    pub fn has_float_samples(&self) -> bool {
+        matches!(self.0.pixels, PixelData::Rgba32F(_))
+    }
+
     /// Stable for cached uploads, including after the raster is dropped.
     pub fn identity(&self) -> u64 {
         self.0.identity

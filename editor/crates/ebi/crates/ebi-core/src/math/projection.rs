@@ -646,10 +646,7 @@ impl Series {
             "path" | "streamline" => self.points.len().saturating_sub(1),
             "points" => self.points.len(),
             "vectors" | "arrows" => self.points.len() / 2,
-            "mesh" => self
-                .generator
-                .as_ref()
-                .map_or(self.triangles.len(), |mesh| mesh.triangle_count as usize),
+            "mesh" => self.triangles.len(),
             "surface" => (self.points.len() / self.columns - 1) * (self.columns - 1),
             _ => 0,
         }
@@ -717,11 +714,13 @@ impl Scene {
         let mut count = 0usize;
         for row in rows {
             let next = Series::read(row)?;
-            let vertices = next
-                .generator
-                .as_ref()
-                .map_or(next.points.len(), |mesh| mesh.vertex_count as usize);
-            count = count.saturating_add(vertices.max(next.projected_count()));
+            // A generated mesh remains one draw, with its own vertex, triangle and render budgets.
+            let elements = if next.generator.is_some() {
+                1
+            } else {
+                next.points.len().max(next.projected_count())
+            };
+            count = count.saturating_add(elements);
             check_elements(count, limit)?;
             series.push(next);
         }
@@ -874,7 +873,11 @@ impl Scene {
 
     pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
         check_elements(
-            self.series.iter().map(Series::projected_count).sum(),
+            self.series
+                .iter()
+                .filter(|series| !series.programmable())
+                .map(Series::projected_count)
+                .sum(),
             self.limit,
         )?;
         let view = self.camera.view();
@@ -1416,7 +1419,7 @@ pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Va
     ))
 }
 
-fn output_vector(values: Vec<f64>, unit: Unit) -> Result<Value, String> {
+pub(super) fn output_vector(values: Vec<f64>, unit: Unit) -> Result<Value, String> {
     let values = values
         .into_iter()
         .map(|value| {

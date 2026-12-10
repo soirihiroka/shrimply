@@ -1,4 +1,5 @@
 //! Host-side interface for programmable mesh draws.
+use super::texture::Texture;
 use crate::{Fraction, List, Number, Type, Unit, Value};
 use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ pub const MAX_WORDS: usize = 64 * 1024;
 /// A descriptor with this bit set points into the vertex arguments, even in a fragment.
 pub const VERTEX_ADDRESS: u32 = 1 << 30;
 pub const VARYING_COMPONENTS: usize = 8;
+const MAX_TEXTURES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
@@ -60,19 +62,23 @@ impl Stage {
     }
 
     pub fn ty(self) -> Type {
+        self.program_type(true)
+    }
+
+    fn program_type(self, textured: bool) -> Type {
+        let mut fields = vec![
+            Type::String,
+            super::projection::list_type(Type::Numeric(Unit::Number)),
+            Type::Numeric(Unit::Number),
+            Type::String,
+            super::projection::vector_type(Type::Numeric(Unit::Number), 2),
+        ];
+        if textured {
+            fields.push(super::projection::list_type(Type::Texture));
+        }
         Type::Enum {
             name: self.declaration().0.into(),
-            variants: [(
-                "program".into(),
-                vec![
-                    Type::String,
-                    super::projection::list_type(Type::Numeric(Unit::Number)),
-                    Type::Numeric(Unit::Number),
-                    Type::String,
-                    super::projection::vector_type(Type::Numeric(Unit::Number), 2),
-                ],
-            )]
-            .into(),
+            variants: [("program".into(), fields)].into(),
         }
     }
 
@@ -97,6 +103,9 @@ impl Stage {
         validate_source(source.string()?)?;
         let layout: Vec<(String, Input)> =
             serde_json::from_str(get("layout")?.string()?).map_err(|error| error.to_string())?;
+        if self != Self::Fragment && layout.iter().any(|(_, input)| input.has_texture()) {
+            return Err("texture inputs require a mesh fragment function".into());
+        }
         let Value::Record(inputs) = get("inputs")? else {
             return Err("expected a record of shader inputs".into());
         };
@@ -115,6 +124,7 @@ impl Stage {
                 0
             },
             text_bytes: 0,
+            textures: Vec::new(),
         };
         let address = buffer.text(literals)?;
         buffer.words[0] = address;
@@ -134,6 +144,7 @@ impl Stage {
             instructions: get("work")?.number()?.usize()?.max(1),
             varying: varying.into(),
             text: [get("text_ops")?.number()?.usize()?, buffer.text_bytes],
+            textures: buffer.textures.into(),
         }))
     }
 
@@ -164,6 +175,15 @@ impl Stage {
                 number(program.instructions as u64),
                 Value::String(program.varying.clone()),
                 Value::List(program.text.map(|n| number(n as u64)).to_vec().into()),
+                Value::List(List::typed(
+                    Type::Texture,
+                    program
+                        .textures
+                        .iter()
+                        .cloned()
+                        .map(Value::Texture)
+                        .collect(),
+                )),
             ]
             .into(),
         }
@@ -177,6 +197,8 @@ pub struct Program {
     instructions: usize,
     pub varying: Arc<str>,
     pub text: [usize; 2],
+    #[serde(default)]
+    pub textures: Arc<[Arc<Texture>]>,
 }
 
 impl Program {
@@ -186,7 +208,14 @@ impl Program {
     }
 
     pub fn bytes(&self) -> usize {
-        self.source.len() + self.varying.len() + std::mem::size_of_val(self.words.as_ref())
+        self.source.len()
+            + self.varying.len()
+            + std::mem::size_of_val(self.words.as_ref())
+            + self
+                .textures
+                .iter()
+                .map(|texture| texture.retained_bytes())
+                .sum::<usize>()
     }
 
     pub fn read(stage: Stage, value: &Value) -> Result<Self, String> {
@@ -199,15 +228,33 @@ impl Program {
             work,
             Value::String(varying),
             Value::List(text),
+            resources @ ..,
         ] = fields.as_ref()
         else {
             return Err("invalid mesh shader program".into());
         };
         validate_source(source)?;
         read_varying(varying)?;
-        if **ty != stage.ty() || tag != "program" || !(1..=MAX_WORDS).contains(&words.len()) {
+        if **ty != stage.program_type(!resources.is_empty())
+            || tag != "program"
+            || !(1..=MAX_WORDS).contains(&words.len())
+        {
             return Err("invalid mesh shader stage or argument buffer".into());
         }
+        let textures = match resources {
+            [] => Vec::new(),
+            [Value::List(list)]
+                if list.is_empty() || stage == Stage::Fragment && list.len() <= MAX_TEXTURES =>
+            {
+                list.iter()
+                    .map(|value| match value {
+                        Value::Texture(texture) => Ok(texture.clone()),
+                        _ => Err("invalid mesh shader texture"),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            _ => return Err("invalid mesh shader texture list".into()),
+        };
         let words = words
             .iter()
             .map(|value| {
@@ -224,6 +271,7 @@ impl Program {
             instructions: work.number()?.usize()?.max(1),
             text: [operations.number()?.usize()?, bytes.number()?.usize()?],
             varying: varying.clone(),
+            textures: textures.into(),
         })
     }
 }
@@ -232,9 +280,12 @@ fn read_varying(source: &str) -> Result<(), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("mesh shader varying layout exceeds the size limit".into());
     }
-    serde_json::from_str::<Option<Input>>(source)
-        .map(|_| ())
-        .map_err(|error| format!("invalid mesh shader varying layout: {error}"))
+    let layout = serde_json::from_str::<Option<Input>>(source)
+        .map_err(|error| format!("invalid mesh shader varying layout: {error}"))?;
+    if layout.is_some_and(|input| input.has_texture()) {
+        return Err("mesh shader varyings cannot carry textures".into());
+    }
+    Ok(())
 }
 
 fn validate_source(source: &str) -> Result<(), String> {
@@ -258,13 +309,26 @@ pub enum Input {
     Array(Box<Self>),
     DynamicList(Box<Self>),
     Optional(Box<Self>),
+    Texture,
 }
 
 impl Input {
+    pub fn has_texture(&self) -> bool {
+        match self {
+            Self::Texture => true,
+            Self::List(item, _)
+            | Self::DynamicList(item)
+            | Self::Array(item)
+            | Self::Optional(item) => item.has_texture(),
+            Self::Record(fields) => fields.iter().any(|(_, field)| field.has_texture()),
+            _ => false,
+        }
+    }
+
     pub fn width(&self) -> Result<usize, String> {
         let limit = || "mesh shader argument exceeds the buffer limit".to_owned();
         match self {
-            Self::Scalar(_) | Self::Bool => Ok(1),
+            Self::Scalar(_) | Self::Bool | Self::Texture => Ok(1),
             Self::Color | Self::Array(_) | Self::DynamicList(_) => Ok(4),
             Self::Record(fields) => fields.iter().try_fold(0usize, |width, (_, field)| {
                 width
@@ -305,6 +369,27 @@ impl Input {
                 buffer.words[offset] = scalar.to_bits();
             }
             Self::Bool => buffer.words[offset] = u32::from(value.boolean()?),
+            Self::Texture => {
+                let Value::Texture(texture) = value else {
+                    return Err("expected shader Texture".into());
+                };
+                let index = buffer
+                    .textures
+                    .iter()
+                    .position(|item| item.revision() == texture.revision());
+                let index = if let Some(index) = index {
+                    index
+                } else {
+                    if buffer.textures.len() >= MAX_TEXTURES {
+                        return Err(format!(
+                            "a mesh fragment function accepts up to {MAX_TEXTURES} textures"
+                        ));
+                    }
+                    buffer.textures.push(texture.clone());
+                    buffer.textures.len() - 1
+                };
+                buffer.words[offset] = index as u32;
+            }
             Self::Color => {
                 let Value::Color(color) = value else {
                     return Err("expected shader Color".into());
@@ -389,6 +474,7 @@ struct ArgumentBuffer {
     words: Vec<u32>,
     address_tag: u32,
     text_bytes: usize,
+    textures: Vec<Arc<Texture>>,
 }
 
 impl ArgumentBuffer {
@@ -457,6 +543,8 @@ pub struct Generator {
 
 impl Generator {
     pub const COUNTS: [&str; 2] = ["vertex_count", "triangle_count"];
+    const MAX_VERTICES: usize = u16::MAX as usize + 1;
+    const MAX_TRIANGLES: usize = 2 * Self::MAX_VERTICES;
 
     pub fn ty() -> Type {
         Type::Record(
@@ -487,20 +575,19 @@ impl Generator {
                 .get(name)
                 .ok_or_else(|| format!("mesh generator missing {name}"))
         };
-        let count = |name, minimum| {
+        let count = |name, minimum, maximum| {
             let count = get(name)?.number()?.usize()?;
-            if (minimum..=super::chart::plot::MAX_POINTS).contains(&count) {
+            if (minimum..=maximum).contains(&count) {
                 Ok(count as u32)
             } else {
                 Err(format!(
-                    "mesh generator {name} must be between {minimum} and {}",
-                    super::chart::plot::MAX_POINTS
+                    "mesh generator {name} must be between {minimum} and {maximum}"
                 ))
             }
         };
         Ok(Self {
-            vertex_count: count(Self::COUNTS[0], 3)?,
-            triangle_count: count(Self::COUNTS[1], 1)?,
+            vertex_count: count(Self::COUNTS[0], 3, Self::MAX_VERTICES)?,
+            triangle_count: count(Self::COUNTS[1], 1, Self::MAX_TRIANGLES)?,
             vertices: Program::read(
                 Stage::GenerateVertices,
                 get(Stage::GenerateVertices.parameter())?,

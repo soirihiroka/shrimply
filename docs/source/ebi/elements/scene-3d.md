@@ -64,3 +64,27 @@ let ball = Sphere(radius=54pt, smooth=true)
     {Mesh3D(ball.points, ball.triangles, normals=ball.normals, vertex=stretch, fragment=shade)}
 </Scene3D>
 ```
+
+### Animated ocean
+
+The GPU generates three mesh levels with 289, 145, and 73 vertices across.
+Triangles connect neighboring levels along their shared edges. Wave bands fade
+as their wavelengths approach the local mesh or pixel spacing.
+A gentle long swell underlies two stronger
+middle-scale bands and a finer layer of geometric chop. The long swell and
+primary waves use improved Perlin noise, followed by simplex noise for the
+secondary waves and chop. A simplex warp varies the spacing and direction of
+the crests. The vertex shader displaces the mesh and computes subsurface
+scattering for backlit crests. The fragment shader uses the same wave field
+for the surface normal, adds broken whitecaps on high crests, and uses
+`FragmentContext.pixel_size` to filter eight octaves of simplex ripples.
+The sky and Fresnel reflections sample the same remotely loaded HDR panorama.
+
+```ebi-scene
+../scenes/mesh_shaders.ebi
+```
+
+[Scene source](../scenes/mesh_shaders.ebi) ·
+[Kloppenheim 06 (Pure Sky) HDRI, CC0](https://polyhaven.com/a/kloppenheim_06_puresky) ·
+[Crest](https://github.com/ivdstudios/crest-oceanrender) ·
+[Blender noise octaves](https://docs.blender.org/manual/en/5.3/render/shader_nodes/textures/noise.html)

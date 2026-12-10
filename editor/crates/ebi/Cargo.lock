@@ -872,6 +872,7 @@ name = "ebi-core"
 version = "0.1.0"
 dependencies = [
  "fraction",
+ "half",
  "ika",
  "image",
  "imbl",

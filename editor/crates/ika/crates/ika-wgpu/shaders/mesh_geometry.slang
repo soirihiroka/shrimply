@@ -1,4 +1,45 @@
+import material_noise;
 import scene_geometry;
+
+[[vk::binding(2, 1)]] SamplerState mesh_linear;
+[[vk::binding(3, 1)]] SamplerState mesh_repeat_x;
+[[vk::binding(4, 1)]] Texture2D<float4> mesh_texture0;
+[[vk::binding(5, 1)]] Texture2D<float4> mesh_texture1;
+[[vk::binding(6, 1)]] Texture2D<float4> mesh_texture2;
+[[vk::binding(7, 1)]] Texture2D<float4> mesh_texture3;
+
+float4 mesh_sample(Texture2D<float4> texture, float2 uv, bool repeat_x) {
+    if (repeat_x) {
+        return texture.SampleLevel(mesh_repeat_x, uv, 0.0);
+    }
+    return texture.SampleLevel(mesh_linear, uv, 0.0);
+}
+
+[noinline]
+float4 ika_mesh_sample(uint index, float2 uv, bool repeat_x) {
+    switch (index) {
+        case 0: return mesh_sample(mesh_texture0, uv, repeat_x);
+        case 1: return mesh_sample(mesh_texture1, uv, repeat_x);
+        case 2: return mesh_sample(mesh_texture2, uv, repeat_x);
+        case 3: return mesh_sample(mesh_texture3, uv, repeat_x);
+        default: return float4(0.0);
+    }
+}
+
+[noinline]
+float ika_mesh_footprint(float3 position) {
+    return max(length(ddx(position)), length(ddy(position)));
+}
+
+[noinline]
+float3 ika_perlin_noise(float2 position) {
+    return perlin_noise_sample(position);
+}
+
+[noinline]
+float3 ika_simplex_noise(float2 position) {
+    return simplex_noise_sample(position);
+}
 
 struct MeshInput {
     [[vk::location(0)]] float3 position : POSITION0;
@@ -34,8 +75,11 @@ IkaMeshOutput ika_mesh_vertex(float3 position, float3 normal) {
 [noinline]
 float4 ika_mesh_fragment(float3 position, float3 normal, bool front, float4 base,
     float4 smooth0, float4 smooth1, uint4 flat0, uint4 flat1, bool lit) {
+    // Keep the sampling ABI and its resources in the generated adapter.
     return float4(base.xyz + position + normal, front || lit ? base.a : 0.0)
-        + smooth0 + smooth1 + float4(flat0 + flat1);
+        + smooth0 + smooth1 + float4(flat0 + flat1)
+        + ika_mesh_sample(flat0.x, position.xy, front) + ika_mesh_footprint(position)
+        + float4(ika_perlin_noise(position.xy) + ika_simplex_noise(position.xy), 0.0);
 }
 
 [shader("vertex")]

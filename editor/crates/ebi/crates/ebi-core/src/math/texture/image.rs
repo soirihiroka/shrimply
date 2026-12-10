@@ -22,6 +22,49 @@ fn view(texture: &super::Texture) -> View<'_> {
 fn rgba(pixel: [u8; 4]) -> FloatColor<f32> {
     FloatColor::from_rgba_u32(u32::from_le_bytes(pixel))
 }
+pub(super) fn sample(texture: &Texture, [u, v]: [f64; 2], repeat_x: bool) -> [f32; 4] {
+    let pixels = view(texture);
+    let axis = |uv: f64, size: u32, repeat: bool| {
+        let uv = if repeat {
+            uv.rem_euclid(1.)
+        } else {
+            uv.clamp(0., 1.)
+        };
+        let texel = uv * f64::from(size) - 0.5;
+        let floor = texel.floor();
+        let indices = [floor as i64, floor as i64 + 1].map(|i| {
+            (if repeat {
+                i.rem_euclid(i64::from(size))
+            } else {
+                i.clamp(0, i64::from(size) - 1)
+            }) as u32
+        });
+        (indices, (texel - floor) as f32)
+    };
+    let (xs, tx) = axis(u, pixels.width(), repeat_x);
+    let (ys, ty) = axis(v, pixels.height(), false);
+    let load = |x, y| {
+        if let Some(linear) = texture.linear_pixels() {
+            let offset = (y as usize * texture.width() as usize + x as usize) * 8;
+            linear[offset..offset + 8]
+                .as_chunks::<2>()
+                .0
+                .try_into()
+                .map(|channels: &[[u8; 2]; 4]| {
+                    channels.map(|channel| half::f16::from_le_bytes(channel).to_f32())
+                })
+                .expect("validated linear pixel")
+        } else {
+            rgba(pixels.get_pixel(x, y).0).to_linear().to_array()
+        }
+    };
+    let [[a, b], [c, d]] = ys.map(|y| xs.map(|x| load(x, y)));
+    std::array::from_fn(|i| {
+        let top = a[i] + (b[i] - a[i]) * tx;
+        let bottom = c[i] + (d[i] - c[i]) * tx;
+        top + (bottom - top) * ty
+    })
+}
 fn bytes(color: FloatColor<f32>) -> [u8; 4] {
     color.to_rgba_u32().to_le_bytes()
 }

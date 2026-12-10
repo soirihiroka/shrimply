@@ -171,7 +171,7 @@ impl ShaderTarget {
     }
 
     pub(crate) fn varying(self, signature: &Signature) -> Option<Input> {
-        match (
+        let input = match (
             self,
             signature.result.as_ref(),
             signature.parameters.as_slice(),
@@ -187,7 +187,8 @@ impl ShaderTarget {
                 input_layout(&varying.ty)
             }
             _ => None,
-        }
+        };
+        input.filter(|input| !input.has_texture())
     }
 
     pub(crate) fn accepts(self, signature: &Signature) -> bool {
@@ -221,6 +222,7 @@ pub(crate) fn mesh_context(stage: Stage) -> Type {
     ]);
     if stage == Stage::Fragment {
         fields.insert("front_facing".into(), Type::Bool);
+        fields.insert("pixel_size".into(), Type::Numeric(Unit::Length));
     }
     Type::Record(fields)
 }
@@ -229,6 +231,7 @@ pub(crate) fn input_layout(ty: &Type) -> Option<Input> {
     Some(match ty {
         Type::Bool => Input::Bool,
         Type::Color => Input::Color,
+        Type::Texture => Input::Texture,
         Type::String | Type::StringLiteral(_) => Input::String,
         Type::Record(fields) => Input::Record(
             fields
@@ -265,6 +268,7 @@ pub(crate) enum ShaderType {
     Number,
     Bool,
     Color,
+    Texture,
     List(usize),
     Context,
     Record(Vec<(String, ShaderType)>),
@@ -287,6 +291,7 @@ impl From<Input> for ShaderType {
             Input::Scalar(_) => Self::Number,
             Input::Bool => Self::Bool,
             Input::Color => Self::Color,
+            Input::Texture => Self::Texture,
             Input::String => Self::String,
             Input::Array(item) | Input::DynamicList(item) => Self::Array(item),
             Input::Optional(item) => Self::Optional(Box::new((*item).into())),

@@ -42,12 +42,14 @@ pub enum Op {
     Cutout,
     Draw,
     Shader,
+    Sample,
 }
 impl Op {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Texture,
         Self::Size,
         Self::Pixel,
+        Self::Sample,
         Self::Crop,
         Self::Resize,
         Self::Flip,
@@ -81,6 +83,10 @@ impl Op {
             Self::Texture => ("Texture", "Build a texture from pixels or a solid fill."),
             Self::Size => ("Texture.size", "Return the texture dimensions in pixels."),
             Self::Pixel => ("Texture.pixel", "Read the color at a pixel coordinate."),
+            Self::Sample => (
+                "Texture.sample",
+                "Sample linear RGBA channels bilinearly at normalized coordinates.",
+            ),
             Self::Crop => (
                 "Texture.crop",
                 "Copy a rectangular region of the texture into a new texture.",
@@ -184,6 +190,7 @@ impl Op {
             ],
             Self::Size | Self::Grayscale | Self::Invert => vec![],
             Self::Pixel => vec![("at", pair_type(), true)],
+            Self::Sample => vec![("uv", pair_type(), true), ("repeat_x", Type::Bool, false)],
             Self::Crop => vec![("min", pair_type(), true), ("size", pair_type(), true)],
             Self::Resize => vec![
                 ("size", pair_type(), true),
@@ -259,6 +266,7 @@ impl Op {
             match self {
                 Self::Size => pair_type(),
                 Self::Pixel => Type::Color,
+                Self::Sample => math::projection::vector_type(num(), 4),
                 _ => Type::Texture,
             },
         )
@@ -303,7 +311,7 @@ impl Op {
             reserve(Cost {
                 work: 0,
                 bytes: 0,
-                output_bytes: texture.pixels().len(),
+                output_bytes: texture.retained_bytes(),
             })?;
             return Ok(Value::Texture(texture));
         }
@@ -350,7 +358,7 @@ impl Op {
         Ok(value)
     }
     fn cached(self) -> bool {
-        !matches!(self, Self::Size | Self::Pixel)
+        !matches!(self, Self::Size | Self::Pixel | Self::Sample)
     }
 }
 fn pair_type() -> Type {

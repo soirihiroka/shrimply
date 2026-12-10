@@ -325,7 +325,7 @@ pub struct GpuRenderer {
     mip_sampler: wgpu::Sampler,
     repeat_sampler: wgpu::Sampler,
     white: Arc<wgpu::BindGroup>,
-    images: Cache<(u64, bool), CachedImage>,
+    images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
@@ -421,8 +421,9 @@ impl GpuRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let white = image_view(&device, &queue, [1, 1], &[255; 4], false);
+        let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
         let materials = materials::Renderer::new(&device, &scene_layout, white.clone());
+        let meshes = mesh::Renderer::new(white.clone());
         let white = Arc::new(bind_image(&device, &image_layout, &sampler, &white));
         Self {
             uploads: Default::default(),
@@ -456,7 +457,7 @@ impl GpuRenderer {
             shaders: Cache::new(4 * 1024 * 1024, 32),
             shader_targets: Cache::new(64 * 1024 * 1024, 256),
             scratch: scratch::Scratch::default(),
-            meshes: mesh::Renderer::new(),
+            meshes,
         }
     }
 
@@ -936,7 +937,7 @@ impl GpuRenderer {
                 {
                     return Err("Ika backdrop dimensions do not match its RGBA pixels");
                 }
-                Ok(image_view(&self.device, &self.queue, size, pixels, false))
+                Ok(image_view(&self.device, &self.queue, size, pixels, RGBA))
             })
             .transpose()?;
         let mut encoder = self.encode(
@@ -1114,11 +1115,27 @@ impl GpuRenderer {
                             normal: pack_normal(normal),
                         });
                     let indices = frame.mesh(vertices, mesh.indices)?;
+                    let textures = mesh
+                        .textures
+                        .into_iter()
+                        .map(|texture| {
+                            let (pixels, format) = match texture.pixels {
+                                MeshPixels::Srgb8(pixels) => {
+                                    (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
+                                }
+                                MeshPixels::Linear16(pixels) => {
+                                    (pixels, wgpu::TextureFormat::Rgba16Float)
+                                }
+                            };
+                            self.cached_image(texture.revision, texture.size, pixels, format)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
                     let mut program = self.meshes.prepare(
                         &self.device,
                         &self.scene_layout,
                         self.format,
                         [mesh.vertex, mesh.fragment],
+                        &textures,
                     )?;
                     if let Some(generator) = mesh.generator {
                         program.generated =
@@ -1438,24 +1455,12 @@ impl GpuRenderer {
         repeat: bool,
         sampling: ImageSampling,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        let key = (revision, repeat);
-        let image = if let Some(cached) = self.images.get(&key) {
-            cached
+        let format = if repeat {
+            wgpu::TextureFormat::R8Unorm
         } else {
-            self.check_dimensions(size)?;
-            let pixel_bytes = (size[0] as usize)
-                .checked_mul(size[1] as usize)
-                .and_then(|count| count.checked_mul(if repeat { 1 } else { 4 }));
-            if pixel_bytes != Some(pixels.len()) {
-                return Err("image pixels do not match its dimensions".into());
-            }
-            let image = Arc::new(CachedImage {
-                view: image_view(&self.device, &self.queue, size, pixels, repeat),
-                bindings: std::array::from_fn(|_| std::sync::OnceLock::new()),
-            });
-            self.images.insert(key, image.clone(), pixels.len());
-            image
+            RGBA
         };
+        let image = self.cached_image(revision, size, pixels, format)?;
         let binding = image.bindings[sampling as usize].get_or_init(|| {
             Arc::new(bind_image(
                 &self.device,
@@ -1469,6 +1474,32 @@ impl GpuRenderer {
             ))
         });
         Ok(binding.clone())
+    }
+
+    fn cached_image(
+        &mut self,
+        revision: u64,
+        size: [u32; 2],
+        pixels: &[u8],
+        format: wgpu::TextureFormat,
+    ) -> Result<Arc<CachedImage>, String> {
+        let key = (revision, format);
+        if let Some(cached) = self.images.get(&key) {
+            return Ok(cached);
+        }
+        self.check_dimensions(size)?;
+        let pixel_bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|count| count.checked_mul(image_block_size(format) as usize));
+        if pixel_bytes != Some(pixels.len()) {
+            return Err("image pixels do not match its dimensions".into());
+        }
+        let image = Arc::new(CachedImage {
+            view: image_view(&self.device, &self.queue, size, pixels, format),
+            bindings: std::array::from_fn(|_| std::sync::OnceLock::new()),
+        });
+        self.images.insert(key, image.clone(), pixels.len());
+        Ok(image)
     }
 
     fn stroke_buffer(&mut self, points: &Arc<Vec<[f64; 3]>>) -> Result<Arc<CachedStroke>, String> {
@@ -1968,22 +1999,24 @@ fn region_uv(parent: Region, child: Region, uv: Vec2) -> Vec2 {
     (vector(child.origin) + uv * vector(child.size) - vector(parent.origin)) / vector(parent.size)
 }
 
+fn image_block_size(format: wgpu::TextureFormat) -> u32 {
+    format
+        .block_copy_size(None)
+        .expect("uncompressed image texture format")
+}
+
 fn image_view(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     size: [u32; 2],
     pixels: &[u8],
-    alpha_mask: bool,
+    format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
     let image = texture_2d(
         device,
         "Ika bitmap",
         size,
-        if alpha_mask {
-            wgpu::TextureFormat::R8Unorm
-        } else {
-            RGBA
-        },
+        format,
         1,
         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
     );
@@ -1992,7 +2025,7 @@ fn image_view(
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(size[0] * if alpha_mask { 1 } else { 4 }),
+            bytes_per_row: Some(size[0] * image_block_size(format)),
             rows_per_image: Some(size[1]),
         },
         image.size(),

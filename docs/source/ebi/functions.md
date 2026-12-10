@@ -207,6 +207,25 @@ animate(progress, to = 1, duration = 6s, ease = "linear")
   math functions, and direct calls to pure helpers. GPU evaluation uses 32-bit
   floats; return normalized finite color channels.
 
+### Math on the CPU and GPU
+
+Ordinary Ebi code and texture, material, vertex, and fragment shaders share
+scalar and vector operations. Scalar operations include `fract`, `lerp`,
+`smoothstep`, `clamp`, and trigonometry. Vector operations include `dot`,
+`norm`, `normalize`, and `cross`. Use fixed-length lists of two to four
+numbers for shader vectors and three numbers for `cross`. Normalizing a zero
+vector returns zero.
+
+Both gradient noise functions take a two-element `List<Number, 2>` and return
+`[value, dx, dy]`, where `dx` and `dy` are the analytic partial derivatives
+with respect to the input coordinates. Use them in ordinary Ebi code and in mesh
+vertex and fragment shaders.
+
+| Function | Lattice and interpolation |
+| --- | --- |
+| `perlin_noise([x, y])` | Improved Perlin noise with quintic interpolation on a square lattice. |
+| `simplex_noise([x, y])` | Simplex gradient noise with radial falloff on a triangular lattice. |
+
 ### Export WGSL
 
 `shader_wgsl(shader = ripple_shader)` returns the generated WGSL compute source

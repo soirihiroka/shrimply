@@ -980,7 +980,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             "The object-space position and normal of a mesh vertex."));
         out.insert("FragmentContext", TypeDeclaration::new(
             Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Fragment)),
-            "The interpolated object-space position and normal of a mesh fragment."));
+            "The interpolated object-space position and normal of a mesh fragment, and its approximate pixel footprint as a length."));
         out.insert("MeshIndex", TypeDeclaration::new(
             Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::GenerateVertices)),
             "The output index and vertex and triangle counts for a GPU mesh generator."));

@@ -49,6 +49,7 @@ let photo = read<Texture>("images/earth.jpg")
 ```ebi-signature
 texture.size(): List<Number, 2>
 texture.pixel(at: List<Number, 2>): Color
+texture.sample(uv: List<Number, 2>, repeat_x: Bool = false): List<Number, 4>
 texture.crop(min: List<Number, 2>, size: List<Number, 2>): Texture
 texture.resize(size: List<Number, 2>, filter: "nearest" | "triangle" | "catmull-rom" | "gaussian" | "lanczos3" = "lanczos3"): Texture
 texture.flip(axes: "x" | "y" | "xy" = "x"): Texture
@@ -62,6 +63,13 @@ texture.sharpen(radius: Number = 2, amount: Number = 1, threshold: Number = 0): 
 Coordinates are in pixels. `crop` and `pixel` require nonnegative integers,
 `pad` centers by default, rotation is clockwise, and filtering processes alpha
 in linear light.
+
+`sample` uses normalized coordinates with `[0, 0]` at the top left and
+bilinearly interpolates straight-alpha linear RGBA. HDR images can return RGB
+values above 1. Set `repeat_x=true` to wrap across a panorama's seam. The
+vertical coordinate clamps to the edge. Bind textures as parameters to a
+[mesh fragment function](../elements/scene-3d.md#mesh-shaders) to sample them
+on the GPU. A fragment function can use up to four distinct textures.
 
 Pass a signal to animate filter parameters over time:
 

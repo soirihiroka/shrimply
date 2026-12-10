@@ -1,111 +1,476 @@
-type Finish = { name: String, color: Color, bands: Array<Number> }
-type ClaySample = { warmth: Number, label: String }
-type WarpedVertex = { position: List<Length, 3>, varying: ClaySample }
+# Kloppenheim 06 (Pure Sky), Greg Zaal and Jarod Guest, CC0.
+# https://polyhaven.com/a/kloppenheim_06_puresky
+let environment = read<Texture>(
+    "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloppenheim_06_puresky_1k.hdr"
+)
 
-fn<sig> breathe(ctx: VertexContext, sig phase: Number): WarpedVertex {
-    let x = ctx.position[0]
-    let y = ctx.position[1]
-    let z = ctx.position[2]
-    let pulse = 2pt * (0.5 + 0.5 * sin(phase + y / 20pt))
+type Vec2 = List<Number, 2>
+type Vec3 = List<Number, 3>
+type Point = List<Length, 3>
+type WaterVertex = { position: Point, varying: Vec3 }
+type WindBand = {
+    axis: Vec2,
+    scale: Vec2,
+    height: Number,
+    speed: Number,
+    offset: Vec2,
+    perlin: Bool
+}
+
+type GridBand = { columns: Number, rows: Number, near: Number, far: Number, log_step: Number }
+type OceanGrid = { foreground: GridBand, middle: GridBand, horizon: GridBand }
+
+let grid_width = 5.6
+
+fn panorama_uv(ray: Vec3): Vec2 {
+    # Rotate the panorama so the low sun sits just right of center.
+    let u = 0.565 + atan2(ray[1], -ray[0]) / TAU
+    let v = 0.5 - asin(clamp(ray[2], -1, 1)) / PI
+    return [u, v]
+}
+
+fn display_channel(radiance: Number): Number {
+    # Narkowicz's ACES filmic fit compresses the sun while retaining cloud contrast.
+    let x = max(0, radiance) * 0.88
+    let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+    return pow(clamp(mapped, 0, 1), 1 / 2.2)
+}
+
+fn display(r: Number, g: Number, b: Number): Color {
+    return Rgb(display_channel(r), display_channel(g), display_channel(b))
+}
+
+fn sky_fragment(ctx: FragmentContext, sky: Texture, eye_height: Length): Color {
+    let p = ctx.position
+    let ray = normalize([p[0] / 1pt, p[1] / 1pt, (p[2] - eye_height) / 1pt])
+    let light = sky.sample(panorama_uv(ray), repeat_x = true)
+    return display(light[0], light[1], light[2])
+}
+
+fn grid_band(columns: Number, rows: Number, near: Number, far: Number): GridBand {
     return {
-        position = [
-            x + ctx.normal[0] * pulse,
-            y + ctx.normal[1] * pulse,
-            z + ctx.normal[2] * pulse,
-        ],
-        varying = { warmth = pulse / 2pt, label = "terracotta" },
+        columns = columns,
+        rows = rows,
+        near = near,
+        far = far,
+        log_step = ln(far / near) / (rows - 1)
     }
 }
 
-fn glaze(color: Color, light: Number, rim: Number): Color {
-    return Rgb(
-        color.to_rgb().red * light + rim,
-        color.to_rgb().green * light + rim,
-        color.to_rgb().blue * light + rim,
+fn band_vertices(band: GridBand): Number {
+    return band.columns * band.rows
+}
+
+fn band_triangles(band: GridBand): Number {
+    return 2 * (band.columns - 1) * (band.rows - 1)
+}
+
+fn seam_triangles(coarse: GridBand): Number {
+    return 3 * (coarse.columns - 1)
+}
+
+fn band_vertex(index: Number, band: GridBand): MeshVertex {
+    let row = floor(index / band.columns)
+    let across = (index % band.columns) / (band.columns - 1) - 0.5
+    let distance = band.near * exp(band.log_step * row) * 1pt
+    return { position = [-distance, grid_width * across * distance, 0pt], normal = [0, 0, 1] }
+}
+
+fn grid_vertex(ctx: MeshIndex, grid: OceanGrid): MeshVertex {
+    let middle_start = band_vertices(grid.foreground)
+    let horizon_start = middle_start + band_vertices(grid.middle)
+    if ctx.index < middle_start {
+        return band_vertex(ctx.index, grid.foreground)
+    }
+    if ctx.index < horizon_start {
+        return band_vertex(ctx.index - middle_start, grid.middle)
+    }
+    return band_vertex(ctx.index - horizon_start, grid.horizon)
+}
+
+fn band_triangle(index: Number, columns: Number, start: Number): List<Number, 3> {
+    let quad = floor(index / 2)
+    let a = start + quad + floor(quad / (columns - 1))
+    let b = a + columns
+    if index % 2 == 0 {
+        return [a, a + 1, b]
+    }
+    return [a + 1, b + 1, b]
+}
+
+# Every two fine cells share the edge of one coarse cell.
+fn seam_triangle(index: Number, fine_columns: Number, coarse_start: Number): List<Number, 3> {
+    let cell = floor(index / 3)
+    let fine = coarse_start - fine_columns + 2 * cell
+    let coarse = coarse_start + cell
+    let triangle = index % 3
+    if triangle == 0 {
+        return [fine, fine + 1, coarse]
+    }
+    if triangle == 1 {
+        return [fine + 1, coarse + 1, coarse]
+    }
+    return [fine + 1, fine + 2, coarse + 1]
+}
+
+fn grid_triangle(ctx: MeshIndex, grid: OceanGrid): List<Number, 3> {
+    let foreground_end = band_triangles(grid.foreground)
+    if ctx.index < foreground_end {
+        return band_triangle(ctx.index, grid.foreground.columns, 0)
+    }
+    let middle_vertex = band_vertices(grid.foreground)
+    let middle_start = foreground_end + seam_triangles(grid.middle)
+    if ctx.index < middle_start {
+        return seam_triangle(ctx.index - foreground_end, grid.foreground.columns, middle_vertex)
+    }
+    let middle_end = middle_start + band_triangles(grid.middle)
+    if ctx.index < middle_end {
+        return band_triangle(ctx.index - middle_start, grid.middle.columns, middle_vertex)
+    }
+    let horizon_vertex = middle_vertex + band_vertices(grid.middle)
+    let horizon_start = middle_end + seam_triangles(grid.horizon)
+    if ctx.index < horizon_start {
+        return seam_triangle(ctx.index - middle_end, grid.middle.columns, horizon_vertex)
+    }
+    return band_triangle(ctx.index - horizon_start, grid.horizon.columns, horizon_vertex)
+}
+
+fn band_spacing(p: Vec2, band: GridBand): Number {
+    let distance = -p[0]
+    let along = norm(p) * (exp(band.log_step) - 1)
+    let across = grid_width * distance / (band.columns - 1)
+    return max(along, across)
+}
+
+fn grid_spacing(p: Vec2, grid: OceanGrid): Number {
+    let distance = -p[0]
+    let middle = smoothstep(grid.foreground.far * 0.75, grid.middle.near, distance)
+    let horizon = smoothstep(grid.middle.far * 0.75, grid.horizon.near, distance)
+    let spacing = lerp(band_spacing(p, grid.foreground), band_spacing(p, grid.middle), middle)
+    return lerp(spacing, band_spacing(p, grid.horizon), horizon)
+}
+
+fn cut_off(ratio: Number): Number {
+    # The cubic transition keeps a disappearing wave from revealing a detail boundary.
+    return 1 - smoothstep(0.10, 0.34, ratio)
+}
+
+fn wind_noise(point: Vec2, perlin: Bool): Vec3 {
+    if perlin {
+        return perlin_noise(point)
+    }
+    return simplex_noise(point)
+}
+
+fn height_band(p: Vec2, phase: Number, step: Number, band: WindBand): Vec3 {
+    let amplitude = band.height * cut_off(step * max(band.scale[0], band.scale[1]))
+    if amplitude <= 0 {
+        return [0, 0, 0]
+    }
+    let u = dot(p, band.axis)
+    let v = p[1] * band.axis[0] - p[0] * band.axis[1]
+    let x = u * band.scale[0] - phase * band.speed + band.offset[0]
+    let y = v * band.scale[1] + band.offset[1]
+    # Vary the spacing along the wind and bend the crest across it.
+    let bend_along = 0.47
+    let bend_across = 1.28
+    let bend = simplex_noise([bend_along * x + 7.3, bend_across * y - 4.6])
+    let warp = 0.40
+    let wave = wind_noise([x + warp * bend[0], y], band.perlin)
+    # A gentle crest bias sharpens positive peaks while retaining broad troughs.
+    let peak = max(0, wave[0])
+    let crest_bias = 0.32
+    let slope_gain = amplitude * (1 + 2 * crest_bias * peak)
+    # Apply the same coordinate warp to the slopes used for shading.
+    let du = slope_gain * wave[1] * (1 + warp * bend_along * bend[1]) * band.scale[0]
+    let dv = slope_gain * (wave[2] + wave[1] * warp * bend_across * bend[2]) * band.scale[1]
+    return [
+        amplitude * (wave[0] + crest_bias * peak * peak),
+        du * band.axis[0] - dv * band.axis[1],
+        du * band.axis[1] + dv * band.axis[0],
+    ]
+}
+
+fn sea_shape(p: Vec2, phase: Number, step: Number): Vec3 {
+    let long_swell = height_band(
+        p,
+        phase,
+        step,
+        {
+            axis = [0.958, 0.287],
+            scale = [0.0021, 0.0011],
+            height = 5,
+            speed = 0.25,
+            offset = [11.2, 8.4],
+            perlin = true,
+        }
+    )
+    let primary = height_band(
+        p,
+        phase,
+        step,
+        {
+            axis = [0.815, -0.579],
+            scale = [0.020, 0.0105],
+            height = 9,
+            speed = 0.94,
+            offset = [21.7, -15.3],
+            perlin = true,
+        }
+    )
+    let secondary = height_band(
+        p,
+        phase,
+        step,
+        {
+            axis = [0.977, -0.213],
+            scale = [0.032, 0.013],
+            height = 3.9,
+            speed = 1.25,
+            offset = [-8.2, 14.9],
+            perlin = false,
+        }
+    )
+    let chop = height_band(
+        p,
+        phase,
+        step,
+        {
+            axis = [0.857, 0.515],
+            scale = [0.070, 0.049],
+            height = 1.55,
+            speed = 1.72,
+            offset = [8.5, -3.2],
+            perlin = false,
+        }
+    )
+    return [
+        long_swell[0] + primary[0] + secondary[0] + chop[0],
+        long_swell[1] + primary[1] + secondary[1] + chop[1],
+        long_swell[2] + primary[2] + secondary[2] + chop[2],
+    ]
+}
+
+fn<sig> water_vertex(
+    ctx: VertexContext,
+    grid: OceanGrid,
+    eye_height: Length,
+    sun: Vec3,
+    sig phase: Number
+): WaterVertex {
+    let p = ctx.position
+    let xy = [p[0] / 1pt, p[1] / 1pt]
+    let w = sea_shape(xy, phase, grid_spacing(xy, grid))
+    let n = normalize([-w[1], -w[2], 1])
+    let view = normalize([-xy[0], -xy[1], eye_height / 1pt - w[0]])
+    let angle = clamp(dot(n, view), 0, 1)
+    let crest = smoothstep(0.5, 5.8, w[0])
+    let forward = pow(max(0, -dot(sun, view)), 6)
+    # Backlit waves transmit more light through the thin part of the crest.
+    let scatter = crest * forward * (1 - angle * angle) * max(0.25, 0.7 - dot(n, sun))
+    let shade = 0.55 + 0.45 * max(0, dot(n, [-0.28, -0.24, 0.93]))
+    return {
+        position = [p[0], p[1], p[2] + w[0] * 1pt],
+        varying = [
+            0.008 * shade + 0.008 * scatter,
+            0.038 * shade + 0.116 * scatter,
+            0.053 * shade + 0.116 * scatter,
+        ],
+    }
+}
+
+fn capillary_octave(p: Vec2, footprint: Number, band: Number, axis: Vec2): Vec2 {
+    let lacunarity = 1.69
+    let frequency = 0.065 * pow(lacunarity, band)
+    let weight = cut_off(footprint * frequency)
+    if weight <= 0 {
+        return [0, 0]
+    }
+    let slope = 0.039 * pow(0.76, band) * weight
+    let x = p[0] * axis[0] + p[1] * axis[1]
+    let y = p[1] * axis[0] - p[0] * axis[1]
+    let noise = simplex_noise([x * frequency + 17.3 * band, y * frequency - 9.9 * band])
+    return [
+        slope * (noise[1] * axis[0] - noise[2] * axis[1]),
+        slope * (noise[1] * axis[1] + noise[2] * axis[0]),
+    ]
+}
+
+fn capillary(p: Vec2, phase: Number, footprint: Number): Vec2 {
+    let wind = [p[0] - 3.8 * phase, p[1] + 1.4 * phase]
+    let a = capillary_octave(wind, footprint, 0, [1, 0])
+    let b = capillary_octave(wind, footprint, 1, [0.866, 0.5])
+    let c = capillary_octave(wind, footprint, 2, [0.643, -0.766])
+    let d = capillary_octave(wind, footprint, 3, [0.342, 0.940])
+    let e = capillary_octave(wind, footprint, 4, [0.940, -0.342])
+    let f = capillary_octave(wind, footprint, 5, [0.5, 0.866])
+    let g = capillary_octave(wind, footprint, 6, [0.766, 0.643])
+    let h = capillary_octave(wind, footprint, 7, [0.174, -0.985])
+    let along = a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + h[0]
+    let across = a[1] + b[1] + c[1] + d[1] + e[1] + f[1] + g[1] + h[1]
+    return [along, across]
+}
+
+fn foam_filament(p: Vec2, phase: Number, footprint: Number): Number {
+    let drift = phase * 4.5
+    let along = 0.83 * p[0] + 0.55 * p[1]
+    let across = 0.83 * p[1] - 0.55 * p[0]
+    let patch = simplex_noise([0.09 * (along - drift), 0.036 * across])
+    let grain = simplex_noise([0.42 * (along - drift) + 6, 0.20 * across + 0.8 * patch[0]])
+    let detail = 0.19 * cut_off(footprint * 0.42)
+    let density = 0.48 + 0.41 * cut_off(footprint * 0.09) * patch[0] + detail * grain[0]
+    return smoothstep(0.39, 0.62, density)
+}
+
+fn reflection_sample(sky: Texture, at: Vec2): Vec3 {
+    let light = sky.sample(at, repeat_x = true)
+    # The solar disk is handled by the glint lobe. Limit its contribution to the broad reflection.
+    let peak = max(light[0], max(light[1], light[2]))
+    let gain = 1 / (1 + 0.45 * max(0, peak - 1.6))
+    return [light[0] * gain, light[1] * gain, light[2] * gain]
+}
+
+fn reflection(sky: Texture, ray: Vec3, spread: Number): Vec3 {
+    let at = panorama_uv(ray)
+    let relative = 0.5 - at[1]
+    let altitude = 0.5 - 0.5 * (relative + sqrt(relative * relative + spread * spread))
+    # Integrate a rough reflection cone so cloud edges do not trace the shape of every ripple.
+    let a = reflection_sample(sky, [at[0] - spread, altitude - spread * 0.24])
+    let b = reflection_sample(sky, [at[0] + spread * 0.23, altitude - spread * 0.91])
+    let c = reflection_sample(sky, [at[0] + spread * 0.86, altitude + spread * 0.33])
+    let d = reflection_sample(sky, [at[0] - spread * 0.38, altitude + spread * 0.74])
+    let e = reflection_sample(sky, [at[0] + spread * 0.19, altitude - spread * 0.14])
+    return [
+        (a[0] + b[0] + c[0] + d[0] + 2 * e[0]) / 6,
+        (a[1] + b[1] + c[1] + d[1] + 2 * e[1]) / 6,
+        (a[2] + b[2] + c[2] + d[2] + 2 * e[2]) / 6,
+    ]
+}
+
+fn<sig> water_fragment(
+    ctx: FragmentContext,
+    body: Vec3,
+    grid: OceanGrid,
+    sky: Texture,
+    eye_height: Length,
+    sun: Vec3,
+    sig phase: Number
+): Color {
+    let p = ctx.position
+    let xy = [p[0] / 1pt, p[1] / 1pt]
+    let footprint = ctx.pixel_size / 1pt
+    let w = sea_shape(xy, phase, max(grid_spacing(xy, grid), footprint))
+    # Recompute the macro normal in the fragment from the undisplaced coordinates.
+    # Interpolating normals from the mesh would show its triangulation in the reflections.
+    let detail = capillary(xy, phase, footprint)
+    let n = normalize([-w[1] - detail[0], -w[2] - detail[1], 1])
+    let view = normalize([-p[0] / 1pt, -p[1] / 1pt, (eye_height - p[2]) / 1pt])
+    let facing = clamp(dot(n, view), 0, 1)
+    let ray = [
+        2 * facing * n[0] - view[0],
+        2 * facing * n[1] - view[1],
+        2 * facing * n[2] - view[2]
+    ]
+    let light = reflection(sky, ray, 0.021 + 0.018 * clamp(footprint / 28, 0, 1))
+    let fresnel = 0.0204 + 0.9796 * pow(1 - facing, 5)
+    let reflectance = fresnel * (0.20 + 0.63 * smoothstep(-0.34, 0.18, ray[2]))
+    let glint = 0.32 * pow(max(0, dot(sun, ray)), 125) * fresnel
+
+    let filament = foam_filament(xy, phase, footprint)
+    let crest = smoothstep(1.6, 4.3, w[0])
+    let rim = 1 - smoothstep(0.15, 0.36, norm([w[1], w[2]]))
+    let foam = crest * rim * filament * 0.97
+    let foam_light = 0.62 + 0.48 * max(0, dot(n, [-0.35, 0.17, 0.92]))
+    let haze = 0.92 * (1 - exp(p[0] / 12100pt))
+    let horizon_uv = panorama_uv([-view[0], -view[1], 0])
+    let horizon = sky.sample([horizon_uv[0], 0.5], repeat_x = true)
+    return display(
+        lerp(
+            lerp(light[0] * reflectance + body[0] * (1 - fresnel) + glint, 0.91 * foam_light, foam),
+            horizon[0] * 0.80,
+            haze
+        ),
+        lerp(
+            lerp(
+                light[1] * reflectance + body[1] * (1 - fresnel) + glint * 0.69,
+                0.96 * foam_light,
+                foam
+            ),
+            horizon[1] * 0.83,
+            haze
+        ),
+        lerp(
+            lerp(light[2] * reflectance + body[2] * (1 - fresnel) + glint * 0.42, foam_light, foam),
+            horizon[2] * 0.86,
+            haze
+        ),
     )
 }
 
-fn clay(ctx: FragmentContext, sample: ClaySample, finish: Finish): Color {
-    let normal = ctx.normal
-    let diffuse = max(0, normal[0] * 0.82 - normal[1] * 0.35 + normal[2] * 0.45)
-    let shine = (finish.bands[0]).unwrap(0.2)
-    let rim = (1 - abs(normal[0])) * 0.18
-    if finish.name == sample.label {
-        let light = 0.22 + 0.1 * sample.warmth + 0.63 * diffuse + shine * diffuse * diffuse
-        return glaze(finish.color, light, rim)
-    }
-    return glaze(finish.color, diffuse, 0)
-}
+let camera_height = 65pt
+let focal = 780pt
+let pitch = 6deg
+let sky_distance = -120000pt
+let sky_edge = 240000pt
+let backdrop = Mesh3D(
+    [
+        [sky_distance, -sky_edge, -sky_edge],
+        [sky_distance, sky_edge, -sky_edge],
+        [sky_distance, -sky_edge, sky_edge],
+        [sky_distance, sky_edge, sky_edge],
+    ],
+    [[0, 1, 2], [1, 3, 2]],
+    fragment = sky_fragment(sky = environment, eye_height = camera_height),
+)
 
-fn detail_clay(ctx: FragmentContext, finish: Finish): Color {
-    return clay(ctx, { warmth = 0.5, label = "terracotta" }, finish)
+let ocean_grid: OceanGrid = {
+    foreground = grid_band(289, 148, 40, 382),
+    middle = grid_band(145, 68, 390, 1915),
+    horizon = grid_band(73, 43, 2000, 120000),
 }
-
-fn ring_vertex(ctx: MeshIndex, radius: Length): MeshVertex {
-    let angle = TAU * floor(ctx.index / 2) / (ctx.vertex_count / 2)
-    let r = radius + 4pt * (ctx.index % 2)
-    return { position = [r * cos(angle), r * sin(angle), -68pt], normal = [0, 0, 1] }
-}
-
-fn ring_triangle(ctx: MeshIndex): List<Number, 3> {
-    let a = 2 * floor(ctx.index / 2)
-    let b = (a + 2) % ctx.vertex_count
-    if ctx.index % 2 == 0 {
-        return [a, b, a + 1]
-    }
-    return [b, b + 1, a + 1]
-}
-
-let finish: Finish = {
-    name = "terracotta",
-    color = Color("#e38e65"),
-    bands = decode<Array<Number>>(Data([0.2, 0.4])),
-}
-let ball = Sphere(radius = 60pt, samples = 24, v_samples = 16, smooth = true)
+let foreground = ocean_grid.foreground
+let middle = ocean_grid.middle
+let horizon = ocean_grid.horizon
 mut turn = 0
-sig phase = 2 * TAU * turn
-sig head = Mesh3D(
-    ball.points,
-    ball.triangles,
-    normals = ball.normals,
-    vertex = breathe(phase = phase),
-    fragment = clay(finish = finish)
-)
-let detail = Mesh3D(
-    ball.points,
-    ball.triangles,
-    normals = ball.normals,
-    fragment = detail_clay(finish = finish)
-)
-let ring = Mesh3D(
-    vertex_count = 96,
-    triangle_count = 96,
-    generate_vertex = ring_vertex(radius = 68pt),
-    generate_triangle = ring_triangle,
-    fill = Color("#fbcc80")
-)
-let eyes = Sphere(
-    radius = 10pt,
-    samples = 12,
-    v_samples = 8,
-    smooth = true,
-    fill = Color("#513129")
+sig ocean_phase = TAU * turn
+let sun_direction = [-0.953, 0.293, 0.082]
+sig ocean = Mesh3D(
+    vertex_count = band_vertices(foreground) + band_vertices(middle) + band_vertices(horizon),
+    triangle_count = band_triangles(foreground) +
+        seam_triangles(middle) +
+        band_triangles(middle) +
+        seam_triangles(horizon) +
+        band_triangles(horizon),
+    generate_vertex = grid_vertex(grid = ocean_grid),
+    generate_triangle = grid_triangle(grid = ocean_grid),
+    vertex = water_vertex(
+        grid = ocean_grid,
+        eye_height = camera_height,
+        sun = sun_direction,
+        phase = ocean_phase
+    ),
+    fragment = water_fragment(
+        grid = ocean_grid,
+        sky = environment,
+        eye_height = camera_height,
+        sun = sun_direction,
+        phase = ocean_phase
+    ),
 )
 
-<Box w-full h-full fill="#182028">
-    <Scene3D
-        w-full
-        h-full
-        camera={Camera3D(azimuth = -12deg + 26deg * turn, elevation = 12deg, perspective = true)}
-    >
-        {ring}
-        {head}
-        {Transform3D(detail, translation = [0pt, -58pt, 9pt], scale = 0.45)}
-        {Transform3D(detail, translation = [0pt, 58pt, 9pt], scale = 0.45)}
-        {Transform3D(detail, translation = [46pt, 0pt, -24pt], scale = 0.50)}
-        {Transform3D(eyes, translation = [53pt, -21pt, 13pt])}
-        {Transform3D(eyes, translation = [53pt, 21pt, 13pt])}
-    </Scene3D>
-</Box>
+<Scene3D
+    w-full
+    h-full
+    camera={Camera3D(
+        azimuth = 0deg,
+        elevation = pitch,
+        target = [-focal * cos(pitch), 0pt, camera_height - focal * sin(pitch)],
+        focal_distance = focal,
+        perspective = true,
+    )}
+>
+    {backdrop}
+    {ocean}
+</Scene3D>
 
-animate(turn, to = 1, duration = 3s, ease = "smooth")
+animate(turn, to = 1, duration = 16s, ease = "linear")

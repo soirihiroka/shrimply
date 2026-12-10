@@ -351,6 +351,19 @@ impl render::DrawCommand for Command {
                         camera: mesh.camera,
                         vertex: mesh.vertex.as_deref().map(mesh_program),
                         fragment: mesh.fragment.as_deref().map(mesh_program),
+                        textures: mesh
+                            .fragment
+                            .iter()
+                            .flat_map(|shader| shader.textures.iter())
+                            .map(|texture| render::MeshTexture {
+                                revision: texture.revision(),
+                                size: [texture.width(), texture.height()],
+                                pixels: texture.linear_pixels().map_or(
+                                    render::MeshPixels::Srgb8(texture.pixels()),
+                                    render::MeshPixels::Linear16,
+                                ),
+                            })
+                            .collect(),
                         generator: mesh.generator.as_deref().map(|generator| {
                             render::MeshGenerator {
                                 counts: [generator.vertex_count, generator.triangle_count],
@@ -387,10 +400,32 @@ fn mesh_program(program: &math::mesh_shader::Program) -> render::MeshShader<'_> 
     }
 }
 
+fn raster_extent(bounds: Rect) -> [usize; 2] {
+    (bounds.max.ceil() - bounds.min.floor())
+        .to_array()
+        .map(|side| side as usize)
+}
+
 fn raster_area(bounds: Rect) -> usize {
-    let width = (bounds.max.x.ceil() - bounds.min.x.floor()) as usize;
-    let height = (bounds.max.y.ceil() - bounds.min.y.floor()) as usize;
+    let [width, height] = raster_extent(bounds);
     width.saturating_mul(height)
+}
+
+fn mesh_fragment_work(viewport: Rect, instructions: usize) -> usize {
+    // Charge raster coverage separately from parallel fragment work.
+    let group = math::texture::shader::WORKGROUP as usize;
+    let [width, height] = raster_extent(viewport);
+    let pixels = width.saturating_mul(height);
+    let groups = width
+        .div_ceil(2 * group)
+        .saturating_mul(height.div_ceil(group));
+    pixels.saturating_add(groups.saturating_mul(instructions))
+}
+
+fn mesh_compute_work(items: usize, instructions: usize) -> usize {
+    // Charge shader work per parallel group and still count each output item.
+    let group = math::texture::shader::WORKGROUP.pow(2) as usize;
+    items.saturating_add(items.div_ceil(group).saturating_mul(instructions))
 }
 
 impl Command {
@@ -442,7 +477,7 @@ impl Command {
                                 + std::mem::size_of_val(stroke.points.as_slice())
                         })
                         + draw.image.as_ref().map_or(0, |image| match image {
-                            Image::Bitmap(image) => image.pixels().len(),
+                            Image::Bitmap(image) => image.retained_bytes(),
                             Image::Shader(image) => image.kernel.bytes(),
                             #[cfg(target_arch = "wasm32")]
                             Image::WebVideo(_) => 0,
@@ -927,23 +962,23 @@ impl Drawing<'_> {
             let vertices = mesh
                 .generator
                 .as_ref()
-                .map_or(mesh.indices.len(), |generator| {
-                    generator.triangle_count as usize * 3
+                .map_or(mesh.vertices.len(), |generator| {
+                    generator.vertex_count as usize
                 });
             let generation = mesh.generator.as_ref().map_or(0, |generator| {
-                (generator.vertex_count as usize)
-                    .saturating_mul(generator.vertices.work(0))
-                    .saturating_add(
-                        (generator.triangle_count as usize)
-                            .saturating_mul(generator.triangles.work(0)),
-                    )
+                mesh_compute_work(generator.vertex_count as usize, generator.vertices.work(0))
+                    .saturating_add(mesh_compute_work(
+                        generator.triangle_count as usize,
+                        generator.triangles.work(0),
+                    ))
             });
-            self.charge(
-                vertices
-                    .saturating_mul(vertex_work)
-                    .saturating_add(raster_area(viewport).saturating_mul(fragment_work))
-                    .saturating_add(generation),
-            )?;
+            let work = mesh_compute_work(vertices, vertex_work)
+                .saturating_add(mesh_fragment_work(viewport, fragment_work))
+                .saturating_add(generation);
+            let remaining = self.work;
+            self.charge(work).map_err(|error| {
+                format!("{error} (mesh needs {work} units with {remaining} remaining)")
+            })?;
             if mesh.fragment.is_none() && !matches!(mesh.fill, Paint::Solid(_)) {
                 return Err(
                     "a programmable mesh requires a solid fill or a fragment function".into(),

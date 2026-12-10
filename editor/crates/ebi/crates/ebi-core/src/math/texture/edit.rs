@@ -123,7 +123,7 @@ fn identity(source: &Texture) -> Cost {
     Cost {
         work: 0,
         bytes: 0,
-        output_bytes: source.pixels().len(),
+        output_bytes: source.retained_bytes(),
     }
 }
 pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
@@ -150,6 +150,13 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
             }
             return Ok(Cost {
                 work: 1,
+                bytes: 0,
+                output_bytes: 0,
+            });
+        }
+        Op::Sample => {
+            return Ok(Cost {
+                work: 4,
                 bytes: 0,
                 output_bytes: 0,
             });
@@ -361,6 +368,15 @@ pub(super) fn execute(operation: Op, args: &Arguments) -> Result<Value, String> 
                 panko::Color::<f32>::from_rgba_u32(u32::from_le_bytes(pixel)).to_array(),
             )
             .map(Value::Color);
+        }
+        Op::Sample => {
+            let uv = math::projection::read_vector(required(args, "uv")?, Unit::Number)?;
+            let repeat_x = boolean(args, "repeat_x", false)?;
+            let rgba = image::sample(source, uv, repeat_x);
+            return math::projection::output_vector(
+                rgba.into_iter().map(f64::from).collect(),
+                Unit::Number,
+            );
         }
         Op::Crop => {
             let (min, size) = crop(args, source)?;

@@ -32,6 +32,51 @@ float gradient_noise(float2 point, uint channel, bool discrete) {
     return lerp(lerp(a, b, blend_amount.x), lerp(c, d, blend_amount.x), blend_amount.y);
 }
 
+float3 perlin_noise_sample(float2 point) {
+    let cell = int2(floor(point));
+    let local = frac(point);
+    let blend = local * local * local * (local * (6.0 * local - 15.0) + 10.0);
+    let edge = local * (local - 1.0);
+    let derivative = 30.0 * edge * edge;
+    float3 result = float3(0.0);
+    [unroll]
+    for (int y = 0; y < 2; ++y) {
+        [unroll]
+        for (int x = 0; x < 2; ++x) {
+            let offset = int2(x, y);
+            let weights = 1.0 - abs(blend - float2(offset));
+            let gradient = noise_gradient(cell + offset, 0u, true);
+            let contribution = dot(gradient, local - float2(offset));
+            let weight = weights.x * weights.y;
+            let slope = weight * gradient + contribution * derivative * (2.0 * float2(offset) - 1.0) * weights.yx;
+            result += float3(weight * contribution, slope);
+        }
+    }
+    return result;
+}
+
+float3 simplex_corner(int2 cell, float2 delta) {
+    let gradient = noise_gradient(cell, 0u, false);
+    let influence = max(0.5 - dot(delta, delta), 0.0);
+    let cubed = influence * influence * influence;
+    let projection = dot(gradient, delta);
+    let slope = cubed * (influence * gradient - 8.0 * projection * delta);
+    return float3(cubed * influence * projection, slope);
+}
+
+float3 simplex_noise_sample(float2 point) {
+    const float skew = 0.3660254;
+    const float unskew = 0.21132487;
+    let cell = floor(point + (point.x + point.y) * skew);
+    let local = point - cell + (cell.x + cell.y) * unskew;
+    let middle = local.x > local.y ? int2(1, 0) : int2(0, 1);
+    return 50.0 * (
+        simplex_corner(int2(cell), local)
+        + simplex_corner(int2(cell) + middle, local - float2(middle) + unskew)
+        + simplex_corner(int2(cell) + 1, local - (1.0 - 2.0 * unskew))
+    );
+}
+
 float filtered_gradient_noise(float2 point, float footprint, uint channel) {
     let detail = 1.0 - smoothstep(0.42, 1.1, footprint);
     if (detail <= 0.0) {

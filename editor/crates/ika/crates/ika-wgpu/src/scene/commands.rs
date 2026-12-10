@@ -238,12 +238,24 @@ pub struct MeshGenerator<'a> {
     pub triangles: MeshShader<'a>,
 }
 
+pub struct MeshTexture<'a> {
+    pub revision: u64,
+    pub size: [u32; 2],
+    pub pixels: MeshPixels<'a>,
+}
+
+pub enum MeshPixels<'a> {
+    Srgb8(&'a [u8]),
+    Linear16(&'a [u8]),
+}
+
 pub struct ProgrammableMesh<'a> {
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
     pub camera: [[f32; 4]; 3],
     pub vertex: Option<MeshShader<'a>>,
     pub fragment: Option<MeshShader<'a>>,
+    pub textures: Vec<MeshTexture<'a>>,
     pub generator: Option<MeshGenerator<'a>>,
 }
 

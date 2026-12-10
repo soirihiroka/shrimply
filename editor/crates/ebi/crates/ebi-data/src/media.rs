@@ -85,7 +85,7 @@ mod portable {
         let fingerprint = fingerprint.map_or_else(|| ebi_core::digest(bytes), str::to_owned);
         cached(fingerprint, limits, || {
             if let Some(texture) = crate::texture::decode_bitmap(bytes, limits)? {
-                let retained = texture.pixels().len();
+                let retained = texture.retained_bytes();
                 return Ok((Prepared::Bitmap(texture), retained));
             }
             let text = std::str::from_utf8(bytes)
