@@ -49,6 +49,7 @@ impl App {
                     .clone();
                 let properties = editor.inspector.media_file_properties(&path)?;
                 let choices = properties.sync.map_or_else(Vec::new, |sync| {
+                    let sync = Rc::new(sync);
                     sync.actions()
                         .into_iter()
                         .map(|action| {
@@ -517,7 +518,7 @@ impl App {
                     );
                 }
                 MediaSyncAction::Show => {
-                    if let Some(binding) = sync.binding {
+                    if let Some(binding) = &sync.binding {
                         show_media_folder(&binding.path)?;
                     }
                 }
