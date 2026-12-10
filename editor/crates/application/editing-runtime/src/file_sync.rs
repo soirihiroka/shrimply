@@ -14,7 +14,8 @@ use shrimply_editing_api::imports;
 use shrimply_project_service::{
     MediaCache, ProjectClient, ProjectVersion, SharedWorkspace, blob_digest,
     file_sync::{
-        Binding, LockedBinding, Resolution, Status, Store, local_snapshot, write_local_copy,
+        Binding, LockedBinding, Resolution, Status, Store, local_snapshot, same_extension,
+        write_local_copy,
     },
 };
 use uuid::Uuid;
@@ -96,6 +97,12 @@ struct Observed {
     retry_at: Instant,
 }
 
+struct Target<'a> {
+    id: Uuid,
+    path: &'a str,
+    source: &'a Asset,
+}
+
 impl Sync {
     fn reconcile(&mut self, revision: u64) -> Result<(), String> {
         let ids = self.store.ids()?;
@@ -111,6 +118,7 @@ impl Sync {
         {
             self.refresh_head()?;
         }
+        let mut refresh_head = false;
         for id in ids {
             if self.canceled.load(Ordering::Acquire) {
                 break;
@@ -118,8 +126,13 @@ impl Sync {
             let Ok(slot) = self.store.lock(id) else {
                 continue;
             };
-            let Some(mut binding) = slot.read()? else {
-                continue;
+            let mut binding = match slot.read() {
+                Ok(Some(binding)) => binding,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::debug!(%id, %error, "Could not read file sync binding");
+                    continue;
+                }
             };
             let previous = binding.clone();
             let mut head = self.head.as_ref().expect("sync head was fetched").clone();
@@ -137,33 +150,33 @@ impl Sync {
                 .get(&path)
                 .unwrap_or(backing)
                 .clone();
-            let Some(server_digest) = blob_digest(original.path()) else {
-                continue;
-            };
             match self.reconcile_file(
-                id,
+                Target {
+                    id,
+                    path: &path,
+                    source: &original,
+                },
                 &slot,
                 &mut binding,
                 &mut head,
-                &path,
-                &original,
-                server_digest,
             ) {
                 Ok(()) => self.head = Some(head),
                 Err(error) => {
-                    self.head = None;
+                    refresh_head |= binding.status == Status::Uploading;
                     if let Some(observed) = self.observed.get_mut(&id) {
                         observed.retry_at = Instant::now() + RETRY_INTERVAL;
                     }
                     binding.status = Status::Error(error);
                 }
             }
-            if binding != previous {
-                slot.write(&binding)?;
+            if binding != previous
+                && let Err(error) = slot.write(&binding)
+            {
+                tracing::warn!(%id, %error, "Could not save file sync state");
             }
-            if self.head.is_none() {
-                break;
-            }
+        }
+        if refresh_head {
+            self.head = None;
         }
         Ok(())
     }
@@ -178,14 +191,16 @@ impl Sync {
 
     fn reconcile_file(
         &mut self,
-        id: Uuid,
+        target: Target<'_>,
         slot: &LockedBinding,
         binding: &mut Binding,
         head: &mut ProjectVersion,
-        path: &str,
-        original: &Asset,
-        server: &str,
     ) -> Result<(), String> {
+        let Target { id, path, source } = target;
+        let server = blob_digest(source.path()).ok_or("The project file has no uploaded source")?;
+        if !same_extension(&binding.path, source.path()) {
+            return Err("The server file type changed. Choose a new sync location.".into());
+        }
         let snapshot = local_snapshot(&binding.path)?;
         let mut local = None;
         let now = Instant::now();
@@ -266,7 +281,7 @@ impl Sync {
             binding.status = Status::Downloading;
             binding.downloading = Some(server.to_owned());
             slot.write(binding)?;
-            write_local_copy(original, server, &binding.path, snapshot.as_ref())?;
+            write_local_copy(source, server, &binding.path, snapshot.as_ref())?;
             self.observed.remove(&id);
             mark_synced(binding, server);
         } else if let (Some(local), Some(snapshot)) = (local, snapshot) {

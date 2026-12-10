@@ -275,6 +275,13 @@ impl Asset {
         })
     }
 
+    pub fn snapshot_current(&self) -> Result<AssetSnapshot, String> {
+        if self.reader.is_none() {
+            self.entry()?.refresh_from_disk(false)?;
+        }
+        self.snapshot()
+    }
+
     pub fn read(&self) -> Result<Vec<u8>, String> {
         self.snapshot()?.read()
     }

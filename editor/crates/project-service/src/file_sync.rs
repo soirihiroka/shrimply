@@ -126,36 +126,67 @@ impl Store {
     pub fn lock(&self, id: Uuid) -> Result<LockedBinding, String> {
         fs::create_dir_all(&self.0).map_err(text)?;
         let path = self.path(id);
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))
-            .map_err(text)?;
-        file.try_lock()
-            .map_err(|error| format!("File sync is busy: {error}"))?;
-        Ok(LockedBinding { path, _lock: file })
+        let lock = try_lock(&path.with_extension("lock"))?;
+        Ok(LockedBinding { path, _lock: lock })
     }
 
     pub fn start_import(&self, id: Uuid, path: &Path, digest: String) -> Result<(), String> {
+        let root = shrimply_path_core::remote_sessions_directory();
+        fs::create_dir_all(&root).map_err(text)?;
+        let _locations = try_lock(&root.join("file-sync-locations.lock"))?;
         let slot = self.lock(id)?;
-        if slot.read()?.is_none() {
+        if slot.read()?.is_none() && !self.location_in_use(id, path, &root)? {
             slot.write(&Binding::new(path.to_owned(), Some(digest)))?;
         }
         Ok(())
     }
 
     pub fn select_location(&self, id: Uuid, path: &Path) -> Result<(), String> {
-        let slot = self.lock(id)?;
         let filename = path.file_name().ok_or("Choose a file name")?;
         let parent = path.parent().ok_or("Choose a folder for this file")?;
         let path = parent.canonicalize().map_err(text)?.join(filename);
+        let root = shrimply_path_core::remote_sessions_directory();
+        fs::create_dir_all(&root).map_err(text)?;
+        let _locations = try_lock(&root.join("file-sync-locations.lock"))?;
+        let slot = self.lock(id)?;
         // File pickers can return an existing destination. Keep it until it has
         // been compared with the server version or explicitly chosen in a conflict.
         if slot.read()?.is_some_and(|binding| binding.path == path) {
             return Ok(());
         }
+        if self.location_in_use(id, &path, &root)? {
+            return Err("This location is already synced to another project file".into());
+        }
         slot.write(&Binding::new(path, None))
+    }
+
+    fn location_in_use(&self, id: Uuid, path: &Path, root: &Path) -> Result<bool, String> {
+        for server in fs::read_dir(root).map_err(text)? {
+            let server = server.map_err(text)?;
+            if !server.file_type().map_err(text)?.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(server.path()).map_err(text)? {
+                let directory = entry.map_err(text)?.path();
+                if directory
+                    .extension()
+                    .is_none_or(|extension| extension != "asset-sync")
+                {
+                    continue;
+                }
+                let store = Self(directory);
+                for other in store.ids()? {
+                    if (store.0 != self.0 || other != id)
+                        && store
+                            .read(other)
+                            .is_ok_and(|entry| entry.is_some_and(|entry| entry.path == path))
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub fn stop(&self, id: Uuid) -> Result<(), String> {
@@ -176,6 +207,18 @@ impl Store {
         binding.resolution = Some(resolution);
         slot.write(&binding)
     }
+}
+
+fn try_lock(path: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(text)?;
+    file.try_lock()
+        .map_err(|error| format!("File sync is busy: {error}"))?;
+    Ok(file)
 }
 
 impl LockedBinding {
@@ -203,11 +246,19 @@ fn read(path: &Path) -> Result<Option<Binding>, String> {
 
 pub fn local_snapshot(path: &Path) -> Result<Option<AssetSnapshot>, String> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Asset::new(path).snapshot().map(Some),
+        Ok(metadata) if metadata.is_file() => Asset::new(path).snapshot_current().map(Some),
         Ok(_) => Err(format!("Choose a regular local file at {}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
+}
+
+pub fn same_extension(left: &Path, right: &Path) -> bool {
+    let extension = |path: &Path| {
+        path.extension()
+            .map(|extension| extension.to_ascii_lowercase())
+    };
+    extension(left) == extension(right)
 }
 
 pub fn write_local_copy(
@@ -225,15 +276,19 @@ pub fn write_local_copy(
     temporary.flush().map_err(text)?;
     if let Some(snapshot) = expected {
         let metadata = fs::symlink_metadata(path).map_err(text)?;
+        if !metadata.is_file() {
+            return Err("The local sync location is no longer a regular file".into());
+        }
         temporary
             .as_file()
             .set_permissions(metadata.permissions())
             .map_err(text)?;
+    }
+    temporary.as_file().sync_all().map_err(text)?;
+    if let Some(snapshot) = expected {
         snapshot.verify_current()?;
-        temporary.as_file().sync_all().map_err(text)?;
         temporary.persist(path).map_err(text)?;
     } else {
-        temporary.as_file().sync_all().map_err(text)?;
         temporary.persist_noclobber(path).map_err(text)?;
     }
     Ok(())

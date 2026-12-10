@@ -39,6 +39,7 @@ pub struct Editor {
     media: PreviewMedia<VideoFrame>,
     surface: Surface,
     frame: Option<VideoFrame>,
+    media_files: Option<(u64, Vec<(String, String)>)>,
 }
 
 pub struct Layout {
@@ -190,6 +191,7 @@ impl Editor {
             media,
             surface,
             frame: None,
+            media_files: None,
             fullscreen: false,
         }
     }
@@ -200,6 +202,15 @@ impl Editor {
             .media
             .poll_with_surface(|apply| apply(&mut self.surface));
         let mut redraw = update.title.is_some() || media.toolbar_changed;
+        let state = player_state::snapshot(&self.session.player_state);
+        if self
+            .media_files
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision != state.revision)
+        {
+            self.media_files = None;
+            redraw = true;
+        }
         if let Some(event) = media.visual {
             redraw = true;
             match event {
@@ -210,7 +221,7 @@ impl Editor {
         }
         let imported = self.inspector.poll_bin_import();
         redraw |= imported.is_some();
-        redraw |= player_state::snapshot(&self.session.player_state).playing;
+        redraw |= state.playing;
         redraw |= self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
         // The desktop scene is drawn directly and has no external event consumer.
@@ -234,6 +245,24 @@ impl Editor {
 
     pub fn add_bin_files(&self, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
         self.inspector.clone().for_media_bin().add_bin_files(paths)
+    }
+
+    pub fn media_files(&mut self) -> &[(String, String)] {
+        let revision = player_state::snapshot(&self.session.player_state).revision;
+        &self
+            .media_files
+            .get_or_insert_with(|| {
+                let section =
+                    shrimply_inspector_core::project::media_bin(&self.session.project.borrow());
+                let files = section
+                    .controls
+                    .into_iter()
+                    .filter(|control| !control.path.is_empty())
+                    .map(|control| (control.path, control.value))
+                    .collect();
+                (revision, files)
+            })
+            .1
     }
 
     pub fn save_view(&mut self) -> Result<(), String> {

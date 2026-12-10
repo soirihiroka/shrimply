@@ -320,6 +320,14 @@ impl App {
                 return;
             }
         }
+        if press
+            && button == MouseButton::Right
+            && self.dialog.is_none()
+            && let Some(action @ Action::MediaFile(_)) = self.controls.hit(position)
+        {
+            self.activate(action, event_loop);
+            return;
+        }
         if primary {
             if press && self.text_press(position) {
                 return;

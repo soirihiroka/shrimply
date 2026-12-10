@@ -76,6 +76,9 @@ pub fn replace_bin_local_file(
     metadata?;
     edit.project
         .replace_asset_backing(path, Asset::new(source.stored), AssetOrigin::Imported)?;
+    if let Some(original) = source.original_backing {
+        edit.project.set_asset_original(path, Asset::new(original));
+    }
     Ok(edit)
 }
 
@@ -85,22 +88,22 @@ pub fn replace_bin_with_blob(
     source: &str,
     default_duration: Time,
 ) -> Result<PreparedEdit, String> {
-    let previous = project
-        .asset_files
-        .get(path)
-        .ok_or("The project file no longer exists")?;
     let replacement = project
         .asset_files
         .get(source)
         .filter(|asset| asset.has_bound_reader())
         .ok_or("The selected server blob is unavailable")?;
-    if !bin_file_accepts_source(previous.path(), replacement.path()) {
-        return Err("Choose a replacement of the same media type".into());
-    }
     let replacement = replacement.clone();
     let origin = project.asset_origin(source).clone();
-    update_bin_clip_metadata(&mut project, path, replacement.clone(), default_duration)?;
-    project.replace_asset_backing(path, replacement, origin)?;
+    let original = project.asset_originals.get(source).cloned();
+    replace_bin_backing(
+        &mut project,
+        path,
+        replacement,
+        original,
+        origin,
+        default_duration,
+    )?;
     Ok(PreparedEdit::new(project))
 }
 
@@ -111,15 +114,26 @@ pub fn replace_synced_asset(
     original: Option<Asset>,
     default_duration: Time,
 ) -> Result<(), String> {
+    let origin = project.asset_origin(path).clone();
+    replace_bin_backing(project, path, backing, original, origin, default_duration)
+}
+
+fn replace_bin_backing(
+    project: &mut Project,
+    path: &str,
+    backing: Asset,
+    original: Option<Asset>,
+    origin: AssetOrigin,
+    default_duration: Time,
+) -> Result<(), String> {
     let previous = project
         .asset_files
         .get(path)
         .ok_or("The project file no longer exists")?;
     if !bin_file_accepts_source(previous.path(), backing.path()) {
-        return Err("The sync source has a different media type".into());
+        return Err("Choose a replacement of the same media type".into());
     }
     update_bin_clip_metadata(project, path, backing.clone(), default_duration)?;
-    let origin = project.asset_origin(path).clone();
     project.replace_asset_backing(path, backing, origin)?;
     if let Some(original) = original {
         project.set_asset_original(path, original);

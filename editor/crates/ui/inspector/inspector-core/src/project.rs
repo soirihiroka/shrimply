@@ -12,14 +12,14 @@ use shrimply_project_document::project::{
 };
 use shrimply_project_service::{
     SharedWorkspace, blob_digest,
-    file_sync::{Binding, Resolution, Status, Store},
+    file_sync::{Binding, Resolution, Status, Store, same_extension},
 };
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
 };
 
-pub(crate) fn media_bin(project: &Project) -> InspectorSection {
+pub fn media_bin(project: &Project) -> InspectorSection {
     use shrimply_media_import::{FileKind, VisualMediaKind, file_kind};
 
     let mut controls = vec![
@@ -168,11 +168,7 @@ impl MediaFileSync {
 
     pub fn select_location(&self, path: &Path) -> Result<(), String> {
         self.check_project()?;
-        let extension = |path: &Path| {
-            path.extension()
-                .map(|extension| extension.to_ascii_lowercase())
-        };
-        if extension(path) != extension(&self.name) {
+        if !same_extension(path, &self.name) {
             return Err(format!(
                 "Choose a file with the same extension as {}",
                 self.name.display()

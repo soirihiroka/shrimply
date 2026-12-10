@@ -282,8 +282,33 @@ impl SharedWorkspace {
         canceled: &std::sync::atomic::AtomicBool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
         let id = self.link.project_id;
+        let import_sources = std::mem::take(&mut after.asset_import_sources);
+        let register_sources = |before: &Project, after: &Project| {
+            if import_sources.is_empty() {
+                return;
+            }
+            let store = crate::file_sync::Store::new(&self.link);
+            let existing: BTreeSet<_> = before
+                .asset_files
+                .keys()
+                .map(|path| before.asset_id(path))
+                .collect();
+            for (path, asset) in after.asset_files.iter() {
+                let id = after.asset_id(path);
+                let original = after.asset_originals.get(path).unwrap_or(asset);
+                if !existing.contains(&id)
+                    && let Some(source) = import_sources.get(&id)
+                    && let Some(digest) = crate::blob_digest(original.path())
+                    && let Err(error) = store.start_import(id, source, digest.to_owned())
+                {
+                    tracing::warn!(%error, %path, "Could not enable file sync for the imported media");
+                }
+            }
+        };
         if client.receipt(id, operation).map_err(text)?.is_some() {
-            return Ok((self.get(client)?, MediaRewrites::new()));
+            let version = self.get(client)?;
+            register_sources(&head.project, &version.project);
+            return Ok((version, MediaRewrites::new()));
         }
         let staging = crate::staging_directory()?;
         let (uploads, rewrites) = prepare_uploads(staging.path(), &mut after)?;
@@ -335,26 +360,6 @@ impl SharedWorkspace {
             }
         }
         let changes = ProjectChanges::between(&head.project, &after).map_err(text)?;
-        if !after.asset_import_sources.is_empty() {
-            let store = crate::file_sync::Store::new(&self.link);
-            let existing: BTreeSet<_> = head
-                .project
-                .asset_files
-                .keys()
-                .map(|path| head.project.asset_id(path))
-                .collect();
-            for (path, asset) in after.asset_files.iter() {
-                let id = after.asset_id(path);
-                if !existing.contains(&id)
-                    && let Some(source) = after.asset_import_sources.get(&id)
-                {
-                    let original = after.asset_originals.get(path).unwrap_or(asset);
-                    let digest = crate::blob_digest(original.path())
-                        .ok_or("Sync source has no uploaded blob")?;
-                    store.start_import(id, source, digest.to_owned())?;
-                }
-            }
-        }
         let operation_digest = fingerprint::digest(&serde_json::to_vec(&changes).map_err(text)?);
         for _ in 0..4 {
             check_canceled(canceled)?;
@@ -371,6 +376,7 @@ impl SharedWorkspace {
             };
             match client.publish(id, &request) {
                 Ok(receipt) => {
+                    register_sources(&head.project, &candidate);
                     return Ok((
                         ProjectVersion {
                             revision: receipt.revision,
@@ -387,7 +393,9 @@ impl SharedWorkspace {
                         .receipt(id, operation)
                         .is_ok_and(|receipt| receipt.is_some())
                     {
-                        return Ok((self.get(client)?, rewrites));
+                        let version = self.get(client)?;
+                        register_sources(&head.project, &version.project);
+                        return Ok((version, rewrites));
                     }
                     return Err(text(error));
                 }

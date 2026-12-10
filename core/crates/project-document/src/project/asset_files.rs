@@ -45,6 +45,7 @@ impl Project {
     /// Register legacy paths and bind each timeline reference to this project's backing.
     pub fn index_assets(&mut self) -> Result<(), String> {
         let mut files = self.asset_files.clone();
+        let mut ids = self.asset_ids.clone();
         let mut paths: BTreeMap<_, _> = files
             .iter()
             .map(|(path, asset)| (asset.path().to_owned(), path.clone()))
@@ -57,7 +58,15 @@ impl Project {
             } else if let std::collections::btree_map::Entry::Vacant(entry) =
                 paths.entry(asset.path().to_owned())
             {
-                entry.insert(register(&mut files, &self.text_files, asset.clone())?);
+                let path = register(&mut files, &self.text_files, asset.clone())?;
+                if ids.values().any(|id| *id == legacy_asset_id(&path)) {
+                    let mut alternate = format!("{path}\0");
+                    while ids.values().any(|id| *id == legacy_asset_id(&alternate)) {
+                        alternate.push('\0');
+                    }
+                    Arc::make_mut(&mut ids).insert(path.clone(), legacy_asset_id(&alternate));
+                }
+                entry.insert(path);
             }
         }
         let recorded = self
@@ -80,6 +89,7 @@ impl Project {
             }
         }
         self.asset_origins = origins;
+        self.asset_ids = ids;
         self.asset_files = files;
         self.bind_assets(&paths);
         Ok(())
@@ -115,15 +125,27 @@ impl Project {
     }
 
     pub fn asset_id(&self, path: &str) -> uuid::Uuid {
-        self.asset_ids.get(path).copied().unwrap_or_else(|| {
-            // Legacy entries have a stable ID until their first rename.
-            let digest = super::text_digest(path);
-            uuid::Uuid::parse_str(&digest[..32]).expect("text digest is hexadecimal")
-        })
+        self.asset_ids
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| legacy_asset_id(path))
     }
 
     pub fn set_asset_original(&mut self, path: &str, original: Asset) {
         Arc::make_mut(&mut self.asset_originals).insert(path.to_owned(), original);
+    }
+
+    pub fn set_asset_import_source(
+        &mut self,
+        path: &str,
+        source: std::path::PathBuf,
+        original: Option<Asset>,
+    ) {
+        self.asset_import_sources
+            .insert(self.asset_id(path), source);
+        if let Some(original) = original {
+            self.set_asset_original(path, original);
+        }
     }
 
     pub fn insert_asset(&mut self, path: String, asset: Asset) -> Result<(), String> {
@@ -263,6 +285,11 @@ impl Project {
         }
         Ok(())
     }
+}
+
+fn legacy_asset_id(path: &str) -> uuid::Uuid {
+    let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(path.as_bytes());
+    uuid::Uuid::from_bytes(digest[..16].try_into().expect("SHA-256 contains 32 bytes"))
 }
 
 fn paths_overlap(a: &str, b: &str) -> bool {

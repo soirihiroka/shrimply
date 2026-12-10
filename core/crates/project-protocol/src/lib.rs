@@ -82,7 +82,7 @@ pub struct ProjectSummary {
     pub opened_at: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectVersion<T> {
     pub revision: u64,
     pub project: Arc<T>,
