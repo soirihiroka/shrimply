@@ -1,4 +1,6 @@
 //! GTK widgets render the shared paint toolbar; tool policy lives in paint-edit-nori.
+use std::cell::Cell;
+
 use super::*;
 use shrimply_paint_edit_nori::toolbar::{self, Action, Presentation};
 

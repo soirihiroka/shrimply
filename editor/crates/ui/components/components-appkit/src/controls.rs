@@ -1155,18 +1155,14 @@ impl Switch {
 pub fn search_field(
     query: &str,
     placeholder: &str,
-    mut on_change: impl FnMut(String) + 'static,
+    on_change: impl FnMut(&objc2_app_kit::NSControl) + 'static,
     mtm: MainThreadMarker,
 ) -> Retained<NSSearchField> {
     let field = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);
     field.setStringValue(&NSString::from_str(query));
     field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
     field.setSendsSearchStringImmediately(true);
-    action::attach(
-        &field,
-        move |sender| on_change(sender.stringValue().to_string()),
-        mtm,
-    );
+    action::attach(&field, on_change, mtm);
     field
 }
 
@@ -1552,6 +1548,8 @@ impl Tabs {
                 mtm,
             )
         };
+        selector.setSegmentStyle(objc2_app_kit::NSSegmentStyle::Rounded);
+        selector.setSegmentDistribution(objc2_app_kit::NSSegmentDistribution::FillEqually);
         selector.setSelectedSegment(selected as isize);
         for (index, page) in pages.iter().enumerate() {
             if let Some(icon) = &page.symbol {

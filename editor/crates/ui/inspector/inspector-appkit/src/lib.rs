@@ -42,7 +42,7 @@ const CONTENT_INSET: f64 = 12.0;
 const CONTROL_SPACING: f64 = 8.0;
 
 unsafe extern "C" {
-    fn shrimply_search_pane(
+    fn shrimply_media_pane(
         scroll: *const NSScrollView,
         search: *const NSSearchField,
         add: *const NSButton,
@@ -84,6 +84,7 @@ struct State {
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
     media_drop: RefCell<Weak<media_drop::MediaDrop>>,
     media_selection: Rc<RefCell<MediaBinSelection>>,
+    media_search_active: Rc<Cell<bool>>,
 }
 
 impl InspectorHost for State {
@@ -202,6 +203,7 @@ impl Inspector {
             visible_scroll: Rc::new(RefCell::new(None)),
             media_drop: RefCell::new(Weak::default()),
             media_selection: Default::default(),
+            media_search_active: Default::default(),
         });
         {
             let scope = Rc::downgrade(&state);
@@ -548,15 +550,19 @@ impl State {
         }
         let list = self.list.clone();
         let query = list.borrow().media_query.clone();
+        drop.filter(&query);
         let media_drop = Weak::new(&*drop);
-        let filter = move |query: String| {
+        let active = self.media_search_active.clone();
+        let filter = move |sender: &objc2_app_kit::NSControl| {
+            active.set(sender.tag() != 0);
+            let query = sender.stringValue().to_string();
             if let Some(drop) = media_drop.load() {
                 drop.filter(&query);
             }
             list.borrow_mut().media_query = query;
         };
-        filter(query.clone());
         let search = search_field(&query, &text("Search files"), filter, mtm);
+        search.setTag(isize::from(self.media_search_active.get()));
         let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),
@@ -595,10 +601,9 @@ impl State {
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
-        let pane = unsafe {
-            Retained::from_raw(shrimply_search_pane(scroll.view(), &*search, add.view()))
-        }
-        .expect("create native Files pane");
+        let pane =
+            unsafe { Retained::from_raw(shrimply_media_pane(scroll.view(), &*search, add.view())) }
+                .expect("create native Files controls");
         self.visible_scroll.replace(Some(scroll));
         column_append(&drop, &pane);
         drop.into_super().into_super()
