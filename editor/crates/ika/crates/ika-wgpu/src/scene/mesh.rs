@@ -1,4 +1,5 @@
 use super::*;
+use shrimply_resource_pipeline::fingerprint::digest_bytes;
 
 const ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/mesh_adapter.wgsl"));
 const SAMPLER_BINDINGS: [u32; 2] = [2, 3];
@@ -25,7 +26,7 @@ struct Pipelines {
 pub(super) struct Prepared {
     pipelines: Arc<Pipelines>,
     inputs: wgpu::BindGroup,
-    pub generated: Option<Generated>,
+    pub generated: Option<Arc<Generated>>,
 }
 
 impl Prepared {
@@ -44,6 +45,7 @@ pub(super) struct Renderer {
     fallback: wgpu::TextureView,
     pipelines: Cache<[String; 2], Pipelines>,
     generators: Cache<String, wgpu::ComputePipeline>,
+    generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
 }
 
@@ -60,6 +62,7 @@ impl Renderer {
             fallback,
             pipelines: Cache::new(4 * 1024 * 1024, 32),
             generators: Cache::new(4 * 1024 * 1024, 32),
+            generated: Cache::new(16 * 1024 * 1024, 16),
             generation_layout: None,
         }
     }
@@ -226,7 +229,22 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         generator: MeshGenerator<'_>,
         draw: u32,
-    ) -> Result<Generated, String> {
+    ) -> Result<Arc<Generated>, String> {
+        let key = GenerationKey {
+            counts: generator.counts,
+            shaders: [&generator.vertices, &generator.triangles].map(|shader| {
+                (
+                    digest_bytes(shader.source.as_bytes()),
+                    digest_bytes(bytemuck::cast_slice(shader.words)),
+                )
+            }),
+        };
+        // Vertices contain the paint index, so keep the latest geometry for each draw slot.
+        if let Some(generated) = self.generated.get(&draw)
+            && generated.key == key
+        {
+            return Ok(generated);
+        }
         let [vertices, triangles] = generator.counts;
         let index_count = triangles
             .checked_mul(3)
@@ -240,6 +258,7 @@ impl Renderer {
             })
         };
         let generated = Generated {
+            key,
             vertices: output(
                 "Ika generated mesh vertices",
                 u64::from(vertices) * Vertex::LAYOUT.array_stride,
@@ -293,7 +312,16 @@ impl Renderer {
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         }
+        let bytes =
+            generated.vertices.size() + generated.indices.size() + generated.indirect.size();
+        let generated = Arc::new(generated);
+        self.generated
+            .insert(draw, generated.clone(), bytes as usize);
         Ok(generated)
+    }
+
+    pub(super) fn discard_generated(&mut self) {
+        self.generated.clear();
     }
 
     fn generator_pipeline(
@@ -358,7 +386,14 @@ const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct GenerationKey {
+    counts: [u32; 2],
+    shaders: [([u8; 32], [u8; 32]); 2],
+}
+
 pub(super) struct Generated {
+    key: GenerationKey,
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub indirect: wgpu::Buffer,

@@ -212,7 +212,7 @@ fn sea_shape(p: Vec2, phase: Number, step: Number): Vec3 {
         {
             axis = [0.815, -0.579],
             scale = [0.020, 0.0105],
-            height = 9,
+            height = 10.8,
             speed = 0.94,
             offset = [21.7, -15.3],
             perlin = true,
@@ -225,7 +225,7 @@ fn sea_shape(p: Vec2, phase: Number, step: Number): Vec3 {
         {
             axis = [0.977, -0.213],
             scale = [0.032, 0.013],
-            height = 3.9,
+            height = 4.6,
             speed = 1.25,
             offset = [-8.2, 14.9],
             perlin = false,
@@ -407,9 +407,8 @@ fn<sig> water_fragment(
     )
 }
 
-let camera_height = 65pt
-let focal = 780pt
-let pitch = 6deg
+let camera_height = 48pt
+let focal = 500pt
 let sky_distance = -120000pt
 let sky_edge = 240000pt
 let backdrop = Mesh3D(
@@ -463,8 +462,8 @@ sig ocean = Mesh3D(
     h-full
     camera={Camera3D(
         azimuth = 0deg,
-        elevation = pitch,
-        target = [-focal * cos(pitch), 0pt, camera_height - focal * sin(pitch)],
+        elevation = 0deg,
+        target = [-focal, 0pt, camera_height],
         focal_distance = focal,
         perspective = true,
     )}

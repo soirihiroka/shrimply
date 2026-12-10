@@ -576,11 +576,16 @@ impl GpuRenderer {
         let submission = self.queue.submit([encoder.finish()]);
         #[cfg(not(target_arch = "wasm32"))]
         if submission.is_none() {
-            self.shader_targets.clear();
-            self.sampled_tiles.clear();
+            self.discard_encoded_resources();
             return Err("WebGPU scene submission failed".into());
         }
         Ok(submission)
+    }
+
+    fn discard_encoded_resources(&mut self) {
+        self.shader_targets.clear();
+        self.sampled_tiles.clear();
+        self.meshes.discard_generated();
     }
 
     fn encode(
@@ -617,8 +622,7 @@ impl GpuRenderer {
         self.frame = frame;
         if result.is_err() {
             // Encoded dispatches never reach the queue on failure.
-            self.shader_targets.clear();
-            self.sampled_tiles.clear();
+            self.discard_encoded_resources();
         }
         result
     }
@@ -950,8 +954,7 @@ impl GpuRenderer {
         let readback = match RgbaReadback::copy(&self.device, &mut encoder, &target.texture) {
             Ok(readback) => readback,
             Err(error) => {
-                self.shader_targets.clear();
-                self.sampled_tiles.clear();
+                self.discard_encoded_resources();
                 return Err(error);
             }
         };
