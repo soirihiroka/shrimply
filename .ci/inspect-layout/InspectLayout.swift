@@ -34,78 +34,74 @@ final class MediaFixture: NSView {
 struct InspectLayout {
     static func main() throws {
         NSApplication.shared.finishLaunching()
-        for width: CGFloat in [320, 580] {
-            for audio in [false, true] { try check(width: width, audio: audio) }
+        let sizes: [(CGFloat, CGFloat)] = [(320, 235), (580, 320), (580, 475)]
+        for (width, height) in sizes {
+            for audio in [false, true] { try check(width: width, height: height, audio: audio) }
         }
         try settings()
     }
 
-    static func check(width: CGFloat, audio: Bool) throws {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 410), styleMask: [.titled], backing: .buffered, defer: false)
+    static func check(width: CGFloat, height: CGFloat, audio: Bool) throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Inspect"
         window.appearance = NSAppearance(named: .darkAqua)
         let host = window.contentView!
+        let stacked = width < 520
+        let rowHeight: CGFloat = 44
+        let gap: CGFloat = 6
+        let buttonSize: CGFloat = 28
+        let barHeight = stacked ? rowHeight * 2 : rowHeight
+        let mediaHeight: CGFloat = audio ? 96 : min(width * 9 / 16, height - barHeight)
         let display = MediaFixture(audio: audio)
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        let media = NSView()
+        let bar = NSView()
+        display.frame = NSRect(x: 0, y: height - mediaHeight, width: width, height: mediaHeight)
+        bar.frame = NSRect(x: 0, y: height - mediaHeight - barHeight, width: width, height: barHeight)
+        host.addSubview(display)
+        host.addSubview(bar)
+        let makeButton: (String, String) -> NSButton = { symbol, title in
+            let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: title)!, target: nil, action: nil)
+            button.isBordered = false
+            return button
+        }
+        let back = makeButton("backward.end.fill", "Previous frame")
+        let play = makeButton("play.fill", "Play")
+        let forward = makeButton("forward.end.fill", "Next frame")
+        let info = makeButton("info.circle", "Info")
+        let time = NSTextField(labelWithString: stacked ? "00:01 / 00:04" : "00:00:01.08 / 00:00:04.00")
+        time.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        time.alignment = .right
         let slider = NSSlider(value: 0.27, minValue: 0, maxValue: 1, target: nil, action: nil)
-        let elapsed = NSTextField(labelWithString: "00:00:01.08")
-        let duration = NSTextField(labelWithString: "00:00:04.00")
-        for label in [elapsed, duration] {
-            label.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        let firstCenter = barHeight - rowHeight / 2
+        let secondCenter = rowHeight / 2
+        let trailing = width - gap - buttonSize
+        var x = gap
+        for button in [back, play, forward] {
+            button.frame = NSRect(x: x, y: secondCenter - buttonSize / 2, width: buttonSize, height: buttonSize)
+            bar.addSubview(button)
+            x += buttonSize + gap
         }
-        let play = NSButton(image: NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Play")!, target: nil, action: nil)
-        let info = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Info")!, target: nil, action: nil)
-        let row = NSStackView(views: [elapsed, NSView(), play, NSView(), duration, info])
-        row.spacing = 6
-        row.alignment = .centerY
-        row.distribution = .fill
-        for view in [media, slider, row] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            host.addSubview(view)
-        }
-        for view in [display, spinner] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            media.addSubview(view)
-        }
-        let height = audio ? 96 : width * 9 / 16
-        NSLayoutConstraint.activate([
-            media.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            media.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            media.topAnchor.constraint(equalTo: host.topAnchor),
-            display.leadingAnchor.constraint(equalTo: media.leadingAnchor),
-            display.trailingAnchor.constraint(equalTo: media.trailingAnchor),
-            display.topAnchor.constraint(equalTo: media.topAnchor),
-            display.bottomAnchor.constraint(equalTo: media.bottomAnchor),
-            display.heightAnchor.constraint(equalToConstant: height),
-            spinner.centerXAnchor.constraint(equalTo: media.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: media.centerYAnchor),
-            spinner.widthAnchor.constraint(equalToConstant: 16),
-            spinner.heightAnchor.constraint(equalToConstant: 16),
-            slider.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 8),
-            slider.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -8),
-            slider.topAnchor.constraint(equalTo: media.bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: slider.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: slider.trailingAnchor),
-            row.topAnchor.constraint(equalTo: slider.bottomAnchor),
-            play.centerXAnchor.constraint(equalTo: row.centerXAnchor),
-        ])
+        info.frame = NSRect(x: trailing, y: firstCenter - buttonSize / 2, width: buttonSize, height: buttonSize)
+        let timeSize = time.fittingSize
+        let timeX = stacked ? x : max(trailing - gap - ceil(timeSize.width), x)
+        let timeWidth = stacked ? width - gap - x : min(ceil(timeSize.width), trailing - gap - x)
+        time.frame = NSRect(x: timeX, y: secondCenter - timeSize.height / 2, width: timeWidth, height: timeSize.height)
+        let sliderX = stacked ? gap : x
+        let sliderRight = stacked ? trailing - gap : timeX - gap
+        let sliderH = slider.fittingSize.height
+        slider.frame = NSRect(x: sliderX, y: firstCenter - sliderH / 2, width: sliderRight - sliderX, height: sliderH)
+        for control in [time, slider, info] { bar.addSubview(control) }
         window.makeKeyAndOrderFront(nil)
         host.layoutSubtreeIfNeeded()
-        let first = play.convert(play.bounds, to: host)
-        spinner.isHidden = true
-        host.layoutSubtreeIfNeeded()
-        let second = play.convert(play.bounds, to: host)
-        let field = display.convert(display.bounds, to: host)
-        precondition(abs(field.width - width) < 0.5 && abs(field.maxY - host.bounds.maxY) < 0.5)
-        precondition(abs(field.height - height) < 0.5)
-        precondition(abs(first.midX - width / 2) < 0.5 && first == second, "\(first) \(second)")
-        let centers = [elapsed, play, duration, info].map { $0.convert($0.bounds, to: host).midY }
-        precondition(centers.max()! - centers.min()! < 0.5, "\(centers)")
-        try capture(host, name: "inspect-\(audio ? "audio" : "video")-\(Int(width))")
-        print("\(Int(width))pt \(audio ? "audio" : "video"): flush media, centered Play, aligned labels, no loading shift")
+        for control in [back, play, forward, info, time, slider] {
+            let frame = control.convert(control.bounds, to: host)
+            precondition(host.bounds.contains(frame), "\(width) × \(height): \(control) \(frame)")
+        }
+        precondition(display.frame.maxY == host.bounds.maxY && bar.frame.maxY == display.frame.minY)
+        precondition(back.frame.midY == play.frame.midY && play.frame.midY == forward.frame.midY && forward.frame.midY == time.frame.midY)
+        precondition(back.frame.maxX < play.frame.minX && play.frame.maxX < forward.frame.minX)
+        precondition(slider.frame.midY == info.frame.midY && time.frame.width >= timeSize.width)
+        try capture(host, name: "inspect-\(audio ? "audio" : "video")-\(Int(width))-\(Int(height))")
+        print("\(Int(width)) × \(Int(height)) \(audio ? "audio" : "video"): previous, play/pause, next, seek and one readout visible in \(stacked ? "stacked" : "wide") layout")
         window.orderOut(nil)
     }
 
