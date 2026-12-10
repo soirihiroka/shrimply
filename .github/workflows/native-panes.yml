@@ -36,7 +36,7 @@ jobs:
           <key>CFBundlePackageType</key><string>APPL</string>
           </dict></plist>
           PLIST
-          xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$base/window_chrome.swift" "$base/settings_form.swift" "$base/files_pane.swift" "$base/info_rows.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$bundle/Contents/MacOS/visual-probe"
+          xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$base/window_chrome.swift" "$base/settings_form.swift" "$base/search_pane.swift" "$base/info_rows.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$bundle/Contents/MacOS/visual-probe"
           xcrun vtool -show-build "$bundle/Contents/MacOS/visual-probe"
           defaults read com.apple.universalaccess reduceTransparency || true
           defaults write com.apple.universalaccess reduceTransparency -bool false || true

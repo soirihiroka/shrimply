@@ -22,7 +22,7 @@ mod tts;
 use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSButton, NSScrollView, NSSearchField, NSStackView, NSView};
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
+use objc2_foundation::{MainThreadMarker, NSEdgeInsets};
 use shrimply_components_appkit::{
     InspectorCard, ScrollingColumn, Switch, Tab, Tabs, ViewHost, column_append_intrinsic,
     column_stack, inset,
@@ -46,7 +46,6 @@ unsafe extern "C" {
         scroll: *const NSScrollView,
         search: *const NSSearchField,
         add: *const NSButton,
-        close_label: *const NSString,
     ) -> *mut NSView;
 }
 
@@ -428,7 +427,7 @@ impl State {
             NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
             NSTextAlignment, NSTextField,
         };
-        use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
+        use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
         use shrimply_components_appkit::{
             ActionButton, attach_menu, column_append, row_stack, search_field, sized_symbol,
         };

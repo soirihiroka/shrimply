@@ -1,6 +1,5 @@
 import AppKit
 import QuartzCore
-import SwiftUI
 
 @MainActor
 final class SearchPane: NSView {
@@ -12,7 +11,7 @@ final class SearchPane: NSView {
     private let openButton: NSButton?
     private let spacer: NSView?
 
-    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil, closeLabel: String? = nil) {
+    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         self.search = search
         let openButton = add.map { _ in
             NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: search.placeholderString)!, target: nil, action: nil)
@@ -20,48 +19,17 @@ final class SearchPane: NSView {
         self.openButton = openButton
         let spacer = openButton.map { _ in NSView() }
         self.spacer = spacer
-        let closeButton = closeLabel.map { label in
-            let button = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: label)!, target: nil, action: nil)
-            button.isBordered = false
-            button.toolTip = label
-            return button
-        }
         search.controlSize = .large
+        search.isBezeled = true
+        search.bezelStyle = .roundedBezel
         let searchControl: NSView
-        if #available(macOS 26.0, *) {
-            let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
-            let leading: NSView
-            if let closeButton {
-                leading = closeButton
-            } else {
-                let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
-                icon.contentTintColor = .secondaryLabelColor
-                icon.addGestureRecognizer(NSClickGestureRecognizer(target: search, action: #selector(NSTextField.selectText(_:))))
-                leading = icon
-            }
-            leading.setContentHuggingPriority(.required, for: .horizontal)
-            leading.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let searchRow = NSStackView(views: [leading, search])
-            searchRow.distribution = .fill
-            searchRow.alignment = .centerY
-            searchRow.spacing = 6
-            searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-            (search.cell as? NSSearchFieldCell)?.searchButtonCell = nil
-            search.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            search.isBezeled = false
-            search.drawsBackground = false
-            let glass = NSHostingView(rootView: AppKitControl(view: searchRow, fullWidth: true)
-                .frame(maxWidth: .infinity)
-                .frame(height: height)
-                .glassEffect(.regular.interactive(), in: .capsule))
-            glass.sizingOptions = []
+        if #available(macOS 26.0, *), add == nil {
+            let height = search.fittingSize.height
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = height / 2
+            glass.contentView = search
             glass.heightAnchor.constraint(equalToConstant: height).isActive = true
             searchControl = glass
-        } else if let closeButton {
-            let row = NSStackView(views: [closeButton, search])
-            row.distribution = .fill
-            row.alignment = .centerY
-            searchControl = row
         } else {
             searchControl = search
         }
@@ -97,9 +65,8 @@ final class SearchPane: NSView {
         super.init(frame: .zero)
         openButton?.toolTip = search.placeholderString
         openButton?.target = self
-        openButton?.action = #selector(openSearch)
-        closeButton?.target = self
-        closeButton?.action = #selector(closeSearch)
+        openButton?.setButtonType(.toggle)
+        openButton?.action = #selector(toggleSearch)
         showSearch(openButton == nil || search.tag != 0)
 
         // AppKit starts the document and its scroller below the header. The clip
@@ -141,23 +108,22 @@ final class SearchPane: NSView {
     private func showSearch(_ show: Bool) {
         searchControl.isHidden = !show
         spacer?.isHidden = show
-        openButton?.isHidden = show
+        openButton?.state = show ? .on : .off
     }
 
-    @objc private func openSearch() {
-        showSearch(true)
-        search.tag = 1
+    @objc private func toggleSearch() {
+        let show = search.tag == 0
+        if !show {
+            search.abortEditing()
+            search.stringValue = ""
+        }
+        search.tag = show ? 1 : 0
+        showSearch(show)
         search.sendAction(search.action, to: search.target)
-        layoutSubtreeIfNeeded()
-        window?.makeFirstResponder(search)
-    }
-
-    @objc private func closeSearch() {
-        search.abortEditing()
-        search.stringValue = ""
-        search.tag = 0
-        search.sendAction(search.action, to: search.target)
-        showSearch(false)
+        if show {
+            layoutSubtreeIfNeeded()
+            window?.makeFirstResponder(search)
+        }
     }
 
     override func layout() {
@@ -185,11 +151,10 @@ public func makeSearchPane(
 @_cdecl("shrimply_media_pane")
 public func makeMediaPane(
     _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer,
-    _ addPointer: UnsafeRawPointer, _ closeLabel: UnsafeRawPointer
+    _ addPointer: UnsafeRawPointer
 ) -> UnsafeMutableRawPointer {
     let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
     let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
     let add = Unmanaged<NSButton>.fromOpaque(addPointer).takeUnretainedValue()
-    let label = Unmanaged<NSString>.fromOpaque(closeLabel).takeUnretainedValue() as String
-    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add, closeLabel: label)).toOpaque()
+    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add)).toOpaque()
 }

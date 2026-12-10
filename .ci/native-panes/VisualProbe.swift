@@ -138,7 +138,7 @@ struct Main {
         add.widthAnchor.constraint(equalToConstant: 28).isActive = true
         add.heightAnchor.constraint(equalToConstant: 28).isActive = true
         field.tag = 1
-        let pane = SearchPane(scroll: scroll, search: field, add: add, closeLabel: "Close")
+        let pane = SearchPane(scroll: scroll, search: field, add: add)
         files.contentView = pane
         files.center()
         files.makeKeyAndOrderFront(nil)
@@ -212,7 +212,7 @@ struct Main {
         let mediaAdd = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add")!, target: nil, action: nil)
         mediaAdd.widthAnchor.constraint(equalToConstant: 28).isActive = true
         mediaAdd.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaPane(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd), pointer("Close" as NSString))).takeRetainedValue()
+        let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaPane(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd))).takeRetainedValue()
         let existingToolbar = NSToolbar(identifier: "Editor toolbar")
         files.toolbar = existingToolbar
         existingToolbar.insertItem(withItemIdentifier: .flexibleSpace, at: 0)
@@ -235,14 +235,15 @@ struct Main {
         searchButton.performClick(nil)
         wait()
         precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
-        precondition(searchButton.isHidden)
+        precondition(!searchButton.isHidden && searchButton.state == .on)
+        precondition(mediaSearch.isBezeled && mediaSearch.bezelStyle == .roundedBezel)
         precondition(files.toolbar === existingToolbar && existingToolbar.items.map(\.itemIdentifier) == existingItems)
         precondition(mediaScroll.window === files)
         let mediaEditor = mediaSearch.currentEditor() as! NSTextView
         mediaEditor.insertText("opus", replacementRange: mediaEditor.selectedRange())
         precondition(mediaEditor.string == "opus")
         try capture(files, "files-expanded-search")
-        button(mediaPane, tooltip: "Close")!.performClick(nil)
+        searchButton.performClick(nil)
         wait()
         precondition(mediaSearch.window == nil || mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(searchButton.window === files && searchButton.frame.size == collapsedSize)
