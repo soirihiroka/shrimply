@@ -293,18 +293,33 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, context: Context<'_>) {
                     ButtonStyle::SURFACE,
                     false,
                 );
-                rows.push((String::new(), 13.0));
-                let project = editor.session.project.borrow();
-                let mut names = project
-                    .asset_files
-                    .values()
-                    .map(|asset| asset.path().display().to_string())
-                    .collect::<Vec<_>>();
-                names.sort_unstable();
-                *inspector_limit = names
-                    .len()
-                    .saturating_sub((content.height() / 28.0).floor() as usize);
-                rows.extend(names.into_iter().map(|name| (name, 13.0)));
+                const ROW_HEIGHT: f32 = 28.0;
+                let visible = ((content.height() - CONTROL_HEIGHT) / ROW_HEIGHT)
+                    .max(0.0)
+                    .floor() as usize;
+                let files = editor.media_files();
+                *inspector_limit = files.len().saturating_sub(visible);
+                let first = (*inspector_scroll).min(*inspector_limit);
+                for (row, (path, status)) in files.iter().skip(first).take(visible).enumerate() {
+                    let label = if status.is_empty() {
+                        path.clone()
+                    } else {
+                        format!("{path}  {}", shrimply_i18n::text(status))
+                    };
+                    button(
+                        ui,
+                        Rect::from_xywh(
+                            content.left(),
+                            content.top() + CONTROL_HEIGHT + row as f32 * ROW_HEIGHT,
+                            content.width(),
+                            ROW_HEIGHT,
+                        ),
+                        &label,
+                        Action::MediaFile(first + row),
+                        ButtonStyle::TEXT,
+                        false,
+                    );
+                }
             }
             InspectorTab::Settings => {
                 let project = shrimply_inspector_core::project::presentation(

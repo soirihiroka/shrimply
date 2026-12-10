@@ -96,7 +96,14 @@ pub fn replace_bin_with_blob(
     let replacement = replacement.clone();
     let origin = project.asset_origin(source).clone();
     let original = project.asset_originals.get(source).cloned();
-    replace_bin_backing(&mut project, path, replacement, original, origin, default_duration)?;
+    replace_bin_backing(
+        &mut project,
+        path,
+        replacement,
+        original,
+        origin,
+        default_duration,
+    )?;
     Ok(PreparedEdit::new(project))
 }
 

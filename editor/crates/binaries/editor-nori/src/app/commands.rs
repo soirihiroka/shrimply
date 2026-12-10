@@ -4,6 +4,7 @@ use shrimply_export_core::{
     output,
     video::settings::parse_configuration,
 };
+use shrimply_inspector_core::MediaSyncAction;
 use shrimply_project_document::project;
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, PROJECT_PRESETS};
 use shrimply_timeline_nori::{
@@ -38,6 +39,34 @@ impl App {
             Action::Search => self.controls.focus(Some(Action::Search)),
             Action::ClearSearch => self.clear_search(),
             Action::ImportBin => self.open_path(PathAction::ImportBin),
+            Action::MediaFile(index) => {
+                let editor = self.active_editor()?;
+                let path = editor
+                    .media_files()
+                    .get(index)
+                    .ok_or("The media file no longer exists")?
+                    .0
+                    .clone();
+                let properties = editor.inspector.media_file_properties(&path)?;
+                let choices = properties.sync.map_or_else(Vec::new, |sync| {
+                    sync.actions()
+                        .into_iter()
+                        .map(|action| {
+                            Choice::new(
+                                shrimply_i18n::text(action.label()),
+                                Command::MediaFileSync(sync.clone(), action),
+                            )
+                        })
+                        .collect()
+                });
+                let details = properties
+                    .fields
+                    .into_iter()
+                    .map(|(label, value)| format!("{}  {value}", shrimply_i18n::text(label)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.dialog = Some(Dialog::new(&path, choices).message(details));
+            }
             Action::Export => self.open_path(PathAction::Export),
             Action::Dismiss => self.dismiss(event_loop),
             Action::SettingsSearchResult(index) => self.select_settings_search_result(index),
@@ -466,6 +495,35 @@ impl App {
                 self.pending_property = None;
             }
             Command::Path(action) => self.path_action(action, input)?,
+            Command::MediaFileSync(sync, action) => match action {
+                MediaSyncAction::Enable
+                | MediaSyncAction::ChangeLocation
+                | MediaSyncAction::Locate => {
+                    let suggested = match &sync.binding {
+                        Some(binding) => binding.path.clone(),
+                        None => std::env::current_dir()
+                            .map_err(|error| error.to_string())?
+                            .join(&sync.name),
+                    };
+                    self.dialog = Some(
+                        Dialog::new(
+                            shrimply_i18n::text(action.label()),
+                            vec![Choice::new(
+                                "Choose Location",
+                                Command::MediaSyncLocation(sync),
+                            )],
+                        )
+                        .input(suggested.display().to_string()),
+                    );
+                }
+                MediaSyncAction::Show => {
+                    if let Some(binding) = sync.binding {
+                        show_media_folder(&binding.path)?;
+                    }
+                }
+                _ => sync.update(action)?,
+            },
+            Command::MediaSyncLocation(sync) => sync.select_location(&required_path(input)?)?,
             Command::Settings(page) => self.show_settings(page),
             Command::ThemeColor(accent) => self.change_theme_color(accent, input)?,
             Command::SelectSource(index) => {
@@ -670,18 +728,10 @@ impl App {
                     .active_editor()
                     .ok()
                     .and_then(|editor| editor.timeline.context_file_path());
-                if let Some(path) = path {
-                    let directory = path.parent().unwrap_or(&path);
-                    let program = if cfg!(windows) {
-                        "explorer.exe"
-                    } else if cfg!(target_os = "macos") {
-                        "open"
-                    } else {
-                        "xdg-open"
-                    };
-                    if let Err(error) = std::process::Command::new(program).arg(directory).spawn() {
-                        self.report(error.to_string());
-                    }
+                if let Some(path) = path
+                    && let Err(error) = show_media_folder(&path)
+                {
+                    self.report(error);
                 }
             }
             _ => self.report("This timeline action needs a dedicated dialog."),
@@ -878,4 +928,20 @@ fn required_path(input: Option<&str>) -> Result<PathBuf, String> {
         .map(Path::new)
         .map(Path::to_path_buf)
         .ok_or("Enter a file path".into())
+}
+
+fn show_media_folder(path: &Path) -> Result<(), String> {
+    let directory = path.parent().unwrap_or(path);
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(directory)
+        .spawn()
+        .map(drop)
+        .map_err(|error| error.to_string())
 }

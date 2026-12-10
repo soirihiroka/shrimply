@@ -168,13 +168,18 @@ impl Store {
             }
             for entry in fs::read_dir(server.path()).map_err(text)? {
                 let directory = entry.map_err(text)?.path();
-                if directory.extension().is_none_or(|extension| extension != "asset-sync") {
+                if directory
+                    .extension()
+                    .is_none_or(|extension| extension != "asset-sync")
+                {
                     continue;
                 }
                 let store = Self(directory);
                 for other in store.ids()? {
                     if (store.0 != self.0 || other != id)
-                        && store.read(other).is_ok_and(|entry| entry.is_some_and(|entry| entry.path == path))
+                        && store
+                            .read(other)
+                            .is_ok_and(|entry| entry.is_some_and(|entry| entry.path == path))
                     {
                         return Ok(true);
                     }
@@ -193,11 +198,16 @@ impl Store {
         }
     }
 
-    pub fn resolve(&self, id: Uuid, resolution: Resolution) -> Result<(), String> {
+    pub fn resolve(
+        &self,
+        id: Uuid,
+        expected: &Status,
+        resolution: Resolution,
+    ) -> Result<(), String> {
         let slot = self.lock(id)?;
         let mut binding = slot.read()?.ok_or("File sync is disabled on this device")?;
-        if !matches!(binding.status, Status::Conflict { .. }) {
-            return Err("The file no longer has a sync conflict".into());
+        if !matches!(expected, Status::Conflict { .. }) || &binding.status != expected {
+            return Err("The sync conflict changed. Open the file menu again.".into());
         }
         binding.resolution = Some(resolution);
         slot.write(&binding)
@@ -205,8 +215,14 @@ impl Store {
 }
 
 fn try_lock(path: &Path) -> Result<File, String> {
-    let file = OpenOptions::new().write(true).create(true).truncate(false).open(path).map_err(text)?;
-    file.try_lock().map_err(|error| format!("File sync is busy: {error}"))?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(text)?;
+    file.try_lock()
+        .map_err(|error| format!("File sync is busy: {error}"))?;
     Ok(file)
 }
 
@@ -243,7 +259,10 @@ pub fn local_snapshot(path: &Path) -> Result<Option<AssetSnapshot>, String> {
 }
 
 pub fn same_extension(left: &Path, right: &Path) -> bool {
-    let extension = |path: &Path| path.extension().map(|extension| extension.to_ascii_lowercase());
+    let extension = |path: &Path| {
+        path.extension()
+            .map(|extension| extension.to_ascii_lowercase())
+    };
     extension(left) == extension(right)
 }
 

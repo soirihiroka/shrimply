@@ -44,13 +44,7 @@ pub(super) fn show_menu(
         .into_iter()
         .map(|action| (text(action.label()).into_owned(), action));
     menu(anchor, position, actions, mtm, move |anchor, action| {
-        let properties = match context.controller.media_file_properties(&path) {
-            Ok(properties) => properties,
-            Err(error) => {
-                context.finish(Err(error));
-                return;
-            }
-        };
+        let properties = properties.clone();
         match action {
             MediaFileAction::Rename => keep(rename(anchor, position, &context, properties, mtm)),
             MediaFileAction::Properties => keep(details(anchor, position, properties, mtm)),

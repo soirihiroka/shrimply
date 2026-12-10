@@ -41,7 +41,7 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
             .map(|action| (tr!(action.label()).into_owned(), action));
         menu(&row, point, &context, actions, {
             let context = context.clone();
-            move |row, action| activate(row, point, &context, &path, *action)
+            move |row, action| activate(row, point, &context, properties.clone(), *action)
         });
     });
     row.add_controller(click);
@@ -51,16 +51,9 @@ fn activate(
     row: &gtk::Widget,
     point: gtk::gdk::Rectangle,
     context: &FileMenu,
-    path: &str,
+    properties: MediaFileProperties,
     action: MediaFileAction,
 ) {
-    let properties = match context.controller.media_file_properties(path) {
-        Ok(properties) => properties,
-        Err(error) => {
-            shrimply_components_gtk::toast::show_confirmation_text_for_widget(row, &error);
-            return;
-        }
-    };
     match action {
         MediaFileAction::Rename => rename(row, point, context, properties),
         MediaFileAction::Properties => {
@@ -85,6 +78,19 @@ fn activate(
     }
 }
 
+fn finish_with_refresh(context: &FileMenu) -> impl Fn(Result<(), String>) + use<> {
+    let refresh = context.refresh.clone();
+    let anchor = context.error_anchor.clone();
+    move |result: Result<(), String>| match result {
+        Ok(()) => refresh(),
+        Err(error) => {
+            if let Some(anchor) = anchor.upgrade() {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&anchor, &error);
+            }
+        }
+    }
+}
+
 fn sync_source(
     row: &gtk::Widget,
     context: &FileMenu,
@@ -92,16 +98,7 @@ fn sync_source(
     action: MediaSyncAction,
 ) {
     use MediaSyncAction::*;
-    let refresh = context.refresh.clone();
-    let anchor = context.error_anchor.clone();
-    let finish = move |result: Result<(), String>| match result {
-        Ok(()) => refresh(),
-        Err(error) => {
-            if let Some(anchor) = anchor.upgrade() {
-                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&anchor, &error);
-            }
-        }
-    };
+    let finish = finish_with_refresh(context);
     match action {
         Show => {
             if let Some(binding) = sync.binding {
@@ -266,16 +263,7 @@ fn replace_source(
     properties: MediaFileProperties,
 ) {
     let controller = context.controller.clone();
-    let refresh = context.refresh.clone();
-    let anchor = context.error_anchor.clone();
-    let finish = move |result: Result<(), String>| match result {
-        Ok(()) => refresh(),
-        Err(error) => {
-            if let Some(anchor) = anchor.upgrade() {
-                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&anchor, &error);
-            }
-        }
-    };
+    let finish = finish_with_refresh(context);
     let token = properties.rename_token;
     if let Some(choices) = properties.replacement_files {
         if choices.is_empty() {

@@ -125,15 +125,24 @@ impl Project {
     }
 
     pub fn asset_id(&self, path: &str) -> uuid::Uuid {
-        self.asset_ids.get(path).copied().unwrap_or_else(|| legacy_asset_id(path))
+        self.asset_ids
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| legacy_asset_id(path))
     }
 
     pub fn set_asset_original(&mut self, path: &str, original: Asset) {
         Arc::make_mut(&mut self.asset_originals).insert(path.to_owned(), original);
     }
 
-    pub fn set_asset_import_source(&mut self, path: &str, source: std::path::PathBuf, original: Option<Asset>) {
-        self.asset_import_sources.insert(self.asset_id(path), source);
+    pub fn set_asset_import_source(
+        &mut self,
+        path: &str,
+        source: std::path::PathBuf,
+        original: Option<Asset>,
+    ) {
+        self.asset_import_sources
+            .insert(self.asset_id(path), source);
         if let Some(original) = original {
             self.set_asset_original(path, original);
         }
