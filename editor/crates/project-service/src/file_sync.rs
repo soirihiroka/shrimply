@@ -279,7 +279,7 @@ pub fn write_local_copy(
         return Err("Downloaded media did not match the server version".into());
     }
     temporary.flush().map_err(text)?;
-    if let Some(snapshot) = expected {
+    if expected.is_some() {
         let metadata = fs::symlink_metadata(path).map_err(text)?;
         if !metadata.is_file() {
             return Err("The local sync location is no longer a regular file".into());
