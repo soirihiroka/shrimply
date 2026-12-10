@@ -43,6 +43,7 @@ on:
       - "core/crates/media-info/**"
       - "editor/crates/media/visual/visual-frame/**"
       - "editor/crates/nori/**"
+      - "editor/crates/nori-theme/**"
       - "core/crates/panko/Cargo.toml"
       - "core/crates/panko/src/**"
       - "core/crates/panko/build.rs"

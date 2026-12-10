@@ -48,6 +48,7 @@ on:
       - "editor/crates/ika/crates/ika-video/web/**"
       - "editor/crates/ika/crates/ika-wgpu/**"
       - "editor/crates/nori/**"
+      - "editor/crates/nori-theme/**"
       - "core/crates/panko/Cargo.toml"
       - "core/crates/panko/src/**"
       - "core/crates/panko/build.rs"

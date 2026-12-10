@@ -3285,6 +3285,9 @@ dependencies = [
 [[package]]
 name = "nori"
 version = "0.1.0"
+dependencies = [
+ "nori-theme",
+]
 
 [[package]]
 name = "nori-theme"
