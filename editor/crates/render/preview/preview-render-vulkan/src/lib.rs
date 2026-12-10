@@ -343,7 +343,7 @@ impl Compositor {
             layers[0].1.clone()
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
-            if plan.accuracy.continuous_playback() && !plan.accuracy.content_accurate() {
+            if plan.accuracy.realtime_playback() {
                 self.sources.reuse_still_samples(
                     &mut self.renderer,
                     &plan.layers,
