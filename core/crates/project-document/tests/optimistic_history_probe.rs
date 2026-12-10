@@ -23,6 +23,7 @@ fn edits_paint_before_publish_and_conflicts_release_after_reconciliation() {
     };
     let (started, publication) = mpsc::channel();
     let (unblock, server) = mpsc::channel();
+    let mut refused_once = false;
     activate_attached_project(&project, &path, true, move |before, after, retry| {
         started
             .send((before.name.clone(), after.name.clone(), retry))
@@ -37,6 +38,12 @@ fn edits_paint_before_publish_and_conflicts_release_after_reconciliation() {
             "Conflict" => Err(PublishError::Conflict(
                 "A peer edited the same field".into(),
             )),
+            "Retry" if !refused_once => {
+                refused_once = true;
+                Err(PublishError::Retry(
+                    "The publisher was temporarily unavailable".into(),
+                ))
+            }
             _ => Ok(()),
         }
     });
@@ -84,6 +91,15 @@ fn edits_paint_before_publish_and_conflicts_release_after_reconciliation() {
         publication.recv_timeout(timeout).unwrap(),
         ("Conflict".into(), "Resolve".into(), false)
     );
+
+    project.name = "Retry".into();
+    commit_optimistic_coalesced_edit(&project, "typing").unwrap();
+    let expected = ("Resolve".into(), "Retry".into(), true);
+    assert_eq!(publication.recv_timeout(timeout).unwrap(), expected);
+    flush_history().unwrap();
+    assert_eq!(publication.recv_timeout(timeout).unwrap(), expected);
+    assert_eq!(committed_project().unwrap().name, "Retry");
+    assert!(!has_unpublished_edits());
 
     shutdown_history().unwrap();
     fs::remove_file(recovery_path).unwrap();
