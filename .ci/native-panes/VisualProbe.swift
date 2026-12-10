@@ -220,10 +220,12 @@ struct Main {
             }
             app.postEvent(event(.leftMouseUp), atStart: true)
             files.sendEvent(event(.leftMouseDown))
+            files.sendEvent(event(.leftMouseUp))
         }
         clickTab(offset: 27)
         wait()
         try capture(files, "files-tab-search")
+        log("Media Search tab state \(mediaSearch.tag), visible \(!mediaSearch.isHiddenOrHasHiddenAncestor)")
         precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(files.toolbar === existingToolbar, "Files should preserve the editor window toolbar")
         precondition(existingToolbar.items.map(\.itemIdentifier) == existingItems)

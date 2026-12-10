@@ -133,19 +133,26 @@ private struct MediaTabs: View {
     var body: some View {
         TabView(selection: $destination) {
             Tab(filesLabel, systemImage: "folder", value: .files) {
-                MediaTabMount(pane: pane, search: search, selected: destination == .files, searching: false)
+                MediaTabMount(pane: pane, selected: destination == .files)
             }
             Tab(value: .search, role: .search) {
-                MediaTabMount(pane: pane, search: search, selected: destination == .search, searching: true)
+                MediaTabMount(pane: pane, selected: destination == .search)
             }
         }
         .tabViewStyle(.grouped)
-        .onChange(of: destination) {
-            search.tag = destination == .search ? 1 : 0
-            if destination == .files {
+        .onChange(of: destination, initial: true) {
+            let searching = destination == .search
+            search.tag = searching ? 1 : 0
+            if searching {
+                Task { @MainActor in
+                    guard search.tag != 0 else { return }
+                    pane.window?.makeFirstResponder(search)
+                }
+            } else {
                 search.abortEditing()
                 search.stringValue = ""
             }
+            pane.showSearch(searching)
             search.sendAction(search.action, to: search.target)
         }
     }
@@ -154,9 +161,7 @@ private struct MediaTabs: View {
 @MainActor
 private struct MediaTabMount: NSViewRepresentable {
     let pane: SearchPane
-    let search: NSSearchField
     let selected: Bool
-    let searching: Bool
 
     func makeNSView(context: Context) -> NSView { NSView() }
 
@@ -166,14 +171,7 @@ private struct MediaTabMount: NSViewRepresentable {
         pane.removeFromSuperview()
         pane.frame = host.bounds
         pane.autoresizingMask = [.width, .height]
-        pane.showSearch(searching)
         host.addSubview(pane)
-        if searching {
-            Task { @MainActor in
-                guard pane.superview === host else { return }
-                host.window?.makeFirstResponder(search)
-            }
-        }
     }
 }
 
