@@ -1,7 +1,8 @@
 name: Optimistic history probe
 
 on:
-  workflow_dispatch:
+  push:
+    branches: ["verify/optimistic-tts-*"]
 
 permissions:
   contents: read
