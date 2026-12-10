@@ -1,36 +1,12 @@
-use crate::animation::{Instant, Timing, Transition};
-use panko_interpolation::cubic_bezier;
+use crate::animation::{Instant, Transition};
+pub use nori_theme::{ButtonAppearance as Appearance, DEFAULT_CORNER_RADIUS, Radius};
+pub const HORIZONTAL_PADDING: f32 = 10.0;
 use std::cell::Cell;
-use std::time::Duration;
 
-use super::{Color, Rect, rounded_rect};
-
-const BACKGROUND_TIMING: Timing = Timing {
-    duration: Duration::from_millis(200),
-    easing: |progress| f64::from(cubic_bezier(progress as f32, 0.25, 0.46, 0.45, 0.94)),
-};
-pub const DEFAULT_CORNER_RADIUS: f32 = 9.0;
-
-#[derive(Clone, Copy)]
-pub struct Appearance {
-    pub radius: f32,
-    pub timing: Timing,
-    pub spatial_timing: Timing,
-    pub pressed_scale: f32,
-    pub pressed_radius: Option<f32>,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self {
-            radius: DEFAULT_CORNER_RADIUS,
-            timing: BACKGROUND_TIMING,
-            spatial_timing: BACKGROUND_TIMING,
-            pressed_scale: 1.0,
-            pressed_radius: None,
-        }
-    }
-}
+use super::{Color, Rect, Vec2, rounded_rect};
+mod ripple;
+use ripple::Ripple;
+pub use ripple::RippleDraw;
 
 thread_local! {
     static APPEARANCE: Cell<Appearance> = Cell::new(Appearance::default());
@@ -49,14 +25,6 @@ pub enum Style {
     FlatPill,
     Circular,
     FlatCircular,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Radius {
-    #[default]
-    Style,
-    Fixed(f32),
-    Full,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,6 +49,7 @@ pub struct Config {
     padding: Padding,
     checked: bool,
     interaction: Option<(bool, bool)>,
+    appearance: Option<Appearance>,
 }
 
 impl Config {
@@ -93,6 +62,7 @@ impl Config {
             padding: Padding::default(),
             checked: false,
             interaction: None,
+            appearance: None,
         }
     }
 
@@ -120,6 +90,11 @@ impl Config {
         self.interaction = Some((hovered, pressed));
         self
     }
+
+    pub fn appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = Some(appearance);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,6 +117,7 @@ pub struct Response {
 pub struct Draw {
     pub background: ika::draw::RoundedRect,
     pub animating: bool,
+    pub ripple: Option<RippleDraw>,
     pub content_bounds: Rect,
 }
 
@@ -152,9 +128,23 @@ pub struct Button {
     background: Option<Transition>,
     scale: Option<Transition>,
     corner: Option<Transition>,
+    ripple: Option<Ripple>,
+    ripple_enabled: bool,
 }
 
 impl Button {
+    pub fn begin_ripple(&mut self, origin: Vec2) {
+        if self.ripple_enabled {
+            self.ripple = Some(Ripple::new(origin));
+        }
+    }
+
+    pub fn end_ripple(&mut self) {
+        if let Some(ripple) = &mut self.ripple {
+            ripple.release(Instant::now());
+        }
+    }
+
     pub fn event(&mut self, event: Event) -> Response {
         let old_hovered = self.hovered;
         let old_pressed = self.pressed;
@@ -185,14 +175,19 @@ impl Button {
 
     pub fn draw(&mut self, config: Config) -> Draw {
         let now = Instant::now();
-        let appearance = APPEARANCE.get();
+        let appearance = config.appearance.unwrap_or_else(|| APPEARANCE.get());
+        self.ripple_enabled = appearance.ripple;
         let (hovered, pressed) = config.interaction.unwrap_or((self.hovered, self.pressed));
-        let target = f64::from(background_alpha(
-            config.style,
-            config.checked,
-            hovered,
-            pressed,
-        ));
+        let target = if appearance.ripple {
+            if hovered && !pressed { 0.08 } else { 0.0 }
+        } else {
+            f64::from(background_alpha(
+                config.style,
+                config.checked,
+                hovered,
+                pressed,
+            ))
+        };
         let background = self
             .background
             .get_or_insert_with(|| Transition::new(target));
@@ -210,26 +205,76 @@ impl Button {
         let size = config.bounds.size() * scale.value() as f32;
         let center = config.bounds.center();
         let bounds = Rect::from_min_max(center - size * 0.5, center + size * 0.5);
+        let radius_limit = bounds.width().min(bounds.height()) * 0.5;
         let normal_radius = radius(config.style, config.radius, bounds, appearance.radius);
-        let target_radius = if matches!(config.radius, Radius::Style) && (pressed || config.checked)
-        {
-            appearance.pressed_radius.unwrap_or(normal_radius)
-        } else {
-            normal_radius
+        let shape_motion = match config.radius {
+            Radius::Style => appearance.pressed_radius.or(appearance.selected_radius),
+            _ => None,
         };
-        let corner = self
-            .corner
-            .get_or_insert_with(|| Transition::new(f64::from(normal_radius)));
-        let rounding = corner.advance(now, f64::from(target_radius), appearance.spatial_timing);
+        let (radius, rounding) = if shape_motion.is_some() {
+            let target_radius = if pressed {
+                appearance.pressed_radius
+            } else if config.checked {
+                appearance.selected_radius
+            } else {
+                None
+            };
+            let normal = normal_radius.min(radius_limit);
+            let target = target_radius.unwrap_or(normal).min(radius_limit);
+            let corner = self
+                .corner
+                .get_or_insert_with(|| Transition::new(f64::from(normal)));
+            let rounding = corner.advance(now, f64::from(target), appearance.spatial_timing);
+            ((corner.value() as f32).clamp(0.0, radius_limit), rounding)
+        } else {
+            self.corner = None;
+            (normal_radius, false)
+        };
+        if appearance.ripple {
+            if pressed && self.ripple.is_none_or(|ripple| !ripple.held()) {
+                self.ripple = Some(Ripple::new(center));
+            }
+            if !pressed && let Some(ripple) = &mut self.ripple {
+                ripple.release(now);
+            }
+        } else {
+            self.ripple = None;
+        }
+        let ripple = self
+            .ripple
+            .and_then(|ripple| ripple.draw(now, bounds, config.color));
+        if ripple.is_none() {
+            self.ripple = None;
+        }
         Draw {
             background: rounded_rect(
                 bounds,
-                (corner.value() as f32).clamp(0.0, bounds.width().min(bounds.height()) * 0.5),
+                radius,
                 config.color.alpha_multiply(background.value() as f32),
                 None,
             ),
-            animating: animating || scaling || rounding,
+            animating: animating
+                || scaling
+                || rounding
+                || ripple.is_some_and(|ripple| ripple.animating),
+            ripple,
             content_bounds: content_bounds(bounds, config.style, config.padding),
+        }
+    }
+}
+
+#[cfg(feature = "surface")]
+impl Draw {
+    pub fn paint(&self, canvas: &ika::gpu::canvas::Canvas) {
+        canvas.rounded_rect(self.background);
+        if let Some(ripple) = self.ripple {
+            canvas.save();
+            canvas.clip_rect(
+                self.background.bounds,
+                ika::draw::Corners::Round(self.background.radius),
+            );
+            canvas.circle(ripple.center, ripple.radius, ripple.color);
+            canvas.restore();
         }
     }
 }
@@ -272,7 +317,7 @@ fn content_bounds(bounds: Rect, style: Style, padding: Padding) -> Rect {
     let (horizontal, vertical) = match padding {
         Padding::Style if matches!(style, Style::Pill | Style::FlatPill) => (32.0, 10.0),
         Padding::Style if matches!(style, Style::Circular | Style::FlatCircular) => (0.0, 0.0),
-        Padding::Style => (10.0, 5.0),
+        Padding::Style => (HORIZONTAL_PADDING, 5.0),
         Padding::ImageButton => (5.0, 5.0),
         Padding::None => (0.0, 0.0),
         Padding::Uniform(padding) => (padding, padding),

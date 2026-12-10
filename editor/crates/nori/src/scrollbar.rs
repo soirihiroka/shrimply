@@ -7,10 +7,8 @@ use ika::draw::RoundedRect;
 const SCROLLBAR_HOVER_EDGE_MARGIN: f32 = 8.0;
 const SCROLLBAR_THICKNESS: f32 = 8.0;
 pub const HOVER_HIT_SIZE: f32 = SCROLLBAR_HOVER_EDGE_MARGIN + SCROLLBAR_THICKNESS;
-const SCROLLBAR_TROUGH_ALPHA: f32 = 0.10;
 const SCROLLBAR_THUMB_HOVER_ALPHA: f32 = 0.40;
 const SCROLLBAR_THUMB_ACTIVE_ALPHA: f32 = 0.60;
-const SCROLLBAR_OUTLINE_HOVER_ALPHA: f32 = 0.60;
 const SCROLL_TIMING: Timing = Timing {
     duration: Duration::from_millis(200),
     easing: ease_out_cubic,
@@ -234,32 +232,40 @@ pub fn draw_indicator(
 }
 
 fn draw_shapes(scrollbar: Scrollbar, thumb_alpha: f32, mut shape: impl FnMut(RoundedRect)) {
+    let mut style = nori_theme::ScrollbarStyle::overlay(
+        scrollbar.color,
+        scrollbar.outline_color,
+        scrollbar.state.expansion,
+        scrollbar.state.active,
+    );
+    style.thumb = scrollbar.color.alpha_multiply(thumb_alpha);
+    draw_with_style(scrollbar, style, &mut shape);
+}
+
+pub fn draw_with_style(
+    scrollbar: Scrollbar,
+    style: nori_theme::ScrollbarStyle,
+    mut shape: impl FnMut(RoundedRect),
+) {
     let Some(metrics) = metrics(scrollbar) else {
         return;
     };
-    if scrollbar.state.expansion > 0.0 {
+    if !style.track.is_transparent() {
         shape(rounded_rect(
             metrics.track,
-            SCROLLBAR_THICKNESS / 2.0,
-            scrollbar
-                .color
-                .alpha_multiply(SCROLLBAR_TROUGH_ALPHA * scrollbar.state.expansion),
+            style.radius.unwrap_or(SCROLLBAR_THICKNESS / 2.0),
+            style.track,
             None,
         ));
     }
-    let radius = scrollbar_thickness(scrollbar.state) / 2.0;
+    let radius = style
+        .radius
+        .unwrap_or(scrollbar_thickness(scrollbar.state) / 2.0);
+    shape(rounded_rect(metrics.thumb, radius, style.thumb, None));
     shape(rounded_rect(
         metrics.thumb,
         radius,
-        scrollbar.color.alpha_multiply(thumb_alpha),
-        None,
-    ));
-    shape(rounded_rect(
-        metrics.thumb,
-        radius,
-        scrollbar
-            .outline_color
-            .alpha_multiply(scrollbar_outline_alpha(scrollbar.state)),
+        style.outline,
         Some(1.0),
     ));
 }
@@ -303,10 +309,4 @@ fn scrollbar_thumb_alpha(state: ScrollbarState) -> f32 {
             + (SCROLLBAR_THUMB_HOVER_ALPHA - super::overlay::THUMB_ALPHA)
                 * state.expansion.clamp(0.0, 1.0)
     }
-}
-
-fn scrollbar_outline_alpha(state: ScrollbarState) -> f32 {
-    super::overlay::OUTLINE_ALPHA
-        + (SCROLLBAR_OUTLINE_HOVER_ALPHA - super::overlay::OUTLINE_ALPHA)
-            * state.expansion.clamp(0.0, 1.0)
 }

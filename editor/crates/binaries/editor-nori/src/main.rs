@@ -8,6 +8,8 @@ mod gpu;
 mod inspect;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod view;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+mod window;
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn main() -> std::process::ExitCode {

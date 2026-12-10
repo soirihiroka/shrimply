@@ -96,6 +96,7 @@ foreach ($license in @(
     @{ Source = "vendor/rubberband/COPYING"; Name = "Rubber-Band.txt" },
     @{ Source = "core/crates/panko/src/css/LICENSE"; Name = "GTK-Pango-Color.txt" },
     @{ Source = "core/crates/panko/src/css/NOTICE"; Name = "GTK-Pango-Color-NOTICE.txt" },
+    @{ Source = "core/crates/panko/src/perceptual/material-LICENSE"; Name = "Material-Color-Utilities.txt" },
     @{ Source = "core/crates/panko/crates/panko-media/LICENSE-FunDSP"; Name = "FunDSP.txt" },
     @{ Source = "editor/crates/ika-icons/catalogs/Fluent-LICENSE"; Name = "Fluent-LICENSE" },
     @{ Source = "editor/crates/ika-icons/catalogs/Material-LICENSE"; Name = "Material-LICENSE" },

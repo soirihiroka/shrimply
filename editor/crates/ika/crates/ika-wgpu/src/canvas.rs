@@ -651,6 +651,38 @@ impl Canvas {
         self.path(path, color, rule, None);
     }
 
+    /// Composite separate RGB coverage over a solid backdrop. The axis points toward
+    /// the red subpixel in device space. Use ordinary coverage for translucent text.
+    pub fn fill_subpixel(&self, path: &Path, foreground: Color, background: Color, axis: Vec2) {
+        use panko::LayerBlendMode;
+        let scale = self.pixel_scale();
+        if foreground.a != 1.0 || background.a != 1.0 || scale.min_element() <= 0.0 {
+            self.fill(path, foreground, FillRule::NonZero);
+            return;
+        }
+        for (index, (fg, bg)) in foreground
+            .to_rgb_array()
+            .into_iter()
+            .zip(background.to_rgb_array())
+            .enumerate()
+        {
+            if fg == bg {
+                continue;
+            }
+            let (mode, neutral, component) = if fg > bg {
+                (LayerBlendMode::Screen, 0.0, (fg - bg) / (1.0 - bg))
+            } else {
+                (LayerBlendMode::Multiply, 1.0, fg / bg)
+            };
+            let mut rgb = [neutral; 3];
+            rgb[index] = component;
+            self.save_layer_with(1.0, LayerEffect::Blend(mode));
+            self.translate(axis * ((1.0 - index as f32) / 3.0) / scale);
+            self.fill(path, Color::from(rgb), FillRule::NonZero);
+            self.restore();
+        }
+    }
+
     pub fn fill_brush(
         &self,
         path: &Path,

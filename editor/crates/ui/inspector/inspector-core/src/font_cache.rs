@@ -132,13 +132,7 @@ pub fn activate_project_google_fonts(
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         for family in families {
-            let result = cached_family(&family).and_then(|cached| {
-                if cached.is_none() {
-                    let metadata = lookup_google_family(&family)?;
-                    download_google_family(&metadata)?;
-                }
-                materialize_family(&family).and_then(activate_family)
-            });
+            let result = activate_named_google_family(&family);
             if let Err(error) = result {
                 tracing::warn!(family, "Could not activate project Google font: {error}");
             }
@@ -146,6 +140,14 @@ pub fn activate_project_google_fonts(
         let _ = sender.send_blocking(());
     });
     Some(ProjectFontActivation { receiver })
+}
+
+pub fn activate_named_google_family(name: &str) -> Result<String, String> {
+    let family = match cached_family(name)? {
+        Some(family) => family,
+        None => download_google_family(&lookup_google_family(name)?)?,
+    };
+    Ok(activate_selection(family, None)?.name)
 }
 
 pub fn available_families() -> FontCatalog {

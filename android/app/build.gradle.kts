@@ -20,6 +20,7 @@ val bundledAssets = tasks.register<Sync>("bundledAssets") {
         "vendor/libvpx/PATENTS" to "libvpx-PATENTS.txt",
         "core/crates/panko/src/css/LICENSE" to "GTK-Pango-Color.txt",
         "core/crates/panko/src/css/NOTICE" to "GTK-Pango-Color-NOTICE.txt",
+        "core/crates/panko/src/perceptual/material-LICENSE" to "Material-Color-Utilities.txt",
         "core/crates/panko/crates/panko-media/LICENSE-FunDSP" to "FunDSP.txt",
         "editor/crates/ika-icons/catalogs/Fluent-LICENSE" to "Fluent-LICENSE",
         "editor/crates/ika-icons/catalogs/Material-LICENSE" to "Material-LICENSE",

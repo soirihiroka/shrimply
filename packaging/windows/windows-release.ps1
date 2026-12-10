@@ -79,7 +79,7 @@ Write-Host "Windows dependencies: $ffmpegRoot"
 Push-Location $root
 try {
     Invoke-Cargo @(
-        "build", "--release",
+        "build", "--release", "--locked",
         "-p", $NoriPackage
     )
 } finally {

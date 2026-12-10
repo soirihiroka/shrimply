@@ -15,6 +15,8 @@ pub use shrimply_preview_render_vulkan::worker::Frame as VideoFrame;
 pub struct Gpu {
     presenter: SurfacePresenter,
     renderer: GpuRenderer,
+    pub adapter: wgpu::AdapterInfo,
+    pub transparent_surface: bool,
     #[cfg(not(target_os = "macos"))]
     video: Option<ika_video_render::preview::Composition>,
     #[cfg(target_os = "macos")]
@@ -67,18 +69,32 @@ impl Gpu {
         device: wgpu::Device,
         queue: wgpu::Queue,
     ) -> Result<Self, String> {
-        let presenter = SurfacePresenter::new(
+        let alpha_mode = if cfg!(target_os = "linux") {
+            let alpha_modes = surface.get_capabilities(adapter).alpha_modes;
+            [
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::Inherit,
+            ]
+            .into_iter()
+            .find(|mode| alpha_modes.contains(mode))
+        } else {
+            None
+        };
+        let presenter = SurfacePresenter::with_alpha_mode(
             surface,
             adapter,
             &[
                 wgpu::TextureFormat::Bgra8Unorm,
                 wgpu::TextureFormat::Rgba8Unorm,
             ],
-            wgpu::PresentMode::Fifo,
+            wgpu::PresentMode::Mailbox,
+            alpha_mode,
         )?;
         set_shared_device(device.clone(), queue.clone());
         Ok(Self {
             renderer: GpuRenderer::new(device, queue, presenter.format()),
+            adapter: adapter.get_info(),
+            transparent_surface: alpha_mode.is_some(),
             presenter,
             video: None,
         })
@@ -99,7 +115,7 @@ impl Gpu {
                     frame.map(|frame| (&frame.rendered, [frame.width, frame.height])),
                     mipmaps,
                 )
-                .map(Option::cloned)
+                .map(|view| view.cloned())
         }
         #[cfg(target_os = "macos")]
         {
@@ -126,8 +142,14 @@ impl Gpu {
         }
     }
 
-    pub fn present(&mut self, canvas: &Canvas, clear: Color) -> Result<bool, String> {
-        self.presenter.present(&mut self.renderer, canvas, clear)
+    pub fn present(
+        &mut self,
+        canvas: &Canvas,
+        clear: Color,
+        before_present: impl FnOnce(),
+    ) -> Result<bool, String> {
+        self.presenter
+            .present_with(&mut self.renderer, canvas, clear, before_present)
     }
 }
 

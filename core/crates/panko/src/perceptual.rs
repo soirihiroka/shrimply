@@ -2,6 +2,7 @@
 //! Colors are straight sRGBA; only interpolation/compositing premultiplies alpha.
 mod conversion;
 mod gamut;
+pub mod material;
 mod mix;
 
 pub use conversion::{

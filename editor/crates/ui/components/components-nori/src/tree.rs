@@ -15,7 +15,7 @@ impl Row<'_> {
                 .style(nori::button::Style::Flat)
                 .interaction(hovered, false),
         );
-        painter.canvas().rounded_rect(button.background);
+        button.paint(painter.canvas());
         let x = (self.depth as f32 * 14.0 + 5.0).min((bounds.width() - 40.0).max(0.0));
         if let Some(expanded) = self.expanded {
             let center = vec2(bounds.left() + x + 6.0, bounds.center().y);

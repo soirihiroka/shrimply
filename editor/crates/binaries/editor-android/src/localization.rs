@@ -40,7 +40,7 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_noriTheme(
     use shrimply_components_nori::theme::Style;
     let id = unsafe { string(env, id) };
     let style = Style::from_id(&id).expect("known Nori theme");
-    let theme = style.activate(dark);
+    let theme = shrimply_components_nori::theme::activate(style, dark);
     let colors = theme.colors;
     let mut values = vec![theme.radius];
     for color in [

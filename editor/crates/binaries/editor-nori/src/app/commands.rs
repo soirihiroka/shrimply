@@ -12,6 +12,8 @@ use shrimply_timeline_nori::{
 };
 use std::path::Path;
 
+const EXPORT_PROGRESS_TITLE: &str = "Exporting video";
+
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let result = self.activate_checked(action, event_loop);
@@ -26,52 +28,75 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         match action {
-            Action::Minimize => self.window().set_minimized(true),
-            Action::Maximize => self.window().set_maximized(!self.maximized()),
-            Action::Close => self.close(event_loop),
+            Action::Window(command) => {
+                if self.window_host().apply(command) == window::Outcome::CloseRequested {
+                    self.close(event_loop)?;
+                }
+            }
             Action::NewProject => self.open_path(PathAction::New),
             Action::OpenProject => self.open_path(PathAction::Open),
-            Action::Search => self.open_path(PathAction::Search),
-            Action::Refresh => self.refresh_catalog(),
+            Action::Search => self.controls.focus(Some(Action::Search)),
+            Action::ClearSearch => self.clear_search(),
             Action::ImportBin => self.open_path(PathAction::ImportBin),
             Action::Export => self.open_path(PathAction::Export),
             Action::Dismiss => self.dismiss(event_loop),
+            Action::SettingsSearchResult(index) => self.select_settings_search_result(index),
+            Action::DropdownOption(index) => match self.choose_settings_dropdown(index) {
+                Some(ChoiceAction::Callback(callback)) => callback(),
+                Some(ChoiceAction::Run(command)) => {
+                    if let Some(dialog) = &self.dialog {
+                        self.settings.offset = dialog.settings_scroll;
+                    }
+                    self.command(command, None, event_loop)?;
+                }
+                None => {}
+            },
             Action::Project(index) => {
                 if let Screen::Launcher(launcher) = &self.screen
-                    && let Some(entry) = launcher.project(index)
+                    && let Some(entry) = launcher.model.project(index)
                 {
                     self.watch_child(launcher::launch_listed_project(entry)?);
                 }
             }
-            Action::Appearance => {
-                let choices = Style::ALL
-                    .into_iter()
-                    .map(|style| Choice {
-                        selected: style == self.style,
-                        ..Choice::new(style.label(), Command::Appearance(style))
-                    })
-                    .collect();
-                self.dialog = Some(Dialog::new("Appearance", choices));
+            Action::Source(index) => {
+                if let Screen::Launcher(launcher) = &mut self.screen {
+                    launcher.select_source(index);
+                }
             }
+            Action::Sources => {
+                if let Screen::Launcher(launcher) = &self.screen {
+                    let choices = launcher
+                        .model
+                        .sources()
+                        .enumerate()
+                        .map(|(index, source)| Choice {
+                            selected: launcher.model.source() == source.url,
+                            ..Choice::new(source.name, Command::SelectSource(index))
+                        })
+                        .collect();
+                    self.dialog = Some(Dialog::new("Project Sources", choices));
+                }
+            }
+            Action::ProjectOptions(index) => {
+                if let Screen::Launcher(launcher) = &self.screen
+                    && let Some(entry) = launcher.model.project(index)
+                {
+                    self.dialog = Some(
+                        Dialog::new(
+                            &entry.name,
+                            vec![Choice::new(
+                                "Delete Project…",
+                                Command::DeleteProject(entry.clone()),
+                            )],
+                        )
+                        .message(launcher::project_details(entry)),
+                    );
+                }
+            }
+            Action::Settings => self.show_settings(settings::Page::Category(
+                preferences::PreferencePage::Appearance,
+            )),
             Action::ProjectMenu | Action::AddTrack => {
-                let filter = |action: project_menu::Action| {
-                    if action == project_menu::Action::Import {
-                        return false;
-                    }
-                    if action == project_menu::Action::RestartService {
-                        return false;
-                    }
-                    if matches!(
-                        action,
-                        project_menu::Action::NewCommentTrack
-                            | project_menu::Action::NewCaptionTrack
-                            | project_menu::Action::NewVideoTrack
-                            | project_menu::Action::NewAudioTrack
-                    ) {
-                        return action_is_track_menu(action);
-                    }
-                    action != project_menu::Action::Close || self.export.is_none()
-                };
                 let choices = project_menu::Action::ALL
                     .iter()
                     .copied()
@@ -79,7 +104,14 @@ impl App {
                         if action == Action::AddTrack {
                             action_is_track_menu(candidate)
                         } else {
-                            filter(candidate) && !action_is_track_menu(candidate)
+                            !action_is_track_menu(candidate)
+                                && !matches!(
+                                    candidate,
+                                    project_menu::Action::Import
+                                        | project_menu::Action::RestartService
+                                )
+                                && (candidate != project_menu::Action::Close
+                                    || self.export.is_none())
                         }
                     })
                     .map(|action| {
@@ -104,19 +136,56 @@ impl App {
                     .choices
                     .get(index)
                     .ok_or("Dialog choice is no longer available")?;
-                let command = choice.command.clone();
+                if !choice.enabled {
+                    self.dialog = Some(dialog);
+                    return Ok(());
+                }
+                if let ChoiceAction::Run(Command::Settings(page)) = choice.action
+                    && (page.is_dropdown() || page == settings::Page::Search)
+                {
+                    self.dialog = Some(dialog);
+                    self.show_settings(page);
+                    return Ok(());
+                }
+                if dialog.panel.is_some()
+                    && let ChoiceAction::Run(Command::SettingsChoices(_, values)) = &choice.action
+                {
+                    let choices = Self::settings_choice_items(values);
+                    self.dialog = Some(dialog);
+                    self.present_settings_dropdown(Action::Choice(index), choices);
+                    return Ok(());
+                }
+                if dialog.panel.is_some() {
+                    self.settings.offset = dialog.settings_scroll;
+                }
+                let command = match &choice.action {
+                    ChoiceAction::Run(command) => command.clone(),
+                    ChoiceAction::Callback(_) => {
+                        self.dialog = Some(dialog);
+                        return Ok(());
+                    }
+                };
                 let input = dialog.input.take();
-                if let Err(error) = self.command(
-                    command,
-                    input.as_ref().map(|input| input.text.as_str()),
-                    event_loop,
-                ) {
+                if let Err(error) =
+                    self.command(command, input.as_ref().map(TextField::text), event_loop)
+                {
                     if input.is_some() {
                         dialog.message = error;
                         dialog.input = input;
                         self.dialog = Some(dialog);
                     } else {
                         return Err(error);
+                    }
+                } else if let Some(next) = &mut self.dialog {
+                    if next.title == dialog.title
+                        || (next.panel.is_some() && dialog.panel.is_some())
+                    {
+                        next.opened_at = dialog.opened_at;
+                    } else if next.settings_return.is_some()
+                        && (dialog.panel.is_some() || dialog.settings_return.is_some())
+                    {
+                        dialog.input = input;
+                        self.modal_parents.push(dialog);
                     }
                 }
             }
@@ -219,14 +288,38 @@ impl App {
     }
 
     pub(super) fn dismiss(&mut self, event_loop: &ActiveEventLoop) {
+        if self.close_settings_dropdown() {
+            return;
+        }
+        match self.dismiss_settings() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                self.report(error);
+                return;
+            }
+        }
         if matches!(self.screen, Screen::Loading(_)) {
             if self.exit_status == 0 {
                 self.exit_status = launcher::EDITOR_OPEN_CANCELED_EXIT_CODE;
             }
             event_loop.exit();
         } else {
-            self.dialog = None;
+            let closing = self.dialog.take();
+            self.animate_closed_dialog(closing);
+            if let Some(request) = self.pending_trust.take() {
+                let _ = request
+                    .response
+                    .send(Err("Trust approval was canceled".into()));
+            }
         }
+    }
+
+    pub(super) fn animate_closed_dialog(&mut self, mut closing: Option<Dialog>) {
+        if let Some(dialog) = &mut closing {
+            dialog.closed_at = Some(Instant::now());
+        }
+        self.exiting_dialog = closing;
     }
 
     fn open_path(&mut self, action: PathAction) {
@@ -244,7 +337,6 @@ impl App {
             PathAction::Open => ("Open project file", "Open"),
             PathAction::SaveAs => ("Save project copy", "Save"),
             PathAction::ImportBin | PathAction::ImportTrack => ("Import media file", "Import"),
-            PathAction::Search => ("Search projects", "Search"),
             PathAction::Rename => ("Rename project", "Rename"),
             PathAction::Export => ("Export MP4", "Export"),
             _ => unreachable!("opens through its own dialog"),
@@ -294,7 +386,7 @@ impl App {
         match action {
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
-            Project::Preferences => self.activate_checked(Action::Appearance, event_loop)?,
+            Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             Project::Shortcuts => {
                 let keymap = shrimply_editor_state::preferences::shortcuts::keymap(
                     &self.active_editor()?.session.preferences,
@@ -322,7 +414,7 @@ impl App {
             Project::About => {
                 self.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(launcher::version()))
             }
-            Project::Close => self.close(event_loop),
+            Project::Close => self.close(event_loop)?,
             _ => return Err(format!("{} is unavailable in this window", action.label())),
         }
         Ok(())
@@ -355,6 +447,13 @@ impl App {
         }
         match command {
             Command::Project(action) => self.project_action_checked(action, event_loop)?,
+            Command::Trust(kind) => {
+                let request = self
+                    .pending_trust
+                    .take()
+                    .ok_or("The media approval has expired")?;
+                let _ = request.response.send(request.review.approve(kind));
+            }
             Command::PropertyValue(value) => {
                 let property = self
                     .pending_property
@@ -367,7 +466,38 @@ impl App {
                 self.pending_property = None;
             }
             Command::Path(action) => self.path_action(action, input)?,
-            Command::Appearance(style) => self.style = style,
+            Command::Settings(page) => self.show_settings(page),
+            Command::ThemeColor(accent) => self.change_theme_color(accent, input)?,
+            Command::SelectSource(index) => {
+                self.activate_checked(Action::Source(index), event_loop)?
+            }
+            Command::DeleteProject(entry) => {
+                self.dialog = Some(
+                    Dialog::new(
+                        "Delete project?",
+                        vec![Choice::new(
+                            "Delete Project",
+                            Command::ConfirmDeleteProject(entry.clone()),
+                        )],
+                    )
+                    .message(entry.name),
+                );
+            }
+            Command::ConfirmDeleteProject(entry) => {
+                launcher::delete_project(&entry)?;
+                if let Screen::Launcher(launcher) = &mut self.screen {
+                    launcher.model.set_catalog(launcher::local_catalog()?);
+                }
+                self.refresh_catalog();
+            }
+            Command::SettingsApply(request) => self.settings_apply(request)?,
+            Command::SettingsInput(request, kind) => self.settings_input(request, kind, input)?,
+            Command::SettingsEditor(title, value, request, kind) => {
+                self.open_settings_editor(title, value, request, kind)
+            }
+            Command::SettingsChoices(title, values) => {
+                self.open_settings_choices(title, values);
+            }
             Command::Preset(index) => {
                 let preset = PROJECT_PRESETS[index];
                 self.active_editor()?
@@ -426,19 +556,7 @@ impl App {
                     self.open_path(action);
                     return Ok(());
                 }
-                let path = required_path(input)?;
-                let name = path
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .ok_or("Enter a project filename")?;
-                let destination = launcher::create_project(
-                    launcher::ProjectLocation::Local(path.clone()),
-                    name,
-                    (DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS),
-                    &[],
-                )?;
-                self.watch_child(launcher::launch_editor(&destination)?);
-                self.refresh_catalog();
+                self.create_launcher_project(required_path(input)?)?;
             }
             PathAction::Open => self.watch_child(launcher::launch_editor(&required_path(input)?)?),
             PathAction::SaveAs => {
@@ -463,12 +581,6 @@ impl App {
                     position,
                 )?;
                 self.pending_add = None;
-            }
-            PathAction::Search => {
-                if let Screen::Launcher(launcher) = &mut self.screen {
-                    launcher.set_search(input.unwrap_or_default());
-                    self.launcher_list.reset();
-                }
             }
             PathAction::Rename => {
                 if input.is_none() {
@@ -507,7 +619,12 @@ impl App {
         match request {
             ContextMenuRequest::SetTimelineClipboardMarker => {}
             ContextMenuRequest::PasteFromClipboard => {
-                self.report("The timeline clipboard has no clip to paste.");
+                let result = self
+                    .active_editor()
+                    .and_then(|editor| editor.timeline.paste_context_clipboard());
+                if let Err(error) = result {
+                    self.report(error);
+                }
             }
             ContextMenuRequest::DeleteTracks { clip_count } => {
                 let Screen::Editor(editor) = &self.screen else {
@@ -671,7 +788,7 @@ impl App {
             },
         )?);
         self.dialog = Some(Dialog::new(
-            "Exporting video",
+            EXPORT_PROGRESS_TITLE,
             vec![Choice::new("Cancel export", Command::CancelExport)],
         ));
         Ok(())
@@ -692,7 +809,7 @@ impl App {
                 if let Some(dialog) = self
                     .dialog
                     .as_mut()
-                    .filter(|dialog| dialog.title == "Exporting video")
+                    .filter(|dialog| dialog.title == EXPORT_PROGRESS_TITLE)
                 {
                     dialog.message = if cancelling {
                         "Cancelling…".into()
@@ -704,14 +821,27 @@ impl App {
             Update::Finished(outcome) => {
                 self.export = None;
                 self.status.clear();
-                self.dialog = Some(match outcome {
+                let result = match outcome {
                     Outcome::Complete(path) => Dialog::new("Export complete", Vec::new())
                         .message(path.display().to_string()),
                     Outcome::Cancelled => Dialog::new("Export cancelled", Vec::new()),
                     Outcome::Failed(error) => {
                         Dialog::new("Export failed", Vec::new()).message(error)
                     }
-                });
+                };
+                if self
+                    .dialog
+                    .as_ref()
+                    .is_none_or(|dialog| dialog.title == EXPORT_PROGRESS_TITLE)
+                {
+                    self.dialog = Some(result);
+                } else {
+                    self.status = [result.title.as_str(), result.message.as_str()]
+                        .into_iter()
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                }
             }
         }
         true

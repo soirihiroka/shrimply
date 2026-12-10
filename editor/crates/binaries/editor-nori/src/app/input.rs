@@ -1,4 +1,5 @@
 use super::*;
+use nori_ui::{ControlEvent, Dispatch};
 use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus, Platform};
 use shrimply_preview_interaction_nori::surface::{
     Modifiers as PreviewModifiers, PointerButton as PreviewButton, PointerEvent, PointerInput,
@@ -11,10 +12,9 @@ use shrimply_timeline_nori::{
 use winit::{
     event::{MouseButton, MouseScrollDelta, Touch, TouchPhase},
     keyboard::{Key, NamedKey},
-    window::{CursorIcon, ResizeDirection},
+    window::CursorIcon,
 };
 
-const RESIZE_EDGE: f32 = 6.0;
 const SCROLL_LINE: f32 = 32.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
@@ -61,15 +61,50 @@ impl App {
 
     pub(super) fn motion(&mut self, position: Vec2) {
         self.pointer.position = Some(position);
-        if self.dialog.is_some() {
+        if self.auto_scroll.is_some() {
+            self.window().set_cursor(CursorIcon::AllScroll);
+            return;
+        }
+        if self
+            .dropdown
+            .as_ref()
+            .is_some_and(|popup| popup.closed.is_none())
+        {
             self.window().set_cursor(CursorIcon::Default);
             return;
         }
-        let size = self.logical_size();
+        if let Some(dialog) = &mut self.dialog
+            && let Some(origin) = dialog.settings_drag_origin
+        {
+            let position = dialog
+                .settings_bar_transform
+                .inverse()
+                .transform_point2(position);
+            dialog
+                .settings_slider
+                .drag_by(f64::from(position.y - origin), |value| {
+                    dialog.settings_scroll = value as f32
+                });
+            return;
+        }
+        if self.text_motion(position) {
+            self.text_cursor = true;
+            self.window().set_cursor(CursorIcon::Text);
+            return;
+        }
+        self.text_cursor = false;
+        let mut cursor = if self.controls.hit(position).is_none() {
+            self.window_host()
+                .resize_cursor(position)
+                .unwrap_or(CursorIcon::Default)
+        } else {
+            CursorIcon::Default
+        };
+        if self.dialog.is_some() {
+            self.window().set_cursor(cursor);
+            return;
+        }
         let layout = self.layout();
-        let mut cursor = self
-            .resize_direction(position, size)
-            .map_or(CursorIcon::Default, resize_cursor);
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref())
             && let Some(drag) = &self.divider
         {
@@ -163,9 +198,16 @@ impl App {
     }
 
     pub(super) fn cancel_input(&mut self) {
-        self.controls.captured = None;
+        self.controls.dispatch(ControlEvent::Cancel);
+        self.end_pull(true);
+        self.auto_scroll = None;
+        self.text_release();
         self.pointer.pressed = false;
         self.pointer.position = None;
+        if let Some(dialog) = &mut self.dialog {
+            dialog.settings_drag_origin = None;
+            dialog.settings_slider.end_drag();
+        }
         let size = self.layout().map(|layout| layout.preview.size());
         if let Screen::Editor(editor) = &mut self.screen {
             if let Some(divider) = self.divider.take() {
@@ -199,6 +241,9 @@ impl App {
                 self.pane_focus = None;
             }
         }
+        if primary && !press && self.text_release() {
+            return;
+        }
         if primary && !press && self.divider.take().is_some() {
             if let Screen::Editor(editor) = &mut self.screen
                 && let Err(error) = editor.save_view()
@@ -213,32 +258,99 @@ impl App {
             }
             return;
         };
-        let size = self.logical_size();
-        let hit = self.controls.hit(position);
+        if press && self.auto_scroll.take().is_some() {
+            self.motion(position);
+            return;
+        }
+        if button == MouseButton::Middle && press && self.can_auto_scroll(position) {
+            self.auto_scroll = Some(nori_ui::AutoScroll::new(position, Instant::now()));
+            self.window().set_cursor(CursorIcon::AllScroll);
+            return;
+        }
+        if press
+            && self.dropdown.as_ref().is_some_and(|popup| {
+                popup.closed.is_none()
+                    && !popup
+                        .state
+                        .bounds
+                        .is_some_and(|bounds| bounds.contains(position))
+            })
+        {
+            self.close_settings_dropdown();
+            return;
+        }
         if primary
             && press
             && native
-            && let Some(direction) = self.resize_direction(position, size)
+            && self.controls.hit(position).is_none()
+            && self.window_host().resize_from_edge(position)
         {
-            if self.window().drag_resize_window(direction).is_ok() {
+            return;
+        }
+        if primary && let Some(dialog) = &mut self.dialog {
+            if !press && dialog.settings_drag_origin.take().is_some() {
+                dialog.settings_slider.end_drag();
+                return;
+            }
+            let position = dialog
+                .settings_bar_transform
+                .inverse()
+                .transform_point2(position);
+            if press
+                && let Some(bar) = dialog.settings_bar
+                && dialog
+                    .settings_slider
+                    .begin(bar, position, |value| dialog.settings_scroll = value as f32)
+                    == nori::slider::Begin::Drag
+            {
+                dialog.settings_drag_origin = Some(position.y);
                 return;
             }
         }
         if primary {
-            if press {
-                self.controls.captured = hit;
-                self.controls.focused = None;
-                if hit.is_some() {
-                    return;
-                }
-            } else if let Some(captured) = self.controls.captured.take() {
-                if hit == Some(captured) {
-                    self.activate(captured, event_loop);
-                }
+            if press && self.text_press(position) {
                 return;
             }
+            let event = if press {
+                ControlEvent::Press(position)
+            } else {
+                ControlEvent::Release(position)
+            };
+            match self.controls.dispatch(event) {
+                Dispatch::Activate(action) => {
+                    self.activate(action, event_loop);
+                    return;
+                }
+                Dispatch::Handled => return,
+                Dispatch::Ignored => {}
+            }
         }
-        if self.dialog.is_some() {
+        if let Some(dialog) = &self.dialog {
+            if primary
+                && press
+                && (dialog
+                    .modal_header
+                    .is_some_and(|header| header.contains(position))
+                    || self.appearance().style == Style::Adwaita
+                        && dialog
+                            .modal_bounds
+                            .is_some_and(|surface| !surface.contains(position)))
+            {
+                self.window_host().drag(native);
+            }
+            return;
+        }
+        if primary
+            && press
+            && self
+                .nodes
+                .iter()
+                .any(|(id, _, bounds)| *id == "window.title" && bounds.contains(position))
+        {
+            self.window
+                .as_mut()
+                .expect("active Nori window")
+                .start_title_drag(position, native);
             return;
         }
         let double = if primary && press {
@@ -252,18 +364,6 @@ impl App {
         } else {
             false
         };
-        if primary
-            && press
-            && view::title_drag_bounds(size, matches!(self.screen, Screen::Editor(_)))
-                .contains(position)
-        {
-            if double {
-                self.window().set_maximized(!self.maximized());
-            } else if native {
-                let _ = self.window().drag_window();
-            }
-            return;
-        }
         let Some(layout) = self.layout() else { return };
         let modifiers = self.timeline_modifiers();
         let preview_input = self.preview_input(
@@ -355,27 +455,6 @@ impl App {
         }
     }
 
-    fn resize_direction(&self, point: Vec2, size: Vec2) -> Option<ResizeDirection> {
-        if cfg!(target_os = "macos") || self.maximized() {
-            return None;
-        }
-        let west = point.x < RESIZE_EDGE;
-        let east = point.x >= size.x - RESIZE_EDGE;
-        let north = point.y < RESIZE_EDGE;
-        let south = point.y >= size.y - RESIZE_EDGE;
-        Some(match (west, east, north, south) {
-            (true, _, true, _) => ResizeDirection::NorthWest,
-            (true, _, _, true) => ResizeDirection::SouthWest,
-            (_, true, true, _) => ResizeDirection::NorthEast,
-            (_, true, _, true) => ResizeDirection::SouthEast,
-            (true, _, _, _) => ResizeDirection::West,
-            (_, true, _, _) => ResizeDirection::East,
-            (_, _, true, _) => ResizeDirection::North,
-            (_, _, _, true) => ResizeDirection::South,
-            _ => return None,
-        })
-    }
-
     pub(super) fn scroll(&mut self, delta: MouseScrollDelta) {
         let Some(position) = self.pointer.position else {
             return;
@@ -389,6 +468,92 @@ impl App {
                 (Vec2::new(p.x, p.y), TimelineScrollInput::Surface)
             }
         };
+        self.scroll_at(position, delta, input);
+    }
+
+    fn can_auto_scroll(&self, position: Vec2) -> bool {
+        if let Some(popup) = self
+            .dropdown
+            .as_ref()
+            .filter(|popup| popup.closed.is_none())
+        {
+            return popup
+                .state
+                .bounds
+                .is_some_and(|bounds| bounds.contains(position))
+                && popup.choices.len() > 3;
+        }
+        if let Some(dialog) = &self.dialog {
+            return dialog.settings_bar.is_some_and(|bar| {
+                bar.bounds.contains(
+                    dialog
+                        .settings_bar_transform
+                        .inverse()
+                        .transform_point2(position),
+                )
+            }) || dialog.hidden_message_lines > 0
+                && self
+                    .nodes
+                    .iter()
+                    .any(|(id, _, bounds)| *id == "dialog.message" && bounds.contains(position));
+        }
+        if let Screen::Launcher(launcher) = &self.screen {
+            let layout = self.launcher_layout(self.logical_size());
+            return (layout.projects.contains(position)
+                && launcher.model.project_count() as f32 * view::PROJECT_ROW
+                    > layout.projects.height())
+                || layout.sources.contains(position);
+        }
+        self.layout().is_some_and(|layout| {
+            layout
+                .tracks
+                .is_some_and(|bounds| bounds.contains(position))
+                || layout
+                    .inspector
+                    .is_some_and(|pane| pane.leading.contains(position))
+        })
+    }
+
+    pub(super) fn advance_auto_scroll(&mut self) -> bool {
+        let Some(origin) = self.auto_scroll.as_ref().map(nori_ui::AutoScroll::origin) else {
+            return false;
+        };
+        if !self.can_auto_scroll(origin) {
+            self.auto_scroll = None;
+            self.window().set_cursor(CursorIcon::Default);
+            return true;
+        }
+        let delta = self
+            .auto_scroll
+            .as_mut()
+            .expect("active autoscroll")
+            .advance(self.pointer.position, Instant::now());
+        if delta == Vec2::ZERO {
+            return false;
+        }
+        self.scroll_at(origin, -delta, TimelineScrollInput::Surface);
+        true
+    }
+
+    fn scroll_at(&mut self, position: Vec2, delta: Vec2, input: TimelineScrollInput) {
+        if let Some(popup) = self
+            .dropdown
+            .as_mut()
+            .filter(|popup| popup.closed.is_none())
+        {
+            if popup
+                .state
+                .bounds
+                .is_some_and(|bounds| bounds.contains(position))
+            {
+                let rows = (delta.y.abs() / SCROLL_LINE).ceil() as isize;
+                popup.state.scroll(
+                    if delta.y > 0.0 { -rows } else { rows },
+                    popup.choices.len(),
+                );
+            }
+            return;
+        }
         let rows = (delta.y.abs() / SCROLL_LINE).ceil() as usize;
         let scroll_rows = |offset: &mut usize, max: usize| {
             *offset = if delta.y < 0.0 {
@@ -398,6 +563,23 @@ impl App {
             };
         };
         if let Some(dialog) = &mut self.dialog {
+            if let Some((bounds, maximum)) = dialog.search_region
+                && bounds.contains(position)
+            {
+                scroll_rows(&mut dialog.search_scroll, maximum);
+                return;
+            }
+            if dialog.panel.is_some() {
+                let inverse = dialog.settings_bar_transform.inverse();
+                if dialog
+                    .settings_bar
+                    .is_some_and(|bar| bar.bounds.contains(inverse.transform_point2(position)))
+                {
+                    dialog.settings_scroll =
+                        (dialog.settings_scroll - delta.y).clamp(0.0, dialog.settings_scroll_limit);
+                }
+                return;
+            }
             let message = self
                 .nodes
                 .iter()
@@ -410,7 +592,20 @@ impl App {
             return;
         }
         if matches!(self.screen, Screen::Launcher(_)) {
-            self.scroll_projects(-delta.y, false);
+            let layout = self.launcher_layout(self.logical_size());
+            if layout.projects.contains(position) {
+                self.scroll_projects(-delta.y, false);
+            } else if !layout.compact
+                && layout.sources.contains(position)
+                && let Screen::Launcher(launcher) = &mut self.screen
+            {
+                let max = nori::virtual_list::VirtualList::max_offset(
+                    launcher.model.sources().count(),
+                    view::SOURCE_ROW,
+                    layout.sources.height(),
+                );
+                launcher.sources.scroll(-delta.y, max, false);
+            }
             return;
         }
         let Some(layout) = self.layout() else { return };
@@ -448,33 +643,37 @@ impl App {
     }
 
     pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        if matches!(delta, MouseScrollDelta::PixelDelta(_))
+            && matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+        {
+            self.end_pull(phase == TouchPhase::Cancelled || self.dialog.is_some());
+            return;
+        }
         if self.dialog.is_none()
             && matches!(self.screen, Screen::Launcher(_))
+            && self.pointer.position.is_some_and(|point| {
+                self.launcher_layout(self.logical_size())
+                    .projects
+                    .contains(point)
+            })
             && let MouseScrollDelta::PixelDelta(delta) = delta
         {
-            match phase {
-                TouchPhase::Started | TouchPhase::Moved => {
-                    self.scroll_projects(
-                        -delta.to_logical::<f32>(self.window().scale_factor()).y,
-                        true,
-                    );
-                }
-                TouchPhase::Ended | TouchPhase::Cancelled => {
-                    self.end_pull(phase == TouchPhase::Cancelled)
-                }
-            }
+            self.scroll_projects(
+                -delta.to_logical::<f32>(self.window().scale_factor()).y,
+                true,
+            );
         } else {
             self.scroll(delta);
         }
     }
 
     pub(super) fn touch(&mut self, touch: Touch, event_loop: &ActiveEventLoop) {
-        let position = touch
-            .location
-            .to_logical::<f32>(self.window().scale_factor());
-        let point = Vec2::new(position.x, position.y);
+        let point = self.window_host().content_position(touch.location);
         if self.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
-            let in_list = view::launcher_list(self.logical_size()).contains(point);
+            let in_list = self
+                .launcher_layout(self.logical_size())
+                .projects
+                .contains(point);
             match (&mut self.touch_scroll, touch.phase) {
                 (None, TouchPhase::Started) if in_list => {
                     self.touch_scroll = Some((touch.id, point, point));
@@ -502,6 +701,7 @@ impl App {
                     }
                     return;
                 }
+                (Some(_), _) => return,
                 _ => {}
             }
         }
@@ -515,31 +715,26 @@ impl App {
     }
 
     fn scroll_projects(&mut self, delta: f32, gesture: bool) {
-        if let Screen::Launcher(launcher) = &self.screen {
-            let viewport = (view::launcher_list(self.logical_size()).height() - 12.0).max(0.0);
+        let viewport = self.launcher_layout(self.logical_size()).projects.height();
+        let behavior = self.appearance().style.scroll_behavior();
+        if let Screen::Launcher(launcher) = &mut self.screen {
             let max = nori::virtual_list::VirtualList::max_offset(
-                launcher.project_count(),
+                launcher.model.project_count(),
                 view::PROJECT_ROW,
                 viewport,
             );
-            self.launcher_list
-                .scroll(delta, max, gesture && !self.refreshing_catalog);
+            launcher.projects.set_scroll_behavior(behavior);
+            launcher
+                .projects
+                .scroll(delta, max, gesture && !launcher.refreshing);
         }
     }
 
     fn end_pull(&mut self, cancelled: bool) {
-        if self.launcher_list.end_gesture(cancelled) {
-            self.refresh_catalog();
-        }
-    }
-
-    pub(super) fn text(&mut self, text: &str) {
-        if let Some(input) = self
-            .dialog
-            .as_mut()
-            .and_then(|dialog| dialog.input.as_mut())
+        if let Screen::Launcher(launcher) = &mut self.screen
+            && launcher.projects.end_gesture(cancelled)
         {
-            input.insert(text);
+            self.refresh_catalog();
         }
     }
 
@@ -550,13 +745,68 @@ impl App {
         text: Option<&str>,
         repeat: bool,
     ) {
+        if self.auto_scroll.is_some() && key == Key::Named(NamedKey::Escape) {
+            self.auto_scroll = None;
+            if let Some(position) = self.pointer.position {
+                self.motion(position);
+            }
+            return;
+        }
+        if self
+            .dropdown
+            .as_ref()
+            .is_some_and(|popup| popup.closed.is_none())
+        {
+            self.dropdown_key(&key, event_loop);
+            return;
+        }
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.panel.is_some())
+        {
+            let searching = self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.input.is_some());
+            if self.primary()
+                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"))
+                || searching && key == Key::Named(NamedKey::Escape)
+            {
+                self.toggle_settings_search();
+                return;
+            }
+            if searching && key == Key::Named(NamedKey::Enter) {
+                self.select_settings_search_result(0);
+                return;
+            }
+        }
         if key == Key::Named(NamedKey::Escape) {
             if self.dialog.is_some() {
                 self.dismiss(event_loop);
+            } else if self.search_focused() {
+                self.clear_search();
             } else if let Screen::Editor(editor) = &mut self.screen {
                 editor.fullscreen = false;
             }
             return;
+        }
+        if self.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
+            if key == Key::Named(NamedKey::F5) {
+                self.refresh_catalog();
+                return;
+            }
+            if self.primary()
+                && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f"))
+            {
+                self.controls.focus(Some(Action::Search));
+                return;
+            }
+            if self.search_focused() && !matches!(key, Key::Named(NamedKey::Tab | NamedKey::Enter))
+            {
+                self.edit_text(&key, text);
+                return;
+            }
         }
         if self.dialog.is_none()
             && key == Key::Named(NamedKey::F6)
@@ -572,13 +822,15 @@ impl App {
             .collect::<Vec<_>>();
             self.pane_focus =
                 nori::navigation::cycle(&panes, self.pane_focus, self.modifiers.shift_key());
-            self.controls.focused = None;
+            self.controls.focus(None);
             return;
         }
         if self.dialog.is_none()
             && key == Key::Named(NamedKey::Tab)
             && self.primary()
-            && matches!(self.screen, Screen::Editor(_))
+            && self
+                .layout()
+                .is_some_and(|layout| layout.inspector.is_some())
         {
             self.inspector_tab = nori::navigation::cycle(
                 &[
@@ -595,38 +847,46 @@ impl App {
             return;
         }
         if key == Key::Named(NamedKey::Tab) {
-            self.controls.focus_next(self.modifiers.shift_key());
+            self.controls.dispatch(ControlEvent::FocusNext {
+                reverse: self.modifiers.shift_key(),
+            });
             return;
         }
         if !repeat
-            && key == Key::Named(NamedKey::Enter)
-            && let Some(action) = self.controls.focused.or_else(|| {
+            && (key == Key::Named(NamedKey::Enter)
+                || key == Key::Named(NamedKey::Space) && !self.accepts_text())
+            && let Some(action) = self.controls.focused().or_else(|| {
                 self.dialog
                     .as_ref()
                     .filter(|dialog| dialog.input.is_some() && !dialog.choices.is_empty())
                     .map(|_| Action::Choice(0))
             })
         {
-            self.activate(action, event_loop);
+            if let Dispatch::Activate(action) =
+                self.controls.dispatch(ControlEvent::Activate(action))
+            {
+                self.activate(action, event_loop);
+            }
             return;
         }
         let primary = self.primary();
-        if let Some(dialog) = &mut self.dialog {
-            if let Some(field) = &mut dialog.input {
-                field.key(&key, text, primary);
-            }
+        if self.dialog.is_some() {
+            self.edit_text(&key, text);
             return;
         }
         let pos = self.pointer.position;
         let layout = self.layout();
-        let focus = if self.pane_focus == Some(Pane::Timeline)
-            || pos
+        let focus = match self.pane_focus {
+            Some(Pane::Inspector) => Focus::Editor,
+            Some(Pane::Preview) => Focus::Preview,
+            Some(Pane::Timeline) => Focus::Timeline,
+            None if pos
                 .zip(layout.as_ref().and_then(|layout| layout.tracks))
-                .is_some_and(|(point, rect)| rect.contains(point))
-        {
-            Focus::Timeline
-        } else {
-            Focus::Preview
+                .is_some_and(|(point, rect)| rect.contains(point)) =>
+            {
+                Focus::Timeline
+            }
+            None => Focus::Preview,
         };
         let Screen::Editor(editor) = &mut self.screen else {
             return;
@@ -667,7 +927,7 @@ impl App {
                 return;
             }
             Command::Export => Action::Export,
-            Command::Preferences => Action::Appearance,
+            Command::Preferences => Action::Settings,
             Command::Shortcuts => {
                 self.project_action(project_menu::Action::Shortcuts, event_loop);
                 return;
@@ -675,7 +935,7 @@ impl App {
             Command::Inspector => Action::Inspector,
             Command::Timeline => Action::Timeline,
             Command::Fullscreen => Action::Fullscreen,
-            Command::Close | Command::Quit => Action::Close,
+            Command::Close | Command::Quit => Action::Window(window::Command::Close),
             Command::PlayPause if !repeat => Action::Play,
             Command::PreviousFrame => Action::Previous,
             Command::NextFrame | Command::StepPlayback => Action::Next,
@@ -737,14 +997,41 @@ impl App {
             self.report(error);
         }
     }
-}
-
-fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
-    match direction {
-        ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
-        ResizeDirection::West | ResizeDirection::East => CursorIcon::EwResize,
-        ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
-        ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
+    fn dropdown_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Tab)) {
+            self.close_settings_dropdown();
+            return;
+        }
+        let popup = self.dropdown.as_mut().expect("open settings dropdown");
+        let count = popup.choices.len();
+        let current = popup.state.highlighted.unwrap_or(0);
+        let enabled = |index: &usize| popup.choices[*index].enabled;
+        let next = match key {
+            Key::Named(NamedKey::ArrowDown) => (current + 1..count).find(enabled),
+            Key::Named(NamedKey::ArrowUp) => (0..current).rev().find(enabled),
+            Key::Named(NamedKey::Home) => (0..count).find(enabled),
+            Key::Named(NamedKey::End) => (0..count).rev().find(enabled),
+            Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                self.activate(Action::DropdownOption(current), event_loop);
+                return;
+            }
+            Key::Character(prefix) => {
+                let prefix = prefix.to_lowercase();
+                (current + 1..count)
+                    .chain(0..=current)
+                    .filter(enabled)
+                    .find(|&index| {
+                        popup.choices[index]
+                            .label
+                            .to_lowercase()
+                            .starts_with(&prefix)
+                    })
+            }
+            _ => None,
+        };
+        if let Some(index) = next {
+            popup.state.highlight(index);
+        }
     }
 }
 
@@ -772,50 +1059,4 @@ fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord
             shift: modifiers.shift_key(),
         },
     )
-}
-
-impl TextField {
-    fn key(&mut self, key: &Key, text: Option<&str>, primary: bool) {
-        let previous = self.text[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(index, _)| index);
-        let next = self.text[self.cursor..]
-            .chars()
-            .next()
-            .map_or(self.cursor, |ch| self.cursor + ch.len_utf8());
-        match key {
-            Key::Character(key) if primary && key.eq_ignore_ascii_case("a") => self.selected = true,
-            Key::Named(NamedKey::ArrowLeft) => {
-                self.cursor = previous;
-                self.selected = false;
-            }
-            Key::Named(NamedKey::ArrowRight) => {
-                self.cursor = next;
-                self.selected = false;
-            }
-            Key::Named(NamedKey::Home) => {
-                self.cursor = 0;
-                self.selected = false;
-            }
-            Key::Named(NamedKey::End) => {
-                self.cursor = self.text.len();
-                self.selected = false;
-            }
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) if self.selected => self.insert(""),
-            Key::Named(NamedKey::Backspace) => {
-                self.text.drain(previous..self.cursor);
-                self.cursor = previous;
-            }
-            Key::Named(NamedKey::Delete) => {
-                self.text.drain(self.cursor..next);
-            }
-            _ if !primary => {
-                if let Some(text) = text.filter(|text| !text.chars().any(char::is_control)) {
-                    self.insert(text);
-                }
-            }
-            _ => {}
-        }
-    }
 }

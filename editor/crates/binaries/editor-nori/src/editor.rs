@@ -36,7 +36,6 @@ pub struct Editor {
     pub inspector: InspectorController,
     pub view: EditorLayout,
     pub fullscreen: bool,
-    pub guides: bool,
     media: PreviewMedia<VideoFrame>,
     surface: Surface,
     frame: Option<VideoFrame>,
@@ -192,7 +191,6 @@ impl Editor {
             surface,
             frame: None,
             fullscreen: false,
-            guides: false,
         }
     }
 
@@ -215,6 +213,8 @@ impl Editor {
         redraw |= player_state::snapshot(&self.session.player_state).playing;
         redraw |= self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
+        // The desktop scene is drawn directly and has no external event consumer.
+        drop(self.timeline.drain_external_import_events());
         redraw |= match bounds.tracks {
             Some(bounds) => self.timeline.needs_redraw(bounds.size()),
             None => self.timeline.maintain_recording(),
@@ -262,7 +262,7 @@ impl Editor {
             Configuration {
                 size,
                 padding: prefs.preview_padding_px,
-                guides_visible: self.guides,
+                guides_visible: prefs.preview_guides_visible,
                 fullscreen: self.fullscreen,
                 snap_enabled: prefs.timeline_magnet == "true",
                 snap_radius: prefs.timeline_snap_radius_px as f32,
@@ -395,11 +395,33 @@ pub struct DesktopInspector;
 
 impl InspectorHost for DesktopInspector {
     fn format_date(seconds: i64) -> Option<String> {
-        glib::DateTime::from_unix_local(seconds)
-            .ok()?
-            .format("%x %X")
-            .ok()
-            .map(Into::into)
+        use std::process::Command;
+        let seconds = seconds.to_string();
+        #[cfg(target_os = "linux")]
+        let result = Command::new("date")
+            .args(["-d", &format!("@{seconds}"), "+%x %X"])
+            .output()
+            .ok()?;
+        #[cfg(target_os = "macos")]
+        let result = Command::new("date")
+            .args(["-r", &seconds, "+%x %X"])
+            .output()
+            .ok()?;
+        #[cfg(windows)]
+        let result = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "[DateTimeOffset]::FromUnixTimeSeconds({seconds}).LocalDateTime.ToString('G')"
+                ),
+            ])
+            .output()
+            .ok()?;
+        if !result.status.success() {
+            return None;
+        }
+        Some(String::from_utf8(result.stdout).ok()?.trim().to_owned())
     }
 
     fn analysis_backend() -> InspectorAnalysisBackend {

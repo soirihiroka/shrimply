@@ -34,6 +34,7 @@ $requiredNotices = @(
     "Rubber-Band.txt",
     "GTK-Pango-Color.txt",
     "GTK-Pango-Color-NOTICE.txt",
+    "Material-Color-Utilities.txt",
     "FunDSP.txt"
 )
 

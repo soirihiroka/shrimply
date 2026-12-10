@@ -19,6 +19,11 @@ pub struct Request {
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Command {
     Snapshot,
+    WaitFor {
+        selector: String,
+        #[serde(default = "wait_timeout")]
+        timeout_ms: u64,
+    },
     Move {
         target: Target,
     },
@@ -26,10 +31,14 @@ pub enum Command {
         target: Target,
         #[serde(default)]
         secondary: bool,
+        #[serde(default)]
+        clicks: u8,
     },
     Drag {
         target: Target,
         delta: [f32; 2],
+        #[serde(default)]
+        touch: bool,
     },
     Scroll {
         target: Target,
@@ -45,6 +54,10 @@ pub enum Command {
         path: PathBuf,
     },
     Close,
+}
+
+fn wait_timeout() -> u64 {
+    5_000
 }
 
 #[derive(Deserialize)]

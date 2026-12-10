@@ -1,25 +1,9 @@
 //! Retargetable transitions for frame-driven controls.
 
-use std::time::Duration;
-
 pub use panko_interpolation::ease_out_cubic;
 pub use web_time::Instant;
 
-#[derive(Clone, Copy)]
-pub struct Timing {
-    pub duration: Duration,
-    pub easing: fn(f64) -> f64,
-}
-
-impl Timing {
-    pub fn sample(self, from: f64, to: f64, elapsed: Duration) -> (f64, bool) {
-        if elapsed >= self.duration {
-            return (to, false);
-        }
-        let progress = elapsed.div_duration_f64(self.duration);
-        (from + (to - from) * (self.easing)(progress), true)
-    }
-}
+pub use nori_theme::Timing;
 
 #[derive(Clone, Copy, Default)]
 pub struct Transition {

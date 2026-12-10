@@ -67,6 +67,17 @@ impl SurfacePresenter {
         canvases: &[&Canvas],
         clear: Color,
     ) -> Result<bool, String> {
+        self.present_slices_with(renderer, size, canvases, clear, || {})
+    }
+
+    fn present_slices_with(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        size: [u32; 2],
+        canvases: &[&Canvas],
+        clear: Color,
+        before_present: impl FnOnce(),
+    ) -> Result<bool, String> {
         let [width, height] = size;
         if width == 0 || height == 0 {
             return Ok(false);
@@ -99,6 +110,7 @@ impl SurfacePresenter {
         };
         let target = surface_texture.texture.create_view(&Default::default());
         Canvas::render_composite(size, canvases, renderer, &target, clear)?;
+        before_present();
         renderer.queue().present(surface_texture);
         Ok(true)
     }
@@ -110,5 +122,16 @@ impl SurfacePresenter {
         clear: Color,
     ) -> Result<bool, String> {
         self.present_slices(renderer, canvas.size(), &[canvas], clear)
+    }
+
+    /// Notify the window system only once the frame is ready to present.
+    pub fn present_with(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        canvas: &Canvas,
+        clear: Color,
+        before_present: impl FnOnce(),
+    ) -> Result<bool, String> {
+        self.present_slices_with(renderer, canvas.size(), &[canvas], clear, before_present)
     }
 }

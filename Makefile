@@ -207,6 +207,7 @@ build: appkit-ffmpeg appkit-icon
 	cp vendor/libvpx/PATENTS "$(APPKIT_APP)/Contents/Resources/licenses/libvpx-PATENTS.txt"
 	cp core/crates/panko/src/css/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
 	cp core/crates/panko/src/css/NOTICE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
+	cp core/crates/panko/src/perceptual/material-LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/Material-Color-Utilities.txt"
 	cp core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(APPKIT_APP)/Contents/Resources/licenses/FunDSP.txt"
 	cp $(ICON_LICENSES) "$(APPKIT_APP)/Contents/Resources/licenses/"
 
@@ -241,10 +242,13 @@ NORI_ENV = $(DEV_BUILD_ENV)
 endif
 
 nori-build nori-release: $(NORI_DEPS)
-	$(NORI_ENV) $(CARGO) build --locked -p $(NORI_PACKAGE) $(if $(filter nori-release,$@),--release)
+	@$(NORI_ENV) $(CARGO) build --locked -p $(NORI_PACKAGE) $(if $(filter nori-release,$@),--release)
 
 dev-nori: nori-build
-	$(NORI_ENV) $(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)$(if $(filter Windows_NT,$(HOST_OS)),.exe)" $(ARGS)
+	@echo Launching Shrimply Nori
+	@$(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)$(if $(filter Windows_NT,$(HOST_OS)),.exe)" $(ARGS)
+
+nori-dev: dev-nori
 
 nori-check: $(NORI_DEPS)
 	$(NORI_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --bins -- -D warnings
@@ -277,8 +281,7 @@ check:
 endif
 
 ifeq ($(HOST_OS),Windows_NT)
-windows-build: windows-native-deps
-	$(BUILD_ENV) CARGO_TERM_COLOR=always $(CARGO) build --locked -p $(NORI_PACKAGE) --bins
+windows-build: nori-build
 
 windows-dev: windows-build
 	$(BUILD_ENV) $(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" $(CARGO_TARGET_DIR)/debug/$(NORI_BIN).exe
@@ -288,8 +291,7 @@ windows-build windows-dev:
 	@exit 1
 endif
 
-windows-check: windows-native-deps fmt-check
-	$(BUILD_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --lib --bins -- -D warnings
+windows-check: fmt-check nori-check
 
 ifeq ($(HOST_OS),Windows_NT)
 # GNU Make tracks Windows shell mode globally, so choose it once per invocation.
@@ -396,6 +398,7 @@ endif
 	$(INSTALL) -Dm644 vendor/rubberband/COPYING "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Rubber-Band.txt"
 	$(INSTALL) -Dm644 core/crates/panko/src/css/LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color.txt"
 	$(INSTALL) -Dm644 core/crates/panko/src/css/NOTICE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color-NOTICE.txt"
+	$(INSTALL) -Dm644 core/crates/panko/src/perceptual/material-LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	$(INSTALL) -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	$(INSTALL) -m644 $(ICON_LICENSES) "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/"
 	sed -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
@@ -417,6 +420,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Rubber-Band.txt"
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color.txt"
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/GTK-Pango-Color-NOTICE.txt"
+	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	rm -f $(foreach license,$(notdir $(ICON_LICENSES)),"$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/$(license)")
 	rm -f "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
@@ -495,4 +499,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
 .PHONY: gtk-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
 
-.PHONY: nori-build nori-release nori-check dev-nori
+.PHONY: nori-build nori-release nori-check dev-nori nori-dev

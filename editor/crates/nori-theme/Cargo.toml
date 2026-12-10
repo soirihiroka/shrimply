@@ -1,0 +1,10 @@
+[package]
+name = "nori-theme"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ika-fonts.workspace = true
+panko.workspace = true
+panko-interpolation.workspace = true

@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ika = { workspace = true, features = ["draw", "scene", "icon-draw", "fonts"] }
-nori = { workspace = true, features = ["widgets"] }
+ika = { workspace = true, features = ["draw", "scene", "icon-draw", "fonts", "image"] }
+nori = { workspace = true, features = ["surface"] }
 ika-fonts = { workspace = true, features = ["catalog"] }
-lyon_path = "1"
-pango.workspace = true
+nori-ui.workspace = true
+nori-theme.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
 hashbrown.workspace = true
 async-channel.workspace = true

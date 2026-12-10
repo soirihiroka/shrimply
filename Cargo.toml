@@ -12,6 +12,13 @@ members = [
     "editor/crates/ika/crates/ika-video",
     "editor/crates/ika/crates/ika-wgpu",
     "editor/crates/nori",
+    "editor/crates/nori-components",
+    "editor/crates/nori-desktop",
+    "editor/crates/nori-frame",
+    "editor/crates/nori-input",
+    "editor/crates/nori-signals",
+    "editor/crates/nori-theme",
+    "editor/crates/nori-ui",
     "editor/crates/dependency-queue",
     "editor/crates/application/cli",
     "editor/crates/application/player-core",
@@ -136,6 +143,13 @@ version = "0.2.1"
 shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shaders" }
 ika = { path = "editor/crates/ika" }
 nori = { path = "editor/crates/nori" }
+nori-components = { path = "editor/crates/nori-components" }
+nori-desktop = { path = "editor/crates/nori-desktop" }
+nori-frame = { path = "editor/crates/nori-frame" }
+nori-input = { path = "editor/crates/nori-input" }
+nori-signals = { path = "editor/crates/nori-signals" }
+nori-theme = { path = "editor/crates/nori-theme" }
+nori-ui = { path = "editor/crates/nori-ui" }
 shrimply-dependency-queue = { path = "editor/crates/dependency-queue" }
 bytemuck = "1"
 futures-util = "0.3"

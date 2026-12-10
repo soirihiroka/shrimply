@@ -204,7 +204,7 @@ fn draw_track_icon_button(
         config
     };
     let frame = controls.buttons.entry(id).or_default().draw(config);
-    painter.canvas().rounded_rect(frame.background);
+    frame.paint(painter.canvas());
     *controls.animation_active |= frame.animating;
     frame.content_bounds
 }

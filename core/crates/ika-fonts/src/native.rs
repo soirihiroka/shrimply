@@ -155,7 +155,53 @@ pub fn ui_layout(
     let mut description = pango::FontDescription::new();
     description.set_family("system-ui,sans-serif");
     description.set_absolute_size(f64::from(size) * f64::from(pango::SCALE));
-    let layout = layout_for(map, &description, true);
+    ui_paragraph(map, text, &description, width)
+}
+
+pub fn typographic_layout(
+    map: &pango::FontMap,
+    text: &str,
+    style: &crate::typography::TextStyle,
+    width: Option<f32>,
+) -> Result<pango::Layout, String> {
+    use crate::typography::{FontStyle, FontWeight};
+    let mut description = pango::FontDescription::new();
+    description.set_family(style.families.native_names());
+    description.set_absolute_size(f64::from(style.size) * f64::from(pango::SCALE));
+    description.set_weight(match style.weight {
+        FontWeight::Thin => pango::Weight::Thin,
+        FontWeight::ExtraLight => pango::Weight::Ultralight,
+        FontWeight::Light => pango::Weight::Light,
+        FontWeight::Normal => pango::Weight::Normal,
+        FontWeight::Medium => pango::Weight::Medium,
+        FontWeight::Semibold => pango::Weight::Semibold,
+        FontWeight::Bold => pango::Weight::Bold,
+        FontWeight::ExtraBold => pango::Weight::Ultrabold,
+        FontWeight::Black => pango::Weight::Heavy,
+    });
+    description.set_style(match style.style {
+        FontStyle::Normal => pango::Style::Normal,
+        FontStyle::Italic => pango::Style::Italic,
+        FontStyle::Oblique => pango::Style::Oblique,
+    });
+    let layout = ui_paragraph(map, text, &description, width)?;
+    if style.tracking != 0.0 {
+        let attributes = layout.attributes().unwrap_or_default();
+        attributes.insert(pango::AttrInt::new_letter_spacing(
+            (style.tracking * pango::SCALE as f32).round() as i32,
+        ));
+        layout.set_attributes(Some(&attributes));
+    }
+    Ok(layout)
+}
+
+fn ui_paragraph(
+    map: &pango::FontMap,
+    text: &str,
+    description: &pango::FontDescription,
+    width: Option<f32>,
+) -> Result<pango::Layout, String> {
+    let layout = layout_for(map, description, true);
     let context = layout.context();
     context.set_language(None);
     let mut options = cairo::FontOptions::new().map_err(|error| error.to_string())?;

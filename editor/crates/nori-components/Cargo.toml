@@ -1,0 +1,17 @@
+[package]
+name = "nori-components"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+cached.workspace = true
+ika = { workspace = true, features = ["fonts", "icon-draw"] }
+ika-fonts = { workspace = true, features = ["system"] }
+lyon_path = "1"
+nori = { workspace = true, features = ["surface"] }
+nori-frame.workspace = true
+nori-input.workspace = true
+nori-theme.workspace = true
+panko.workspace = true
+panko-geometry.workspace = true

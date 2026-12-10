@@ -1,11 +1,8 @@
 //! Installed and downloaded faces, preserving the exact face in font collections.
-use crate::{
-    ShapedText,
-    native::{RasterizedText, raster},
-    portable,
-};
+use crate::{ShapedText, portable};
 use cairo::freetype::{Library, ffi};
 use parley::fontique::{Blob, Collection, FamilyInfo, FontInfo, SourceCache};
+pub use skrifa::bitmap::{BitmapData, BitmapGlyph};
 use skrifa::{FontRef, MetadataProvider};
 use std::sync::{Mutex, OnceLock};
 
@@ -88,20 +85,11 @@ impl FontFace {
         portable::exact_outline(self.font(), text, size)
     }
 
-    /// Rasterize an exact face's color or bitmap specimen without font substitution.
-    pub fn rasterize_specimen(
-        &self,
-        text: &str,
-        size: f32,
-        color: [f32; 4],
-    ) -> Result<Option<RasterizedText>, String> {
-        raster::exact(
-            &self.data,
-            self.index,
-            size,
-            color,
-            raster::GlyphInput::Text(text),
-        )
+    pub fn specimen_bitmap(&self, character: char, size: f32) -> Option<BitmapGlyph<'_>> {
+        let face = self.font();
+        let glyph = face.charmap().map(character)?;
+        face.bitmap_strikes()
+            .glyph_for_size(skrifa::instance::Size::new(size), glyph)
     }
 
     fn font(&self) -> FontRef<'_> {
@@ -132,6 +120,21 @@ pub fn installed_families() -> Vec<String> {
     names
 }
 
+/// Resolve an ordinary family name locally, falling back to the host's Google font cache.
+/// Call on a worker thread when the fallback can perform network I/O.
+pub fn resolve_family(
+    name: &str,
+    activate_google: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<crate::FontFamily, String> {
+    let name = name.trim();
+    crate::descriptor::validate_family(name)?;
+    if let Some(family) = installed_family(name) {
+        return Ok(crate::FontFamily::Local {
+            name: family.name().to_owned(),
+        });
+    }
+    activate_google(name).map(|name| crate::FontFamily::GoogleFonts { name })
+}
 pub fn installed_axes(name: &str) -> Vec<FontAxis> {
     let Some(family) = installed_family(name) else {
         return Vec::new();

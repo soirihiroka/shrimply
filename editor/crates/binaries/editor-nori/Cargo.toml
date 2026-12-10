@@ -9,9 +9,11 @@ path = "src/main.rs"
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 ffmpeg-next.workspace = true
-glib.workspace = true
-ika = { workspace = true, features = ["scene"] }
+ika = { workspace = true, features = ["icon-draw", "svg"] }
 nori = { workspace = true, features = ["surface"] }
+nori-desktop.workspace = true
+nori-signals.workspace = true
+nori-ui.workspace = true
 panko.workspace = true
 panko-core.workspace = true
 pollster = "1"
@@ -30,6 +32,7 @@ shrimply-preview-interaction-nori.workspace = true
 shrimply-preview-provider-nori.workspace = true
 shrimply-preview-render-core.workspace = true
 shrimply-process-reporting.workspace = true
+shrimply-settings-ffi.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-timeline-nori.workspace = true
 shrimply-trust-core.workspace = true

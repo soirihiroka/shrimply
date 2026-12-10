@@ -78,19 +78,7 @@ std::thread_local! {
     static ACCENT_OVERRIDE: Cell<Option<(Color, Color)>> = const { Cell::new(None) };
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct PlatformPalette {
-    pub window_bg: Color,
-    pub window_fg: Color,
-    pub view_bg: Color,
-    pub view_fg: Color,
-    pub alternate_bg: Color,
-    pub button_bg: Color,
-    pub button_fg: Color,
-    pub border: Color,
-    pub accent_bg: Color,
-    pub accent_fg: Color,
-}
+pub use nori_theme::PlatformPalette;
 
 pub fn set_dark(dark: bool) {
     DARK_MODE.set(dark);

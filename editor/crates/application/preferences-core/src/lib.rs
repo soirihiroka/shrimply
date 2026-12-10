@@ -676,6 +676,43 @@ pub fn set_preview_video_recording(store: &SharedPreferences, enabled: bool) {
     });
 }
 
+#[derive(Clone, Copy)]
+pub enum NoriAppearance {
+    Style,
+    ColorScheme,
+    Primary,
+    MaterialSeed,
+}
+
+impl NoriAppearance {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Style => "nori_style",
+            Self::ColorScheme => "nori_color_scheme",
+            Self::Primary => "nori_primary",
+            Self::MaterialSeed => "nori_material_seed",
+        }
+    }
+}
+
+pub fn nori_appearance(store: &SharedPreferences, preference: NoriAppearance) -> Option<String> {
+    let state = store.borrow();
+    let conn = state.conn.as_ref()?;
+    let value = read_string_or_default(conn, preference.key(), "", |_| true);
+    (!value.is_empty()).then_some(value)
+}
+
+pub fn set_nori_appearance(
+    store: &SharedPreferences,
+    preference: NoriAppearance,
+    value: &str,
+) -> Result<(), String> {
+    if let Some(conn) = &store.borrow().conn {
+        write_string(conn, preference.key(), value).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn set_preview_guides_visible(store: &SharedPreferences, visible: bool) {
     set_boolean(store, KEY_PREVIEW_GUIDES_VISIBLE, visible, |state| {
         &mut state.preview_guides_visible

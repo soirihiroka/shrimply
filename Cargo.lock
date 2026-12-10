@@ -4978,10 +4978,70 @@ name = "nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori-theme",
  "panko",
  "panko-geometry",
  "panko-interpolation",
  "web-time",
+]
+
+[[package]]
+name = "nori-components"
+version = "0.1.0"
+dependencies = [
+ "cached",
+ "ika",
+ "ika-fonts",
+ "lyon_path",
+ "nori",
+ "nori-frame",
+ "nori-input",
+ "nori-theme",
+ "panko",
+ "panko-geometry",
+]
+
+[[package]]
+name = "nori-desktop"
+version = "0.1.0"
+dependencies = [
+ "panko-geometry",
+ "winit",
+]
+
+[[package]]
+name = "nori-frame"
+version = "0.1.0"
+dependencies = [
+ "bumpalo",
+]
+
+[[package]]
+name = "nori-input"
+version = "0.1.0"
+dependencies = [
+ "panko-geometry",
+]
+
+[[package]]
+name = "nori-signals"
+version = "0.1.0"
+
+[[package]]
+name = "nori-theme"
+version = "0.1.0"
+dependencies = [
+ "ika-fonts",
+ "panko",
+ "panko-interpolation",
+]
+
+[[package]]
+name = "nori-ui"
+version = "0.1.0"
+dependencies = [
+ "nori-components",
+ "nori-signals",
 ]
 
 [[package]]
@@ -8183,9 +8243,9 @@ dependencies = [
  "hashbrown 0.17.2",
  "ika",
  "ika-fonts",
- "lyon_path",
  "nori",
- "pango",
+ "nori-theme",
+ "nori-ui",
  "panko",
  "panko-geometry",
  "shrimply-cross-ui-theme",
@@ -8247,6 +8307,7 @@ dependencies = [
 name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
+ "nori-theme",
  "panko",
 ]
 
@@ -8535,10 +8596,12 @@ name = "shrimply-editor-nori"
 version = "0.2.1"
 dependencies = [
  "ffmpeg-next",
- "glib",
  "ika",
  "ika-video-render",
  "nori",
+ "nori-desktop",
+ "nori-signals",
+ "nori-ui",
  "panko",
  "panko-core",
  "pollster",
@@ -8563,6 +8626,7 @@ dependencies = [
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-types",
+ "shrimply-settings-ffi",
  "shrimply-surface-metal",
  "shrimply-timeline-nori",
  "shrimply-trust-core",

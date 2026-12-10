@@ -72,12 +72,6 @@ pub(crate) fn draw_region(
 }
 
 #[cfg(feature = "catalog")]
-pub(crate) enum GlyphInput<'a> {
-    Text(&'a str),
-    Glyph(cairo::Glyph),
-}
-
-#[cfg(feature = "catalog")]
 mod faces {
     use cairo::{FontFace, freetype::Library};
     use parley::fontique::Blob;
@@ -113,7 +107,7 @@ pub(crate) fn exact(
     index: u32,
     size: f32,
     color: [f32; 4],
-    input: GlyphInput<'_>,
+    glyph: cairo::Glyph,
 ) -> Result<Option<RasterizedText>, String> {
     let face = faces::get(font, index)?;
     let configure = |context: &cairo::Context| {
@@ -124,11 +118,9 @@ pub(crate) fn exact(
         .map_err(|error| error.to_string())?;
     let context = cairo::Context::new(&measure).map_err(|error| error.to_string())?;
     configure(&context);
-    let ink = match input {
-        GlyphInput::Text(text) => context.text_extents(text),
-        GlyphInput::Glyph(glyph) => context.glyph_extents(&[glyph]),
-    }
-    .map_err(|error| error.to_string())?;
+    let ink = context
+        .glyph_extents(&[glyph])
+        .map_err(|error| error.to_string())?;
     let x = ink.x_bearing().floor() as i32;
     let y = ink.y_bearing().floor() as i32;
     let width = (ink.x_bearing() + ink.width()).ceil() as i32 - x;
@@ -137,14 +129,9 @@ pub(crate) fn exact(
         configure(context);
         let [r, g, b, a] = color.map(f64::from);
         context.set_source_rgba(r, g, b, a);
-        match input {
-            GlyphInput::Text(text) => {
-                context.move_to(0., 0.);
-                context.show_text(text)
-            }
-            GlyphInput::Glyph(glyph) => context.show_glyphs(&[glyph]),
-        }
-        .map_err(|error| error.to_string())
+        context
+            .show_glyphs(&[glyph])
+            .map_err(|error| error.to_string())
     })
 }
 
@@ -156,7 +143,7 @@ impl crate::portable::RasterGlyph<'_> {
             self.font.index,
             self.size * scale,
             color,
-            GlyphInput::Glyph(cairo::Glyph::new(self.id as _, 0., 0.)),
+            cairo::Glyph::new(self.id as _, 0., 0.),
         )
     }
 }

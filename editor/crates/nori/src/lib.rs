@@ -1,6 +1,8 @@
 //! Shared editor controls and their interaction state.
 
 #[cfg(feature = "widgets")]
+pub mod adaptive;
+#[cfg(feature = "widgets")]
 pub mod animation;
 #[cfg(feature = "widgets")]
 pub mod button;

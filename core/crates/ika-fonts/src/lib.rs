@@ -1,6 +1,7 @@
 //! Shared font descriptors, native fallback, and application font registration.
 mod changes;
 mod descriptor;
+pub mod typography;
 pub use changes::{
     FontChange, FontEpoch, application_font_files, application_font_revision, font_cache_directory,
     notify_subscribers, set_host_font_resources, subscribe, system_font_directories,

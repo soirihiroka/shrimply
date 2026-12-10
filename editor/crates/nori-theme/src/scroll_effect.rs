@@ -1,0 +1,88 @@
+use crate::Timing;
+use panko::Color;
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub struct ScrollBehavior {
+    pub refresh_threshold: f32,
+    pub pull_multiplier: f32,
+    pub displace_content: bool,
+    pub rebound: Timing,
+}
+
+impl Default for ScrollBehavior {
+    fn default() -> Self {
+        Self {
+            refresh_threshold: 64.0,
+            pull_multiplier: 1.0,
+            displace_content: true,
+            rebound: Timing {
+                duration: Duration::from_millis(200),
+                easing: panko_interpolation::ease_out_cubic,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ScrollEffect {
+    /// Negative at the bottom, positive at the top.
+    pub overscroll: f32,
+    pub pull_progress: f32,
+    pub refreshing: bool,
+}
+
+pub trait ScrollEffectPainter {
+    fn edge(&mut self, distance: f32, color: Color);
+    fn indicator(&mut self, visual: RefreshIndicator);
+}
+
+#[derive(Clone, Copy)]
+pub enum RefreshGlyph {
+    Circular,
+    RadialBars,
+}
+
+#[derive(Clone, Copy)]
+pub struct RefreshIndicator {
+    pub travel: f32,
+    pub diameter: f32,
+    pub surface: Color,
+    pub foreground: Color,
+    pub progress: f32,
+    pub refreshing: bool,
+    pub glyph: RefreshGlyph,
+}
+
+pub(crate) fn draw(
+    painter: &mut dyn ScrollEffectPainter,
+    effect: ScrollEffect,
+    behavior: ScrollBehavior,
+    foreground: Color,
+    surface: Color,
+) {
+    if effect.overscroll != 0.0 && (surface.is_transparent() || effect.overscroll < 0.0) {
+        painter.edge(effect.overscroll, foreground);
+    }
+    if effect.pull_progress > 0.0 || effect.refreshing {
+        let progress = if effect.refreshing {
+            1.0
+        } else {
+            effect.pull_progress
+        };
+        let (travel, diameter) = if surface.is_transparent() {
+            (32.0, 18.0)
+        } else {
+            (behavior.refresh_threshold, 40.0)
+        };
+        painter.indicator(RefreshIndicator {
+            travel: travel * progress,
+            diameter,
+            surface,
+            foreground,
+            progress,
+            refreshing: effect.refreshing,
+            glyph: RefreshGlyph::Circular,
+        });
+    }
+}

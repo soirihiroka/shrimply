@@ -1,0 +1,473 @@
+//! Renderer-independent themes, role colors, and motion for Nori controls.
+
+mod button;
+mod math;
+mod presets;
+mod scroll_effect;
+mod switch;
+
+use panko::{Color, Vec2};
+use panko_interpolation::cubic_bezier;
+use presets::{Adwaita, Fluent, LiquidGlass, MaterialExpressive, ThemeStyle};
+use std::time::Duration;
+
+pub use button::{
+    ButtonColor, ButtonInput, ButtonPainter, ButtonState, ButtonStyle, ButtonVariant, Radius,
+};
+pub use ika_fonts::typography::Typography;
+pub use presets::SurfaceShapes;
+pub use scroll_effect::{
+    RefreshGlyph, RefreshIndicator, ScrollBehavior, ScrollEffect, ScrollEffectPainter,
+};
+pub use switch::{SwitchShadow, SwitchStyle};
+
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub duration: Duration,
+    pub easing: fn(f64) -> f64,
+}
+
+impl Timing {
+    pub fn sample(self, from: f64, to: f64, elapsed: Duration) -> (f64, bool) {
+        if elapsed >= self.duration {
+            return (to, false);
+        }
+        let progress = elapsed.div_duration_f64(self.duration);
+        (from + (to - from) * (self.easing)(progress), true)
+    }
+}
+
+const BACKGROUND_TIMING: Timing = Timing {
+    duration: Duration::from_millis(200),
+    easing: |progress| f64::from(cubic_bezier(progress as f32, 0.25, 0.46, 0.45, 0.94)),
+};
+pub const DEFAULT_CORNER_RADIUS: f32 = 9.0;
+
+#[derive(Clone, Copy)]
+pub struct ButtonAppearance {
+    pub radius: f32,
+    pub timing: Timing,
+    pub spatial_timing: Timing,
+    pub pressed_scale: f32,
+    pub pressed_radius: Option<f32>,
+    pub selected_radius: Option<f32>,
+    pub ripple: bool,
+}
+
+impl Default for ButtonAppearance {
+    fn default() -> Self {
+        Self {
+            radius: DEFAULT_CORNER_RADIUS,
+            timing: BACKGROUND_TIMING,
+            spatial_timing: BACKGROUND_TIMING,
+            pressed_scale: 1.0,
+            pressed_radius: None,
+            selected_radius: None,
+            ripple: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub foreground: Color,
+    pub panel: Color,
+    pub dialog: Color,
+    pub surface: Color,
+    pub on_surface: Color,
+    pub list_surface: Color,
+    pub on_list_surface: Color,
+    pub list_radius: f32,
+    pub primary: Color,
+    pub on_primary: Color,
+    pub error: Color,
+    pub on_error: Color,
+    pub border: Color,
+    pub corner_radius: f32,
+    pub bordered_surfaces: bool,
+    pub tonal_surface: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct ScrollbarStyle {
+    pub track: Color,
+    pub thumb: Color,
+    pub outline: Color,
+    pub radius: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ModalStyle {
+    pub compact_at: Vec2,
+    pub opening_scale: f32,
+    pub motion: Timing,
+    pub exit: Timing,
+    pub exit_scale: Option<f32>,
+    pub shadow: f32,
+    pub outer_padding: fn(Vec2) -> Vec2,
+}
+
+impl Default for ModalStyle {
+    fn default() -> Self {
+        Self {
+            compact_at: Vec2::ZERO,
+            opening_scale: 0.98,
+            motion: Timing {
+                duration: Duration::from_millis(160),
+                easing: panko_interpolation::ease_out_cubic,
+            },
+            exit: Timing {
+                duration: Duration::from_millis(140),
+                easing: panko_interpolation::ease_out_cubic,
+            },
+            exit_scale: Some(0.98),
+            shadow: 7.0,
+            outer_padding: |_| Vec2::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DropdownStyle {
+    pub surface: Color,
+    pub foreground: Color,
+    pub border: Color,
+    pub radius: f32,
+    pub row_radius: f32,
+    pub padding: f32,
+    pub gap: f32,
+    pub row_height: f32,
+    pub opening_scale: f32,
+    pub motion: Timing,
+    pub exit: Timing,
+    pub placement: DropdownPlacement,
+}
+
+#[derive(Clone, Copy)]
+pub struct GlassStyle {
+    pub blur: f32,
+    pub refraction: f32,
+    pub tint: Color,
+}
+
+#[derive(Clone, Copy)]
+pub enum DropdownPlacement {
+    BelowStart,
+    BelowEnd,
+    AboveEnd,
+}
+
+impl DropdownStyle {
+    pub fn from_palette(colors: Palette) -> Self {
+        let timing = ModalStyle::default();
+        Self {
+            surface: colors.dialog,
+            foreground: colors.foreground,
+            border: colors.border,
+            radius: 4.0,
+            row_radius: 4.0,
+            padding: 4.0,
+            gap: 4.0,
+            row_height: 32.0,
+            opening_scale: timing.opening_scale,
+            motion: timing.motion,
+            exit: timing.exit,
+            placement: DropdownPlacement::BelowEnd,
+        }
+    }
+}
+
+impl ScrollbarStyle {
+    pub fn overlay(foreground: Color, outline: Color, expansion: f32, active: bool) -> Self {
+        let expansion = expansion.clamp(0.0, 1.0);
+        Self {
+            track: foreground.alpha_multiply(0.10 * expansion),
+            thumb: foreground.alpha_multiply(if active {
+                0.60
+            } else {
+                0.20 + 0.20 * expansion
+            }),
+            outline: outline.alpha_multiply(0.35 + 0.25 * expansion),
+            radius: None,
+        }
+    }
+}
+
+pub trait Theme {
+    fn palette(&self) -> Palette;
+
+    fn typography(&self) -> Typography {
+        Typography::default()
+    }
+
+    fn switch_style(&self, state: ButtonState) -> SwitchStyle {
+        SwitchStyle::from_palette(self.palette(), state)
+    }
+
+    fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
+        let colors = self.palette();
+        ScrollbarStyle::overlay(colors.foreground, colors.panel, expansion, active)
+    }
+
+    fn modal_style(&self) -> ModalStyle {
+        ModalStyle::default()
+    }
+
+    fn dropdown_style(&self) -> DropdownStyle {
+        DropdownStyle::from_palette(self.palette())
+    }
+
+    fn glass_style(&self) -> Option<GlassStyle> {
+        None
+    }
+
+    fn scroll_behavior(&self) -> ScrollBehavior {
+        ScrollBehavior::default()
+    }
+
+    fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect) {
+        let colors = self.palette();
+        scroll_effect::draw(
+            painter,
+            effect,
+            self.scroll_behavior(),
+            colors.foreground,
+            Color::TRANSPARENT,
+        );
+    }
+
+    fn button_appearance(&self) -> ButtonAppearance {
+        ButtonAppearance::default()
+    }
+
+    /// Draw the button chrome. Components provide layout, input state and content.
+    fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput) {
+        button::themed_button(painter, input, self.palette(), self.button_appearance());
+    }
+}
+
+impl<T: Theme + ?Sized> Theme for &T {
+    fn typography(&self) -> Typography {
+        (*self).typography()
+    }
+
+    fn switch_style(&self, state: ButtonState) -> SwitchStyle {
+        (*self).switch_style(state)
+    }
+
+    fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
+        (*self).scrollbar_style(expansion, active)
+    }
+
+    fn modal_style(&self) -> ModalStyle {
+        (*self).modal_style()
+    }
+
+    fn dropdown_style(&self) -> DropdownStyle {
+        (*self).dropdown_style()
+    }
+
+    fn glass_style(&self) -> Option<GlassStyle> {
+        (*self).glass_style()
+    }
+
+    fn scroll_behavior(&self) -> ScrollBehavior {
+        (*self).scroll_behavior()
+    }
+
+    fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect) {
+        (*self).draw_scroll_effect(painter, effect);
+    }
+
+    fn palette(&self) -> Palette {
+        (*self).palette()
+    }
+
+    fn button_appearance(&self) -> ButtonAppearance {
+        (*self).button_appearance()
+    }
+
+    fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput) {
+        (*self).draw_button(painter, input);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PlatformPalette {
+    pub window_bg: Color,
+    pub window_fg: Color,
+    pub view_bg: Color,
+    pub view_fg: Color,
+    pub alternate_bg: Color,
+    pub button_bg: Color,
+    pub button_fg: Color,
+    pub border: Color,
+    pub accent_bg: Color,
+    pub accent_fg: Color,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Fluent,
+    Adwaita,
+    MaterialExpressive,
+    LiquidGlass,
+}
+
+impl Style {
+    pub const ALL: [Self; 4] = [
+        Self::Adwaita,
+        Self::Fluent,
+        Self::MaterialExpressive,
+        Self::LiquidGlass,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Adwaita => "adwaita",
+            Self::Fluent => "fluent",
+            Self::MaterialExpressive => "material-expressive",
+            Self::LiquidGlass => "liquid-glass",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fluent => "Fluent",
+            Self::Adwaita => "Adwaita",
+            Self::MaterialExpressive => "Material Expressive",
+            Self::LiquidGlass => "Liquid Glass",
+        }
+    }
+
+    fn provider(self) -> &'static dyn ThemeStyle {
+        match self {
+            Self::Adwaita => &Adwaita,
+            Self::Fluent => &Fluent,
+            Self::MaterialExpressive => &MaterialExpressive,
+            Self::LiquidGlass => &LiquidGlass,
+        }
+    }
+
+    pub fn typography(self) -> Typography {
+        self.provider().typography()
+    }
+
+    pub fn modal_style(self) -> ModalStyle {
+        match self {
+            Self::Adwaita => ModalStyle {
+                compact_at: Vec2::new(450.0, 360.0),
+                opening_scale: 0.8,
+                motion: Timing {
+                    duration: Duration::from_millis(350),
+                    easing: math::adwaita_dialog_open,
+                },
+                exit: Timing {
+                    duration: Duration::from_millis(200),
+                    easing: panko_interpolation::ease_out_cubic,
+                },
+                exit_scale: Some(0.8),
+                shadow: 7.0,
+                outer_padding: |size| {
+                    let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
+                    let minimum = Vec2::new(30.0, 20.0);
+                    minimum + (Vec2::splat(120.0) - minimum) * progress
+                },
+            },
+            Self::MaterialExpressive => ModalStyle {
+                // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
+                opening_scale: 0.8,
+                motion: Timing {
+                    duration: Duration::from_millis(400),
+                    easing: math::material_dialog_enter,
+                },
+                exit: Timing {
+                    duration: Duration::from_millis(150),
+                    easing: math::material_dialog_exit,
+                },
+                exit_scale: None,
+                ..ModalStyle::default()
+            },
+            Self::Fluent => ModalStyle::default(),
+            Self::LiquidGlass => ModalStyle {
+                opening_scale: 0.96,
+                shadow: 13.0,
+                ..ModalStyle::default()
+            },
+        }
+    }
+
+    pub fn tokens(self, dark: bool, material_seed: Option<Color<u8>>) -> Tokens {
+        let provider = self.provider();
+        Tokens {
+            palette: provider.palette(dark, material_seed),
+            button: provider.button(),
+            surfaces: provider.shell(),
+        }
+    }
+
+    pub fn scroll_behavior(self) -> ScrollBehavior {
+        if self == Self::MaterialExpressive {
+            // Material3 PullToRefreshDefaults.PositionalThreshold and DragMultiplier.
+            ScrollBehavior {
+                refresh_threshold: 80.0,
+                pull_multiplier: 0.5,
+                displace_content: false,
+                ..ScrollBehavior::default()
+            }
+        } else {
+            ScrollBehavior::default()
+        }
+    }
+
+    pub fn draw_scroll_effect(
+        self,
+        painter: &mut dyn ScrollEffectPainter,
+        effect: ScrollEffect,
+        colors: Palette,
+    ) {
+        if self == Self::LiquidGlass {
+            if effect.pull_progress > 0.0 || effect.refreshing {
+                let progress = if effect.refreshing {
+                    1.0
+                } else {
+                    effect.pull_progress
+                };
+                painter.indicator(RefreshIndicator {
+                    travel: 38.0 * progress,
+                    diameter: 20.0,
+                    surface: Color::TRANSPARENT,
+                    foreground: colors.foreground,
+                    progress,
+                    refreshing: effect.refreshing,
+                    glyph: RefreshGlyph::RadialBars,
+                });
+            }
+            return;
+        }
+        let surface = if self == Self::MaterialExpressive {
+            colors.surface
+        } else {
+            Color::TRANSPARENT
+        };
+        scroll_effect::draw(
+            painter,
+            effect,
+            self.scroll_behavior(),
+            colors.foreground,
+            surface,
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Tokens {
+    pub palette: Option<PlatformPalette>,
+    pub button: ButtonAppearance,
+    pub surfaces: SurfaceShapes,
+}

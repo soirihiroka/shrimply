@@ -9,7 +9,7 @@ pub use panko::Color;
 pub use panko_geometry::{Rect, Vec2};
 
 pub mod audio_meter;
-pub mod canvas;
+pub use nori_ui::canvas;
 pub mod cursor;
 pub mod font_grid;
 pub mod spinner;
@@ -79,5 +79,3 @@ pub fn draw_overshoot(canvas: &Canvas, viewport: Rect, edge: Edge, distance: f64
 }
 
 pub mod theme;
-
-pub mod desktop;

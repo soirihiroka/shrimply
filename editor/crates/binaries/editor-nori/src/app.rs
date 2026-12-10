@@ -1,34 +1,45 @@
 mod commands;
 mod input;
+mod launcher_screen;
+
+pub(crate) use launcher_screen::LauncherScreen;
+pub(crate) mod settings;
+mod text_input;
 
 use crate::{
     editor::{Editor, Layout},
     gpu::Gpu,
     inspect, view,
+    window::{self, DesktopWindow},
 };
 use ika::gpu::canvas::Canvas;
 use nori::split::{Axis, Drag};
-use panko::Vec2;
+use nori_signals::{Reaction, ReadSignal, Runtime, WriteSignal};
+use nori_ui::{Controls, Pointer, frame::FrameArena};
+use panko::{Color, Vec2};
 use shrimply_components_nori::{
     Rect,
-    desktop::{Controls, Pointer},
-    theme::Style,
+    theme::{Style, ThemeColors},
 };
 use shrimply_cross_ui_core::{
     editor::{EditorSession, LoadEvent, ProjectLoader, VersionChoice, project_menu},
     launcher,
 };
-use shrimply_editor_state::player_state;
+use shrimply_editor_state::{
+    player_state,
+    preferences::{self, NoriAppearance},
+};
 use shrimply_export_core::job::Job;
 use shrimply_timeline_nori::{ContextMenuAction, TrackAddAction, scene::TrackAddMenuRequest};
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
     event::{ElementState, Ime, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::ModifiersState,
@@ -47,15 +58,16 @@ pub enum InspectorTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
-    Minimize,
-    Maximize,
-    Close,
+    Window(window::Command),
     NewProject,
     OpenProject,
-    Refresh,
     Search,
-    Appearance,
+    ClearSearch,
+    Settings,
+    Sources,
+    Source(usize),
     Project(usize),
+    ProjectOptions(usize),
     ProjectMenu,
     Inspector,
     Timeline,
@@ -71,6 +83,8 @@ pub enum Action {
     AddTrack,
     Tool(usize),
     Choice(usize),
+    DropdownOption(usize),
+    SettingsSearchResult(usize),
     Dismiss,
 }
 
@@ -82,22 +96,33 @@ pub enum Pane {
 }
 
 pub enum Screen {
-    Launcher(launcher::Launcher),
+    Launcher(Box<LauncherScreen>),
     Loading(Box<ProjectLoader>),
     Editor(Box<Editor>),
 }
 
 pub enum Event {
     Wake,
-    Catalog(Result<launcher::ProjectCatalog, String>),
+    FlushSignals,
+    SettingsError(String),
+    SettingsFontResolved(u64, Result<preferences::FontFamily, String>),
+    Catalog(u64, Result<launcher::ProjectCatalog, String>),
     EditorClosed(Result<launcher::EditorExit, String>),
     Inspect(inspect::Request),
+    #[cfg(target_os = "linux")]
+    DesktopPreferences,
 }
 
 #[derive(Clone)]
 enum Command {
     Project(project_menu::Action),
-    Appearance(Style),
+    Settings(settings::Page),
+    ThemeColor(settings::Accent),
+    SelectSource(usize),
+    SettingsApply(serde_json::Value),
+    SettingsInput(serde_json::Value, settings::Input),
+    SettingsEditor(String, String, serde_json::Value, settings::Input),
+    SettingsChoices(String, serde_json::Value),
     Trust(shrimply_trust_core::Kind),
     VersionForce,
     VersionMatch,
@@ -113,6 +138,8 @@ enum Command {
     DeleteTracks,
     DeleteFoldedTrack,
     CancelExport,
+    DeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
+    ConfirmDeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
 }
 
 #[derive(Clone, Copy)]
@@ -123,7 +150,6 @@ enum PathAction {
     ImportProject,
     ImportBin,
     ImportTrack,
-    Search,
     Rename,
     Export,
     Speed,
@@ -133,16 +159,77 @@ pub struct Choice {
     pub label: String,
     pub primary: bool,
     pub selected: bool,
-    command: Command,
+    pub enabled: bool,
+    selector: Option<String>,
+    action: ChoiceAction,
+    selection: Option<AppearanceSelection>,
+}
+
+#[derive(Clone)]
+enum ChoiceAction {
+    Run(Command),
+    Callback(Rc<dyn Fn()>),
+}
+
+#[derive(Clone, Copy)]
+enum AppearanceSelection {
+    Style(Style),
+    ColorScheme(Option<bool>),
 }
 
 impl Choice {
     fn new(label: impl Into<String>, command: Command) -> Self {
         Self {
             label: label.into(),
-            command,
+            action: ChoiceAction::Run(command),
+            selection: None,
             primary: false,
             selected: false,
+            enabled: true,
+            selector: None,
+        }
+    }
+
+    fn appearance(
+        label: &str,
+        id: &str,
+        selection: AppearanceSelection,
+        handler: impl Fn() + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            primary: false,
+            selected: false,
+            enabled: true,
+            selector: Some(id.into()),
+            action: ChoiceAction::Callback(Rc::new(handler)),
+            selection: Some(selection),
+        }
+    }
+
+    pub(crate) fn callback(&self) -> Option<Rc<dyn Fn()>> {
+        if let ChoiceAction::Callback(callback) = &self.action {
+            Some(callback.clone())
+        } else {
+            None
+        }
+    }
+
+    fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    fn selector(mut self, id: impl Into<String>) -> Self {
+        self.selector = Some(id.into());
+        self
+    }
+
+    pub(crate) fn is_selected(&self, appearance: Appearance) -> bool {
+        match self.selection {
+            Some(AppearanceSelection::Style(style)) => style == appearance.style,
+            Some(AppearanceSelection::ColorScheme(mode)) => mode == appearance.dark_override,
+            None => self.selected,
         }
     }
 }
@@ -155,6 +242,24 @@ pub struct Dialog {
     pub offset: usize,
     pub message_offset: usize,
     pub hidden_message_lines: usize,
+    pub(crate) panel: Option<settings::Panel>,
+    pub(crate) settings_scroll: f32,
+    pub(crate) settings_scroll_limit: f32,
+    pub(crate) settings_section: Option<usize>,
+    pub(crate) settings_bar: Option<nori::scrollbar::Scrollbar>,
+    pub(crate) settings_bar_transform: panko::Affine2,
+    pub(crate) settings_slider: nori::slider::Lifecycle,
+    settings_drag_origin: Option<f32>,
+    pub(crate) modal_header: Option<nori_ui::canvas::Rect>,
+    pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
+    pub(crate) opened_at: Instant,
+    pub(crate) closed_at: Option<Instant>,
+    pub(crate) input_geometry: Option<view::InputGeometry>,
+    pub(crate) search_results: Vec<settings::SettingsSearchResult>,
+    pub(crate) search_query: String,
+    pub(crate) search_scroll: usize,
+    pub(crate) search_region: Option<(nori_ui::canvas::Rect, usize)>,
+    settings_return: Option<preferences::PreferencePage>,
     cancel: bool,
 }
 
@@ -168,8 +273,31 @@ impl Dialog {
             offset: 0,
             message_offset: 0,
             hidden_message_lines: 0,
+            panel: None,
+            settings_scroll: 0.0,
+            settings_scroll_limit: 0.0,
+            settings_section: None,
+            settings_bar: None,
+            settings_bar_transform: panko::Affine2::IDENTITY,
+            settings_slider: nori::slider::Lifecycle::default(),
+            settings_drag_origin: None,
+            modal_header: None,
+            modal_bounds: None,
+            opened_at: Instant::now(),
+            closed_at: None,
+            input_geometry: None,
+            search_results: Vec::new(),
+            search_query: String::new(),
+            search_scroll: 0,
+            search_region: None,
+            settings_return: None,
             cancel: false,
         }
+    }
+
+    fn return_to(mut self, page: preferences::PreferencePage) -> Self {
+        self.settings_return = Some(page);
+        self
     }
 
     fn input(mut self, value: String) -> Self {
@@ -194,30 +322,28 @@ impl Dialog {
     }
 }
 
-pub struct TextField {
-    pub text: String,
-    pub cursor: usize,
-    selected: bool,
+pub type TextField = nori_ui::text_entry::TextEntry;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Appearance {
+    style: Style,
+    colors: ThemeColors,
+    dark_override: Option<bool>,
+    system_dark: bool,
+    system_accent: Option<Color<u8>>,
 }
 
-impl TextField {
-    fn new(text: String) -> Self {
-        Self {
-            cursor: text.len(),
-            text,
-            selected: false,
-        }
+impl Appearance {
+    fn dark(self) -> bool {
+        self.dark_override.unwrap_or(self.system_dark)
     }
 
-    fn insert(&mut self, text: &str) {
-        if self.selected {
-            self.text.clear();
-            self.cursor = 0;
-            self.selected = false;
-        }
-        let text = text.replace(['\t', '\r', '\n'], "");
-        self.text.insert_str(self.cursor, &text);
-        self.cursor += text.len();
+    fn theme(self) -> shrimply_components_nori::theme::Theme {
+        let colors = ThemeColors {
+            material_seed: self.colors.material_seed.or(self.system_accent),
+            ..self.colors
+        };
+        shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors)
     }
 }
 
@@ -234,28 +360,43 @@ pub struct Property {
 }
 
 pub struct App {
-    window: Option<Arc<Window>>,
+    pub(crate) window: Option<DesktopWindow>,
+    pub(crate) desktop_preferences: Option<window::Preferences>,
     gpu: Option<Gpu>,
     pub controls: Controls<Action>,
     pub pointer: Pointer,
+    text_cursor: bool,
+    pub(crate) auto_scroll: Option<nori_ui::AutoScroll>,
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
     pub screen: Screen,
+    launcher_layout: Cell<Option<(Vec2, bool, view::LauncherLayout)>>,
     pub dialog: Option<Dialog>,
+    pub(crate) modal_parents: Vec<Dialog>,
+    pub(crate) exiting_dialog: Option<Dialog>,
+    pub(crate) dropdown: Option<settings::SettingsDropdown>,
+    pub(crate) restore_dropdown_focus: Option<Action>,
     pub status: String,
     pub inspector_tab: InspectorTab,
     pub pane_focus: Option<Pane>,
     pub inspector_scroll: usize,
-    pub launcher_list: nori::virtual_list::VirtualList,
-    pub refreshing_catalog: bool,
     touch_scroll: Option<(u64, Vec2, Vec2)>,
-    style: Style,
-    dark: bool,
+    reactive: Runtime,
+    appearance: ReadSignal<Appearance>,
+    set_appearance: WriteSignal<Appearance>,
+    frame_reaction: Option<Reaction>,
+    frame_arena: FrameArena,
+    resize_pending: bool,
+    last_frame: Option<Instant>,
+    preferences: preferences::SharedPreferences,
+    settings: settings::Settings,
     retry_present: bool,
     proxy: EventLoopProxy<Event>,
     last_canvas: Option<Canvas>,
     path: Option<PathBuf>,
     pub properties: Vec<Property>,
     pending_property: Option<Property>,
+    trust_requests: Option<std::sync::mpsc::Receiver<shrimply_trust_core::Request>>,
+    pending_trust: Option<shrimply_trust_core::Request>,
     pub inspector_limit: usize,
     pending_add: Option<TrackAddMenuRequest>,
     pending_delete: Option<shrimply_timeline_nori::scene::TrackDeletion>,
@@ -267,7 +408,9 @@ pub struct App {
     timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
     preview_capture: bool,
     last_press: Option<(Instant, Vec2)>,
+    entry_press: Option<(Instant, Vec2, u8)>,
     inspector_backend: bool,
+    waiters: Vec<automation::Waiter>,
 }
 
 pub fn run() -> Result<u8, String> {
@@ -287,43 +430,98 @@ pub fn run() -> Result<u8, String> {
     if inspect {
         inspect::listen(proxy.clone());
     }
+    let preferences = preferences::open_with_defaults();
     let style = std::env::var("SHRIMPLY_NORI_THEME")
         .ok()
         .and_then(|value| {
-            Style::ALL
-                .into_iter()
-                .find(|style| style.label().eq_ignore_ascii_case(&value))
+            Style::from_id(&value.to_ascii_lowercase()).or_else(|| {
+                Style::ALL
+                    .into_iter()
+                    .find(|style| style.label().eq_ignore_ascii_case(&value))
+            })
+        })
+        .or_else(|| {
+            preferences::nori_appearance(&preferences, NoriAppearance::Style)
+                .as_deref()
+                .and_then(Style::from_id)
         })
         .unwrap_or_default();
+    let environment = ThemeColors::environment();
+    let saved_color = |key| {
+        preferences::nori_appearance(&preferences, key)
+            .and_then(|value| panko::parse_css_color(&value))
+            .filter(|color| color.a == 255)
+    };
+    let theme_colors = ThemeColors {
+        primary: environment
+            .primary
+            .or_else(|| saved_color(NoriAppearance::Primary)),
+        material_seed: environment
+            .material_seed
+            .or_else(|| saved_color(NoriAppearance::MaterialSeed)),
+    };
+    let color_scheme = preferences::nori_appearance(&preferences, NoriAppearance::ColorScheme);
+    let reactive = {
+        let proxy = proxy.clone();
+        Runtime::new(move || {
+            let _ = proxy.send_event(Event::FlushSignals);
+        })
+    };
+    let (appearance, set_appearance) = reactive.create_signal(Appearance {
+        style,
+        colors: theme_colors,
+        dark_override: match color_scheme.as_deref() {
+            Some("light") => Some(false),
+            Some("dark") => Some(true),
+            _ => None,
+        },
+        system_dark: false,
+        system_accent: None,
+    });
     let mut app = App {
         screen: if editing {
             Screen::Loading(Box::new(ProjectLoader::new(
                 path.clone().expect("editor project"),
             )))
         } else {
-            Screen::Launcher(launcher::Launcher::default())
+            Screen::Launcher(Box::default())
         },
+        launcher_layout: Cell::new(None),
         path,
-        style,
+        reactive,
+        appearance,
+        set_appearance,
+        frame_reaction: None,
+        frame_arena: FrameArena::default(),
+        resize_pending: false,
+        last_frame: None,
+        preferences,
+        settings: settings::Settings::default(),
         proxy,
-        dark: false,
         retry_present: false,
         window: None,
+        desktop_preferences: None,
         gpu: None,
         controls: Controls::default(),
         pointer: Pointer::default(),
+        text_cursor: false,
+        auto_scroll: None,
         nodes: Vec::new(),
         dialog: None,
+        modal_parents: Vec::new(),
+        exiting_dialog: None,
+        dropdown: None,
+        restore_dropdown_focus: None,
         status: String::new(),
         last_canvas: None,
         inspector_tab: InspectorTab::Inspect,
         pane_focus: None,
         inspector_scroll: 0,
-        launcher_list: Default::default(),
-        refreshing_catalog: false,
         touch_scroll: None,
         properties: Vec::new(),
         pending_property: None,
+        trust_requests: editing.then(shrimply_trust_core::interactive_requests),
+        pending_trust: None,
         inspector_limit: 0,
         pending_add: None,
         pending_delete: None,
@@ -335,7 +533,9 @@ pub fn run() -> Result<u8, String> {
         timeline_capture: None,
         preview_capture: false,
         last_press: None,
+        entry_press: None,
         inspector_backend: inspect,
+        waiters: Vec::new(),
     };
     event_loop
         .run_app(&mut app)
@@ -344,8 +544,41 @@ pub fn run() -> Result<u8, String> {
 }
 
 impl App {
+    pub(crate) fn appearance(&self) -> Appearance {
+        self.appearance.get()
+    }
+
+    fn set_system_dark(&self, system_dark: bool) {
+        let system_accent = self
+            .desktop_preferences
+            .as_ref()
+            .and_then(window::Preferences::accent_color);
+        self.set_appearance.update(|current| Appearance {
+            system_dark,
+            system_accent,
+            ..*current
+        });
+    }
+
     fn window(&self) -> &Window {
-        self.window.as_deref().expect("active Nori window")
+        self.window_host().native()
+    }
+
+    pub(crate) fn window_host(&self) -> &DesktopWindow {
+        self.window.as_ref().expect("active Nori window")
+    }
+
+    pub(crate) fn window_buttons(&self, style: Style) -> &window::WindowButtons {
+        self.desktop_preferences
+            .as_ref()
+            .expect("active Nori preferences")
+            .buttons(style)
+    }
+
+    fn desktop_dark(&self) -> Option<bool> {
+        self.desktop_preferences
+            .as_ref()
+            .and_then(window::Preferences::prefer_dark)
     }
 
     pub fn maximized(&self) -> bool {
@@ -359,7 +592,24 @@ impl App {
     fn logical_size(&self) -> Vec2 {
         let window = self.window();
         let size = window.inner_size().to_logical::<f32>(window.scale_factor());
-        Vec2::new(size.width, size.height)
+        self.window_host()
+            .content_size(Vec2::new(size.width, size.height))
+    }
+
+    pub(crate) fn launcher_layout(&self, size: Vec2) -> view::LauncherLayout {
+        let leading = !self
+            .window_buttons(self.appearance().style)
+            .leading
+            .is_empty();
+        if let Some((cached_size, cached_leading, layout)) = self.launcher_layout.get()
+            && size == cached_size
+            && leading == cached_leading
+        {
+            return layout;
+        }
+        let layout = view::LauncherLayout::new(size, leading);
+        self.launcher_layout.set(Some((size, leading, layout)));
+        layout
     }
 
     fn layout(&self) -> Option<Layout> {
@@ -376,22 +626,68 @@ impl App {
     fn report(&mut self, error: impl Into<String>) {
         let error = error.into();
         tracing::error!(%error, "Nori editor");
-        self.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(error));
+        if self.pending_trust.is_some() {
+            self.status = error;
+        } else {
+            self.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(error));
+        }
     }
 
     fn redraw(&mut self) {
+        self.reactive.flush();
+        self.resize_pending = false;
         let size = self.window().inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
+        let frame_start = Instant::now();
+        self.last_frame = Some(frame_start);
         let scale = self.window().scale_factor() as f32;
-        let theme = self.style.activate(self.dark);
         let mut gpu = self.gpu.take().expect("active Nori GPU");
-        let canvas = view::draw(self, &mut gpu, [size.width, size.height], scale, theme);
-        self.window().pre_present_notify();
-        let presented = gpu.present(&canvas, theme.colors.window_bg);
+        let mut arena = std::mem::take(&mut self.frame_arena);
+        let reaction = self
+            .frame_reaction
+            .as_ref()
+            .expect("active Nori render reaction")
+            .clone();
+        let canvas = reaction.track(|| {
+            let theme = self
+                .appearance()
+                .theme()
+                .window_active(self.window().has_focus());
+            let subpixel = self
+                .desktop_preferences
+                .as_ref()
+                .and_then(window::Preferences::subpixel_order);
+            nori_ui::canvas::with_subpixel_order(subpixel, || {
+                nori_ui::canvas::with_typography(nori_ui::Theme::typography(&theme), || {
+                    arena.frame(|scratch| {
+                        view::draw(
+                            self,
+                            &mut gpu,
+                            [size.width, size.height],
+                            scale,
+                            theme,
+                            scratch,
+                        )
+                    })
+                })
+            })
+        });
+        self.frame_arena = arena;
+        let recording_time = frame_start.elapsed();
+        let presented = gpu.present(&canvas, Color::TRANSPARENT, || {
+            self.window().pre_present_notify();
+        });
         self.gpu = Some(gpu);
         self.retry_present = matches!(presented, Ok(false));
+        tracing::trace!(
+            width = size.width,
+            height = size.height,
+            record_ms = recording_time.as_secs_f64() * 1_000.0,
+            frame_ms = frame_start.elapsed().as_secs_f64() * 1_000.0,
+            "Nori presented frame"
+        );
         if let Err(error) = presented {
             self.error = Some(error);
         }
@@ -401,44 +697,45 @@ impl App {
         if self.take_timeline_requests() {
             self.window().request_redraw();
         }
-        self.window().set_ime_allowed(
-            self.dialog
+        self.window().set_ime_allowed(self.accepts_text());
+        let text_cursor = self.auto_scroll.is_none()
+            && self
+                .dropdown
                 .as_ref()
-                .is_some_and(|dialog| dialog.input.is_some()),
-        );
-    }
-
-    fn refresh_catalog(&mut self) {
-        if self.refreshing_catalog {
-            return;
+                .is_none_or(|popup| popup.closed.is_some())
+            && self
+                .pointer
+                .position
+                .is_some_and(|position| self.text_hover(position));
+        if text_cursor != self.text_cursor {
+            self.text_cursor = text_cursor;
+            self.window().set_cursor(if text_cursor {
+                winit::window::CursorIcon::Text
+            } else {
+                winit::window::CursorIcon::Default
+            });
         }
-        self.refreshing_catalog = true;
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let _ = proxy.send_event(Event::Catalog(launcher::load_projects()));
-        });
+        self.poll_waiters(true);
     }
 
-    fn close(&mut self, event_loop: &ActiveEventLoop) {
-        if let Screen::Editor(editor) = &mut self.screen
-            && let Err(error) = editor.session.close()
-        {
-            self.report(error);
-            return;
+    fn close(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.session.close()?;
         }
         event_loop.exit();
-    }
-
-    fn watch_child(&self, editor: launcher::EditorProcess) {
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let result = editor.wait().map_err(|error| error.to_string());
-            let _ = proxy.send_event(Event::EditorClosed(result));
-        });
+        Ok(())
     }
 
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
-        let mut redraw = self.controls.animating || self.retry_present;
+        let resize_deadline = self.resize_deadline();
+        let scrolling = self.advance_auto_scroll();
+        let mut redraw = self.controls.animating || self.retry_present || scrolling;
+        if let Screen::Launcher(launcher) = &mut self.screen
+            && launcher.poll_search()
+        {
+            self.cancel_pressed_project();
+            redraw = true;
+        }
         if let Screen::Loading(loader) = &mut self.screen
             && let Some(event) = loader.poll()
         {
@@ -456,16 +753,52 @@ impl App {
             }
         }
         redraw |= self.poll_export();
-        if redraw {
+        redraw |= self.poll_settings();
+        if self.dialog.is_none()
+            && let Some(request) = self
+                .trust_requests
+                .as_ref()
+                .and_then(|requests| requests.try_recv().ok())
+        {
+            self.dialog = Some(trust_dialog(&request.review));
+            self.pending_trust = Some(request);
+            redraw = true;
+        }
+        if let Some(error) = shrimply_trust_core::poll_edits().into_iter().next() {
+            self.status = error;
+            redraw = true;
+        }
+        self.poll_waiters(false);
+        let now = Instant::now();
+        if resize_deadline.map_or(redraw, |deadline| now >= deadline) {
             self.window().request_redraw();
         }
         let playing = matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing);
-        let interval = if self.controls.animating || playing {
+        let interval = if self.controls.animating || playing || self.auto_scroll.is_some() {
             FRAME
         } else {
             IDLE_POLL
         };
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + interval));
+        let next = now + interval;
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            resize_deadline
+                .filter(|deadline| *deadline > now)
+                .map_or(next, |deadline| next.min(deadline)),
+        ));
+    }
+
+    fn resize_deadline(&self) -> Option<Instant> {
+        if !self.resize_pending {
+            return None;
+        }
+        let last = self.last_frame?;
+        let interval = self
+            .window()
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|&rate| rate != 0)
+            .map_or(FRAME, |rate| Duration::from_secs(1_000) / rate);
+        Some(last + interval)
     }
 }
 
@@ -475,59 +808,46 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         let editing = matches!(self.screen, Screen::Loading(_));
-        let attributes = Window::default_attributes()
-            .with_title("Shrimply")
-            .with_decorations(false)
-            .with_inner_size(if editing {
-                LogicalSize::new(1200, 800)
-            } else {
-                LogicalSize::new(760, 590)
-            })
-            .with_min_inner_size(if editing {
-                LogicalSize::new(680, 510)
-            } else {
-                LogicalSize::new(440, 350)
-            });
-        #[cfg(target_os = "linux")]
-        let attributes = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            winit::platform::wayland::WindowAttributesExtWayland::with_name(
-                attributes,
-                "dev.shrimply.Shrimply.Nori",
-                "shrimply-nori",
-            )
-        } else {
-            winit::platform::x11::WindowAttributesExtX11::with_name(
-                attributes,
-                "dev.shrimply.Shrimply.Nori",
-                "shrimply-nori",
-            )
-        };
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
+        let mut window = match window::create(event_loop, editing) {
+            Ok(window) => window,
             Err(error) => {
                 self.error = Some(error.to_string());
                 event_loop.exit();
                 return;
             }
         };
-        self.dark = window.theme() == Some(Theme::Dark);
-        self.window = Some(window.clone());
-        match Gpu::new(window, editing) {
-            Ok(gpu) => self.gpu = Some(gpu),
+        let surface = window.surface_handle();
+        self.desktop_preferences = Some(window::Preferences::watch(&self.proxy));
+        self.set_system_dark(
+            self.desktop_dark()
+                .unwrap_or(window.native().theme() == Some(Theme::Dark)),
+        );
+        let redraw_window = surface.clone();
+        self.frame_reaction = Some(
+            self.reactive
+                .create_reaction(move || redraw_window.request_redraw()),
+        );
+        match Gpu::new(surface, editing) {
+            Ok(gpu) => {
+                window.show(gpu.transparent_surface);
+                self.gpu = Some(gpu);
+            }
             Err(error) => {
                 self.error = Some(format!("Initialize Nori GPU: {error}"));
                 event_loop.exit();
                 return;
             }
         }
+        self.window = Some(window);
         match &mut self.screen {
             Screen::Loading(loader) => {
                 let event = loader.begin();
                 self.load_event(event, event_loop);
             }
             Screen::Launcher(launcher) => {
+                self.controls.focus(Some(Action::Search));
                 if let Ok(catalog) = launcher::local_catalog() {
-                    launcher.set_catalog(catalog);
+                    launcher.model.set_catalog(catalog);
                 }
                 self.refresh_catalog();
                 if let Some(path) = self.path.take() {
@@ -560,18 +880,16 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         match event {
-            Event::Wake => self.tick(event_loop),
-            Event::Catalog(result) => {
-                self.refreshing_catalog = false;
-                if let Screen::Launcher(launcher) = &mut self.screen {
-                    match result {
-                        Ok(catalog) => launcher.set_catalog(catalog),
-                        Err(error) => {
-                            tracing::warn!(%error, "Could not refresh the project catalog")
-                        }
-                    }
-                }
+            Event::FlushSignals => {
+                self.reactive.flush();
+                return;
             }
+            Event::Wake => self.tick(event_loop),
+            Event::SettingsError(error) => self.report(error),
+            Event::SettingsFontResolved(request, result) => {
+                self.finish_settings_font(request, result)
+            }
+            Event::Catalog(load, result) => self.finish_catalog(load, result),
             Event::EditorClosed(result) => {
                 match result {
                     Ok(launcher::EditorExit::Stopped { message, dump }) => {
@@ -588,7 +906,21 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.refresh_catalog();
             }
-            Event::Inspect(request) => self.inspect(event_loop, request),
+            Event::Inspect(request) => {
+                self.inspect(event_loop, request);
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            Event::DesktopPreferences => {
+                self.desktop_preferences
+                    .as_mut()
+                    .expect("active Nori preferences")
+                    .reload();
+                self.set_system_dark(
+                    self.desktop_dark()
+                        .unwrap_or(self.window().theme() == Some(Theme::Dark)),
+                );
+            }
         }
         self.window().request_redraw();
     }
@@ -598,8 +930,16 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => self.close(event_loop),
+            WindowEvent::CloseRequested => {
+                self.activate(Action::Window(window::Command::Close), event_loop)
+            }
             WindowEvent::RedrawRequested => {
+                if self
+                    .resize_deadline()
+                    .is_some_and(|deadline| Instant::now() < deadline)
+                {
+                    return;
+                }
                 self.redraw();
                 if self.error.is_some() {
                     event_loop.exit();
@@ -607,8 +947,7 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let position = position.to_logical::<f32>(self.window().scale_factor());
-                self.motion(Vec2::new(position.x, position.y));
+                self.motion(self.window_host().content_position(position));
             }
             WindowEvent::CursorLeft { .. } => self.leave(),
             WindowEvent::MouseInput { state, button, .. } => {
@@ -628,10 +967,21 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::DroppedFile(path) => self.drop_path(path),
             WindowEvent::Focused(false) => self.cancel_input(),
-            WindowEvent::ThemeChanged(theme) => self.dark = theme == Theme::Dark,
-            WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::Occluded(false) => {}
+            WindowEvent::Focused(true) => {}
+            WindowEvent::ThemeChanged(theme) => {
+                self.set_system_dark(self.desktop_dark().unwrap_or(theme == Theme::Dark));
+                return;
+            }
+            WindowEvent::Resized(_) => {
+                self.resize_pending = true;
+                if self
+                    .resize_deadline()
+                    .is_some_and(|deadline| Instant::now() < deadline)
+                {
+                    return;
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(false) => {}
             _ => return,
         }
         self.window().request_redraw();
@@ -647,24 +997,7 @@ impl App {
                 self.dialog = None;
                 return;
             }
-            LoadEvent::ConfirmTrust(review) => Dialog::new(
-                "Trust project media?",
-                vec![
-                    choice(
-                        "Trust files",
-                        Command::Trust(shrimply_trust_core::Kind::File),
-                    ),
-                    choice(
-                        "Trust folders",
-                        Command::Trust(shrimply_trust_core::Kind::Folder),
-                    ),
-                ],
-            )
-            .message(format!(
-                "{}\n{}",
-                shrimply_trust_core::EXPLANATION,
-                review.details()
-            )),
+            LoadEvent::ConfirmTrust(review) => trust_dialog(&review),
             LoadEvent::ConfirmVersion(prompt) => {
                 let mut choices = Vec::new();
                 if prompt.can_open_anyway() {
@@ -746,3 +1079,19 @@ impl App {
 }
 
 mod automation;
+
+fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
+    use shrimply_trust_core::Kind;
+    Dialog::new(
+        "Trust project media?",
+        vec![
+            Choice::new("Trust files", Command::Trust(Kind::File)),
+            Choice::new("Trust folders", Command::Trust(Kind::Folder)),
+        ],
+    )
+    .message(format!(
+        "{}\n{}",
+        shrimply_trust_core::EXPLANATION,
+        review.details()
+    ))
+}
