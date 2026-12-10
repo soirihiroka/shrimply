@@ -181,6 +181,12 @@ pub struct Project {
     pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
     #[serde(default)]
     pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
+    #[serde(default)]
+    pub asset_ids: std::sync::Arc<std::collections::BTreeMap<String, uuid::Uuid>>,
+    #[serde(default)]
+    pub asset_originals: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
+    #[serde(skip)]
+    pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
     #[serde(skip)]
     pub asset_source_revision: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -213,6 +219,9 @@ impl Default for Project {
             text_files: TextFiles::default(),
             asset_files: Default::default(),
             asset_origins: Default::default(),
+            asset_ids: Default::default(),
+            asset_originals: Default::default(),
+            asset_import_sources: Default::default(),
             asset_source_revision: 0,
             captured_http_assets: Default::default(),
             project_http_assets: None,

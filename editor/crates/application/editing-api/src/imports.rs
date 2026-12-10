@@ -1,6 +1,8 @@
 use crate::edit::{ResolvedScope, resolve_scope, validate_media_bin_sources};
 mod replace_source;
-pub use replace_source::{bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob};
+pub use replace_source::{
+    bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob, replace_synced_asset,
+};
 
 use std::collections::HashSet;
 use std::fs;
@@ -23,7 +25,7 @@ use shrimply_timeline_edit::edit as timeline_edit;
 use uuid::Uuid;
 
 use shrimply_media_import as native;
-pub use shrimply_media_import::inspect_project_ebi;
+pub use shrimply_media_import::{inspect_project_ebi, remux_to_mp4};
 
 /// Run blocking media preparation independently of the editor event loop.
 pub struct ImportPreparation<T>(std::sync::mpsc::Receiver<Result<T, String>>);
@@ -575,6 +577,11 @@ fn import_bin_files(
         prepared.staged.extend(stages);
         for (index, source) in indices.into_iter().zip(sources) {
             let path = prepared.project.register_asset(Asset::new(source.stored))?;
+            let id = prepared.project.asset_id(&path);
+            prepared
+                .project
+                .asset_import_sources
+                .insert(id, source.original);
             paths.push((index, path));
         }
     }
@@ -983,7 +990,18 @@ fn apply_import(
                         project.canvas_size,
                         default_visual_duration,
                     )?;
-                    info.source = Asset::new(source.stored);
+                    let backing = Asset::new(source.stored);
+                    if !info.caption_cues.is_empty() {
+                        info.source = backing;
+                    } else {
+                        let path = project.register_asset(backing.clone())?;
+                        let id = project.asset_id(&path);
+                        project.asset_import_sources.insert(id, source.original);
+                        if let Some(original) = source.original_backing {
+                            project.set_asset_original(&path, Asset::new(original));
+                        }
+                        info.source = backing.with_project_path(path);
+                    }
                     info
                 }
                 ImportSource::Registered(info) => *info,
@@ -1067,6 +1085,7 @@ fn prepare_import_source(source: &mut SourcePaths, link: bool) -> Result<native:
             .inspect
             .file_name()
             .ok_or("remux output has no file name")?;
+        source.original_backing = Some(source.stored.clone());
         source.stored.set_file_name(name);
         file.keep();
     }
@@ -1678,6 +1697,8 @@ fn with_scope_tracks<T>(
 struct SourcePaths {
     inspect: PathBuf,
     stored: PathBuf,
+    original: PathBuf,
+    original_backing: Option<PathBuf>,
 }
 
 struct StagedDirectory {
@@ -1742,7 +1763,9 @@ fn stage_sources(
                 .into_iter()
                 .map(|source| SourcePaths {
                     inspect: source.clone(),
+                    original: source.clone(),
                     stored: source,
+                    original_backing: None,
                 })
                 .collect(),
             None,
@@ -1781,6 +1804,8 @@ fn stage_sources(
                 SourcePaths {
                     inspect: staging.join(relative),
                     stored: final_path.join(relative),
+                    original: source,
+                    original_backing: None,
                 }
             })
             .collect();
@@ -1805,11 +1830,14 @@ fn stage_sources(
                 name
             };
             let inspect = staging.join(&name);
-            fs::copy(&source, &inspect)
-                .map_err(|error| format!("could not copy {}: {error}", source.display()))?;
+            Asset::new(&source)
+                .snapshot()?
+                .copy_verified(fs::File::create(&inspect).map_err(|error| error.to_string())?)?;
             Ok(SourcePaths {
                 inspect,
                 stored: final_path.join(name),
+                original: source,
+                original_backing: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

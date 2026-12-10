@@ -104,6 +104,29 @@ pub fn replace_bin_with_blob(
     Ok(PreparedEdit::new(project))
 }
 
+pub fn replace_synced_asset(
+    project: &mut Project,
+    path: &str,
+    backing: Asset,
+    original: Option<Asset>,
+    default_duration: Time,
+) -> Result<(), String> {
+    let previous = project
+        .asset_files
+        .get(path)
+        .ok_or("The project file no longer exists")?;
+    if !bin_file_accepts_source(previous.path(), backing.path()) {
+        return Err("The sync source has a different media type".into());
+    }
+    update_bin_clip_metadata(project, path, backing.clone(), default_duration)?;
+    let origin = project.asset_origin(path).clone();
+    project.replace_asset_backing(path, backing, origin)?;
+    if let Some(original) = original {
+        project.set_asset_original(path, original);
+    }
+    Ok(())
+}
+
 fn update_bin_clip_metadata(
     project: &mut Project,
     path: &str,

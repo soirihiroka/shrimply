@@ -55,6 +55,7 @@ pub mod attached;
 #[cfg(target_os = "android")]
 pub mod embedded;
 mod execute;
+mod file_sync;
 mod frames;
 pub mod live_recording;
 mod peers;
@@ -859,12 +860,13 @@ async fn apply_attached_changes(
     canceled: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
     let before = live.borrow().clone();
-    let candidate = if request.replay {
+    let mut candidate = if request.replay {
         request.changes.confirm(&before)
     } else {
         request.changes.apply(&before)
     }
     .map_err(|error| format!("revision conflict: {error}"))?;
+    candidate.asset_import_sources = request.asset_import_sources;
     if canceled.load(Ordering::Acquire) {
         return Err("project edit was canceled".into());
     }

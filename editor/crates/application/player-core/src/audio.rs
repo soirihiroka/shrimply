@@ -53,8 +53,7 @@ pub fn connect_audio_playback(
                 media_player.set_project(&project.borrow());
             }
             if playing_changed
-                || (snapshot.playing
-                    && (seek || playback_speed_changed || project_audio_changed))
+                || (snapshot.playing && (seek || playback_speed_changed || project_audio_changed))
             {
                 media_player.set_playing(
                     snapshot.playing,

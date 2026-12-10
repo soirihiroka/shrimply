@@ -93,7 +93,9 @@ impl Project {
         {
             return Ok(path.clone());
         }
-        register(&mut self.asset_files, &self.text_files, asset)
+        let path = register(&mut self.asset_files, &self.text_files, asset)?;
+        Arc::make_mut(&mut self.asset_ids).insert(path.clone(), uuid::Uuid::new_v4());
+        Ok(path)
     }
 
     pub fn register_asset_with_origin(
@@ -112,11 +114,24 @@ impl Project {
             .unwrap_or(&AssetOrigin::Imported)
     }
 
+    pub fn asset_id(&self, path: &str) -> uuid::Uuid {
+        self.asset_ids.get(path).copied().unwrap_or_else(|| {
+            // Legacy entries have a stable ID until their first rename.
+            let digest = super::text_digest(path);
+            uuid::Uuid::parse_str(&digest[..32]).expect("text digest is hexadecimal")
+        })
+    }
+
+    pub fn set_asset_original(&mut self, path: &str, original: Asset) {
+        Arc::make_mut(&mut self.asset_originals).insert(path.to_owned(), original);
+    }
+
     pub fn insert_asset(&mut self, path: String, asset: Asset) -> Result<(), String> {
         validate_text_path(&path)?;
         if self.project_path_conflicts(&path) {
             return Err(format!("project path {path:?} is already in use"));
         }
+        Arc::make_mut(&mut self.asset_ids).insert(path.clone(), uuid::Uuid::new_v4());
         Arc::make_mut(&mut self.asset_files).insert(path, asset);
         Ok(())
     }
@@ -145,6 +160,14 @@ impl Project {
         let files = Arc::make_mut(&mut self.asset_files);
         let asset = files.remove(from).expect("located project file");
         files.insert(to.to_owned(), asset);
+        let id = self.asset_id(from);
+        let ids = Arc::make_mut(&mut self.asset_ids);
+        ids.remove(from);
+        ids.insert(to.to_owned(), id);
+        let originals = Arc::make_mut(&mut self.asset_originals);
+        if let Some(original) = originals.remove(from) {
+            originals.insert(to.to_owned(), original);
+        }
         let origins = Arc::make_mut(&mut self.asset_origins);
         if let Some(origin) = origins.remove(from) {
             origins.insert(to.to_owned(), origin);
@@ -167,6 +190,7 @@ impl Project {
             .get_mut(path)
             .ok_or_else(|| format!("Project asset {path:?} no longer exists"))?;
         *backing = asset;
+        Arc::make_mut(&mut self.asset_originals).remove(path);
         Arc::make_mut(&mut self.asset_origins).insert(path.to_owned(), origin);
         self.bind_project_files();
         Ok(())
@@ -197,12 +221,18 @@ impl Project {
         if let Some(path) = self
             .asset_origins
             .keys()
+            .chain(self.asset_ids.keys())
+            .chain(self.asset_originals.keys())
             .find(|path| !self.asset_files.contains_key(*path))
         {
-            return Err(format!("project asset origin {path:?} has no backing"));
+            return Err(format!("project asset metadata {path:?} has no backing"));
         }
+        let mut ids = std::collections::BTreeSet::new();
         for (path, asset) in self.asset_files.iter() {
             validate_text_path(path)?;
+            if !ids.insert(self.asset_id(path)) {
+                return Err(format!("project file {path:?} has a duplicate asset ID"));
+            }
             if asset.project_path().is_some() || asset.path().as_os_str().is_empty() {
                 return Err(format!("project file {path:?} needs a storage backing"));
             }
@@ -215,6 +245,13 @@ impl Project {
                     .any(|(index, _)| self.asset_files.contains_key(&path[..index]))
             {
                 return Err(format!("project path {path:?} overlaps another file"));
+            }
+        }
+        for (path, original) in self.asset_originals.iter() {
+            if original.project_path().is_some() || original.path().as_os_str().is_empty() {
+                return Err(format!(
+                    "project file {path:?} needs an original storage backing"
+                ));
             }
         }
         for asset in self.timeline_assets() {

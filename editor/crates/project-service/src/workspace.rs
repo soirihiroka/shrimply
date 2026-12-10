@@ -335,6 +335,26 @@ impl SharedWorkspace {
             }
         }
         let changes = ProjectChanges::between(&head.project, &after).map_err(text)?;
+        if !after.asset_import_sources.is_empty() {
+            let store = crate::file_sync::Store::new(&self.link);
+            let existing: BTreeSet<_> = head
+                .project
+                .asset_files
+                .keys()
+                .map(|path| head.project.asset_id(path))
+                .collect();
+            for (path, asset) in after.asset_files.iter() {
+                let id = after.asset_id(path);
+                if !existing.contains(&id)
+                    && let Some(source) = after.asset_import_sources.get(&id)
+                {
+                    let original = after.asset_originals.get(path).unwrap_or(asset);
+                    let digest = crate::blob_digest(original.path())
+                        .ok_or("Sync source has no uploaded blob")?;
+                    store.start_import(id, source, digest.to_owned())?;
+                }
+            }
+        }
         let operation_digest = fingerprint::digest(&serde_json::to_vec(&changes).map_err(text)?);
         for _ in 0..4 {
             check_canceled(canceled)?;
