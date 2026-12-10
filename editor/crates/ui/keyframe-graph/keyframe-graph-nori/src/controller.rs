@@ -1342,6 +1342,7 @@ impl FrameGraphState {
         let duration = graph_duration_seconds(self.item_range);
         Some(Scrollbar {
             axis: Axis::Horizontal,
+            layout: Default::default(),
             bounds: shrimply_components_nori::Rect::from_xywh(
                 0.0,
                 graph_content_height(height) as f32,

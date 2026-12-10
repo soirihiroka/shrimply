@@ -3,11 +3,12 @@ use crate::app::{Appearance, Choice, Dialog, settings::RowControl};
 use ika::fonts::typography::HeadingLevel;
 use ika::layout::flow::Justify;
 use nori_ui::{
-    Button, ButtonStyle, IconButton, Label, Modal, Pointer, Theme,
+    Button, ButtonColor, ButtonStyle, ButtonVariant, IconButton, Label, Modal, Pointer, Theme,
     button::Radius,
     layout::{Item, Sidebar, column, row, stack},
 };
 use panko::{Color, Vec2};
+use shrimply_components_nori::theme::Style;
 use shrimply_editor_state::preferences::PreferencePage;
 
 const SIDE_WIDTH: f32 = 210.0;
@@ -45,6 +46,7 @@ pub(super) fn draw(
     let search_query = &dialog.search_query;
     let search_scroll = &mut dialog.search_scroll;
     let search_region = &mut dialog.search_region;
+    let macos = ui.theme.style == Style::MacOs;
     Modal::new(vec2(880.0, 620.0))
         .margin(18.0)
         .background(ui.theme.colors.window_bg)
@@ -59,6 +61,13 @@ pub(super) fn draw(
                 min_content: 302.0,
             }
             .resolve(bounds);
+            let page_bg = if macos {
+                ui.painter
+                    .rect_filled(split.content, 0.0, theme.colors.view_bg);
+                theme.colors.view_bg
+            } else {
+                theme.colors.window_bg
+            };
             ui.painter
                 .rect_filled(split.sidebar, 0.0, theme.colors.sidebar_bg);
             ui.painter.line_segment(
@@ -96,13 +105,17 @@ pub(super) fn draw(
                     )),
                 ],
             );
-            ui.draw(
-                IconButton::new(
-                    "system-search-symbolic",
-                    Button::new("Search Settings", Action::Choice(PreferencePage::ALL.len())),
-                ),
-                search,
-            );
+            let search_in_sidebar = macos && !split.compact;
+            let search_action = Action::Choice(PreferencePage::ALL.len());
+            if !search_in_sidebar {
+                ui.draw(
+                    IconButton::new(
+                        "system-search-symbolic",
+                        Button::new("Search Settings", search_action),
+                    ),
+                    search,
+                );
+            }
             if !split.compact {
                 centered(ui, settings_title, "Settings", theme.colors.sidebar_bg);
             }
@@ -115,7 +128,7 @@ pub(super) fn draw(
                     Item::fixed(vec2(46.0, page_title.height())),
                 ],
             );
-            centered(ui, title, title_for_page, theme.colors.window_bg);
+            centered(ui, title, title_for_page, page_bg);
             let close = Rect::from_center_size(close.center(), Vec2::splat(24.0));
             ui.draw(
                 IconButton::new(
@@ -131,7 +144,12 @@ pub(super) fn draw(
             *input_geometry = None;
             *search_region = None;
             let mut show_categories = true;
-            if let Some(input) = input {
+            if input.is_some() || search_in_sidebar {
+                let focused = input.is_some();
+                let mut empty = None;
+                let entry = input
+                    .as_mut()
+                    .unwrap_or_else(|| empty.insert(crate::app::TextField::new(String::new())));
                 let area = if split.compact {
                     content.outset(vec2(-PAGE_SIDE_PADDING, -4.0))
                 } else {
@@ -145,18 +163,28 @@ pub(super) fn draw(
                         Item::stretch(vec2(area.width(), 0.0)),
                     ],
                 );
-                ui.draw(
-                    nori_ui::TextField::new(input)
-                        .placeholder("Search Settings")
-                        .focused(true),
-                    field,
-                );
-                *input_geometry = Some(InputGeometry {
-                    bounds: field,
-                    content: nori_ui::TextField::content_bounds(field),
-                    transform: ui.surface_transform(),
-                });
-                if !search_query.is_empty() || split.compact {
+                let mut component = nori_ui::TextField::new(entry)
+                    .placeholder("Search Settings")
+                    .focused(focused);
+                if search_in_sidebar {
+                    component = component
+                        .start_icon("system-search-symbolic")
+                        .background(theme.colors.view_bg.alpha_multiply(0.78));
+                }
+                let text = component.text_bounds(field);
+                ui.draw(component, field);
+                if focused {
+                    *input_geometry = Some(InputGeometry {
+                        bounds: field,
+                        content: text,
+                        transform: ui.surface_transform(),
+                    });
+                } else {
+                    Button::new("Search Settings", search_action)
+                        .radius(Radius::Full)
+                        .draw_with(ui, field, |_, _, _| {});
+                }
+                if !search_query.is_empty() || (split.compact && focused) {
                     show_categories = false;
                     let count = (rest.height() / ROW).ceil() as usize;
                     let max = results.len().saturating_sub(count);
@@ -208,25 +236,50 @@ pub(super) fn draw(
                 .enumerate()
                 .zip(stack(nav, NAV_GAP, &nav_items))
             {
-                let button = Button::new(page.title(), Action::Choice(index))
+                let selected = page == panel.category;
+                let mut button = Button::new(page.title(), Action::Choice(index))
                     .radius(Radius::Fixed(theme.radius.min(8.0)))
-                    .selected(page == panel.category);
-                if split.compact {
-                    ui.draw(IconButton::new(page.icon(), button), slot);
-                } else {
-                    button.draw_with(ui, slot, |painter, bounds, color| {
+                    .selected(selected);
+                if macos && selected {
+                    button = button
+                        .variant(ButtonVariant::Contained)
+                        .color(ButtonColor::Primary);
+                }
+                button.draw_with(ui, slot, |painter, bounds, color| {
+                    let icon_size = if macos { 22.0 } else { ICON_SIZE };
+                    let (symbol, label) = if split.compact {
+                        (
+                            Rect::from_center_size(bounds.center(), Vec2::splat(icon_size)),
+                            None,
+                        )
+                    } else {
                         let [symbol, label] = row(
                             bounds,
                             8.0,
                             [
-                                Item::square(ICON_SIZE),
+                                Item::square(icon_size),
                                 Item::stretch(vec2(0.0, bounds.height())),
                             ],
                         );
+                        (symbol, Some(label))
+                    };
+                    if macos {
+                        let tile = panko::parse_css_color(page.color())
+                            .expect("valid settings category color");
+                        painter.rect_filled(symbol, 5.0, Color::from(tile));
+                        nori_ui::desktop::icon(
+                            painter,
+                            page.icon(),
+                            symbol.outset(Vec2::splat(-3.0)),
+                            Color::WHITE,
+                        );
+                    } else {
                         nori_ui::desktop::icon(painter, page.icon(), symbol, color);
+                    }
+                    if let Some(label) = label {
                         painter.system_text_ellipsized(label, page.title(), FontId::body(), color);
-                    });
-                }
+                    }
+                });
             }
 
             let viewport = content.outset(vec2(-PAGE_SIDE_PADDING, 0.0));
@@ -264,8 +317,20 @@ pub(super) fn draw(
                         ],
                     );
                     ui.draw(Label::new(&group.title).font(heading), title);
-                    ui.painter
-                        .rect_filled(card, palette.corner_radius, palette.list_surface);
+                    let card_fill = if macos {
+                        theme.colors.window_bg
+                    } else {
+                        palette.list_surface
+                    };
+                    ui.painter.rect_filled(
+                        card,
+                        if macos {
+                            palette.list_radius
+                        } else {
+                            palette.corner_radius
+                        },
+                        card_fill,
+                    );
                     let mut rows = ui.scratch.vec();
                     rows.resize(group.rows.len(), Item::fixed(vec2(card.width(), ROW)));
                     for (index, (entry, slot)) in
@@ -286,6 +351,7 @@ pub(super) fn draw(
             });
             *bar = (*scroll_limit > 0.0).then(|| nori::scrollbar::Scrollbar {
                 axis: nori::scrollbar::Axis::Vertical,
+                layout: theme.scrollbar_layout(),
                 bounds: content,
                 content_length: f64::from(height),
                 viewport_length: f64::from(content.height()),
@@ -298,20 +364,27 @@ pub(super) fn draw(
             let bar_frame = slider.frame(*bar, ui.pointer.position);
             ui.controls.animating |= bar_frame.animating;
             if let Some(bar) = bar_frame.scrollbar {
-                ui.draw(nori_ui::ScrollViewBar::new(bar), content);
+                ui.draw(
+                    nori_ui::ScrollViewBar::new(bar).opacity(bar_frame.opacity),
+                    content,
+                );
             }
         });
 }
 
 fn centered(ui: &Ui<'_>, bounds: Rect, title: &str, background: Color) {
-    let painter = if ui.theme.glass_style().is_some() { ui.painter.clone() } else { ui.painter.on_text_background(background) };
+    let painter = if ui.theme.glass_style().is_some() {
+        ui.painter.clone()
+    } else {
+        ui.painter.on_text_background(background)
+    };
     painter.with_clip_rect(bounds).text(
-            bounds.center(),
-            super::Align2::CENTER_CENTER,
-            title,
-            FontId::heading(HeadingLevel::H6),
-            ui.theme.colors.window_fg,
-        );
+        bounds.center(),
+        super::Align2::CENTER_CENTER,
+        title,
+        FontId::heading(HeadingLevel::H6),
+        ui.theme.colors.window_fg,
+    );
 }
 
 fn draw_row(
@@ -327,18 +400,39 @@ fn draw_row(
         let option = &choices[*choice];
         let value = option.setting_value(appearance).0;
         let font = FontId::body();
-        let button = Button::new(&entry.title, Action::Choice(*choice)).disabled(!option.enabled);
+        let action = Action::Choice(*choice);
+        let button = Button::new(&entry.title, action).disabled(!option.enabled);
+        let style = ui.theme.dropdown_style();
+        let adwaita = ui.theme.style == Style::Adwaita;
+        let mut anchor = None;
         button.draw_with(ui, slot, |painter, bounds, color| {
-            let value_width = font.width(&value).ceil().min(bounds.width() * 0.52);
-            let [label, value_bounds, arrow] = row(
+            let pad = if adwaita { 0.0 } else { 8.0 };
+            let width = (font.width(&value).ceil() + ICON_SIZE + 8.0 + 2.0 * pad)
+                .max(style.minimum_width)
+                .min(bounds.width() * 0.58);
+            let [label, trigger] = row(
                 bounds,
                 8.0,
                 [
                     Item::stretch(bounds.size()),
-                    Item::fixed(vec2(value_width, bounds.height())),
-                    Item::square(ICON_SIZE),
+                    Item::fixed(vec2(width, ICON_TARGET)),
                 ],
             );
+            if !adwaita {
+                painter.rect_filled(trigger, style.row_radius, style.surface);
+                painter.rect_stroke(
+                    trigger,
+                    style.row_radius,
+                    super::Stroke::new(1.0, style.border),
+                    super::StrokeKind::Inside,
+                );
+            }
+            let [value_bounds, arrow] = row(
+                trigger.outset(vec2(-pad, 0.0)),
+                8.0,
+                [Item::stretch(trigger.size()), Item::square(ICON_SIZE)],
+            );
+            anchor = Some((trigger, arrow));
             Label::new(&entry.title)
                 .subtitle(&entry.subtitle)
                 .font(font)
@@ -346,6 +440,9 @@ fn draw_row(
             painter.system_text_ellipsized(value_bounds, value.as_ref(), font, color);
             nori_ui::desktop::icon(painter, "pan-down-symbolic", arrow, color);
         });
+        if let Some((trigger, arrow)) = anchor {
+            ui.set_dropdown_anchor(action, trigger, arrow);
+        }
         return;
     }
     let content = slot.outset(vec2(-13.0, 0.0));

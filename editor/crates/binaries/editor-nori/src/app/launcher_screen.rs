@@ -1,5 +1,6 @@
 use super::{Action, App, Event, Screen, TextField, launcher};
 use nori::virtual_list::VirtualList;
+use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use nori_ui::ControlEvent;
 use shrimply_project_document::project::creation::NewProject;
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
@@ -15,26 +16,87 @@ pub struct LauncherScreen {
     pub projects: VirtualList,
     pub sources: VirtualList,
     pub search: TextField,
+    pub content: ReadSignal<LauncherContent>,
+    pub refresh_indicator: ReadSignal<bool>,
+    set_content: WriteSignal<LauncherContent>,
+    set_refresh_indicator: WriteSignal<bool>,
     pub refreshing: bool,
     refresh_queued: bool,
     search_deadline: Option<Instant>,
 }
 
-impl Default for LauncherScreen {
-    fn default() -> Self {
+#[derive(PartialEq)]
+pub struct LauncherContent {
+    pub sources: Vec<SourceRow>,
+    pub projects: Vec<ProjectRow>,
+}
+
+#[derive(PartialEq)]
+pub struct SourceRow {
+    pub name: String,
+    pub icon: &'static str,
+    pub selected: bool,
+}
+
+#[derive(PartialEq)]
+pub struct ProjectRow {
+    pub title: String,
+    pub subtitle: String,
+    pub icon: &'static str,
+}
+
+fn launcher_content(model: &launcher::Launcher) -> LauncherContent {
+    LauncherContent {
+        sources: model
+            .sources()
+            .map(|source| SourceRow {
+                name: source.name.into_owned(),
+                icon: source.icon,
+                selected: source.url == model.source(),
+            })
+            .collect(),
+        projects: (0..model.project_count())
+            .map(|index| {
+                let project = model.project(index).expect("visible project");
+                ProjectRow {
+                    title: project.name.clone(),
+                    subtitle: launcher::project_subtitle(project),
+                    icon: if project.remote.is_some() {
+                        "folder-remote-symbolic"
+                    } else {
+                        "folder-symbolic"
+                    },
+                }
+            })
+            .collect(),
+    }
+}
+
+impl LauncherScreen {
+    pub fn new(runtime: &Runtime) -> Self {
+        let model = launcher::Launcher::default();
+        let (content, set_content) = runtime.create_signal(launcher_content(&model));
+        let (refresh_indicator, set_refresh_indicator) = runtime.create_signal(false);
         Self {
-            model: launcher::Launcher::default(),
+            model,
             projects: VirtualList::default(),
             sources: VirtualList::default(),
             search: TextField::new(String::new()),
+            content,
+            set_content,
+            refresh_indicator,
+            set_refresh_indicator,
             refreshing: false,
             refresh_queued: false,
             search_deadline: None,
         }
     }
-}
 
-impl LauncherScreen {
+    pub fn set_catalog(&mut self, catalog: launcher::ProjectCatalog) {
+        self.model.set_catalog(catalog);
+        self.set_content.set(launcher_content(&self.model));
+    }
+
     pub fn update_search(&mut self) {
         self.search_deadline = Some(Instant::now() + SEARCH_DELAY);
     }
@@ -42,6 +104,7 @@ impl LauncherScreen {
     pub fn apply_search(&mut self) {
         self.search_deadline = None;
         self.model.set_search(self.search.text());
+        self.set_content.set(launcher_content(&self.model));
         self.projects.reset();
     }
 
@@ -64,6 +127,7 @@ impl LauncherScreen {
             .map(|filter| filter.url.to_owned());
         if let Some(source) = source {
             self.model.set_source(source);
+            self.set_content.set(launcher_content(&self.model));
             self.projects.reset();
         }
     }
@@ -101,6 +165,7 @@ impl App {
             return;
         }
         launcher.refreshing = true;
+        launcher.set_refresh_indicator.set(true);
         let load = launcher.model.begin_project_load();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -115,12 +180,16 @@ impl App {
     ) {
         if let Screen::Launcher(launcher) = &mut self.screen {
             launcher.refreshing = false;
+            launcher.set_refresh_indicator.set(false);
             if std::mem::take(&mut launcher.refresh_queued) {
                 self.refresh_catalog();
                 return;
             }
             match launcher.model.finish_project_load(load, result) {
-                Ok(true) => self.cancel_pressed_project(),
+                Ok(true) => {
+                    launcher.set_content.set(launcher_content(&launcher.model));
+                    self.cancel_pressed_project();
+                }
                 Err(error) => tracing::warn!(%error, "Could not refresh the project catalog"),
                 _ => {}
             }

@@ -118,37 +118,53 @@ impl nori_ui::Theme for Theme {
                 // libadwaita's menu and popover stylesheet metrics.
                 style.radius = 15.0;
                 style.row_radius = 9.0;
-                style.padding = 8.0;
+                style.padding = 6.0;
                 style.border = Color::<f32>::BLACK.alpha_multiply(0.05);
+                style.row_height = 34.0;
+                style.gap = 12.0;
+                style.minimum_width = 120.0;
+                style.max_content_height = 400.0;
+                style.placement = nori_theme::DropdownPlacement::BelowCenter;
+                style.indicator = nori_theme::DropdownIndicator::AfterLabel;
+                style.arrow_width = 24.0;
+                style.opening_scale = 1.0;
+                style.motion.duration = std::time::Duration::ZERO;
+                style.exit.duration = std::time::Duration::ZERO;
             }
-            Style::Fluent => {}
+            Style::Fluent => {
+                style.radius = 8.0;
+                style.placement = nori_theme::DropdownPlacement::BelowStart;
+                style.minimum_width = 96.0;
+                style.indicator = nori_theme::DropdownIndicator::Leading;
+            }
             Style::MaterialExpressive => {
                 style.surface = self.colors.card_bg;
                 style.foreground = self.colors.card_fg;
                 style.border = Color::TRANSPARENT;
+                style.radius = 4.0;
                 style.padding = 8.0;
                 style.row_height = 48.0;
+                style.gap = 0.0;
+                style.placement = nori_theme::DropdownPlacement::BelowStart;
+                style.match_trigger_width = true;
+                style.minimum_width = 112.0;
                 style.opening_scale = 0.8;
                 style.motion = self.button_appearance.spatial_timing;
                 style.exit = self.button_appearance.timing;
             }
-            Style::LiquidGlass => {
-                style.radius = 18.0;
-                style.row_radius = 10.0;
+            Style::MacOs => {
+                style.radius = 8.0;
+                style.row_radius = 5.0;
                 style.padding = 6.0;
-                style.surface = self.colors.window_bg;
-                style.border = self.colors.window_fg.alpha_multiply(0.12);
+                style.surface = self.colors.view_bg;
+                style.border = self.colors.headerbar_border;
+                style.row_height = 24.0;
+                style.placement = nori_theme::DropdownPlacement::AlignSelection;
+                style.indicator = nori_theme::DropdownIndicator::Leading;
+                style.minimum_width = 96.0;
             }
         }
         style
-    }
-
-    fn glass_style(&self) -> Option<nori_theme::GlassStyle> {
-        (self.style == Style::LiquidGlass).then_some(nori_theme::GlassStyle {
-            blur: 16.0,
-            refraction: 1.5,
-            tint: self.colors.window_bg.alpha_multiply(0.72),
-        })
     }
 
     fn scroll_behavior(&self) -> nori_theme::ScrollBehavior {
@@ -164,6 +180,25 @@ impl nori_ui::Theme for Theme {
             .draw_scroll_effect(painter, effect, self.palette());
     }
 
+    fn scrollbar_layout(&self) -> nori_theme::ScrollbarLayout {
+        if self.style == Style::MaterialExpressive {
+            // AndroidX Compose Material3 InteractiveScrollbarDefaults.
+            nori_theme::ScrollbarLayout {
+                thickness: [8.0; 2],
+                edge_inset: [2.0; 2],
+                end_inset: 2.0,
+                min_thumb: 24.0,
+                max_thumb_fraction: 0.9,
+                fade: Some(nori_theme::ScrollbarFade {
+                    delay: std::time::Duration::from_millis(400),
+                    duration: std::time::Duration::from_millis(250),
+                }),
+            }
+        } else {
+            nori_theme::ScrollbarLayout::OVERLAY
+        }
+    }
+
     fn scrollbar_style(&self, expansion: f32, active: bool) -> nori_theme::ScrollbarStyle {
         let mut style = nori_theme::ScrollbarStyle::overlay(
             self.colors.view_fg,
@@ -175,11 +210,13 @@ impl nori_ui::Theme for Theme {
             style.radius = Some(2.0);
             style.outline = Color::TRANSPARENT;
         } else if self.style == Style::MaterialExpressive {
-            style.track = self.colors.view_fg.alpha_multiply(expansion * 0.08);
-            style.thumb = self
-                .colors
-                .view_fg
-                .alpha_multiply(if active { 0.68 } else { 0.38 });
+            style.track = Color::TRANSPARENT;
+            let opacity = if active {
+                0.95
+            } else {
+                0.70 + 0.10 * expansion
+            };
+            style.thumb = self.colors.scrollbar_outline.alpha_multiply(opacity);
             style.outline = Color::TRANSPARENT;
         }
         style
@@ -187,6 +224,17 @@ impl nori_ui::Theme for Theme {
 
     fn switch_style(&self, state: nori_theme::ButtonState) -> nori_theme::SwitchStyle {
         let mut style = nori_theme::SwitchStyle::from_palette(self.palette(), state);
+        if self.style == Style::MacOs {
+            style.thumb = Color::WHITE;
+            style.thumb_size = 14.0;
+            style.padding = 2.0;
+            style.track = if state.selected {
+                self.colors.accent_bg
+            } else {
+                self.colors.window_fg.alpha_multiply(0.22)
+            };
+            return style;
+        }
         if self.style != Style::Adwaita {
             return style;
         }

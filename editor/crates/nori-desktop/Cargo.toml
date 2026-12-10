@@ -7,3 +7,6 @@ license = "GPL-3.0-or-later"
 [dependencies]
 panko-geometry.workspace = true
 winit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true

@@ -486,7 +486,7 @@ impl App {
             Command::ConfirmDeleteProject(entry) => {
                 launcher::delete_project(&entry)?;
                 if let Screen::Launcher(launcher) = &mut self.screen {
-                    launcher.model.set_catalog(launcher::local_catalog()?);
+                    launcher.set_catalog(launcher::local_catalog()?);
                 }
                 self.refresh_catalog();
             }

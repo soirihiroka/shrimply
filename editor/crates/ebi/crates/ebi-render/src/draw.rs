@@ -239,7 +239,11 @@ pub(crate) enum Command {
         hit: Arc<crate::Hit>,
     },
     Draw(Box<Primitive>),
-    Mesh(Box<(render::Geometry, math::mesh_shader::Mesh)>, Rect, Arc<crate::Hit>),
+    Mesh(
+        Box<(render::Geometry, math::mesh_shader::Mesh)>,
+        Rect,
+        Arc<crate::Hit>,
+    ),
     Layer {
         depth: bool,
         commands: Vec<Command>,
@@ -453,7 +457,8 @@ impl Command {
                 }
                 Self::Mesh(draw, _, hit) => {
                     let (geometry, mesh) = draw.as_ref();
-                    hit.bytes() + geometry.retained_bytes()
+                    hit.bytes()
+                        + geometry.retained_bytes()
                         + std::mem::size_of_val(mesh.vertices.as_slice())
                         + std::mem::size_of_val(mesh.normals.as_slice())
                         + std::mem::size_of_val(mesh.indices.as_slice())
@@ -688,7 +693,7 @@ impl Drawing<'_> {
     ) -> Primitive {
         Primitive {
             geometry: render::Geometry {
-                mesh: Mesh::new(),
+                mesh: Arc::default(),
                 depth: context.depth,
                 normal: context.normal,
                 transform: context.transform,
@@ -747,7 +752,7 @@ impl Drawing<'_> {
             }
             mesh
         };
-        draw.geometry.mesh = mesh;
+        draw.geometry.mesh = mesh.into();
         if !draw.geometry.mesh.indices.is_empty() {
             let work = draw
                 .surface
@@ -906,7 +911,10 @@ impl Drawing<'_> {
         let [x, y, width, height] = ebi_core::scrolling::viewport(element)?;
         let mut context = context.clone();
         context.ancestors.pop();
-        let hit = context.hit(element, rect([x, y, width, height].map(|value| value as f32)));
+        let hit = context.hit(
+            element,
+            rect([x, y, width, height].map(|value| value as f32)),
+        );
         context.transform *=
             Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
         for mesh in scene.shader_meshes()? {
@@ -947,8 +955,11 @@ impl Drawing<'_> {
                 .path_primitive(&context, bounds, brush, 1., None)
                 .geometry;
             geometry.normal = mesh.lit.then_some([0.; 3]);
-            self.commands
-                .push(Command::Mesh(Box::new((geometry, mesh)), viewport, hit.clone()));
+            self.commands.push(Command::Mesh(
+                Box::new((geometry, mesh)),
+                viewport,
+                hit.clone(),
+            ));
         }
         Ok(())
     }
@@ -1007,9 +1018,10 @@ impl Drawing<'_> {
                         &mut self.work,
                     )?;
                     if !mesh.indices.is_empty() {
-                        draw.geometry.mesh.vertices =
-                            mesh.vertices.iter().map(|&[x, y, _]| [x, y]).collect();
-                        draw.geometry.mesh.indices = mesh.indices;
+                        draw.geometry.mesh = Arc::new(Mesh {
+                            vertices: mesh.vertices.iter().map(|&[x, y, _]| [x, y]).collect(),
+                            indices: mesh.indices,
+                        });
                         draw.stroke_hit = true;
                         draw.face = Some(Arc::new(math::spatial::Face {
                             positions: mesh
@@ -1046,13 +1058,15 @@ impl Drawing<'_> {
                         opacity,
                         Some(context.hit(element, bounds)),
                     );
-                    draw.geometry.mesh.vertices = points
-                        .iter()
-                        .map(|point| point.values.map(|p| p as f32))
-                        .collect();
-                    draw.geometry.mesh.indices = (1..points.len() as u32 - 1)
-                        .flat_map(|i| [0, i, i + 1])
-                        .collect();
+                    draw.geometry.mesh = Arc::new(Mesh {
+                        vertices: points
+                            .iter()
+                            .map(|point| point.values.map(|p| p as f32))
+                            .collect(),
+                        indices: (1..points.len() as u32 - 1)
+                            .flat_map(|i| [0, i, i + 1])
+                            .collect(),
+                    });
                     self.charge(draw.geometry.mesh.indices.len())?;
                     draw.face = Some(face.clone());
                     self.commands.push(Command::Draw(Box::new(draw)));
@@ -1086,7 +1100,7 @@ impl Drawing<'_> {
                             opacity,
                             Some(context.hit(element, bounds)),
                         );
-                        draw.geometry.mesh = mesh;
+                        draw.geometry.mesh = mesh.into();
                         draw.stroke_hit = true;
                         self.commands.push(Command::Draw(Box::new(draw)));
                     }
@@ -1475,11 +1489,11 @@ impl Drawing<'_> {
         self.charge(6)?;
         self.commands.push(Command::Draw(Box::new(Primitive {
             geometry: render::Geometry {
-                mesh: Mesh {
+                mesh: Arc::new(Mesh {
                     // Keep the fitted bounds for UVs, but rasterize only the visible quad.
                     vertices: corners(quad).map(|p| p.to_array()).to_vec(),
                     indices: vec![0, 1, 2, 2, 3, 0],
-                },
+                }),
                 depth: None,
                 normal: None,
                 transform,

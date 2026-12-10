@@ -5005,6 +5005,7 @@ dependencies = [
 name = "nori-desktop"
 version = "0.1.0"
 dependencies = [
+ "objc2-app-kit 0.3.2",
  "panko-geometry",
  "winit",
 ]

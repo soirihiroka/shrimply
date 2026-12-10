@@ -31,6 +31,7 @@ pub enum ScrollInput {
 pub struct Frame {
     pub scrollbar: Option<Scrollbar>,
     pub animating: bool,
+    pub opacity: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +45,9 @@ pub struct Lifecycle {
     resize: Transition,
     scroll: ScrollState,
     drag: Option<DragState>,
+    last_value: Option<f64>,
+    fade_at: Option<Instant>,
+    was_over: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -67,12 +71,51 @@ struct DragState {
 
 impl Lifecycle {
     pub fn frame(&mut self, scrollbar: Option<Scrollbar>, pointer: Option<Vec2>) -> Frame {
+        let over = self.drag.is_some() || scrollbar.is_some_and(|bar| hovered(bar, pointer));
+        let mut fading = false;
+        let opacity = if let Some((bar, fade)) =
+            scrollbar.and_then(|bar| bar.layout.fade.map(|fade| (bar, fade)))
+        {
+            let now = Instant::now();
+            let moved = self
+                .last_value
+                .replace(bar.value)
+                .is_some_and(|value| value != bar.value);
+            if over || self.was_over || moved {
+                self.fade_at = Some(now + fade.delay);
+            }
+            self.was_over = over;
+            self.fade_at.map_or(0.0, |start| {
+                let elapsed = now.saturating_duration_since(start);
+                if elapsed.is_zero() {
+                    return 1.0;
+                }
+                let progress = elapsed.as_secs_f32() / fade.duration.as_secs_f32();
+                fading = progress < 1.0;
+                if fading {
+                    1.0 - panko_interpolation::cubic_bezier(progress, 0.4, 0.0, 0.2, 1.0)
+                } else {
+                    self.fade_at = None;
+                    0.0
+                }
+            })
+        } else {
+            self.fade_at = None;
+            self.last_value = None;
+            self.was_over = false;
+            1.0
+        };
         let (scrollbar, resizing) =
             update_resize(&mut self.resize, scrollbar, pointer, self.drag.is_some());
         Frame {
             scrollbar,
-            animating: resizing,
+            animating: resizing || fading,
+            opacity,
         }
+    }
+
+    pub fn fade_deadline(&self) -> Option<Instant> {
+        self.fade_at.filter(|_| !self.was_over)
     }
 
     pub fn begin(
@@ -328,7 +371,11 @@ pub fn action(scrollbar: Scrollbar, pointer: Vec2) -> Action {
     let Some(metrics) = scrollbar::metrics(scrollbar) else {
         return Action::None;
     };
-    if metrics.thumb.contains(pointer) {
+    let pointer_on_thumb = match scrollbar.axis {
+        Axis::Horizontal => (metrics.thumb.left()..=metrics.thumb.right()).contains(&pointer.x),
+        Axis::Vertical => (metrics.thumb.top()..=metrics.thumb.bottom()).contains(&pointer.y),
+    };
+    if metrics.thumb.contains(pointer) || (scrollbar.layout.fade.is_some() && pointer_on_thumb) {
         return Action::Drag { target: None };
     }
 
@@ -403,7 +450,8 @@ fn animation_value(state: &mut ScrollState) -> Option<(f64, bool)> {
 }
 
 fn hit_rect(scrollbar: Scrollbar) -> Rect {
-    let hit_size = scrollbar::HOVER_HIT_SIZE;
+    let hit_size = scrollbar::HOVER_HIT_SIZE
+        .max(scrollbar.layout.thickness[1] + scrollbar.layout.edge_inset[1]);
     match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(
             scrollbar.bounds.left(),

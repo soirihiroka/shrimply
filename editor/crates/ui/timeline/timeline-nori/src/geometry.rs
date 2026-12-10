@@ -38,6 +38,7 @@ pub fn vertical_scrollbar(
 
     Some(Scrollbar {
         axis: Axis::Vertical,
+        layout: Default::default(),
         bounds: scrollbar_bounds(timeline_width(width, view), height, view),
         content_length: track_content_height,
         viewport_length: visible_height,
@@ -58,6 +59,7 @@ pub fn horizontal_scrollbar(
     let visible_seconds = timeline_width * view.seconds_per_pixel;
     Scrollbar {
         axis: Axis::Horizontal,
+        layout: Default::default(),
         bounds: scrollbar_bounds(timeline_width, height, view),
         content_length: duration_seconds.max(visible_seconds) + visible_seconds * 2.0,
         viewport_length: visible_seconds,

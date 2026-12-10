@@ -11,7 +11,7 @@ use std::time::Duration;
 pub struct Modal {
     size: Vec2,
     margin: f32,
-    dim: f32,
+    dim: Option<f32>,
     background: Option<Color>,
     elapsed: Option<Duration>,
     exit_elapsed: Option<Duration>,
@@ -22,7 +22,7 @@ impl Modal {
         Self {
             size,
             margin: 0.0,
-            dim: 0.38,
+            dim: None,
             background: None,
             elapsed: None,
             exit_elapsed: None,
@@ -35,7 +35,7 @@ impl Modal {
     }
 
     pub fn dim(mut self, opacity: f32) -> Self {
-        self.dim = opacity.clamp(0.0, 1.0);
+        self.dim = Some(opacity.clamp(0.0, 1.0));
         self
     }
 
@@ -103,7 +103,7 @@ impl Modal {
         frame.painter.rect_filled(
             parent,
             0.0,
-            Color::<f32>::BLACK.alpha_multiply(self.dim * opacity),
+            Color::<f32>::BLACK.alpha_multiply(self.dim.unwrap_or(style.scrim_opacity) * opacity),
         );
         let palette = frame.theme.palette();
         let canvas = frame.painter.canvas();
@@ -173,20 +173,21 @@ impl Modal {
                     shadow.alpha_multiply(0.05),
                 );
             }
-            frame.overlay_surface(
-                shell,
-                palette.corner_radius,
-                self.background.unwrap_or(palette.dialog),
-                opacity == 1.0,
-            );
+            if let Some(background) = self.background {
+                frame
+                    .painter
+                    .rect_filled(shell, palette.corner_radius, background);
+            } else {
+                frame.overlay_surface(shell, palette.corner_radius, palette.dialog);
+            }
+            canvas.clip_rect(ika_rect(shell), Corners::Round(palette.corner_radius));
+            draw(frame, surface);
             frame.painter.rect_stroke(
                 shell.outset(Vec2::splat(-0.5)),
                 palette.corner_radius,
                 crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
                 crate::canvas::StrokeKind::Inside,
             );
-            canvas.clip_rect(ika_rect(shell), Corners::Round(palette.corner_radius));
-            draw(frame, surface);
         });
         if opacity < 1.0 {
             canvas.restore();

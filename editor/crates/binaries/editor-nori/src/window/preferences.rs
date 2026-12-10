@@ -55,7 +55,7 @@ impl Preferences {
         match style {
             Style::Adwaita => &self.adwaita,
             Style::Fluent => &self.fluent,
-            Style::MaterialExpressive | Style::LiquidGlass => &self.material,
+            Style::MaterialExpressive | Style::MacOs => &self.material,
         }
     }
 

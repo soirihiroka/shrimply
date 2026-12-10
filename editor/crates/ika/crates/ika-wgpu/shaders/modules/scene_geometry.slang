@@ -83,17 +83,30 @@ float geometry_opacity(float2 position, uint draw_index) {
     for (uint i = draw.clips.x; i < draw.clips.y; i++) {
         let clip = clips[i];
         let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
-        if (any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
-            discard;
-        }
         let radius = clip.x_axis.w;
         if (radius > 0.0) {
             let pixels_per_local = clip.y_axis.w;
-            let edge = box_edge(local, clip.bounds, radius, pixels_per_local < 0.0);
-            opacity *= saturate(0.5 - edge * abs(pixels_per_local));
+            let continuous = pixels_per_local < 0.0;
+            let edge = box_edge(local, clip.bounds, radius, continuous);
+            let dx = float2(clip.x_axis.x, clip.y_axis.x);
+            let dy = float2(clip.x_axis.y, clip.y_axis.y);
+            let x2 = dot(dx, dx);
+            let y2 = dot(dy, dy);
+            let isotropic = abs(x2 - y2) + abs(dot(dx, dy)) < max(x2, y2) * 1e-3;
+            float coverage_scale = abs(pixels_per_local);
+            if (!isotropic && abs(edge) * coverage_scale < 1.0) {
+                // Finite differences measure the edge in device pixels without
+                // derivatives across fragments from different clip chains.
+                let ex = box_edge(local + dx * 0.25, clip.bounds, radius, continuous) - edge;
+                let ey = box_edge(local + dy * 0.25, clip.bounds, radius, continuous) - edge;
+                coverage_scale = 0.25 / max(length(float2(ex, ey)), 1e-5);
+            }
+            opacity *= saturate(0.5 - edge * coverage_scale);
             if (opacity <= 0.0) {
                 discard;
             }
+        } else if (any(local < clip.bounds.xy) || any(local > clip.bounds.zw)) {
+            discard;
         }
     }
     return opacity;

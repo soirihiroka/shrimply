@@ -1,6 +1,6 @@
 use super::math::{FAST_EFFECTS, FAST_SPATIAL};
 use super::{ButtonAppearance, PlatformPalette, Timing, Typography};
-use ika_fonts::typography::{FontStack, TextStyle};
+use ika_fonts::typography::{FontStack, FontWeight, HeadingLevel, TextStyle};
 use panko::{Color, perceptual::material::Expressive};
 use panko_interpolation::ease_out_cubic;
 use std::{cell::Cell, sync::LazyLock, time::Duration};
@@ -177,46 +177,64 @@ fn interface_font(preferred: &str) -> TextStyle {
     )
 }
 
-pub(super) struct LiquidGlass;
+pub(super) struct MacOs;
 
-impl ThemeStyle for LiquidGlass {
+impl ThemeStyle for MacOs {
     fn typography(&self) -> Typography {
-        Typography::default()
+        static STYLE: LazyLock<Typography> = LazyLock::new(|| {
+            // Apple HIG macOS text styles. The platform supplies SF Pro where available.
+            let body = interface_font("SF Pro Text").size(13.0);
+            [
+                (HeadingLevel::H1, 26.0),
+                (HeadingLevel::H2, 22.0),
+                (HeadingLevel::H3, 17.0),
+                (HeadingLevel::H4, 15.0),
+                (HeadingLevel::H5, 13.0),
+                (HeadingLevel::H6, 13.0),
+            ]
+            .into_iter()
+            .fold(
+                Typography::new(body.clone())
+                    .label(body.clone())
+                    .supporting(body.clone().size(11.0)),
+                |typography, (level, size)| {
+                    typography.heading(level, body.clone().size(size).weight(FontWeight::Semibold))
+                },
+            )
+        });
+        STYLE.clone()
     }
 
     fn palette(&self, dark: bool, _: Option<Color<u8>>) -> Option<PlatformPalette> {
         let color = |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
-        let foreground = color(0x19202b, 0xf0f4fc);
+        let foreground = color(0x1e1e1e, 0xf3f3f3);
         Some(PlatformPalette {
-            window_bg: color(0xe9eef5, 0x1a202b),
+            window_bg: color(0xf2f2f2, 0x222222),
             window_fg: foreground,
-            view_bg: color(0xf4f7fb, 0x222b39),
+            view_bg: color(0xffffff, 0x202020),
             view_fg: foreground,
-            alternate_bg: color(0xe1e8f2, 0x263446),
-            button_bg: color(0xd7e4f3, 0x354760),
+            alternate_bg: color(0xececec, 0x292929),
+            button_bg: color(0xffffff, 0x414141),
             button_fg: foreground,
-            border: color(0xb6c4d4, 0x57718d),
-            accent_bg: color(0x1766d5, 0x73baff),
-            accent_fg: color(0xffffff, 0x121b28),
+            border: color(0xd5d5d5, 0x555555),
+            accent_bg: color(0x1a60d9, 0x2467ce),
+            accent_fg: color(0xffffff, 0xffffff),
         })
     }
 
     fn button(&self) -> ButtonAppearance {
         ButtonAppearance {
-            radius: 14.0,
-            timing: FAST_EFFECTS,
-            spatial_timing: FAST_SPATIAL,
-            pressed_scale: 0.96,
+            radius: 6.0,
             ..ButtonAppearance::default()
         }
     }
 
     fn shell(&self) -> SurfaceShapes {
         SurfaceShapes {
-            corner_radius: 24.0,
-            window_radius: 20.0,
-            list_radius: 13.0,
-            bordered_surfaces: false,
+            corner_radius: 10.0,
+            window_radius: 12.0,
+            list_radius: 8.0,
+            bordered_surfaces: true,
             tonal_buttons: false,
         }
     }

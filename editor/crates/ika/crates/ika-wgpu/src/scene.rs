@@ -1169,10 +1169,9 @@ impl GpuRenderer {
                     {
                         image
                     } else {
-                        const TILE_PIXEL_BUDGET: usize = 16_777_216;
                         let area = (size[0] as usize).saturating_mul(size[1] as usize);
                         frame.tile_pixels = frame.tile_pixels.saturating_add(area);
-                        if frame.tile_pixels > TILE_PIXEL_BUDGET {
+                        if frame.tile_pixels > TileSampling::FRAME_PIXEL_LIMIT {
                             return Err(
                                 "Ika vector tiles exceed the 16-megapixel frame budget".into()
                             );
@@ -1183,8 +1182,10 @@ impl GpuRenderer {
                         };
                         let (pass, mut view) =
                             self.collect_layer(commands, tile, false, None, frame, encoder)?;
-                        let retain =
-                            sampling == TileSampling::CachedResolve4x && area <= 256 * 1024;
+                        let retain = matches!(
+                            sampling,
+                            TileSampling::CachedResolve4x | TileSampling::CachedMask4x
+                        ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
                         if retain {
                             view = texture_2d(
                                 &self.device,
@@ -1216,7 +1217,11 @@ impl GpuRenderer {
                         frame.tiles.insert(key, image.clone());
                         image
                     };
-                    let mode = if sampling.scale() == 4 { 6 } else { 2 };
+                    let mode = match sampling {
+                        TileSampling::CachedMask4x => 7,
+                        TileSampling::Resolve4x | TileSampling::CachedResolve4x => 6,
+                        TileSampling::Repeat | TileSampling::Resolve2x => 2,
+                    };
                     let indices = frame.push(geometry, None, region, mode, uv)?;
                     append_draw(draws, indices, image, Coverage::Translucent);
                 }

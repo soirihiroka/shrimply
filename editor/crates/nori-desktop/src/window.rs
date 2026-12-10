@@ -94,6 +94,15 @@ impl WindowBuilder {
             .with_visible(false)
             .with_transparent(self.transparent)
             .with_inner_size(self.size);
+        #[cfg(target_os = "macos")]
+        if self.resize_border.is_some() {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_decorations(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true);
+        }
         if let Some(minimum) = self.minimum {
             attributes = attributes.with_min_inner_size(minimum);
         }
@@ -153,6 +162,21 @@ impl DesktopWindow {
             let _ = self.native.request_inner_size(outer(self.size));
         }
         self.native.set_visible(true);
+    }
+
+    /// Width occupied by native titlebar controls over the content, in logical units.
+    pub fn native_caption_inset(&self) -> Option<f32> {
+        #[cfg(target_os = "macos")]
+        {
+            self.resize_border?;
+            Some(if self.native.fullscreen().is_some() {
+                0.0
+            } else {
+                macos_caption_inset(&self.native).unwrap_or_default()
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     pub fn inset(&self) -> f32 {
@@ -230,4 +254,33 @@ impl DesktopWindow {
             let _ = self.native.drag_window();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_caption_inset(window: &Window) -> Option<f32> {
+    use objc2_app_kit::{NSView, NSWindowButton};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // Winit lends the AppKit content view for the lifetime of the native window.
+    // Nori calls this from the window event thread.
+    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+    let window = view.window()?;
+    let right = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ]
+    .into_iter()
+    .filter_map(|kind| window.standardWindowButton(kind))
+    .filter(|button| !button.isHidden())
+    .map(|button| {
+        let frame = view.convertRect_fromView(button.bounds(), Some(&button));
+        (frame.origin.x + frame.size.width) as f32
+    })
+    .fold(0.0, f32::max);
+    Some(right)
 }

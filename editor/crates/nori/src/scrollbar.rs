@@ -1,12 +1,12 @@
 use crate::animation::{Instant, Timing, Transition, ease_out_cubic};
 use std::time::Duration;
 
-use super::{Color, END_MARGIN, IDLE_MARGIN, IDLE_THICKNESS, MIN_THUMB, Rect, rounded_rect};
+use super::{Color, Rect, rounded_rect};
 use ika::draw::RoundedRect;
+pub use nori_theme::ScrollbarLayout;
 
-const SCROLLBAR_HOVER_EDGE_MARGIN: f32 = 8.0;
-const SCROLLBAR_THICKNESS: f32 = 8.0;
-pub const HOVER_HIT_SIZE: f32 = SCROLLBAR_HOVER_EDGE_MARGIN + SCROLLBAR_THICKNESS;
+pub const HOVER_HIT_SIZE: f32 =
+    ScrollbarLayout::OVERLAY.edge_inset[1] + ScrollbarLayout::OVERLAY.thickness[1];
 const SCROLLBAR_THUMB_HOVER_ALPHA: f32 = 0.40;
 const SCROLLBAR_THUMB_ACTIVE_ALPHA: f32 = 0.60;
 const SCROLL_TIMING: Timing = Timing {
@@ -39,6 +39,7 @@ pub struct Scrollbar {
     pub color: Color,
     pub outline_color: Color,
     pub state: ScrollbarState,
+    pub layout: ScrollbarLayout,
 }
 
 #[derive(Clone, Copy)]
@@ -188,9 +189,10 @@ pub fn metrics(scrollbar: Scrollbar) -> Option<ScrollbarMetrics> {
         } else {
             0.0
         },
-        MIN_THUMB,
+        scrollbar.layout.min_thumb,
+        scrollbar.layout.max_thumb_fraction,
     );
-    let thickness = scrollbar_thickness(scrollbar.state);
+    let thickness = scrollbar_thickness(scrollbar);
     let thumb = match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(
             track.left() + thumb_offset as f32,
@@ -253,14 +255,12 @@ pub fn draw_with_style(
     if !style.track.is_transparent() {
         shape(rounded_rect(
             metrics.track,
-            style.radius.unwrap_or(SCROLLBAR_THICKNESS / 2.0),
+            style.radius.unwrap_or(scrollbar_thickness(scrollbar) / 2.0),
             style.track,
             None,
         ));
     }
-    let radius = style
-        .radius
-        .unwrap_or(scrollbar_thickness(scrollbar.state) / 2.0);
+    let radius = style.radius.unwrap_or(scrollbar_thickness(scrollbar) / 2.0);
     shape(rounded_rect(metrics.thumb, radius, style.thumb, None));
     shape(rounded_rect(
         metrics.thumb,
@@ -275,30 +275,29 @@ pub fn animate_scroll(animation: ScrollAnimation) -> (f64, bool) {
 }
 
 fn scrollbar_track(scrollbar: Scrollbar) -> Rect {
-    let thickness = scrollbar_thickness(scrollbar.state);
-    let edge_margin = scrollbar_edge_margin(scrollbar.state);
+    let thickness = scrollbar_thickness(scrollbar);
+    let [idle, expanded] = scrollbar.layout.edge_inset;
+    let edge_margin = idle + (expanded - idle) * scrollbar.state.expansion.clamp(0.0, 1.0);
+    let end = scrollbar.layout.end_inset;
     match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(
-            scrollbar.bounds.left() + END_MARGIN,
+            scrollbar.bounds.left() + end,
             scrollbar.bounds.bottom() - edge_margin - thickness,
-            (scrollbar.bounds.width() - END_MARGIN * 2.0).max(0.0),
+            (scrollbar.bounds.width() - end * 2.0).max(0.0),
             thickness,
         ),
         Axis::Vertical => Rect::from_xywh(
             scrollbar.bounds.right() - edge_margin - thickness,
-            scrollbar.bounds.top() + END_MARGIN,
+            scrollbar.bounds.top() + end,
             thickness,
-            (scrollbar.bounds.height() - END_MARGIN * 2.0).max(0.0),
+            (scrollbar.bounds.height() - end * 2.0).max(0.0),
         ),
     }
 }
 
-fn scrollbar_thickness(state: ScrollbarState) -> f32 {
-    IDLE_THICKNESS + (SCROLLBAR_THICKNESS - IDLE_THICKNESS) * state.expansion.clamp(0.0, 1.0)
-}
-
-fn scrollbar_edge_margin(state: ScrollbarState) -> f32 {
-    IDLE_MARGIN + (SCROLLBAR_HOVER_EDGE_MARGIN - IDLE_MARGIN) * state.expansion.clamp(0.0, 1.0)
+fn scrollbar_thickness(scrollbar: Scrollbar) -> f32 {
+    let [idle, expanded] = scrollbar.layout.thickness;
+    idle + (expanded - idle) * scrollbar.state.expansion.clamp(0.0, 1.0)
 }
 
 fn scrollbar_thumb_alpha(state: ScrollbarState) -> f32 {

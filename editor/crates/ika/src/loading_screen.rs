@@ -42,8 +42,8 @@ pub fn render(
         let mut work = TESSELLATION_WORK_BUDGET;
         let mesh = draw::tessellate(&path, None, FillRule::NonZero, 0.25, &mut work)?;
         let [r, g, b, a] = foreground.to_srgba();
-        let geometry = |mesh, bounds, transform, opacity| Geometry {
-            mesh,
+        let geometry = |mesh: ika_2d::Mesh, bounds, transform, opacity| Geometry {
+            mesh: mesh.into(),
             depth: None,
             normal: None,
             transform,

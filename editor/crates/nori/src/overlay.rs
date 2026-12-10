@@ -4,14 +4,14 @@
 // 9px along-axis margins and a 40px minimum thumb (CSS pixels at 96 DPI).
 // https://github.com/GNOME/libadwaita/blob/main/src/stylesheet/widgets/_scrolling.scss
 pub const CSS_PIXEL_PT: f64 = 3. / 4.;
-pub const THICKNESS: f64 = super::IDLE_THICKNESS as f64 * CSS_PIXEL_PT;
-const CROSS_MARGIN: f64 = super::IDLE_MARGIN as f64 * CSS_PIXEL_PT;
-const END_MARGIN: f64 = super::END_MARGIN as f64 * CSS_PIXEL_PT;
+pub const THICKNESS: f64 = nori_theme::ScrollbarLayout::OVERLAY.thickness[0] as f64 * CSS_PIXEL_PT;
+const CROSS_MARGIN: f64 = nori_theme::ScrollbarLayout::OVERLAY.edge_inset[0] as f64 * CSS_PIXEL_PT;
+const END_MARGIN: f64 = nori_theme::ScrollbarLayout::OVERLAY.end_inset as f64 * CSS_PIXEL_PT;
 pub const OUTLINE: f64 = CSS_PIXEL_PT;
 pub const THUMB_ALPHA: f32 = 0.20;
 pub const OUTLINE_ALPHA: f32 = 0.35;
 pub const GUTTER: f64 = 2. * CROSS_MARGIN + THICKNESS;
-const MIN_THUMB: f64 = super::MIN_THUMB * CSS_PIXEL_PT;
+const MIN_THUMB: f64 = nori_theme::ScrollbarLayout::OVERLAY.min_thumb * CSS_PIXEL_PT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scrollbar {
@@ -42,8 +42,14 @@ pub fn bars(
         if track_length == 0. || viewport[cross + 2] - viewport[cross] < GUTTER {
             continue;
         }
-        let (thumb_offset, thumb_length) =
-            super::thumb(track_length, length, range[axis], offset[axis], MIN_THUMB);
+        let (thumb_offset, thumb_length) = super::thumb(
+            track_length,
+            length,
+            range[axis],
+            offset[axis],
+            MIN_THUMB,
+            1.0,
+        );
         let thumb_start = start + thumb_offset;
         let mut track = viewport;
         track[axis] = start;

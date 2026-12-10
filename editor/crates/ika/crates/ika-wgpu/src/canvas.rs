@@ -62,6 +62,64 @@ impl Bitmap {
     }
 }
 
+/// An immutable fill mesh at a given device scale. The canvas still rasterizes
+/// the triangles with GPU coverage and applies the current transform and clip.
+pub struct PreparedFill {
+    mesh: Arc<Mesh>,
+    bounds: Rect,
+    work: usize,
+}
+
+impl PreparedFill {
+    pub fn new(path: &Path, rule: FillRule, scale: f32) -> Result<Self, String> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("Ika fill scale must be finite and positive".into());
+        }
+        let mut work = MAX_PATH_WORK;
+        let mesh = draw::tessellate_path(path, None, rule, PATH_TOLERANCE_PX / scale, &mut work)?;
+        let bounds = mesh_bounds(&mesh);
+        Ok(Self {
+            mesh: Arc::new(mesh),
+            bounds,
+            work: MAX_PATH_WORK - work,
+        })
+    }
+
+    /// Record a small fill for antialiased composition on the destination GPU.
+    pub fn coverage_tile(&self, scale: f32) -> Option<(Rect, VectorTile)> {
+        const SUBPIXELS: u32 = TileSampling::CachedMask4x.scale();
+        let min = Vec2::new(self.bounds.min.x, self.bounds.min.y) * scale;
+        let max = Vec2::new(self.bounds.max.x, self.bounds.max.y) * scale;
+        let origin = min.floor() - Vec2::ONE;
+        let extent = max.ceil() + Vec2::ONE - origin;
+        if self.mesh.indices.is_empty() || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let size = extent
+            .to_array()
+            .map(|side| (side as u32).saturating_mul(SUBPIXELS));
+        let max_axis = wgpu::Limits::downlevel_defaults().max_texture_dimension_2d;
+        if size.contains(&0)
+            || size[0].max(size[1]) > max_axis
+            || size[0] as usize * size[1] as usize > TileSampling::CACHE_PIXEL_LIMIT
+        {
+            return None;
+        }
+        let transform = Affine2::from_scale_angle_translation(
+            Vec2::splat(scale * SUBPIXELS as f32),
+            0.0,
+            -origin * SUBPIXELS as f32,
+        );
+        let tile = Canvas::for_scene(size, transform, Arc::default(), self.work);
+        tile.fill_prepared(self, Color::WHITE);
+        let bounds = Rect::new(
+            (origin / scale).to_array().into(),
+            ((origin + extent) / scale).to_array().into(),
+        );
+        Some((bounds, tile.into_tile()))
+    }
+}
+
 /// A repeating single-channel coverage map for a tinted path.
 #[derive(Clone)]
 pub struct AlphaPattern {
@@ -331,6 +389,7 @@ struct Recording {
     items: Vec<Item>,
     error: Option<String>,
     work: Option<usize>,
+    mask_pixels: usize,
 }
 
 impl Recording {
@@ -651,13 +710,41 @@ impl Canvas {
         self.path(path, color, rule, None);
     }
 
+    pub fn fill_prepared(&self, fill: &PreparedFill, color: Color) {
+        if fill.mesh.indices.is_empty() {
+            return;
+        }
+        let mut recording = self.recording.borrow_mut();
+        if !recording.charge(fill.work) {
+            return;
+        }
+        let state = &recording.state;
+        let geometry = Geometry {
+            mesh: Arc::clone(&fill.mesh),
+            bounds: fill.bounds,
+            transform: state.transform,
+            clips: Arc::clone(&state.clips),
+            depth: state.depth,
+            normal: state.normal,
+            brush: Brush::solid(color),
+            opacity: 1.0,
+        };
+        recording.items.push(Item::Geometry(geometry));
+    }
+
     /// Composite separate RGB coverage over a solid backdrop. The axis points toward
     /// the red subpixel in device space. Use ordinary coverage for translucent text.
-    pub fn fill_subpixel(&self, path: &Path, foreground: Color, background: Color, axis: Vec2) {
+    pub fn fill_subpixel(
+        &self,
+        fill: &PreparedFill,
+        foreground: Color,
+        background: Color,
+        axis: Vec2,
+    ) {
         use panko::LayerBlendMode;
         let scale = self.pixel_scale();
         if foreground.a != 1.0 || background.a != 1.0 || scale.min_element() <= 0.0 {
-            self.fill(path, foreground, FillRule::NonZero);
+            self.fill_prepared(fill, foreground);
             return;
         }
         for (index, (fg, bg)) in foreground
@@ -678,7 +765,7 @@ impl Canvas {
             rgb[index] = component;
             self.save_layer_with(1.0, LayerEffect::Blend(mode));
             self.translate(axis * ((1.0 - index as f32) / 3.0) / scale);
-            self.fill(path, Color::from(rgb), FillRule::NonZero);
+            self.fill_prepared(fill, Color::from(rgb));
             self.restore();
         }
     }
@@ -786,6 +873,29 @@ impl Canvas {
         }
     }
 
+    /// Draw a supersampled coverage tile with a color supplied at composition time.
+    pub fn tint_tile(&self, bounds: Rect, tile: &VectorTile, color: Color) -> bool {
+        let area = tile.0.size[0] as usize * tile.0.size[1] as usize;
+        {
+            let mut recording = self.recording.borrow_mut();
+            // Keep room for vector artwork in the same frame, including cold icons.
+            let pixels = recording.mask_pixels + area;
+            if pixels > TileSampling::FRAME_PIXEL_LIMIT / 2 {
+                return false;
+            }
+            recording.mask_pixels = pixels;
+        }
+        if !color.is_transparent() && self.record_tile(tile) {
+            self.draw_box(
+                bounds,
+                Corners::Round(0.0),
+                Brush::solid(color),
+                |geometry| Item::Tile(geometry, tile.clone(), None, TileSampling::CachedMask4x),
+            );
+        }
+        true
+    }
+
     fn record_tile(&self, tile: &VectorTile) -> bool {
         if let Some(error) = &tile.0.error {
             let _ = self
@@ -860,9 +970,64 @@ impl Canvas {
     }
 
     pub fn rect(&self, bounds: Rect, corners: Corners, color: Color) {
-        if !bounds.is_empty() {
-            self.fill(&draw::box_path(bounds, corners), color, FillRule::NonZero);
+        if !color.is_transparent() {
+            self.draw_box(bounds, corners, Brush::solid(color), Item::Geometry);
         }
+    }
+
+    fn draw_box(
+        &self,
+        bounds: Rect,
+        corners: Corners,
+        brush: Brush,
+        item: impl FnOnce(Geometry) -> Item,
+    ) {
+        if bounds.is_empty() {
+            return;
+        }
+        let mut recording = self.recording.borrow_mut();
+        let transform = recording.state.transform;
+        let determinant = transform.matrix2.determinant();
+        if !determinant.is_finite() || determinant == 0.0 || !recording.charge(6) {
+            return;
+        }
+        let mut clips = Arc::clone(&recording.state.clips);
+        let radius = match corners {
+            Corners::Round(radius) | Corners::Continuous(radius) => radius,
+        };
+        let quad = if radius > 0.0 {
+            let inverse = transform.inverse();
+            let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+            Arc::make_mut(&mut clips).push(Clip {
+                inverse,
+                bounds,
+                corners,
+            });
+            bounds.inflate(local_pixel.x, local_pixel.y)
+        } else {
+            bounds
+        };
+        let mesh = Arc::new(Mesh {
+            vertices: [
+                [quad.min.x, quad.min.y],
+                [quad.max.x, quad.min.y],
+                [quad.max.x, quad.max.y],
+                [quad.min.x, quad.max.y],
+            ]
+            .into(),
+            indices: vec![0, 1, 2, 2, 3, 0],
+        });
+        let geometry = Geometry {
+            mesh,
+            bounds,
+            transform,
+            clips,
+            depth: recording.state.depth,
+            normal: recording.state.normal,
+            brush,
+            opacity: 1.0,
+        };
+        recording.items.push(item(geometry));
     }
 
     pub fn rounded_rect(&self, shape: draw::RoundedRect) {
@@ -951,21 +1116,20 @@ impl Canvas {
     }
 
     pub fn material(&self, bounds: Rect, corners: Corners, material: Material<'static>) {
-        if !bounds.is_empty() {
-            self.draw(
-                &draw::box_path(bounds, corners),
-                FillRule::NonZero,
-                None,
-                Brush::solid(Color::WHITE),
-                |geometry| Item::Material(geometry, material),
-            );
-        }
+        self.draw_box(bounds, corners, Brush::solid(Color::WHITE), |geometry| {
+            Item::Material(geometry, material)
+        });
     }
 
-    pub fn mesh(&self, mesh: Mesh, brush: Brush, pattern: Option<AlphaPattern>) {
+    pub fn mesh(&self, mesh: impl Into<Arc<Mesh>>, brush: Brush, pattern: Option<AlphaPattern>) {
         let mut recording = self.recording.borrow_mut();
         let state = &recording.state;
-        let geometry = flat_geometry(mesh, brush, state.transform, Arc::clone(&state.clips));
+        let geometry = flat_geometry(
+            mesh.into(),
+            brush,
+            state.transform,
+            Arc::clone(&state.clips),
+        );
         recording.items.push(match pattern {
             Some(pattern) => Item::AlphaPattern(geometry, pattern),
             None => Item::Geometry(geometry),
@@ -999,8 +1163,12 @@ impl Canvas {
         match mesh {
             Ok(mesh) if mesh.indices.is_empty() => {}
             Ok(mesh) => {
-                let mut geometry =
-                    flat_geometry(mesh, brush, transform, Arc::clone(&recording.state.clips));
+                let mut geometry = flat_geometry(
+                    mesh.into(),
+                    brush,
+                    transform,
+                    Arc::clone(&recording.state.clips),
+                );
                 geometry.depth = recording.state.depth;
                 geometry.normal = recording.state.normal;
                 recording.items.push(item(geometry));
@@ -1122,13 +1290,13 @@ fn reads_backdrop(items: &[Item]) -> bool {
 }
 
 pub fn flat_geometry(
-    mesh: Mesh,
+    mesh: Arc<Mesh>,
     brush: Brush,
     transform: Affine2,
     clips: Arc<Vec<Clip>>,
 ) -> Geometry {
     Geometry {
-        bounds: Rect::from_points(mesh.vertices.iter().copied().map(ika_2d::Point::from)),
+        bounds: mesh_bounds(&mesh),
         mesh,
         depth: None,
         normal: None,
@@ -1137,6 +1305,10 @@ pub fn flat_geometry(
         brush,
         opacity: 1.,
     }
+}
+
+fn mesh_bounds(mesh: &Mesh) -> Rect {
+    Rect::from_points(mesh.vertices.iter().copied().map(ika_2d::Point::from))
 }
 
 fn gpu_color(color: Color) -> wgpu::Color {

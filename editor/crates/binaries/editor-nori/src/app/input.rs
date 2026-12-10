@@ -267,16 +267,29 @@ impl App {
             self.window().set_cursor(CursorIcon::AllScroll);
             return;
         }
-        if press
-            && self.dropdown.as_ref().is_some_and(|popup| {
-                popup.closed.is_none()
-                    && !popup
-                        .state
-                        .bounds
-                        .is_some_and(|bounds| bounds.contains(position))
-            })
+        let control_event = if press {
+            ControlEvent::Press(position)
+        } else {
+            ControlEvent::Release(position)
+        };
+        if let Some(popup) = self
+            .dropdown
+            .as_ref()
+            .filter(|popup| popup.closed.is_none())
         {
-            self.close_settings_dropdown();
+            if press
+                && !popup
+                    .state
+                    .bounds
+                    .is_some_and(|bounds| bounds.contains(position))
+            {
+                self.close_settings_dropdown();
+            } else if primary
+                && let Dispatch::Activate(action @ Action::DropdownOption(_)) =
+                    self.controls.dispatch(control_event)
+            {
+                self.activate(action, event_loop);
+            }
             return;
         }
         if primary
@@ -311,12 +324,7 @@ impl App {
             if press && self.text_press(position) {
                 return;
             }
-            let event = if press {
-                ControlEvent::Press(position)
-            } else {
-                ControlEvent::Release(position)
-            };
-            match self.controls.dispatch(event) {
+            match self.controls.dispatch(control_event) {
                 Dispatch::Activate(action) => {
                     self.activate(action, event_loop);
                     return;
@@ -481,7 +489,7 @@ impl App {
                 .state
                 .bounds
                 .is_some_and(|bounds| bounds.contains(position))
-                && popup.choices.len() > 3;
+                && popup.state.can_scroll(popup.choices.len());
         }
         if let Some(dialog) = &self.dialog {
             return dialog.settings_bar.is_some_and(|bar| {

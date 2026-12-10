@@ -763,6 +763,7 @@ fn font_scrollbar(
     let content_length = font_grid::content_height(width, item_count);
     (content_length > height).then_some(Scrollbar {
         axis: Axis::Vertical,
+        layout: Default::default(),
         bounds: shrimply_components_nori::Rect::from_xywh(0.0, 0.0, width, height),
         content_length: f64::from(content_length),
         viewport_length: f64::from(height),

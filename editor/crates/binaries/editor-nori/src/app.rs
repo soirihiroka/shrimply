@@ -2,7 +2,7 @@ mod commands;
 mod input;
 mod launcher_screen;
 
-pub(crate) use launcher_screen::LauncherScreen;
+pub(crate) use launcher_screen::{LauncherScreen, ProjectRow, SourceRow};
 pub(crate) mod settings;
 mod text_input;
 
@@ -445,7 +445,13 @@ pub fn run() -> Result<u8, String> {
                 .as_deref()
                 .and_then(Style::from_id)
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                Style::MacOs
+            } else {
+                Style::default()
+            }
+        });
     let environment = ThemeColors::environment();
     let saved_color = |key| {
         preferences::nori_appearance(&preferences, key)
@@ -484,7 +490,7 @@ pub fn run() -> Result<u8, String> {
                 path.clone().expect("editor project"),
             )))
         } else {
-            Screen::Launcher(Box::default())
+            Screen::Launcher(Box::new(LauncherScreen::new(&reactive)))
         },
         launcher_layout: Cell::new(None),
         path,
@@ -597,10 +603,11 @@ impl App {
     }
 
     pub(crate) fn launcher_layout(&self, size: Vec2) -> view::LauncherLayout {
-        let leading = !self
-            .window_buttons(self.appearance().style)
-            .leading
-            .is_empty();
+        let leading = self.window_host().native_caption_inset().is_some()
+            || !self
+                .window_buttons(self.appearance().style)
+                .leading
+                .is_empty();
         if let Some((cached_size, cached_leading, layout)) = self.launcher_layout.get()
             && size == cached_size
             && leading == cached_leading
@@ -770,6 +777,11 @@ impl App {
         }
         self.poll_waiters(false);
         let now = Instant::now();
+        let scrollbar_deadline = self
+            .dialog
+            .as_ref()
+            .and_then(|dialog| dialog.settings_slider.fade_deadline());
+        redraw |= scrollbar_deadline.is_some_and(|deadline| now >= deadline);
         if resize_deadline.map_or(redraw, |deadline| now >= deadline) {
             self.window().request_redraw();
         }
@@ -779,12 +791,12 @@ impl App {
         } else {
             IDLE_POLL
         };
-        let next = now + interval;
-        event_loop.set_control_flow(ControlFlow::WaitUntil(
-            resize_deadline
-                .filter(|deadline| *deadline > now)
-                .map_or(next, |deadline| next.min(deadline)),
-        ));
+        let next = [resize_deadline, scrollbar_deadline]
+            .into_iter()
+            .flatten()
+            .filter(|deadline| *deadline > now)
+            .fold(now + interval, Instant::min);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
     fn resize_deadline(&self) -> Option<Instant> {
@@ -847,7 +859,7 @@ impl ApplicationHandler<Event> for App {
             Screen::Launcher(launcher) => {
                 self.controls.focus(Some(Action::Search));
                 if let Ok(catalog) = launcher::local_catalog() {
-                    launcher.model.set_catalog(catalog);
+                    launcher.set_catalog(catalog);
                 }
                 self.refresh_catalog();
                 if let Some(path) = self.path.take() {

@@ -986,6 +986,7 @@ impl Editor {
             };
             let bar = Scrollbar {
                 axis,
+                layout: Default::default(),
                 bounds: Rect::from_xywh(0.0, 0.0, width, height),
                 content_length: f64::from(content[index]),
                 viewport_length: f64::from(viewport[index]),

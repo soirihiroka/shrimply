@@ -299,7 +299,7 @@ fn paths(
         if !mesh.indices.is_empty() {
             let bounds = paint.path.bounds();
             commands.push(IconDraw::Path(Box::new(Geometry {
-                mesh,
+                mesh: mesh.into(),
                 depth: None,
                 normal: None,
                 transform,

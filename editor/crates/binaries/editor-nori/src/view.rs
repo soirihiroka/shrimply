@@ -45,11 +45,6 @@ pub(crate) struct InputGeometry {
     pub transform: Affine2,
 }
 
-trait View {
-    type Context<'a>;
-    fn draw(&mut self, ui: &mut Ui<'_>, context: Self::Context<'_>);
-}
-
 pub fn body(size: Vec2) -> Rect {
     Rect::from_xywh(
         MARGIN,
@@ -99,7 +94,7 @@ pub fn draw(
         .as_ref()
         .expect("active Nori preferences")
         .buttons(theme.style);
-    let header_controls = Header::new(size, buttons, theme.style);
+    let header_controls = Header::new(size, buttons, theme.style, window.native_caption_inset());
     let (leading, trailing) = header_controls.insets();
     let divider_axis = app.divider_axis();
     app.controls.begin();
@@ -157,8 +152,9 @@ pub fn draw(
     match &mut app.screen {
         Screen::Launcher(model) => {
             let launcher_layout = launcher_layout.expect("launcher has layout");
-            model.draw(
+            launcher::draw(
                 &mut ui,
+                model,
                 launcher::Context {
                     layout: launcher_layout,
                     title: title_bounds.outset(vec2(-MARGIN, 0.0)),
@@ -177,7 +173,8 @@ pub fn draw(
                 theme.colors.window_fg,
             );
         }
-        Screen::Editor(editor) => editor.draw(
+        Screen::Editor(editor) => editor::draw(
+            editor,
             &mut ui,
             editor::Context {
                 size,
@@ -286,7 +283,12 @@ pub fn draw(
                     disabled: !choice.enabled,
                 });
             }
-            nori_ui::Dropdown::new(&choices, anchor)
+            let (trigger, arrow) = ui
+                .controls
+                .dropdown_anchor(popup.anchor)
+                .unwrap_or((anchor, anchor));
+            nori_ui::Dropdown::new(&choices, trigger)
+                .arrow_anchor(arrow)
                 .opening_elapsed(popup.opened.elapsed())
                 .exit_elapsed(popup.closed.map(|closed| closed.elapsed()))
                 .show(&mut ui, content_bounds, &mut popup.state);

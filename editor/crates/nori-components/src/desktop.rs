@@ -20,6 +20,7 @@ pub struct Controls<A> {
     buttons: HashMap<(usize, A), Animation>,
     switches: HashMap<(usize, A), (String, Transition)>,
     handlers: HashMap<A, Rc<dyn Fn()>>,
+    dropdown_anchors: HashMap<A, (Rect, Rect)>,
     hit_targets: Vec<Target<A>>,
     previous: Vec<Target<A>>,
     input: Dispatcher<A>,
@@ -37,6 +38,7 @@ impl<A> Default for Controls<A> {
             buttons: HashMap::new(),
             switches: HashMap::new(),
             handlers: HashMap::new(),
+            dropdown_anchors: HashMap::new(),
             hit_targets: Vec::new(),
             previous: Vec::new(),
             input: Dispatcher::default(),
@@ -55,6 +57,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         std::mem::swap(&mut self.hit_targets, &mut self.previous);
         self.hit_targets.clear();
         self.handlers.clear();
+        self.dropdown_anchors.clear();
         self.animating = false;
         self.previous_depth = self.depth;
         self.depth = 0;
@@ -67,10 +70,15 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         self.depth += 1;
         self.hit_targets.clear();
         self.handlers.clear();
+        self.dropdown_anchors.clear();
     }
 
     pub fn targets(&self) -> &[Target<A>] {
         &self.hit_targets
+    }
+
+    pub fn dropdown_anchor(&self, action: A) -> Option<(Rect, Rect)> {
+        self.dropdown_anchors.get(&action).copied()
     }
 
     pub fn focused(&self) -> Option<A> {
@@ -218,6 +226,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     pub fn surface_transform(&self) -> Affine2 {
         self.controls.modal_transform
+    }
+
+    pub fn set_dropdown_anchor(&mut self, action: A, trigger: Rect, arrow: Rect) {
+        if !self.controls.passive {
+            let anchor = (self.surface_bounds(trigger), self.surface_bounds(arrow));
+            self.controls.dropdown_anchors.insert(action, anchor);
+        }
     }
 
     pub(crate) fn with_modal_transform(
@@ -381,8 +396,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
     }
 
-    pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color, stable: bool) {
-        if stable && let Some(style) = self.theme.glass_style() {
+    pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
+        if let Some(style) = self.theme.glass_style() {
             let canvas = self.painter.canvas();
             let scale = canvas.pixel_scale().x;
             let corners = ika::draw::Corners::Continuous(radius);

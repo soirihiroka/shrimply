@@ -40,15 +40,17 @@ fn rounded_rect(
     }
 }
 
-const IDLE_THICKNESS: f32 = 3.0;
-const IDLE_MARGIN: f32 = 4.0;
-const END_MARGIN: f32 = 9.0;
-const MIN_THUMB: f64 = 40.0;
-
-fn thumb(track: f64, viewport: f64, range: f64, value: f64, minimum: f64) -> (f64, f64) {
+fn thumb(
+    track: f64,
+    viewport: f64,
+    range: f64,
+    value: f64,
+    minimum: f64,
+    maximum_fraction: f64,
+) -> (f64, f64) {
     let length = (track * viewport / (viewport + range).max(viewport))
         .max(minimum)
-        .min(track);
+        .min(track * maximum_fraction);
     let travel = track - length;
     let offset = if range > 0. && travel > f64::EPSILON {
         travel * (value / range).clamp(0., 1.)

@@ -8,7 +8,7 @@ mod switch;
 
 use panko::{Color, Vec2};
 use panko_interpolation::cubic_bezier;
-use presets::{Adwaita, Fluent, LiquidGlass, MaterialExpressive, ThemeStyle};
+use presets::{Adwaita, Fluent, MacOs, MaterialExpressive, ThemeStyle};
 use std::time::Duration;
 
 pub use button::{
@@ -97,6 +97,39 @@ pub struct ScrollbarStyle {
 }
 
 #[derive(Clone, Copy)]
+pub struct ScrollbarLayout {
+    pub thickness: [f32; 2],
+    pub edge_inset: [f32; 2],
+    pub end_inset: f32,
+    pub min_thumb: f64,
+    pub max_thumb_fraction: f64,
+    pub fade: Option<ScrollbarFade>,
+}
+
+impl ScrollbarLayout {
+    pub const OVERLAY: Self = Self {
+        thickness: [3.0, 8.0],
+        edge_inset: [4.0, 8.0],
+        end_inset: 9.0,
+        min_thumb: 40.0,
+        max_thumb_fraction: 1.0,
+        fade: None,
+    };
+}
+
+impl Default for ScrollbarLayout {
+    fn default() -> Self {
+        Self::OVERLAY
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ScrollbarFade {
+    pub delay: Duration,
+    pub duration: Duration,
+}
+
+#[derive(Clone, Copy)]
 pub struct ModalStyle {
     pub compact_at: Vec2,
     pub opening_scale: f32,
@@ -104,6 +137,7 @@ pub struct ModalStyle {
     pub exit: Timing,
     pub exit_scale: Option<f32>,
     pub shadow: f32,
+    pub scrim_opacity: f32,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
 
@@ -122,6 +156,7 @@ impl Default for ModalStyle {
             },
             exit_scale: Some(0.98),
             shadow: 7.0,
+            scrim_opacity: 0.38,
             outer_padding: |_| Vec2::ZERO,
         }
     }
@@ -141,6 +176,11 @@ pub struct DropdownStyle {
     pub motion: Timing,
     pub exit: Timing,
     pub placement: DropdownPlacement,
+    pub indicator: DropdownIndicator,
+    pub minimum_width: f32,
+    pub max_content_height: f32,
+    pub arrow_width: f32,
+    pub match_trigger_width: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -153,8 +193,17 @@ pub struct GlassStyle {
 #[derive(Clone, Copy)]
 pub enum DropdownPlacement {
     BelowStart,
+    BelowCenter,
     BelowEnd,
     AboveEnd,
+    AlignSelection,
+}
+
+#[derive(Clone, Copy)]
+pub enum DropdownIndicator {
+    Leading,
+    Trailing,
+    AfterLabel,
 }
 
 impl DropdownStyle {
@@ -173,6 +222,11 @@ impl DropdownStyle {
             motion: timing.motion,
             exit: timing.exit,
             placement: DropdownPlacement::BelowEnd,
+            indicator: DropdownIndicator::Trailing,
+            minimum_width: 0.0,
+            max_content_height: f32::INFINITY,
+            arrow_width: 0.0,
+            match_trigger_width: false,
         }
     }
 }
@@ -202,6 +256,10 @@ pub trait Theme {
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
         SwitchStyle::from_palette(self.palette(), state)
+    }
+
+    fn scrollbar_layout(&self) -> ScrollbarLayout {
+        ScrollbarLayout::default()
     }
 
     fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
@@ -253,6 +311,10 @@ impl<T: Theme + ?Sized> Theme for &T {
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
         (*self).switch_style(state)
+    }
+
+    fn scrollbar_layout(&self) -> ScrollbarLayout {
+        (*self).scrollbar_layout()
     }
 
     fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
@@ -312,7 +374,7 @@ pub enum Style {
     Fluent,
     Adwaita,
     MaterialExpressive,
-    LiquidGlass,
+    MacOs,
 }
 
 impl Style {
@@ -320,7 +382,7 @@ impl Style {
         Self::Adwaita,
         Self::Fluent,
         Self::MaterialExpressive,
-        Self::LiquidGlass,
+        Self::MacOs,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -328,11 +390,14 @@ impl Style {
             Self::Adwaita => "adwaita",
             Self::Fluent => "fluent",
             Self::MaterialExpressive => "material-expressive",
-            Self::LiquidGlass => "liquid-glass",
+            Self::MacOs => "macos",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
+        if id == "liquid-glass" {
+            return Some(Self::MacOs);
+        }
         Self::ALL.into_iter().find(|style| style.id() == id)
     }
 
@@ -341,7 +406,7 @@ impl Style {
             Self::Fluent => "Fluent",
             Self::Adwaita => "Adwaita",
             Self::MaterialExpressive => "Material Expressive",
-            Self::LiquidGlass => "Liquid Glass",
+            Self::MacOs => "macOS",
         }
     }
 
@@ -350,7 +415,7 @@ impl Style {
             Self::Adwaita => &Adwaita,
             Self::Fluent => &Fluent,
             Self::MaterialExpressive => &MaterialExpressive,
-            Self::LiquidGlass => &LiquidGlass,
+            Self::MacOs => &MacOs,
         }
     }
 
@@ -373,6 +438,7 @@ impl Style {
                 },
                 exit_scale: Some(0.8),
                 shadow: 7.0,
+                scrim_opacity: 0.38,
                 outer_padding: |size| {
                     let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
                     let minimum = Vec2::new(30.0, 20.0);
@@ -394,9 +460,10 @@ impl Style {
                 ..ModalStyle::default()
             },
             Self::Fluent => ModalStyle::default(),
-            Self::LiquidGlass => ModalStyle {
+            Self::MacOs => ModalStyle {
                 opening_scale: 0.96,
-                shadow: 13.0,
+                shadow: 10.0,
+                scrim_opacity: 0.20,
                 ..ModalStyle::default()
             },
         }
@@ -431,7 +498,7 @@ impl Style {
         effect: ScrollEffect,
         colors: Palette,
     ) {
-        if self == Self::LiquidGlass {
+        if self == Self::MacOs {
             if effect.pull_progress > 0.0 || effect.refreshing {
                 let progress = if effect.refreshing {
                     1.0

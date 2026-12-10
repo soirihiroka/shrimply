@@ -132,7 +132,7 @@ impl Brush {
 
 /// Tessellated 2D geometry with optional depth and lighting.
 pub struct Geometry {
-    pub mesh: Mesh,
+    pub mesh: Arc<Mesh>,
     pub depth: Option<[f32; 3]>,
     pub normal: Option<[f32; 3]>,
     pub transform: Affine2,
@@ -275,14 +275,18 @@ pub enum TileSampling {
     Resolve4x,
     /// Retain the resolved texture across frames. The artwork must be immutable.
     CachedResolve4x,
+    CachedMask4x,
 }
 
 impl TileSampling {
+    pub(crate) const CACHE_PIXEL_LIMIT: usize = 256 * 1024;
+    pub(crate) const FRAME_PIXEL_LIMIT: usize = 16 * 1024 * 1024;
+
     pub const fn scale(self) -> u32 {
         match self {
             Self::Repeat => 1,
             Self::Resolve2x => 2,
-            Self::Resolve4x | Self::CachedResolve4x => 4,
+            Self::Resolve4x | Self::CachedResolve4x | Self::CachedMask4x => 4,
         }
     }
 }

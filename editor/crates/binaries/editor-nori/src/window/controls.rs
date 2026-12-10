@@ -11,13 +11,18 @@ use shrimply_components_nori::{Rect, theme::Style};
 
 pub struct Header<'a> {
     size: Vec2,
-    buttons: &'a WindowButtons,
+    buttons: Option<&'a WindowButtons>,
     style: Style,
     regions: [Rect; 3],
 }
 
 impl<'a> Header<'a> {
-    pub fn new(size: Vec2, buttons: &'a WindowButtons, style: Style) -> Self {
+    pub fn new(
+        size: Vec2,
+        buttons: &'a WindowButtons,
+        style: Style,
+        native_inset: Option<f32>,
+    ) -> Self {
         let (width, gap, inset) = Self::metrics(style);
         let bounds = Rect::from_min_size(Vec2::ZERO, Vec2::new(size.x, HEADER))
             .outset(Vec2::new(-inset, 0.0));
@@ -31,14 +36,21 @@ impl<'a> Header<'a> {
             bounds,
             gap,
             [
-                group(buttons.leading.len()),
+                native_inset.map_or_else(
+                    || group(buttons.leading.len()),
+                    |width| Item::fixed(Vec2::new((width - inset).max(0.0), HEADER)),
+                ),
                 Item::stretch(Vec2::new(0.0, HEADER)),
-                group(buttons.trailing.len()),
+                group(if native_inset.is_some() {
+                    0
+                } else {
+                    buttons.trailing.len()
+                }),
             ],
         );
         Self {
             size,
-            buttons,
+            buttons: native_inset.is_none().then_some(buttons),
             style,
             regions,
         }
@@ -79,11 +91,14 @@ impl<'a> Header<'a> {
             Style::Adwaita => (24.0, 3.0, 10.0),
             Style::Fluent => (42.0, 2.0, 1.0),
             Style::MaterialExpressive => (30.0, 6.0, 10.0),
-            Style::LiquidGlass => (26.0, 5.0, 11.0),
+            Style::MacOs => (26.0, 5.0, 11.0),
         }
     }
 
     pub fn draw(&self, ui: &mut Ui<'_>, maximized: bool) {
+        let Some(buttons) = self.buttons else {
+            return;
+        };
         let (button_width, gap, _) = Self::metrics(self.style);
         let height = if self.style == Style::Fluent {
             HEADER
@@ -91,10 +106,7 @@ impl<'a> Header<'a> {
             button_width
         };
         let [left, _, right] = self.regions;
-        for (actions, region) in [
-            (&self.buttons.leading, left),
-            (&self.buttons.trailing, right),
-        ] {
+        for (actions, region) in [(&buttons.leading, left), (&buttons.trailing, right)] {
             let item = Item::fixed(Vec2::new(button_width, height));
             let mut items = ui.scratch.vec();
             items.resize(actions.len(), item);
@@ -114,7 +126,7 @@ impl<'a> Header<'a> {
                         button.hover_style(ButtonStyle::ERROR)
                     }
                     Style::Fluent => button,
-                    Style::LiquidGlass => button.style(ButtonStyle::SURFACE).radius(Radius::Full),
+                    Style::MacOs => button.style(ButtonStyle::SURFACE).radius(Radius::Full),
                 };
                 ui.draw(IconButton::new(name, button), bounds);
             }
