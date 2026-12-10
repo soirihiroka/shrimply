@@ -182,7 +182,13 @@ struct Main {
         let projectScroll = Unmanaged<NSScrollView>.fromOpaque(makeLauncherProjectScroll(pointer(launcher), 420, 250)).takeRetainedValue()
         precondition(projectScroll.autohidesScrollers)
         precondition(projectScroll.scrollerStyle == NSScroller.preferredScrollerStyle)
-        projectScroll.documentView = FileRows(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        let projects = FileRows(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        for index in 0..<22 {
+            let title = NSTextField(labelWithString: ["Minecraft", "Untitled Project", "My Video"][index % 3])
+            title.frame = NSRect(x: 16, y: 8 + 38 * index, width: 320, height: 24)
+            projects.addSubview(title)
+        }
+        projectScroll.documentView = projects
         let projectSearch = NSSearchField()
         projectSearch.placeholderString = "Search Projects"
         files.contentView = SearchPane(scroll: projectScroll, search: projectSearch)

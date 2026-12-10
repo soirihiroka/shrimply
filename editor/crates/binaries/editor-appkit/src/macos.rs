@@ -352,7 +352,7 @@ define_class!(
             shrimply_process_reporting::diagnostics::count(if player.playing { "Callback / playing" } else { "Callback / paused" });
             self.tick_fullscreen(player.playing);
             let previous = self.ivars().playback_display.replace(Some(player));
-            layout.playbar.sync();
+            layout.playbar.sync(player);
             if previous.is_none_or(|old| old.playback_speed != player.playback_speed) {
                 let speed = shrimply_preview_provider_nori::playback::playback_speed_label(player.playback_speed);
                 layout.speed.setStringValue(&NSString::from_str(&speed));
@@ -404,7 +404,7 @@ define_class!(
 
         #[unsafe(method(verifyScopeDivider:))]
         fn verify_scope_divider(&self, timer: &NSTimer) {
-            use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+            use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
             use objc2_foundation::{NSProcessInfo, NSSize};
             let window = self.ivars().window.get().unwrap();
             let layout = self.ivars().layout.get().unwrap();
@@ -502,6 +502,7 @@ define_class!(
                 screenshot("actual-project-info");
                 window.endSheet(&sheet);
                 window.performClose(None);
+                std::process::exit(0);
             }
         }
 

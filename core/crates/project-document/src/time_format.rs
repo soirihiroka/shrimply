@@ -43,7 +43,7 @@ pub fn playback_readout(position: Time, duration: Time, compact: bool) -> String
         let hours = seconds / 3600;
         let minutes = seconds / 60 % 60;
         let seconds = seconds % 60;
-        if duration >= Time::from_seconds(3600) {
+        if position.max(duration) >= Time::from_seconds(3600) {
             format!("{hours:02}:{minutes:02}:{seconds:02}")
         } else {
             format!("{minutes:02}:{seconds:02}")

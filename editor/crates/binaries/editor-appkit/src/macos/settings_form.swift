@@ -44,7 +44,7 @@ public func layoutSettings(
     let bounds = window.contentView!.bounds
     let content = SettingsContent(frame: bounds)
     content.search = search
-    let sidebar = SearchPane(scroll: navigation, search: search, topInset: 8)
+    let sidebar = SearchPane(scroll: navigation, search: search)
     let footer = NSView()
     let footerLine = NSBox()
     footerLine.boxType = .separator
