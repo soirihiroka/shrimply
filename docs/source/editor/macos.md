@@ -22,15 +22,17 @@ The editor's **Files** pane is the project's media bin. Its two buttons sit
 above the file list.
 
 - **Search** (magnifying glass) opens a field in place. Type to filter the
-  current project's files. Click **Search** again to close the field, clear the
-  filter, and show the full list.
+  current project's files. The field's clear button resets the query and keeps
+  the field open. Click **Search** again to close the field and show the full
+  list.
 - **Add** (plus) opens the media bin menu. Choose **Import File…** or **New
   Ebi File**.
 
 ### Liquid Glass appearance
 
-On macOS 26 and later, the Search and Add controls use Liquid Glass. Files fade
-as they scroll behind the controls, and the scrollbar starts below them.
+On macOS 26 and later, the Search and Add buttons use Liquid Glass. The search
+field uses the standard macOS control. Files fade as they scroll behind the
+controls, and the scrollbar starts below them.
 
 If the controls look opaque, check **System Settings → Accessibility → Display
 → Reduce transparency**. macOS increases the opacity of translucent

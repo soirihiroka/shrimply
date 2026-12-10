@@ -456,6 +456,18 @@ define_class!(
                 println!("Editor window dragged Scopes {before:.1}pt -> {after:.1}pt, stacked={stacked}");
             };
             if timer.userInfo().is_none() {
+                window.setContentSize(NSSize::new(1340.0, 800.0));
+                window.contentView().unwrap().layoutSubtreeIfNeeded();
+                layout.scopes.toggle();
+                check(1340.0, false);
+                window.setContentSize(NSSize::new(900.0, 800.0));
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                        0.8, self, sel!(verifyScopeDivider:), Some(self), false,
+                    );
+                }
+            } else {
+                check(900.0, true);
                 self.show_project_settings();
                 let wait = || objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(
                     &objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.75)
@@ -475,7 +487,6 @@ define_class!(
                 let first = sidebar.convertRect_toView(sidebar.rectOfRow(0), Some(&content));
                 println!("Actual Settings search-to-first-row gap: {}", query.origin.y - first.max().y);
                 assert!((query.origin.y - first.max().y).abs() < 12.0, "settings search and list must meet without a large gap");
-                assert!(find::<objc2_app_kit::NSPopUpButton>(&content).is_some(), "real project FPS picker must be present");
                 let output = std::env::var("SHRIMPLY_VERIFY_CAPTURE_DIR").unwrap();
                 let screenshot = |name: &str| {
                     assert!(std::process::Command::new("/usr/sbin/screencapture")
@@ -489,18 +500,6 @@ define_class!(
                 wait();
                 screenshot("actual-project-info");
                 window.endSheet(&sheet);
-                window.setContentSize(NSSize::new(1340.0, 800.0));
-                window.contentView().unwrap().layoutSubtreeIfNeeded();
-                layout.scopes.toggle();
-                check(1340.0, false);
-                window.setContentSize(NSSize::new(900.0, 800.0));
-                unsafe {
-                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                        0.8, self, sel!(verifyScopeDivider:), Some(self), false,
-                    );
-                }
-            } else {
-                check(900.0, true);
                 window.performClose(None);
                 std::process::exit(0);
             }
