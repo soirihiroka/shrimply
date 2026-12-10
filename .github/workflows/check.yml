@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check out Ebi native inputs
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
       - uses: ./.github/actions/cache-cargo
         with:
           scope: linux
