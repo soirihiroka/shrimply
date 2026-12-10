@@ -6,9 +6,9 @@ import SwiftUI
 final class SearchPane: NSView {
     private let list = NSView()
     private let fade = CAGradientLayer()
-    private let headerHeight: CGFloat
+    private let fadeHeight: CGFloat
 
-    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil, topInset: CGFloat = 0) {
+    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         search.controlSize = .large
         let searchControl: NSView
         if #available(macOS 26.0, *) {
@@ -27,7 +27,6 @@ final class SearchPane: NSView {
             search.setContentHuggingPriority(.defaultLow, for: .horizontal)
             search.isBezeled = false
             search.drawsBackground = false
-            search.heightAnchor.constraint(equalToConstant: height).isActive = true
             let glass = NSHostingView(rootView: AppKitControl(view: searchRow, fullWidth: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
@@ -53,8 +52,10 @@ final class SearchPane: NSView {
         toolbar.distribution = .fill
         toolbar.alignment = .centerY
         toolbar.spacing = 6
-        toolbar.edgeInsets = NSEdgeInsets(top: topInset, left: 6, bottom: 0, right: 6)
-        headerHeight = toolbar.fittingSize.height
+        toolbar.edgeInsets = NSEdgeInsets(top: 8, left: 6, bottom: 0, right: 6)
+        let headerHeight = toolbar.fittingSize.height
+        // Let the transition reach just past the capsule's lower edge.
+        fadeHeight = headerHeight + (headerHeight - toolbar.edgeInsets.top) / 2
         super.init(frame: .zero)
 
         // AppKit starts the document and its scroller below the header. The clip
@@ -99,7 +100,7 @@ final class SearchPane: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.frame = bounds
-        fade.locations = [0, NSNumber(value: min(headerHeight / bounds.height, 1)), 1]
+        fade.locations = [0, NSNumber(value: min(fadeHeight / bounds.height, 1)), 1]
         CATransaction.commit()
     }
 }
