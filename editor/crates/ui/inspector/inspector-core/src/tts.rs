@@ -14,7 +14,7 @@ use std::{
 use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped};
 use shrimply_audio_engine::recording::GeneratedOpus;
 use shrimply_editor_state::player_state;
-use shrimply_project_document::project::{AudioSource, ItemAddress, Time, TrackRef};
+use shrimply_project_document::project::{self, AudioSource, ItemAddress, Time, TrackRef};
 use shrimply_tts::{
     Fraction, InputDefinition, TableColumn, TtsModel, TtsSettings, TtsValue, is_visible,
 };
@@ -389,13 +389,17 @@ impl InspectorController {
         if *current == settings {
             return Ok(());
         }
-        *current = settings;
-        if live {
-            shrimply_project_document::project::commit_coalesced_edit(&project, "edit-tts");
+        let previous = std::mem::replace(current, settings);
+        let result = if live {
+            project::commit_optimistic_coalesced_edit(&project, "edit-tts")
         } else {
-            shrimply_project_document::project::commit_edit(&project, "edit-tts");
+            project::commit_edit_checked(&project, "edit-tts")
+        };
+        if result.is_err() {
+            *shrimply_editing_api::inspector::tts_settings_mut(&mut project, address)
+                .expect("TTS settings still belong to the edited item") = previous;
         }
-        Ok(())
+        result
     }
 
     pub fn apply_tts_generation(
@@ -436,6 +440,7 @@ impl InspectorController {
         let Some(item) = project.audio_item_mut(address) else {
             return Err("TTS generation item is no longer available".to_string());
         };
+        let previous = item.clone();
         let AudioSource::Tts(settings) = &mut item.source else {
             return Err("TTS generation item no longer uses text to speech".to_string());
         };
@@ -451,7 +456,12 @@ impl InspectorController {
             next_start,
         );
         let duration = project.duration();
-        shrimply_project_document::project::commit_edit(&project, "generate-tts");
+        if let Err(error) = project::commit_edit_checked(&project, "generate-tts") {
+            *project
+                .audio_item_mut(address)
+                .expect("generated speech still belongs to the edited item") = previous;
+            return Err(error);
+        }
         generation.audio.keep();
         drop(project);
         player_state::refresh_project(

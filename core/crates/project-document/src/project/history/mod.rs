@@ -58,6 +58,7 @@ struct HistorySender {
     jobs: Sender<HistoryJob>,
     updates: Arc<Mutex<Option<PendingUpdates>>>,
     awaiting_publish: Arc<AtomicBool>,
+    publication_conflict: Option<Arc<Mutex<Option<String>>>>,
 }
 
 impl HistorySender {
@@ -84,13 +85,14 @@ pub enum PublishError {
     Conflict(String),
 }
 
-type PublishAttached = dyn FnMut(&Project, &Project) -> Result<(), PublishError> + Send;
+type PublishAttached = dyn FnMut(&Project, &Project, bool) -> Result<(), PublishError> + Send;
 
 struct Attachment {
     published: Arc<Project>,
     published_at: Instant,
-    recovery: Option<PathBuf>,
-    conflict: Option<String>,
+    publish_before_commit: bool,
+    recovery: PathBuf,
+    conflict: Arc<Mutex<Option<String>>>,
     staged: Option<Arc<Project>>,
     publish: Box<PublishAttached>,
 }
@@ -117,7 +119,7 @@ pub fn activate_attached_project(
     project: &Project,
     path: &Path,
     publish_before_commit: bool,
-    publish: impl FnMut(&Project, &Project) -> Result<(), PublishError> + Send + 'static,
+    publish: impl FnMut(&Project, &Project, bool) -> Result<(), PublishError> + Send + 'static,
 ) {
     set_active_project_path(path);
     let project = Arc::new(project.clone());
@@ -131,8 +133,9 @@ pub fn activate_attached_project(
     let attachment = Attachment {
         published: project.clone(),
         published_at: Instant::now(),
-        recovery: (!publish_before_commit).then_some(recovery),
-        conflict: None,
+        publish_before_commit,
+        recovery,
+        conflict: Arc::default(),
         staged: None,
         publish: Box::new(publish),
     };
@@ -439,13 +442,22 @@ pub fn commit_edit(project: &Project, message: &str) -> bool {
 }
 
 pub fn commit_edit_checked(project: &Project, message: &str) -> Result<(), String> {
+    commit_checked(project, message, false)
+}
+
+/// Apply an interactive edit to local history and publish it through the save worker.
+pub fn commit_optimistic_coalesced_edit(project: &Project, group: &str) -> Result<(), String> {
+    commit_checked(project, group, true)
+}
+
+fn commit_checked(project: &Project, message: &str, optimistic: bool) -> Result<(), String> {
     project
         .validate()
         .map_err(|error| format!("cannot commit invalid project: {error}"))?;
     if PROVISIONAL_EDIT.get() {
         return Ok(());
     }
-    queue_and_commit(project, message, None)
+    queue_and_commit(project, message, optimistic.then_some(message), optimistic)
 }
 
 /// Persist a prepared API edit before advancing the in-memory undo history.
@@ -504,6 +516,19 @@ pub fn has_unpublished_edits() -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|session| session.sender.awaiting_publish.load(Ordering::Acquire))
+    })
+}
+
+pub fn attached_publication_conflict() -> Option<String> {
+    ACTIVE_SESSION.with(|slot| {
+        let slot = slot.borrow();
+        slot.as_ref()?
+            .sender
+            .publication_conflict
+            .as_ref()?
+            .lock()
+            .expect("publication conflict lock poisoned")
+            .clone()
     })
 }
 
@@ -734,7 +759,7 @@ fn commit(project: &Project, message: &str, coalesce_group: Option<&str>) -> boo
     if PROVISIONAL_EDIT.get() {
         return true;
     }
-    queue_and_commit(project, message, coalesce_group).is_ok()
+    queue_and_commit(project, message, coalesce_group, false).is_ok()
 }
 
 fn requires_publication() -> bool {
@@ -749,9 +774,10 @@ fn queue_and_commit(
     project: &Project,
     message: &str,
     coalesce_group: Option<&str>,
+    optimistic: bool,
 ) -> Result<(), String> {
     let project = Arc::new(project.clone());
-    if requires_publication() {
+    if !optimistic && requires_publication() {
         save_candidate(project.clone(), message)?;
     } else if !queue_project(project.clone(), message) {
         return Err("project history worker rejected the edit".into());
@@ -853,10 +879,14 @@ fn start_history_worker(
         jobs,
         updates: updates.clone(),
         awaiting_publish: awaiting_publish.clone(),
+        publication_conflict: attachment
+            .as_ref()
+            .filter(|attachment| attachment.publish_before_commit)
+            .map(|attachment| attachment.conflict.clone()),
     };
     let publish_before_commit = attachment
         .as_ref()
-        .is_some_and(|attachment| attachment.recovery.is_none());
+        .is_some_and(|attachment| attachment.publish_before_commit);
     let fingerprint = Arc::new(Mutex::new(initial_fingerprint));
     let observed_fingerprint = fingerprint.clone();
     let attached = attachment.is_some();
@@ -931,6 +961,7 @@ fn start_history_worker(
                                 &observed_fingerprint,
                                 attachment.as_mut(),
                                 in_memory,
+                                SaveMode::Queued,
                             )
                         } else {
                             save_view_state_project(
@@ -968,6 +999,7 @@ fn start_history_worker(
                                 &observed_fingerprint,
                                 attachment.as_mut(),
                                 in_memory,
+                                SaveMode::Queued,
                             );
                         } else {
                             let _ = save_view_state_project(
@@ -1018,10 +1050,18 @@ fn start_history_worker(
                     recovery::discard(&recovery_path);
                     pending_save &= attachment.is_some();
                     pending_content = false;
-                    if attachment
-                        .as_ref()
-                        .is_none_or(|attachment| attachment.conflict.is_none())
-                    {
+                    let had_conflict = attachment.as_ref().is_some_and(|attachment| {
+                        let mut conflict = attachment
+                            .conflict
+                            .lock()
+                            .expect("publication conflict lock poisoned");
+                        if attachment.publish_before_commit {
+                            conflict.take().is_some()
+                        } else {
+                            conflict.is_some()
+                        }
+                    });
+                    if !had_conflict {
                         request_save_status_update(SaveStatus::Saved);
                     }
                     let _ = response_tx.send(Ok(()));
@@ -1037,6 +1077,7 @@ fn start_history_worker(
                             &observed_fingerprint,
                             attachment.as_mut(),
                             in_memory,
+                            SaveMode::Queued,
                         ) {
                             let _ = response_tx.send(Err(error));
                             continue;
@@ -1052,6 +1093,7 @@ fn start_history_worker(
                         &observed_fingerprint,
                         attachment.as_mut(),
                         in_memory,
+                        SaveMode::Immediate,
                     );
                     if result.is_ok() {
                         finish_publish();
@@ -1106,6 +1148,7 @@ fn start_history_worker(
                             &observed_fingerprint,
                             attachment.as_mut(),
                             in_memory,
+                            SaveMode::Queued,
                         )
                     };
                     pending_save = result.is_err();
@@ -1131,6 +1174,7 @@ fn start_history_worker(
                             &observed_fingerprint,
                             attachment.as_mut(),
                             in_memory,
+                            SaveMode::Queued,
                         );
                         if result.is_err() || new_path == path {
                             let _ = response_tx.send(result);
@@ -1166,6 +1210,7 @@ fn start_history_worker(
                             &observed_fingerprint,
                             attachment.as_mut(),
                             in_memory,
+                            SaveMode::Queued,
                         )
                     } else {
                         save_view_state_project(
@@ -1200,18 +1245,27 @@ fn start_history_worker(
     sender
 }
 
+#[derive(Clone, Copy)]
+enum SaveMode {
+    Queued,
+    Immediate,
+}
+
 fn save_project(
     path: &Path,
     project: &Arc<Project>,
     fingerprint: &Mutex<Option<String>>,
     attachment: Option<&mut Attachment>,
     in_memory: bool,
+    mode: SaveMode,
 ) -> Result<(), String> {
     let result = if let Some(attachment) = attachment {
-        let result = publish_attached(path, project, attachment);
+        let result = publish_attached(path, project, attachment, mode);
         request_save_status_update(match &result {
             Ok(()) => attachment
                 .conflict
+                .lock()
+                .expect("publication conflict lock poisoned")
                 .clone()
                 .map_or(SaveStatus::Saved, SaveStatus::Failed),
             Err(error) => SaveStatus::Failed(error.clone()),
@@ -1232,62 +1286,69 @@ fn publish_attached(
     path: &Path,
     project: &Arc<Project>,
     attachment: &mut Attachment,
+    mode: SaveMode,
 ) -> Result<(), String> {
-    let Some(backup) = &attachment.recovery else {
-        if !Arc::ptr_eq(&attachment.published, project) {
-            (attachment.publish)(&attachment.published, project).map_err(|error| match error {
-                PublishError::Retry(error) | PublishError::Conflict(error) => error,
-            })?;
-            attachment.published = project.clone();
-            attachment.published_at = Instant::now();
-        }
-        if let Err(error) = View::capture(project).write(path) {
-            tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
-        }
-        return Ok(());
-    };
-    if !Arc::ptr_eq(&attachment.published, project)
-        && attachment
-            .staged
-            .as_ref()
-            .is_none_or(|staged| !Arc::ptr_eq(staged, project))
+    let preserve = !attachment.publish_before_commit || matches!(mode, SaveMode::Queued);
+    if !preserve
+        && let Some(conflict) = attachment
+            .conflict
+            .lock()
+            .expect("publication conflict lock poisoned")
+            .clone()
     {
-        fs::create_dir_all(backup.parent().expect("recovery path has a parent"))
-            .map_err(|error| error.to_string())
-            .and_then(|()| storage::write_project(backup, project))
-            .map_err(|error| format!("Could not preserve the pending edit: {error}"))?;
-        attachment.staged = Some(project.clone());
+        return Err(conflict);
     }
-    match (attachment.publish)(&attachment.published, project) {
-        Ok(()) => {
-            recovery::discard(backup);
-            if let Err(error) = View::capture(project).write(path) {
-                tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
+    if !Arc::ptr_eq(&attachment.published, project) {
+        let backup = &attachment.recovery;
+        if preserve
+            && attachment
+                .staged
+                .as_ref()
+                .is_none_or(|staged| !Arc::ptr_eq(staged, project))
+        {
+            fs::create_dir_all(backup.parent().expect("recovery path has a parent"))
+                .map_err(|error| error.to_string())
+                .and_then(|()| storage::write_project(backup, project))
+                .map_err(|error| format!("Could not preserve the pending edit: {error}"))?;
+            attachment.staged = Some(project.clone());
+        }
+        match (attachment.publish)(&attachment.published, project, preserve) {
+            Ok(()) => {
+                if preserve {
+                    recovery::discard(backup);
+                }
             }
-        }
-        Err(PublishError::Retry(error)) => {
-            return Err(format!(
-                "{error}. Unpublished edits have been saved at {}",
-                backup.display()
-            ));
-        }
-        Err(PublishError::Conflict(error)) => {
-            let conflict = backup.with_file_name(format!("{}.shrimp", Uuid::new_v4()));
-            fs::rename(backup, &conflict).map_err(|rename_error| {
-                format!(
-                    "{error}. Pending edits remain at {} ({rename_error})",
+            Err(PublishError::Retry(error)) if preserve => {
+                return Err(format!(
+                    "{error}. Unpublished edits have been saved at {}",
                     backup.display()
-                )
-            })?;
-            attachment.conflict = Some(format!(
-                "{error}. Conflicting edits were preserved in {}",
-                conflict.display()
-            ));
+                ));
+            }
+            Err(PublishError::Conflict(error)) if preserve => {
+                let conflict = backup.with_file_name(format!("{}.shrimp", Uuid::new_v4()));
+                fs::rename(backup, &conflict).map_err(|rename_error| {
+                    format!(
+                        "{error}. Pending edits remain at {} ({rename_error})",
+                        backup.display()
+                    )
+                })?;
+                *attachment
+                    .conflict
+                    .lock()
+                    .expect("publication conflict lock poisoned") = Some(format!(
+                    "{error}. Conflicting edits were preserved in {}",
+                    conflict.display()
+                ));
+            }
+            Err(PublishError::Retry(error) | PublishError::Conflict(error)) => return Err(error),
         }
+        attachment.published = project.clone();
+        attachment.published_at = Instant::now();
+        attachment.staged = None;
     }
-    attachment.published = project.clone();
-    attachment.published_at = Instant::now();
-    attachment.staged = None;
+    if let Err(error) = View::capture(project).write(path) {
+        tracing::warn!(path = %path.display(), %error, "Could not save the editor view");
+    }
     Ok(())
 }
 

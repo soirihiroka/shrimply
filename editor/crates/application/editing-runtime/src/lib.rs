@@ -861,7 +861,10 @@ async fn apply_attached_changes(
 ) -> Result<Value, String> {
     let before = live.borrow().clone();
     let mut candidate = if request.replay {
-        request.changes.confirm(&before)
+        request
+            .changes
+            .confirm(&before)
+            .or_else(|_| request.changes.apply(&before))
     } else {
         request.changes.apply(&before)
     }

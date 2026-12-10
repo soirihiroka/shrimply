@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use shrimply_project_document::project::{AudioSource, ItemAddress};
+use shrimply_project_document::project::{self, AudioSource, ItemAddress};
 use shrimply_tts::{TtsModel, TtsSettings};
 
 use super::{GenerationEvent, GenerationTask, TtsChoice, TtsEditorControl, TtsInputEdit};
@@ -156,6 +156,12 @@ impl InspectorController {
             return self.cancel_tts_generation(target);
         }
         let settings = self.tts_model_settings(target, model)?;
+        if project::has_unpublished_edits() {
+            project::flush_history()?;
+        }
+        if let Some(conflict) = project::attached_publication_conflict() {
+            return Err(conflict);
+        }
         self.set_tts_settings(target, settings.clone(), false)?;
         let task = GenerationTask::start(server_url, model.clone(), settings)?;
         runtime.jobs.insert(

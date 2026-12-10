@@ -9,6 +9,8 @@ use std::{cell::RefCell, rc::Rc};
 
 type EditInput = dyn Fn(&str, TtsInputEdit) -> bool;
 
+pub const EDITOR_CLASS: &str = "tts-editor";
+
 #[derive(Clone)]
 struct Inputs {
     edit: Rc<EditInput>,
@@ -24,6 +26,7 @@ pub fn editor(
     refresh: Rc<dyn Fn()>,
 ) -> gtk::Widget {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.add_css_class(EDITOR_CLASS);
     let actions = presentation.actions();
     let status = gtk::Label::builder()
         .label(tr!(actions.status).as_ref())
