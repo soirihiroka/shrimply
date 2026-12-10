@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state-names="outline empty" gpa:state="0">
+  <path d="M 11.0559969 13.9956779 L 4.94291592 14.0045004 L 1.38847589 9.968997 L 2.43627191 3.85886908 L 8.00468731 0.999992669 L 13.5118752 3.84273243 L 14.5562487 9.94984436 Z" id="path0" stroke-width="2.00001" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground">
+    </path>
+  <path d="M 10 6 L 9.42814541 6.59985733 M 6.58578634 9.41421318 L 6 10 M 9.40093517 9.42736816 L 10 10 M 6.55833387 6.61378241 L 6 6 M 6 8 L 5 8 M 10 8 L 11 8 M 8 10 L 8 11 M 10 8 C 10 9.10456944, 9.10456944 10, 8 10 C 6.89543056 10, 6 9.10456944, 6 8 C 6 6.89543056, 6.89543056 6, 8 6 C 9.10456944 6, 10 6.89543056, 10 8 Z M 8 5 L 8 6" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>terminal console term vte settings-cli cli</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,48 @@
+<svg gpa:rendering="symbolic"
+        xmlns='http://www.w3.org/2000/svg'
+        xmlns:svg='http://www.w3.org/2000/svg'
+        xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+        xmlns:cc='http://creativecommons.org/ns#'
+        xmlns:dc='http://purl.org/dc/elements/1.1/'
+        xmlns:gpa='https://www.gtk.org/grappa'
+        gpa:version='1'
+        gpa:state-names='outline empty'
+        gpa:state='0'
+        id='svg1'
+        width='16'
+        height='16'>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license
+                rdf:resource='https://creativecommons.org/publicdomain/zero/1.0/'/>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>document object properties settings parameters inkscape config settings</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path
+          id='config'
+          fill='none'
+          stroke='url(#gpa:foreground) rgb(0,0,0)'
+          stroke-opacity='1'
+          stroke-width='2'
+          stroke-linecap='round'
+          stroke-linejoin='round'
+          stroke-miterlimit='4'
+          stroke-dasharray='none'
+          d='M 13 6 C 13 5.35971, 12.7456 4.74565, 12.2929 4.29289 L 10.7071 2.70711 C 10.2544 2.25435, 9.64029 2, 9 2 L 5 2 C 3.89543 2, 3 2.89543, 3 4 L 3 13 C 3 14.1046, 3.89543 15, 5 15 L 6 15 M 13.9554 13.9749 L 13.2482 13.2677 M 9.71278 9.73229 L 9.00562 9.02513 M 14.9805 11.5 L 13.9804 11.5 M 8.98057 11.5 L 7.98049 11.5 M 13.9554 9.02513 L 13.2482 9.73229 M 9.71278 13.2677 L 9.00562 13.9749 M 11.4805 8 L 11.4805 9.00008 M 11.4805 13.9999 L 11.4805 15 M 14 11.5 C 14 12.8807, 12.8807 14, 11.5 14 C 10.1193 14, 9 12.8807, 9 11.5 C 9 10.1193, 10.1193 9, 11.5 9 C 12.8807 9, 14 10.1193, 14 11.5 Z'
+          gpa:stroke-minwidth='25%'
+          gpa:stroke-maxwidth='150%'
+         
+          gpa:stroke='foreground'>
+  </path>
+</svg>

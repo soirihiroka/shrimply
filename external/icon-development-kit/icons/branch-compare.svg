@@ -1,0 +1,25 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 15.25 13 C 15.25 14.2426414, 14.2426414 15.25, 13 15.25 C 11.7573614 15.25, 10.75 14.2426414, 10.75 13 C 10.75 11.7573614, 11.7573614 10.75, 13 10.75 C 14.2426414 10.75, 15.25 11.7573614, 15.25 13 Z M 5.25000048 3 C 5.25000048 4.24264097, 4.24264145 5.25, 3.00000024 5.25 C 1.75736034 5.25, 0.75 4.24264097, 0.75 3 C 0.75 1.7573595, 1.75736034 0.75, 3.00000024 0.75 C 4.24264145 0.75, 5.25000048 1.7573595, 5.25000048 3 Z" id="path2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:states="outline">
+    </path>
+  <path d="M 13 10.75 L 13 9 M 3 5.25 L 3 7" id="path4" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 8 3 L 10 3 C 11.6568546 3, 13 4.34314585, 13 6 L 13 9 M 8 13 L 6 13 C 4.34314585 13, 3 11.6568546, 3 10 L 3 7" id="path5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>branch comparison version control git svn branch-compare</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Wartybix</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 13.613287 8.00000286 C 13.613287 8.55228901, 13.1655703 9.00000572, 12.6132841 9.00000572 C 12.060998 9.00000572, 11.6132822 8.55228901, 11.6132822 8.00000286 C 11.6132822 7.44771719, 12.060998 7.00000095, 12.6132841 7.00000048 C 13.1655703 7.00000048, 13.613287 7.44771671, 13.613287 8.00000286 Z M 8.60000038 8.00000286 C 8.60000038 8.55228901, 8.15228367 9.00000572, 7.59999752 9.00000572 C 7.04771137 9.00000572, 6.59999514 8.55228901, 6.59999514 8.00000286 C 6.59999514 7.44771671, 7.04771137 7.00000048, 7.59999752 7.00000048 C 8.15228367 7.00000048, 8.60000038 7.44771671, 8.60000038 8.00000286 Z M 3.61328149 8.00000286 C 3.61328173 8.55228901, 3.16556525 9.00000572, 2.6132791 9.00000572 C 2.06099272 9.00000572, 1.61327636 8.55228901, 1.6132766 8.00000286 C 1.61327672 7.44771671, 2.06099296 7.00000048, 2.6132791 7.00000048 C 3.16556525 7.00000048, 3.61328149 7.44771671, 3.61328149 8.00000286 Z" id="dots" gpa:states="outline" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 1 13 L 1 14 C 1 14.5522852, 1.44771528 15, 2 15 L 4 15 C 4.55228472 15, 5 14.5522852, 5 14 L 5 13 C 5 12.4477148, 4.55228472 12, 4 12 L 2 12 C 1.44771528 12, 1 12.4477148, 1 13 Z M 6 2 L 6 3 C 6 3.55228472, 6.44771528 4, 7 4 L 9 4 C 9.55228519 4, 10 3.55228472, 10 3 L 10 2 C 10 1.44771528, 9.55228519 1, 9 1 L 7 1 C 6.44771528 1, 6 1.44771528, 6 2 Z M 11 13 L 11 14 C 11 14.5522852, 11.4477148 15, 12 15 L 14 15 C 14.5522852 15, 15 14.5522852, 15 14 L 15 13 C 15 12.4477148, 14.5522852 12, 14 12 L 12 12 C 11.4477148 12, 11 12.4477148, 11 13 Z" id="outline" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>network-wired-acquiring lan dots</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 12.5 11 L 11 11 C 9.34314537 11, 8 9.65685463, 8 8 L 8 6 M 3.5 11 L 5 11 C 6.65685415 11, 8 9.65685463, 8 8 L 8 6 M 8.00000191 12.5 L 8 6 M 3 2 L 13 2 C 14.1079998 2, 15 2.89199996, 15 4 C 15 5.1079998, 14.1079998 6, 13 6 L 3 6 C 1.89199996 6, 1 5.1079998, 1 4 C 1 2.89199996, 1.89199996 2, 3 2 Z" id="path8" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 4.52667284 4 C 4.52667284 4.82842731, 3.85509992 5.5, 3.02667284 5.5 C 2.19824576 5.5, 1.52667284 4.82842731, 1.52667284 4 C 1.52667284 3.17157292, 2.19824576 2.5, 3.02667284 2.5 C 3.85509992 2.5, 4.52667284 3.17157292, 4.52667284 4 Z M 9.50000191 14 C 9.50000191 14.8284273, 8.82842922 15.5, 8.00000191 15.5 C 7.17157459 15.5, 6.50000143 14.8284273, 6.50000143 14 C 6.50000143 13.1715727, 7.17157459 12.5, 8.00000191 12.5 C 8.82842922 12.5, 9.50000191 13.1715727, 9.50000191 14 Z M 15.500001 11 C 15.500001 11.8284273, 14.8284283 12.5, 14.000001 12.5 C 13.1715736 12.5, 12.500001 11.8284273, 12.500001 11 C 12.500001 10.1715727, 13.1715736 9.5, 14.000001 9.5 C 14.8284283 9.5, 15.500001 10.1715727, 15.500001 11 Z M 3.5 11 C 3.5 11.8284273, 2.82842708 12.5, 2 12.5 C 1.17157292 12.5, 0.5 11.8284273, 0.5 11 C 0.5 10.1715727, 1.17157292 9.5, 2 9.5 C 2.82842708 9.5, 3.5 10.1715727, 3.5 11 Z" id="path9" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>preferences-system-network-proxy network-proxy-server</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

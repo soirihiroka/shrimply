@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state-names="outline empty" gpa:state="0">
+  <path d="M 6.51034498 7.54482746 L 6.51034498 6.48275852 L 7.48965502 6.48275852 M 9.50344849 8.44137955 L 9.50344849 9.51724148 L 8.48275852 9.51724148 M 6.53793097 6.55172396 L 9.50344849 9.51724148" id="path0" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <path d="M 11.7239189 12 L 11.7239189 13.2778091 C 11.7239189 14.2035294, 10.9274483 15, 10.0017281 15 L 6.72391891 15 C 5.79819918 15, 5.00172806 14.2035294, 5.00172806 13.2778091 L 5.00172806 11 M 11.7239189 12 L 15 14 L 15 7 L 12.5626087 8.40722847 M 4.27780914 4 L 4.27780914 2.72219086 C 4.27780914 1.79647064, 5.07427979 1, 6 1 L 9.27780914 1 C 10.2035294 1, 11 1.79647064, 11 2.72219086 L 11 5 M 4.27780914 4 L 1.00172806 2 L 1.00172806 9 L 3.43911886 7.59277201" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>camera multicam switch camera-switch video</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state-names="outline empty" gpa:state="0">
+  <path d="M 3.47645974 11.6438589 L 5.75478458 9.36111259 C 6.0693574 9.04592991, 6.0693574 8.53491592, 5.75478506 8.21973419 L 5.23637772 7.70032072 C 6.91096354 6.49523592, 9.16029453 6.49566889, 10.8343039 7.69588327 L 10.3114491 8.2197361 C 9.99687386 8.53491974, 9.99687386 9.04593182, 10.3114481 9.36111355 L 12.5897722 11.6438618 C 12.9043417 11.9590454, 13.4143705 11.9590454, 13.7289391 11.6438608 L 14.2985201 11.0731773 C 15.242238 10.1276312, 15.2431517 7.57820129, 14.2985201 6.63356972 C 10.6843786 3.01942825, 5.44581652 2.95484138, 1.76771069 6.63356781 C 0.667506754 7.73335171, 0.823996365 10.1276283, 1.76771069 11.0731754 L 2.33729172 11.6438599 C 2.65186429 11.9590416, 3.16188741 11.9590425, 3.47645974 11.6438589 Z" id="path0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>call phone call-stop hangup phonecall occupied unavailable unreachable busy</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 1 3 L 6 3 L 2 8 L 5 8 C 5.55228472 8, 6 8.44771576, 6 9 L 6 12 C 6 12.5522852, 5.55228472 13, 5 13 L 1 13" id="path2" stroke-width="2" stroke-linecap="square" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 15 4 C 15 3.44771528, 14.5522852 3, 14 3 L 10 3 C 9.44771481 3, 9 3.44771528, 9 4 L 9 12 C 9 12.5522852, 9.44771481 13, 10 13 L 14 13 C 14.5522852 13, 15 12.5522852, 15 12 L 15 8 L 13 8" id="path3" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>cellular network mobile connection type 3g network-cellular-3g</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Wartybix</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

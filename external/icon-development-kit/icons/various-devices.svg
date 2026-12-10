@@ -1,0 +1,29 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <defs id="defs1" fill="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke="none" class="foreground foreground-fill" gpa:states="none" gpa:animation-repeat="0" gpa:animation-segment="0" gpa:fill="foreground">
+    </defs>
+  <path id="camera" mask="none" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="4" stroke-dasharray="none" d="M 10.328661 1 C 10.0536842 1, 9.82866764 1.36565018, 9.82866764 1.64062738 L 9.82866764 1.97821641 L 8.50000286 1.97821641 C 8.22399139 1.97821641, 8 2.20324159, 8 2.47821021 L 8 6.50893068 C 8 6.78391647, 8.22399139 7.00893307, 8.50000286 7.00893307 L 14.4999981 7.00893307 C 14.7760086 7.00893307, 15 6.78391647, 15 6.50893068 L 15 2.47821021 C 15 2.20324159, 14.7760086 1.97821641, 14.4999981 1.97821641 L 13.2855644 1.97821641 L 13.2855644 1.64062738 C 13.2855644 1.36565018, 13.0605488 1, 12.7855616 1 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="phone" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" stroke-dashoffset="3.20001" d="M 4 15 L 15 15 L 15 11 L 7 11 L 7 15" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="usb" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4" stroke-dasharray="none" stroke-dashoffset="3.20001" d="M 2 1 L 4 1 M 1 3 L 5 3 L 5 7 C 5 8.10456944, 4.10456944 9, 3 9 C 1.89543045 9, 1 8.10456944, 1 7 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="detail" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round" d="M 12 4.5 C 12 4.7761426, 11.7761421 5, 11.5 5 C 11.2238579 5, 11 4.7761426, 11 4.5 C 11 4.2238574, 11.2238579 4, 11.5 4 C 11.7761421 4, 12 4.2238574, 12 4.5 Z M 13.5 12.5 L 13.53901 12.5 M 12.46099 13.5 L 12.5 13.5 M 11.4502525 12.5035982 L 11.4892626 12.5035982 M 10.5 11 L 10.5 15" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline">
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>devices usb camera phone cellphone smartphone</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

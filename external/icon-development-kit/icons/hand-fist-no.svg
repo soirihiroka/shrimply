@@ -1,0 +1,25 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <defs id="defs1" fill="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke="none" class="foreground foreground-fill" gpa:states="none" gpa:animation-repeat="0" gpa:animation-segment="0" gpa:fill="foreground">
+    </defs>
+  <path id="fist" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="1.99999" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dashoffset="3.20001" d="M 11 1 L 12 1 C 12.5522852 1, 13 1.44771528, 13 2 L 13 4 L 10 4 L 10 2 C 10 1.44771528, 10.4477148 1, 11 1 Z M 8 1 L 9 1 C 9.55228519 1, 10 1.44771528, 10 2 L 10 4 L 7 4 L 7 2 C 7 1.44771528, 7.44771528 1, 8 1 Z M 3.98232055 3.98232055 C 3.98232055 3.98232055, 4 3.4788332, 4 3 C 4 2.44771528, 4.44771528 2, 5 2 L 6 2 C 6.55228472 2, 7 2.44771528, 7 3 L 7 6 C 7 6.27354813, 6.85861444 6.85861444, 6.6791935 6.6791935 M 3.12068963 7.99436903 L 1.87931025 7.99436903 C 1.39368057 7.99436903, 1 7.60068846, 1 7.11505842 L 1 5 M 10.296875 8 L 9.5 8 C 8 8, 7 6.79119158, 7 5.30681658 L 7 4 L 15 4 L 15 8 C 15 9.93299675, 14.2164993 11.6829967, 12.949748 12.949748 M 10.9253654 14.3612852 C 10.0352211 14.7713127, 9.04431725 15, 8 15 C 4.13400698 15, 1 11.8659945, 1 8 L 1 7" gpa:stroke-minwidth='25%' gpa:stroke-maxwidth='150%' gpa:stroke="foreground" gpa:fill="none" gpa:states="outline">
+    </path>
+  <path id="no" fill="none" fill-rule="nonzero" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dashoffset="3.20001" d="M 1 1 L 15 15" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>hand fist resist fight</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

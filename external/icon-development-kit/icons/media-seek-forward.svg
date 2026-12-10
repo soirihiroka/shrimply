@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline filled empty">
+<path visibility="hidden" d="M 2.00009441 5 L 2.00009441 11 L 7.00009441 8 Z M 9.00009441 5 L 9.00009441 11 L 14.0000944 8 Z" id="path4" gpa:states="filled" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 8.50884914 4.13085938 C 8.82184505 3.95359135, 9.20592785 3.95806623, 9.51470852 4.1425786 L 14.5147095 7.1425786 C 14.8157959 7.32335567, 15 7.64881086, 15 8 C 15 8.35118961, 14.8157959 8.67664433, 14.5147095 8.85742188 L 9.51470852 11.8574219 C 9.20582485 12.0422754, 8.82142925 12.0468683, 8.5082159 11.8694487 C 8.19500351 11.692029, 8.00130367 11.359972, 8.00103664 11 L 8.00103664 8 L 8.00103664 5 C 8.00154305 4.64000607, 8.19548798 4.30806208, 8.50884914 4.13085938 Z M 8.00103664 8 C 8.00081825 8.35139847, 7.81619358 8.67690086, 7.514709 8.85742188 L 2.51470876 11.8574219 C 2.20582509 12.0422754, 1.82142949 12.0468683, 1.50821614 11.8694487 C 1.19500375 11.692029, 1.00130391 11.359972, 1.00103688 11 L 1.00103688 5 C 1.00130391 4.640028, 1.19500375 4.30797148, 1.50821614 4.13055182 C 1.82142949 3.95313168, 2.20582509 3.95772481, 2.51470876 4.14257812 L 7.514709 7.14257812 C 7.81619358 7.32309866, 8.00081825 7.64860153, 8.00103664 8 Z" id="path1" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>media-seek-forward rewind end</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

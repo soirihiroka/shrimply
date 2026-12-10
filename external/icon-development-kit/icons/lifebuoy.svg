@@ -1,0 +1,27 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline state1 empty">
+<path d="M 15 8 C 15 11.8659935, 11.8659935 15, 8 15 C 4.13400698 15, 1 11.8659935, 1 8 C 1 4.13400698, 4.13400698 1, 8 1 C 11.8659935 1, 15 4.13400698, 15 8 Z" id="border" gpa:states="outline state1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <circle cx="8" cy="8" r="2.57143" id="inner" gpa:states="outline state1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </circle>
+  <path visibility="hidden" d="M 1.74043739 4.85746288 L 5.69896317 6.84281778 Q 6.08184624 6.08221769, 6.85964441 5.6853528 M 6.85964441 5.6853528 L 4.89514351 1.71649599 Q 2.87472582 2.70289755, 1.74043739 4.85746288 M 4.8578186 14.2494822 L 6.84317303 10.2909555 Q 6.08257294 9.90807343, 5.68570852 9.13027477 M 5.68570852 9.13027477 L 1.71685135 11.0947762 Q 2.70325279 13.1151934, 4.8578186 14.2494822 M 14.2498369 11.1321011 L 10.2913113 9.14674664 Q 9.90842819 9.90734673, 9.13063049 10.3042107 M 9.13063049 10.3042107 L 11.0951309 14.2730684 Q 13.1155481 13.2866669, 14.2498369 11.1321011 M 11.1324558 1.74008214 L 9.1471014 5.6986084 Q 9.90770149 6.08149147, 10.3045664 6.85928869 M 10.3045664 6.85928869 L 14.2734232 4.89478874 Q 13.2870216 2.87437057, 11.1324558 1.74008214" id="fill" gpa:states="state1" stroke="none" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:fill="foreground">
+    </path>
+  <path d="M 1.74043739 4.85746288 L 5.69896317 6.84281778 Q 6.08184624 6.08221769, 6.85964441 5.6853528 M 6.85964441 5.6853528 L 4.89514351 1.71649599 Q 2.87472582 2.70289755, 1.74043739 4.85746288 M 4.8578186 14.2494822 L 6.84317303 10.2909555 Q 6.08257294 9.90807343, 5.68570852 9.13027477 M 5.68570852 9.13027477 L 1.71685135 11.0947762 Q 2.70325279 13.1151934, 4.8578186 14.2494822 M 14.2498369 11.1321011 L 10.2913113 9.14674664 Q 9.90842819 9.90734673, 9.13063049 10.3042107 M 9.13063049 10.3042107 L 11.0951309 14.2730684 Q 13.1155481 13.2866669, 14.2498369 11.1321011 M 11.1324558 1.74008214 L 9.1471014 5.6986084 Q 9.90770149 6.08149147, 10.3045664 6.85928869 M 10.3045664 6.85928869 L 14.2734232 4.89478874 Q 13.2870216 2.87437057, 11.1324558 1.74008214" id="outline" gpa:states="outline" stroke-width="1" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(0,0,0)" fill-rule="nonzero" fill-opacity="0.25" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>help-contents help life buoy guard swim help-browser</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

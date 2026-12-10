@@ -1,0 +1,99 @@
+<svg
+        xmlns='http://www.w3.org/2000/svg'
+        xmlns:svg='http://www.w3.org/2000/svg'
+        xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+        xmlns:cc='http://creativecommons.org/ns#'
+        xmlns:dc='http://purl.org/dc/elements/1.1/'
+        xmlns:gpa='https://www.gtk.org/grappa'
+        gpa:version='1'
+        gpa:state-names='outline empty'
+        gpa:state='0'
+        width='16'
+        height='16'>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license
+                rdf:resource='https://creativecommons.org/publicdomain/zero/1.0/'/>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>network-vpn-acquiring dots</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path
+          id='dots'
+          class=''
+          fill='rgb(0,0,0)'
+          fill-rule='nonzero'
+          stroke='rgb(0,0,0)'
+          stroke-width='2'
+          stroke-linecap='butt'
+          stroke-linejoin='round'
+          d='M 13.6133 8 C 13.6133 8.55229, 13.1656 9.00001, 12.6133 9.00001 C 12.061 9.00001, 11.6133 8.55229, 11.6133 8 C 11.6133 7.44772, 12.061 7, 12.6133 7 C 13.1656 7, 13.6133 7.44772, 13.6133 8 Z M 8.6 8 C 8.6 8.55229, 8.15228 9.00001, 7.6 9.00001 C 7.04771 9.00001, 6.6 8.55229, 6.6 8 C 6.6 7.44772, 7.04771 7, 7.6 7 C 8.15228 7, 8.6 7.44772, 8.6 8 Z M 3.61328 8 C 3.61328 8.55229, 3.16557 9.00001, 2.61328 9.00001 C 2.06099 9.00001, 1.61328 8.55229, 1.61328 8 C 1.61328 7.44772, 2.06099 7, 2.61328 7 C 3.16557 7, 3.61328 7.44772, 3.61328 8 Z'
+          gpa:stroke-minwidth='25%'
+          gpa:stroke-maxwidth='150%'
+          gpa:stroke='foreground'
+          gpa:fill='foreground'
+          gpa:states='outline'>
+  </path>
+  <g
+          id='shield-net'
+          opacity='0.308271'
+          fill='none'
+          fill-rule='nonzero'
+          stroke='none'>
+    <path
+            id='path1-5'
+            class='transparent-fill foreground-stroke'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='2'
+            stroke-linecap='square'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 6 14 L 3 14 M 10 14 L 13 14'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='150%'
+            gpa:states='outline'>
+    </path>
+    <path
+            id='path5'
+            class='transparent-fill foreground-stroke'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='1'
+            stroke-linecap='round'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 6.48276 14 L 6.48276 14.0345 C 6.48276 14.8534, 7.14661 15.5172, 7.96552 15.5172 L 8 15.5172 C 8.8189 15.5172, 9.48276 14.8534, 9.48276 14.0345 L 9.48276 14 C 9.48276 13.1811, 8.8189 12.5172, 8 12.5172 L 7.96552 12.5172 C 7.14662 12.5172, 6.48276 13.1811, 6.48276 14 Z'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='200%'
+            gpa:states='outline'>
+    </path>
+    <path
+            id='path3'
+            class='transparent-fill foreground-stroke'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='2'
+            stroke-linecap='round'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 7.39312 11.6359 L 8 12 L 8.60688 11.6359 M 13 4 L 13 2 L 8 1 L 3 2 L 3 4'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='150%'
+            gpa:states='outline'>
+    </path>
+  </g>
+</svg>

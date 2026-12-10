@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 1 1 L 15 15 M 10.5618668 10.5618668 C 10.8398237 10.1069193, 11 9.57216549, 11 9 C 11 7.34314585, 9.65685463 6, 8 6 C 7.42783499 6, 6.89308119 6.1601758, 6.43813276 6.43813276 M 5.03570986 8.53571033 Q 5.00044537 8.76268959, 5 9 C 5 10.6568546, 6.34314585 12, 8 12 Q 8.236866 12, 8.46428967 11.9642897 M 14.4142132 14.4142132 C 14.7761421 14.0522842, 15 13.5522842, 15 13 L 15 6 C 15 4.89543056, 14.1045694 4, 13 4 L 12 4 L 10.7103453 2.71034479 C 10.2555189 2.25551844, 9.63864231 1.99999988, 8.99542046 2 L 7.00457907 2 C 6.36135769 2, 5.74448109 2.25551867, 5.28965521 2.71034479 L 4 4 M 1.35793233 4.85793209 C 1.13230336 5.18173504, 1 5.57541704, 1 6 L 1 13 C 1 14.1045694, 1.89543045 15, 3 15 L 11.5 15" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>camera-photo camera-disabled dslr</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

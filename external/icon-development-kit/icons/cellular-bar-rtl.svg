@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<rect x="1" y="7" width="14" height="2" id="hwd" gpa:states="outline" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </rect>
+  <path d="M 5.99994755 4 L 6.99994755 4 M 2.50775909 2 C 2.78390145 2.00414991, 3.00410295 2.2316699, 2.99994779 2.5078125 L 2.99994779 4 L 1.99994767 4 L 1.99994767 2.5078125 C 1.99994767 2.22751546, 2.22746205 2.00000024, 2.50775909 2 Z M 10.9999475 12 L 10.9999475 13.4921885 C 11.0041018 13.7683306, 10.7839022 13.9958448, 10.50776 14 C 10.2274628 14, 9.99994755 13.7724857, 9.99994755 13.4921885 L 9.99994755 12 Z M 6.99994755 12 L 6.99994755 13.4921885 C 7.00410175 13.7683306, 6.78390217 13.9958458, 6.50776005 14 C 6.22746277 14, 5.99994755 13.7724857, 5.99994755 13.4921885 L 5.99994755 12 Z M 2.99994779 12 L 2.99994779 13.4921885 C 2.99994779 13.7724857, 2.77243328 14, 2.49213624 14 C 2.21599388 13.9958458, 1.99579346 13.7683306, 1.99994767 13.4921885 L 1.99994767 12 Z M 14.9999475 12 L 14.9999475 13.4921885 C 15.0041018 13.7683306, 14.7839022 13.9958448, 14.50776 14 C 14.2274628 14, 13.9999475 13.7724857, 13.9999475 13.4921885 L 13.9999475 12 Z" id="path1" gpa:states="outline" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>cellular-bar-rtl network-cellular-hardware-disabled-rtl</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

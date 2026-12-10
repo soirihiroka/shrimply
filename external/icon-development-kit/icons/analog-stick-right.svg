@@ -1,0 +1,25 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" gpa:version="1" gpa:state="0" id="svg1" width="16" height="16" gpa:state-names="outline empty">
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>controller input analog stick right</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path id="O" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 12.4982 4.0292 C 11.3988 2.7848, 9.79105 2, 8 2 C 4.6863 2, 2 4.6863, 2 8 C 2 11.3137, 4.6863 14, 8 14 C 9.76864 14, 11.3585 13.2347, 12.4567 12.0173" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="path6" fill="rgb(0,0,0)" gpa:fill="foreground" fill-opacity="1" fill-rule="nonzero" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" d="M 12.7647 9.18274 L 12.7647 6.81726 C 12.7647 6.70526, 12.828 6.60287, 12.9281 6.55279 C 13.0283 6.5027, 13.1482 6.51351, 13.2378 6.58071 L 14.6571 7.64518 C 14.7688 7.72894, 14.8345 7.8604, 14.8345 8 C 14.8345 8.1396, 14.7688 8.27106, 14.6571 8.35482 L 13.2378 9.41929 C 13.1482 9.48649, 13.0283 9.4973, 12.9281 9.44721 C 12.828 9.39713, 12.7647 9.29474, 12.7647 9.18274 Z" gpa:stroke-minwidth="50%" gpa:stroke-maxwidth="150%" gpa:states="outline">
+    </path>
+  <path id="analog" opacity="0.25" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-linecap="round" stroke-linejoin="round" paint-order="stroke fill markers" d="M 11.5074 8 C 11.5074 9.93708, 9.93708 11.5074, 8 11.5074 C 6.06292 11.5074, 4.49261 9.93708, 4.49261 8 C 4.49261 6.06292, 6.06292 4.49261, 8 4.49261 C 9.93708 4.49261, 11.5074 6.06292, 11.5074 8 Z" gpa:states="outline">
+    </path>
+</svg>

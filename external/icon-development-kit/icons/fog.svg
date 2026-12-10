@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 1 13.0287952 L 3.77826262 11.4877491 C 5.07323122 10.7694569, 6.69428682 11.0560989, 7.66441011 12.1749153 L 8.33558941 12.948967 C 9.30346966 14.0651951, 10.9245167 14.3434162, 12.2091999 13.6137962 L 15 12.0287952 M 1 8.02879238 L 3.77826262 6.48774672 C 5.07323122 5.769454, 6.69428682 6.05609608, 7.66441011 7.17491198 L 8.33558941 7.94896412 C 9.30346966 9.06519222, 10.9245167 9.34341335, 12.2091999 8.61379242 L 15 7.02879238 M 1 3.02879214 L 3.77826262 1.48774695 C 5.07323122 0.769454777, 6.69428682 1.05609596, 7.66441011 2.17491174 L 8.33558941 2.94896388 C 9.30346966 4.0651927, 10.9245157 4.34341335, 12.2091999 3.61379313 L 15 2.02879214" id="fog" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.5" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>waves weather-fog</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

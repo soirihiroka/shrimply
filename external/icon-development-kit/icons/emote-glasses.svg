@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 1 8 C 1 11.8659935, 4.13400698 15, 8 15 C 11.8659935 15, 15 11.8659935, 15 8 C 15 4.13400698, 11.8659935 1, 8 1 C 4.13400698 1, 1 4.13400698, 1 8 Z" id="path0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 1 7.52469969 L 4.4892664 7.52469969 M 11.4960938 7.52469969 L 14.9841185 7.52469969 M 6.5 8.55153275 L 6.5 8.02469921 C 6.5 7.1962719, 7.17157269 6.52469921, 8 6.52469921 C 8.82546329 6.52766323, 9.49223042 7.19923592, 9.4892664 8.02469921 L 9.4892664 8.52469921 M 10.466011 5.02470064 L 10.5232506 5.02470064 C 11.0643673 5.02470064, 11.4999952 5.47070074, 11.4999952 6.02470064 L 11.4999952 8.75099754 C 11.4999952 9.30499744, 11.0643673 9.75099754, 10.5232506 9.75099754 L 10.466011 9.75099754 C 9.92489433 9.75099754, 9.4892664 9.30499744, 9.4892664 8.75099754 L 9.4892664 6.02470064 C 9.4892664 5.47070074, 9.92489433 5.02470064, 10.466011 5.02470064 Z M 5.46601057 5.02470064 L 5.52325583 5.02470064 C 6.06437206 5.02470064, 6.5 5.47070074, 6.5 6.02470064 L 6.5 8.75099754 C 6.5 9.30499744, 6.06437206 9.75099754, 5.52325583 9.75099754 L 5.46601057 9.75099754 C 4.92489433 9.75099754, 4.4892664 9.30499744, 4.4892664 8.75099754 L 4.4892664 6.02470064 C 4.4892664 5.47070074, 4.92489433 5.02470064, 5.46601057 5.02470064 Z" id="path4" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>face-glasses person smile :)</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>
