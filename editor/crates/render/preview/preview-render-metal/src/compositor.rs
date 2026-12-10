@@ -475,7 +475,7 @@ impl Compositor {
         {
             layers.swap_remove(0).1
         } else {
-            if display && plan.accuracy.continuous_playback() && !plan.accuracy.content_accurate() {
+            if display && plan.accuracy.realtime_playback() {
                 self.sources.reuse_still_samples(
                     compute,
                     &plan.layers,

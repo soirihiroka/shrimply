@@ -20,6 +20,7 @@ const VERSION_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 pub(super) struct Session {
     workspace: SharedWorkspace,
     worker: SyncWorker,
+    file_sync: super::file_sync::Worker,
     media_client: ProjectClient,
     media_cache: MediaCache,
     project: Rc<RefCell<Project>>,
@@ -231,9 +232,12 @@ impl Session {
             revision,
         } = opened;
         let worker = SyncWorker::start(workspace.clone(), client.clone(), cache.clone());
+        let file_sync =
+            super::file_sync::Worker::start(workspace.clone(), client.clone(), cache.clone());
         Rc::new(RefCell::new(Self {
             workspace,
             worker,
+            file_sync,
             media_client: client,
             media_cache: cache,
             project,
@@ -367,6 +371,7 @@ impl Session {
     }
 
     pub(super) fn poll(&mut self, mut local: Vec<Presence>) {
+        self.file_sync.poll(self.revision);
         if self.pending {
             let (version, warning, result) = match self.worker.receive.try_recv() {
                 Ok(result) => result,

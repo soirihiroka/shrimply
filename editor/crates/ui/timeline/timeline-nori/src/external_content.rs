@@ -325,7 +325,7 @@ impl crate::scene::Scene {
         let started = self.external_imports.enqueue_destination(
             paths,
             &self.project.borrow(),
-            destination,
+            destination.staged_sources(),
             self.default_visual_duration,
         )?;
         self.external_owned_files.insert(started.batch, files);

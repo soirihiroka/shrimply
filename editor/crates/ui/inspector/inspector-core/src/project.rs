@@ -10,6 +10,10 @@ use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
 use shrimply_project_document::project::{
     self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time,
 };
+use shrimply_project_service::{
+    SharedWorkspace, blob_digest,
+    file_sync::{Binding, Resolution, Status, Store},
+};
 
 use crate::{
     ActionButtonStyle, ControlKind, InspectorControl, InspectorControlAction, InspectorSection,
@@ -27,6 +31,7 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
             .action_style(ActionButtonStyle::Flat),
     ];
     let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
+    let sync_store = sync_store();
     let mut paths = project
         .asset_files
         .keys()
@@ -78,6 +83,14 @@ pub(crate) fn media_bin(project: &Project) -> InspectorSection {
         let mut control = InspectorControl::new(ControlKind::ReadOnly, path, path)
             .value(if available { "" } else { "Unavailable" })
             .read_only();
+        if available
+            && asset.is_some()
+            && let Some(binding) = sync_store
+                .as_ref()
+                .and_then(|(_, store)| store.read(project.asset_id(path)).ok().flatten())
+        {
+            control.value = binding.status.label().into();
+        }
         if insertable {
             control = control.drag_payload(imports::bin_drag_payload(path));
         }
@@ -102,6 +115,95 @@ pub struct MediaFileProperties {
     pub fields: Vec<(&'static str, String)>,
     pub rename_token: String,
     pub replacement_files: Option<Vec<String>>,
+    pub sync: Option<MediaFileSync>,
+}
+
+#[derive(Clone)]
+pub struct MediaFileSync {
+    project: PathBuf,
+    store: Store,
+    id: uuid::Uuid,
+    pub name: PathBuf,
+    pub binding: Option<Binding>,
+}
+
+#[derive(Clone, Copy)]
+pub enum MediaSyncAction {
+    Enable,
+    ChangeLocation,
+    Locate,
+    Show,
+    Stop,
+    KeepLocal,
+    UseServer,
+}
+
+impl MediaSyncAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Enable => "Sync on This Device…",
+            Self::ChangeLocation => "Change Sync Location…",
+            Self::Locate => "Locate File…",
+            Self::Show => "Show in Folder",
+            Self::Stop => "Stop Syncing on This Device",
+            Self::KeepLocal => "Use Local Version",
+            Self::UseServer => "Use Server Version",
+        }
+    }
+}
+
+impl MediaFileSync {
+    pub fn actions(&self) -> Vec<MediaSyncAction> {
+        use MediaSyncAction::*;
+        let Some(binding) = &self.binding else {
+            return vec![Enable];
+        };
+        match &binding.status {
+            Status::Conflict { .. } => vec![KeepLocal, UseServer, ChangeLocation, Show, Stop],
+            Status::Missing => vec![Locate, ChangeLocation, Stop],
+            Status::Uploading | Status::Downloading => vec![Show],
+            _ => vec![Show, ChangeLocation, Stop],
+        }
+    }
+
+    pub fn select_location(&self, path: &Path) -> Result<(), String> {
+        self.check_project()?;
+        let extension = |path: &Path| {
+            path.extension()
+                .map(|extension| extension.to_ascii_lowercase())
+        };
+        if extension(path) != extension(&self.name) {
+            return Err(format!(
+                "Choose a file with the same extension as {}",
+                self.name.display()
+            ));
+        }
+        self.store.select_location(self.id, path)
+    }
+
+    pub fn update(&self, action: MediaSyncAction) -> Result<(), String> {
+        self.check_project()?;
+        match action {
+            MediaSyncAction::Stop => self.store.stop(self.id),
+            MediaSyncAction::KeepLocal => self.store.resolve(self.id, Resolution::KeepLocal),
+            MediaSyncAction::UseServer => self.store.resolve(self.id, Resolution::UseServer),
+            _ => Err("Choose a sync location or open the local file's folder".into()),
+        }
+    }
+
+    fn check_project(&self) -> Result<(), String> {
+        if project::active_project_path() == self.project {
+            Ok(())
+        } else {
+            Err("The project changed while choosing the sync location".into())
+        }
+    }
+}
+
+fn sync_store() -> Option<(PathBuf, Store)> {
+    let path = project::active_project_path();
+    let workspace = SharedWorkspace::open(&path).ok()??;
+    Some((path, Store::new(workspace.link())))
 }
 
 type MediaFileIdentity = (Option<PathBuf>, Option<String>);
@@ -240,12 +342,45 @@ impl crate::InspectorController {
                     .map(|(key, _)| key.clone())
                     .collect()
             });
+        let original = project.asset_originals.get(path).or(asset);
+        let sync = if let Some(original) =
+            original.filter(|asset| blob_digest(asset.path()).is_some())
+            && let Some((document, store)) = sync_store()
+        {
+            let id = project.asset_id(path);
+            let binding = store.read(id)?;
+            let mut name = PathBuf::from(name);
+            name.set_extension(original.path().extension().unwrap_or_default());
+            fields.push((
+                "Sync",
+                binding.as_ref().map_or_else(
+                    || shrimply_i18n::text("Sync off on this device").into_owned(),
+                    |binding| shrimply_i18n::text(binding.status.label()).into_owned(),
+                ),
+            ));
+            if let Some(binding) = &binding {
+                fields.push(("Local path", binding.path.display().to_string()));
+                if let Status::Error(error) = &binding.status {
+                    fields.push(("Sync error", error.clone()));
+                }
+            }
+            Some(MediaFileSync {
+                project: document,
+                store,
+                id,
+                name,
+                binding,
+            })
+        } else {
+            None
+        };
         Ok(MediaFileProperties {
             path: path.to_owned(),
             selection: name_start..name_start + stem.len(),
             fields,
             rename_token,
             replacement_files,
+            sync,
         })
     }
 
@@ -364,7 +499,11 @@ impl crate::InspectorController {
                     for source in sources {
                         source.verify(&project)?;
                     }
-                    edit.project = changes.apply(&project).map_err(|error| error.to_string())?;
+                    let mut candidate =
+                        changes.apply(&project).map_err(|error| error.to_string())?;
+                    candidate.asset_import_sources =
+                        std::mem::take(&mut edit.project.asset_import_sources);
+                    edit.project = candidate;
                     edit.project.asset_source_revision = project.asset_source_revision;
                 }
                 self.commit_bin_edit(

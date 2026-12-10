@@ -205,16 +205,26 @@ pub enum MediaFileAction {
     Rename,
     ReplaceSource,
     Properties,
+    Sync(shrimply_inspector_core::MediaSyncAction),
 }
 
 impl MediaFileAction {
     pub const ALL: [Self; 3] = [Self::Rename, Self::ReplaceSource, Self::Properties];
+
+    pub fn for_file(properties: &shrimply_inspector_core::MediaFileProperties) -> Vec<Self> {
+        let mut actions = Self::ALL.to_vec();
+        if let Some(sync) = &properties.sync {
+            actions.extend(sync.actions().into_iter().map(Self::Sync));
+        }
+        actions
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Rename => "Rename…",
             Self::ReplaceSource => "Replace Source…",
             Self::Properties => "Properties",
+            Self::Sync(action) => action.label(),
         }
     }
 
@@ -223,6 +233,7 @@ impl MediaFileAction {
             Self::Rename => "rename",
             Self::ReplaceSource => "replace_source",
             Self::Properties => "properties",
+            Self::Sync(_) => "sync",
         }
     }
 }

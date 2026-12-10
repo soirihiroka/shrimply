@@ -154,7 +154,7 @@ impl Decoder {
         let advancing = previous_target
             .as_ref()
             .is_some_and(|previous| time > previous.time);
-        if accuracy.continuous_playback() && !accuracy.content_accurate() {
+        if accuracy.realtime_playback() {
             self.playback_target = Some(PlaybackTarget {
                 time,
                 generation,

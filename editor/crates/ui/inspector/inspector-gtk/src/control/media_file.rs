@@ -1,7 +1,9 @@
 use super::InspectorContext;
 use adw::prelude::*;
 use shrimply_components_gtk::{tr, ui::SingleLineTextInput};
-use shrimply_inspector_core::{InspectorController, MediaFileProperties};
+use shrimply_inspector_core::{
+    InspectorController, MediaFileProperties, MediaFileSync, MediaSyncAction,
+};
 use shrimply_inspector_ffi::MediaFileAction;
 use std::rc::Rc;
 
@@ -27,9 +29,15 @@ pub(super) fn attach(row: &gtk::Widget, path: String, context: &InspectorContext
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let point = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
         let path = path.clone();
-        let actions = MediaFileAction::ALL
-            .iter()
-            .copied()
+        let properties = match context.controller.media_file_properties(&path) {
+            Ok(properties) => properties,
+            Err(error) => {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&row, &error);
+                return;
+            }
+        };
+        let actions = MediaFileAction::for_file(&properties)
+            .into_iter()
             .map(|action| (tr!(action.label()).into_owned(), action));
         menu(&row, point, &context, actions, {
             let context = context.clone();
@@ -69,6 +77,75 @@ fn activate(
             popup(&panel, row, point, context);
         }
         MediaFileAction::ReplaceSource => replace_source(row, point, context, properties),
+        MediaFileAction::Sync(action) => {
+            if let Some(sync) = properties.sync {
+                sync_source(row, context, sync, action);
+            }
+        }
+    }
+}
+
+fn sync_source(
+    row: &gtk::Widget,
+    context: &FileMenu,
+    sync: MediaFileSync,
+    action: MediaSyncAction,
+) {
+    use MediaSyncAction::*;
+    let refresh = context.refresh.clone();
+    let anchor = context.error_anchor.clone();
+    let finish = move |result: Result<(), String>| match result {
+        Ok(()) => refresh(),
+        Err(error) => {
+            if let Some(anchor) = anchor.upgrade() {
+                shrimply_components_gtk::toast::show_confirmation_text_for_widget(&anchor, &error);
+            }
+        }
+    };
+    match action {
+        Show => {
+            if let Some(binding) = sync.binding {
+                finish(shrimply_components_gtk::desktop_open::show_path_in_folder(
+                    row,
+                    binding.path,
+                ));
+            }
+        }
+        Stop | KeepLocal | UseServer => finish(sync.update(action)),
+        Enable | ChangeLocation | Locate => {
+            let title = action.label();
+            let dialog = gtk::FileDialog::builder()
+                .title(tr!(title).as_ref())
+                .build();
+            dialog.set_initial_name(Some(&sync.name.to_string_lossy()));
+            let window = row.root().and_downcast::<gtk::Window>();
+            let selected = move |result: Result<gtk::gio::File, gtk::glib::Error>| match result {
+                Ok(file) => finish(
+                    file.path()
+                        .ok_or_else(|| tr!("Choose a local file").into_owned())
+                        .and_then(|path| sync.select_location(&path)),
+                ),
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) => {}
+                Err(error) => finish(Err(error.to_string())),
+            };
+            if matches!(action, Locate) {
+                shrimply_components_gtk::file_picker::open(
+                    title,
+                    &dialog,
+                    window.as_ref(),
+                    selected,
+                );
+            } else {
+                shrimply_components_gtk::file_picker::save(
+                    title,
+                    &dialog,
+                    window.as_ref(),
+                    selected,
+                );
+            }
+        }
     }
 }
 

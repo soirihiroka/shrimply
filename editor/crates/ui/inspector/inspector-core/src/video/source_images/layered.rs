@@ -26,7 +26,7 @@ pub(super) fn controls(
     runtime: InspectorRuntime,
 ) -> Vec<InspectorControl> {
     let values = normalized(item, layers);
-    layers
+    let mut controls: Vec<_> = layers
         .iter()
         .map(|layer| {
             let (index, value) = values
@@ -63,7 +63,20 @@ pub(super) fn controls(
                 .live_commit("visual-bool")
                 .timeline_commits("visual-bool-keyframes", "visual-bool-expression")
         })
-        .collect()
+        .collect();
+    if values.iter().any(|value| {
+        value.visibility.is_some() && !layers.iter().any(|layer| layer.entry.path == value.path)
+    }) {
+        controls.push(
+            InspectorControl::new(
+                ControlKind::ReadOnly,
+                "",
+                "Some layer visibility overrides no longer match the file",
+            )
+            .read_only(),
+        );
+    }
+    controls
 }
 pub(super) fn ensure(
     controller: &InspectorController,

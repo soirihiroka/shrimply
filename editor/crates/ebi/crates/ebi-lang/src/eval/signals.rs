@@ -67,6 +67,12 @@ impl Runtime<'_, '_> {
         }
     }
 
+    pub(super) fn observe_signal_sample(&mut self) {
+        if let Some((true, observed)) = self.signal_observations.last_mut() {
+            observed.sampled += 1;
+        }
+    }
+
     pub(super) fn has_live_observation(&self, expr: &Expr) -> bool {
         let mut live = false;
         expr.visit_while(&mut |expr| {

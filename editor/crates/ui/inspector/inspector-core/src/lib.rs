@@ -73,7 +73,7 @@ pub use model::{
     InspectorExpressionOutput, InspectorRuntime, InspectorSnapshot, TimelineModeChange,
     TransparentFillAnalysis, VisualCacheBake, VisualCacheStatus, cache_control_presentation,
 };
-pub use project::{MediaFileProperties, ProjectPresentation};
+pub use project::{MediaFileProperties, MediaFileSync, MediaSyncAction, ProjectPresentation};
 pub use section::{
     ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole,
     InspectorControl, InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint,

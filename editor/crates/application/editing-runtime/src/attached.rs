@@ -296,6 +296,7 @@ pub fn activate(path: &Path, project: &Project) {
                 label: "Edit project".into(),
                 changes,
                 replay: false,
+                asset_import_sources: after.asset_import_sources.clone(),
             };
             let result = publish(&target, &mut operation);
             in_flight = Some((operation, Arc::new(after.clone())));
@@ -371,6 +372,7 @@ pub struct Editor {
     sync_error: RefCell<Option<String>>,
     server_connected: Cell<Option<bool>>,
     server_version: RefCell<Option<ServerVersion>>,
+    file_sync_revision: Cell<Option<std::time::SystemTime>>,
     accepted_server_version: Option<ServerVersion>,
     send: async_channel::Sender<SessionUpdates>,
     receive: async_channel::Receiver<(Instant, Result<SessionState, String>)>,
@@ -441,6 +443,7 @@ impl Editor {
             sync_error: RefCell::new(None),
             server_connected: Cell::new(None),
             server_version: RefCell::new(None),
+            file_sync_revision: Cell::new(None),
             accepted_server_version,
             send,
             receive,
@@ -448,6 +451,19 @@ impl Editor {
     }
 
     pub fn poll(&self) -> Option<String> {
+        if let Some(media) = &self.media {
+            let revision =
+                shrimply_project_service::file_sync::Store::new(media.workspace.link()).modified();
+            if self.file_sync_revision.replace(revision) != revision {
+                player_state::refresh_project(
+                    &self.player,
+                    player_state::ProjectChange {
+                        inspector: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         if project::take_rejected_remote_edit()
             && let Some(committed) = project::committed_project()
         {

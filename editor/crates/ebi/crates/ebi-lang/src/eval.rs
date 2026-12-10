@@ -44,6 +44,8 @@ type Env = imbl::OrdMap<String, Binding>;
 struct ObservedSignals {
     returned: BTreeMap<(String, usize, usize), ebi_core::SignalRef>,
     bound: bool,
+    sampled: usize,
+    fixed_children: BTreeSet<u64>,
 }
 
 impl ObservedSignals {
@@ -1467,6 +1469,7 @@ impl<'a, 's> Runtime<'a, 's> {
                                     expr.span,
                                 )
                             })?;
+                        self.observe_signal_sample();
                         if let Some(node) = self.animation.reactive.binding(&element.id, property) {
                             let cells = self
                                 .animation
@@ -1681,6 +1684,13 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                     return Ok(value);
                 }
+                // Signals sampled by a native element property are observed in
+                // that constructor's argument scope. Samples here can instead
+                // choose which element the factory returns.
+                let sampled_before = self
+                    .signal_observations
+                    .last()
+                    .map(|(_, scope)| scope.sampled);
                 let Value::Function { key, .. } = self.expression(callee, env)? else {
                     return Err(self.error("S305", "expected callable function", expr.span));
                 };
@@ -1804,6 +1814,12 @@ impl<'a, 's> Runtime<'a, 's> {
                     self.invoke(&key, &evaluated, expr.span)
                 };
                 self.reactive.remove_since(first_signal);
+                if matches!(&result, Ok(Value::Element(_)))
+                    && let Some((true, scope)) = self.signal_observations.last_mut()
+                    && sampled_before == Some(scope.sampled)
+                {
+                    scope.fixed_children.insert(expr.cache_id);
+                }
                 result
             }
         }

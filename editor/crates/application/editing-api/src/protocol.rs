@@ -180,6 +180,8 @@ pub struct ApplyChanges {
     pub changes: ProjectChanges,
     #[serde(default)]
     pub replay: bool,
+    #[serde(default)]
+    pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
 }
 
 pub type MediaRewrites = std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>;

@@ -298,9 +298,6 @@ pub fn set_playback_speed(state: &SharedPlayerState, playback_speed: Fraction) {
 
 pub fn tick(state: &SharedPlayerState) {
     update(state, |state| {
-        if !state.playing {
-            return None;
-        }
         let position_changed = advance_to(state, Instant::now(), false);
         position_changed.then_some(PlayerEvent::State(StateChange {
             position: Some(PositionChange::Playback),
@@ -317,7 +314,7 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
         "playback wake interval must be positive"
     );
     let state = state.borrow();
-    let anchor = state.clock.filter(|_| state.playing)?;
+    let anchor = state.clock?;
     let now = Instant::now();
     let elapsed = now.saturating_duration_since(anchor.started_at);
     let step = frame_step(state.frame_rate).seconds / state.playback_speed;
@@ -339,7 +336,11 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
                 + step / Fraction::from(2_u64),
         }
     };
-    Some(delay.as_nonnegative_duration_ceil().saturating_sub(now.elapsed()))
+    Some(
+        delay
+            .as_nonnegative_duration_ceil()
+            .saturating_sub(now.elapsed()),
+    )
 }
 
 pub fn step_playback_speed_forward(state: &SharedPlayerState) {
@@ -402,13 +403,17 @@ fn seek_inner(
 }
 
 fn advance_to(state: &mut PlayerState, now: Instant, stopping: bool) -> bool {
-    let Some(anchor) = state.clock.filter(|_| state.playing) else {
+    let Some(anchor) = state.clock else {
         return false;
     };
     let position = playback_time_at(state, anchor, now).snapped(frame_step(state.frame_rate));
     // Device latency estimates can fluctuate. Only an explicit stop may apply
     // an earlier event time to a playhead that has already advanced.
-    let position = if stopping { position } else { position.max(state.position) };
+    let position = if stopping {
+        position
+    } else {
+        position.max(state.position)
+    };
     std::mem::replace(&mut state.position, position) != position
 }
 

@@ -40,6 +40,7 @@ pub struct Completion {
 pub struct SourceDeletion {
     source: AssetSnapshot,
     output: AssetSnapshot,
+    sync_original: Option<PathBuf>,
 }
 
 impl SourceDeletion {
@@ -67,6 +68,14 @@ pub struct Destination {
     target: Target,
     start: Time,
     collision: DragCollisionMode,
+    sync_sources: bool,
+}
+
+impl Destination {
+    pub(crate) fn staged_sources(mut self) -> Self {
+        self.sync_sources = false;
+        self
+    }
 }
 
 pub fn destination(project: &Project, placement: Placement) -> Result<Destination, String> {
@@ -81,6 +90,7 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
+        sync_sources: true,
     })
 }
 
@@ -110,6 +120,7 @@ struct PendingBatch {
     start: Time,
     collision: DragCollisionMode,
     phase: Phase,
+    sync_sources: bool,
 }
 
 enum Phase {
@@ -144,6 +155,7 @@ enum Phase {
 pub(crate) struct InspectedFile {
     info: Arc<import::MediaInfo>,
     project_stamp: Option<imports::BinFileStamp>,
+    sync_source: Option<(PathBuf, Option<PathBuf>)>,
 }
 
 #[derive(Default)]
@@ -179,6 +191,7 @@ impl ProjectFileInspection {
                     Ok(InspectedFile {
                         info: Arc::new(info),
                         project_stamp: Some(stamp),
+                        sync_source: None,
                     })
                 })
                 .collect()
@@ -380,6 +393,7 @@ impl Phase {
                         .map(|item| InspectedFile {
                             info: item.info.expect("completed inspection has media info"),
                             project_stamp: None,
+                            sync_source: None,
                         })
                         .collect(),
                     owned_files,
@@ -424,6 +438,7 @@ impl ImportQueue {
             start: destination.start,
             collision: destination.collision,
             origin: AssetOrigin::Imported,
+            sync_sources: false,
             phase: Phase::ProjectFile {
                 project_path,
                 paths,
@@ -505,6 +520,9 @@ impl ImportQueue {
         crate::external_content::validate_dropped_files(&paths)?;
         let pending = PendingBatch {
             batch,
+            sync_sources: destination.sync_sources
+                && origin == AssetOrigin::Imported
+                && shared_project(),
             origin,
             target: destination.target,
             start: destination.start,
@@ -551,6 +569,7 @@ impl ImportQueue {
         let pending = PendingBatch {
             batch,
             origin: AssetOrigin::Imported,
+            sync_sources: shared_project(),
             target: Target::Tracks(tracks),
             start,
             collision: DragCollisionMode::NewTrack,
@@ -594,6 +613,9 @@ impl ImportQueue {
             return Ok(());
         }
         let paths = sources.clone();
+        let sync_directory = pending
+            .sync_sources
+            .then(|| project::project_directory().join("media/sync-imports"));
         let cancellation = CancelToken::default();
         let worker_cancellation = cancellation.clone();
         let (sender, receiver) = mpsc::channel();
@@ -612,11 +634,28 @@ impl ImportQueue {
                         }
                         if import::file_kind(&path) == Some(import::FileKind::RemuxToMp4) {
                             let source = Asset::new(path.clone()).snapshot()?;
-                            let output = import::remux_to_mp4(&path, worker_cancellation.clone())?;
+                            let sync_original = if let Some(directory) = &sync_directory {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .ok_or("Media filename must be valid UTF-8")?;
+                                let staged = import::stage_source_in(&path, None, name, directory)?;
+                                if staged.created {
+                                    prepared
+                                        .owned_files
+                                        .push(OwnedFile::new(staged.path.clone()));
+                                }
+                                Some(staged.path)
+                            } else {
+                                None
+                            };
+                            let input = sync_original.as_deref().unwrap_or(&path);
+                            let output = import::remux_to_mp4(input, worker_cancellation.clone())?;
                             source.verify_current()?;
                             prepared.source_deletions.push(SourceDeletion {
                                 source,
                                 output: Asset::new(output.path()).snapshot()?,
+                                sync_original,
                             });
                             prepared.paths.push(output.path().to_path_buf());
                             prepared.owned_files.push(output);
@@ -667,6 +706,7 @@ impl ImportQueue {
             start,
             collision,
             phase,
+            sync_sources,
         } = self.pending.pop_front().expect("completed import exists");
         let label = if matches!(phase, Phase::ProjectFile { .. }) {
             "Insert project files"
@@ -675,13 +715,31 @@ impl ImportQueue {
         };
         let (paths, prepared) = phase.into_inspected(status);
         let mut ebi_imports = Vec::new();
-        let result = prepared.and_then(|prepared| {
+        let result = prepared.and_then(|mut prepared| {
+            if sync_sources {
+                for file in &mut prepared.files {
+                    let backing = file.info.source.path();
+                    let (source, original) = match prepared
+                        .source_deletions
+                        .iter()
+                        .find(|entry| entry.output.path() == backing)
+                    {
+                        Some(entry) => (entry.source.path(), entry.sync_original.clone()),
+                        None => (backing, None),
+                    };
+                    file.sync_source = Some((
+                        source.canonicalize().map_err(|error| error.to_string())?,
+                        original,
+                    ));
+                }
+            }
             let (candidate, imported) = apply_inspected_files(
                 project,
                 Destination {
                     target,
                     start,
                     collision,
+                    sync_sources,
                 },
                 &origin,
                 prepared.files,
@@ -693,7 +751,12 @@ impl ImportQueue {
             for file in prepared.owned_files {
                 file.keep();
             }
-            self.source_deletions.extend(prepared.source_deletions);
+            self.source_deletions.extend(
+                prepared
+                    .source_deletions
+                    .into_iter()
+                    .filter(|entry| entry.sync_original.is_none()),
+            );
             Ok((imported, duration))
         });
         if result.is_err() {
@@ -749,6 +812,7 @@ fn apply_inspected_files(
         target,
         mut start,
         collision,
+        ..
     } = destination;
     let mut imported = import::ImportResult::default();
     let mut inserted = Vec::new();
@@ -756,6 +820,7 @@ fn apply_inspected_files(
     while let Some(InspectedFile {
         info,
         project_stamp,
+        sync_source,
     }) = files.next()
     {
         let registered = project_stamp.is_some();
@@ -770,10 +835,26 @@ fn apply_inspected_files(
             candidate = assets.project.clone();
             ebi_imports.push(assets);
             Arc::new(registered)
-        } else {
-            if !registered && *origin != AssetOrigin::Imported {
+        } else if !registered
+            && info.caption_cues.is_empty()
+            && (sync_source.is_some() || *origin != AssetOrigin::Imported)
+        {
+            let source =
                 candidate.register_asset_with_origin(info.source.clone(), origin.clone())?;
+            if let Some((local, original)) = sync_source {
+                let path = source
+                    .project_path()
+                    .expect("registered source has a project path");
+                let id = candidate.asset_id(path);
+                candidate.asset_import_sources.insert(id, local);
+                if let Some(original) = original {
+                    candidate.set_asset_original(path, Asset::new(original));
+                }
             }
+            let mut info = info;
+            Arc::make_mut(&mut info).source = source;
+            info
+        } else {
             info
         };
         let (mut next, end) = if registered && !info.caption_cues.is_empty() {
@@ -808,6 +889,11 @@ fn apply_inspected_files(
         .chain(last)
         .collect();
     Ok((candidate, imported))
+}
+
+fn shared_project() -> bool {
+    shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
+        .is_ok_and(|workspace| workspace.is_some())
 }
 
 fn apply_project_captions(
