@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 @MainActor
 final class SearchPane: NSView {
@@ -11,7 +12,6 @@ final class SearchPane: NSView {
         search.controlSize = .large
         let searchControl: NSView
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
             let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
             let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
             icon.contentTintColor = .secondaryLabelColor
@@ -27,10 +27,13 @@ final class SearchPane: NSView {
             search.setContentHuggingPriority(.defaultLow, for: .horizontal)
             search.isBezeled = false
             search.drawsBackground = false
-            glass.contentView = searchRow
+            search.heightAnchor.constraint(equalToConstant: height).isActive = true
+            let glass = NSHostingView(rootView: AppKitControl(view: searchRow, fullWidth: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .glassEffect(.regular.interactive(), in: .capsule))
+            glass.sizingOptions = []
             glass.heightAnchor.constraint(equalToConstant: height).isActive = true
-            glass.cornerRadius = height / 2
-            glass.effectIsInteractive = true
             searchControl = glass
         } else {
             searchControl = search

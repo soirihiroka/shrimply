@@ -581,7 +581,7 @@ private struct SettingsEditorSheet: View {
     }
 }
 
-private struct AppKitControl: NSViewRepresentable {
+struct AppKitControl: NSViewRepresentable {
     let view: NSView
     let fullWidth: Bool
     var fullHeight = false
