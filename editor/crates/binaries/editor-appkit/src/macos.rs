@@ -504,6 +504,39 @@ define_class!(
                 }
             } else {
                 check(900.0, true);
+                self.show_project_settings();
+                let wait = || objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(
+                    &objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.75)
+                );
+                wait();
+                let sheet = window.attachedSheet().expect("Project Settings opens an actual sheet");
+                let content = sheet.contentView().unwrap();
+                fn find<T: objc2::DowncastTarget>(view: &NSView) -> Option<objc2::rc::Retained<T>> {
+                    if let Some(view) = view.downcast_ref::<T>() {
+                        return Some(view.into());
+                    }
+                    view.subviews().iter().find_map(|child| find(&child))
+                }
+                let search = find::<objc2_app_kit::NSSearchField>(&content).expect("settings search exists");
+                let sidebar = find::<objc2_app_kit::NSTableView>(&content).expect("settings sidebar exists");
+                let query = search.convertRect_toView(search.bounds(), Some(&content));
+                let first = sidebar.convertRect_toView(sidebar.rectOfRow(0), Some(&content));
+                println!("Actual Settings search-to-first-row gap: {}", query.origin.y - first.max().y);
+                assert!((query.origin.y - first.max().y).abs() < 12.0, "settings search and list must meet without a large gap");
+                assert!(find::<objc2_app_kit::NSPopUpButton>(&content).is_some(), "real project FPS picker must be present");
+                let output = std::env::var("SHRIMPLY_VERIFY_CAPTURE_DIR").unwrap();
+                let screenshot = |name: &str| {
+                    assert!(std::process::Command::new("/usr/sbin/screencapture")
+                        .args(["-x", "-o", &format!("-l{}", window.windowNumber()), &format!("{output}/{name}.png")])
+                        .status().unwrap().success());
+                };
+                screenshot("actual-project-settings");
+                sidebar.selectRowIndexes_byExtendingSelection(
+                    &objc2_foundation::NSIndexSet::indexSetWithIndex(1), false,
+                );
+                wait();
+                screenshot("actual-project-info");
+                window.endSheet(&sheet);
                 window.performClose(None);
             }
         }
