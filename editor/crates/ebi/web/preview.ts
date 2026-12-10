@@ -328,8 +328,9 @@ export function mountPreview(
   }
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  const visibility = new IntersectionObserver(([entry]) => {
-    if (activeSignal.aborted) return;
+  const visibility = new IntersectionObserver((entries) => {
+    const entry = entries.findLast(({ target }) => target === canvas);
+    if (activeSignal.aborted || !entry) return;
     onScreen = entry.isIntersecting;
     playbackClock = undefined;
     if (onScreen && !failed) {
