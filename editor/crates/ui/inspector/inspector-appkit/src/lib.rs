@@ -85,6 +85,7 @@ struct State {
     visible_scroll: Rc<RefCell<Option<ScrollingColumn>>>,
     media_drop: RefCell<Weak<media_drop::MediaDrop>>,
     media_selection: Rc<RefCell<MediaBinSelection>>,
+    media_search_active: Rc<Cell<bool>>,
 }
 
 impl InspectorHost for State {
@@ -203,6 +204,7 @@ impl Inspector {
             visible_scroll: Rc::new(RefCell::new(None)),
             media_drop: RefCell::new(Weak::default()),
             media_selection: Default::default(),
+            media_search_active: Default::default(),
         });
         {
             let scope = Rc::downgrade(&state);
@@ -426,7 +428,7 @@ impl State {
             NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSMenu,
             NSTextAlignment, NSTextField,
         };
-        use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
+        use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
         use shrimply_components_appkit::{
             ActionButton, attach_menu, column_append, row_stack, search_field, sized_symbol,
         };
@@ -549,15 +551,19 @@ impl State {
         }
         let list = self.list.clone();
         let query = list.borrow().media_query.clone();
+        drop.filter(&query);
         let media_drop = Weak::new(&*drop);
-        let filter = move |query: String| {
+        let active = self.media_search_active.clone();
+        let filter = move |sender: &objc2_app_kit::NSControl| {
+            active.set(sender.tag() != 0);
+            let query = sender.stringValue().to_string();
             if let Some(drop) = media_drop.load() {
                 drop.filter(&query);
             }
             list.borrow_mut().media_query = query;
         };
-        filter(query.clone());
         let search = search_field(&query, &text("Search files"), filter, mtm);
+        search.setTag(isize::from(self.media_search_active.get()));
         let add = ActionButton::symbol_with_action(
             "plus-symbolic",
             &text("Add to Media Bin"),

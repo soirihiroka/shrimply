@@ -127,7 +127,7 @@ private struct MediaTabs: View {
         self.pane = pane
         self.search = search
         self.filesLabel = filesLabel
-        _destination = State(initialValue: search.stringValue.isEmpty ? .files : .search)
+        _destination = State(initialValue: search.tag == 0 ? .files : .search)
     }
 
     var body: some View {
@@ -139,11 +139,14 @@ private struct MediaTabs: View {
                 MediaTabMount(pane: pane, search: search, selected: destination == .search, searching: true)
             }
         }
+        .tabViewStyle(.grouped)
         .onChange(of: destination) {
-            if destination == .files && !search.stringValue.isEmpty {
+            search.tag = destination == .search ? 1 : 0
+            if destination == .files {
+                search.abortEditing()
                 search.stringValue = ""
-                search.sendAction(search.action, to: search.target)
             }
+            search.sendAction(search.action, to: search.target)
         }
     }
 }

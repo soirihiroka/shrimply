@@ -7,6 +7,9 @@ final class FileRows: NSView {
 @MainActor
 final class LauncherProbe: NSObject {
     var refreshes = 0
+    var mediaQueries: [String] = []
+
+    @objc func filterMedia(_ field: NSSearchField) { mediaQueries.append(field.stringValue) }
 
     @objc func refreshLauncherProjects(_ sender: Any?) { refreshes += 1 }
 }
@@ -183,34 +186,57 @@ struct Main {
         precondition(abs(scroll.documentVisibleRect.maxY - rows.bounds.maxY) <= 1, "The range must finish after the final file")
 
         let mediaScroll = NSScrollView()
-        mediaScroll.documentView = FileRows(frame: NSRect(x: 0, y: 0, width: 400, height: 650))
+        let mediaRows = FileRows(frame: NSRect(x: 0, y: 0, width: 400, height: 650))
+        for index in 0..<10 {
+            let row = NSTextField(labelWithString: ["Music.opus", "Clip.mp4", "Cover.png"][index % 3])
+            row.frame = NSRect(x: 16, y: 6 + 28 * index, width: 250, height: 20)
+            mediaRows.addSubview(row)
+        }
+        mediaScroll.documentView = mediaRows
         let mediaSearch = NSSearchField()
         mediaSearch.placeholderString = "Find media"
+        mediaSearch.sendsSearchStringImmediately = true
+        let mediaProbe = LauncherProbe()
+        mediaSearch.target = mediaProbe
+        mediaSearch.action = #selector(LauncherProbe.filterMedia(_:))
         let mediaAdd = NSButton(title: "Add", target: nil, action: nil)
         let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaTabs(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd), pointer("Files" as NSString))).takeRetainedValue()
+        let existingToolbar = NSToolbar(identifier: "Editor toolbar")
+        files.toolbar = existingToolbar
+        existingToolbar.insertItem(withItemIdentifier: .flexibleSpace, at: 0)
+        let existingItems = existingToolbar.items.map(\.itemIdentifier)
         files.contentView = mediaPane
         wait()
         try capture(files, "files-tab-browse")
+        log("Editor toolbar items before \(existingItems) and with Files \(String(describing: files.toolbar?.items.map(\.itemIdentifier)))")
         precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(!mediaAdd.isHiddenOrHasHiddenAncestor)
-        func descendants(_ root: NSView) -> [NSView] {
-            [root] + root.subviews.flatMap(descendants)
+        func pressTab(_ title: String, children: [Any]) -> Bool {
+            for item in children {
+                if let element = item as? NSAccessibilityProtocol {
+                    if element.accessibilityLabel() == title || element.accessibilityTitle() == title {
+                        if element.accessibilityPerformPress() { return true }
+                    }
+                    if pressTab(title, children: element.accessibilityChildren() ?? []) { return true }
+                }
+            }
+            return false
         }
-        log("Media tabs descendants: \(descendants(mediaPane).map { type(of: $0) })")
-        if let nativeTab = descendants(mediaPane).compactMap({ $0 as? NSTabView }).first {
-            precondition(nativeTab.numberOfTabViewItems == 2)
-            nativeTab.selectTabViewItem(at: 1)
-            wait()
-            precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
-            precondition(mediaScroll.window === files)
-            try capture(files, "files-tab-search")
-            nativeTab.selectTabViewItem(at: 0)
-            wait()
-            precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
-            precondition(mediaScroll.window === files)
-        } else {
-            preconditionFailure("Find the native presentation of the SwiftUI tabs")
-        }
+        precondition(pressTab("Search", children: files.accessibilityChildren() ?? []), "Search tab must respond to accessibility press")
+        wait()
+        try capture(files, "files-tab-search")
+        precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(files.toolbar === existingToolbar, "Files should preserve the editor window toolbar")
+        precondition(mediaScroll.window === files)
+        let mediaEditor = mediaSearch.currentEditor() as! NSTextView
+        mediaEditor.insertText("opus", replacementRange: mediaEditor.selectedRange())
+        precondition(mediaEditor.string == "opus")
+        precondition(pressTab("Files", children: files.accessibilityChildren() ?? []))
+        wait()
+        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(mediaScroll.window === files)
+        precondition(mediaSearch.stringValue.isEmpty && mediaProbe.mediaQueries.last == "")
+        files.toolbar = nil
 
         let launcher = LauncherProbe()
         installLauncherMainMenu(pointer(launcher))

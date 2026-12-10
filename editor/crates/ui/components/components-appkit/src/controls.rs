@@ -1155,18 +1155,14 @@ impl Switch {
 pub fn search_field(
     query: &str,
     placeholder: &str,
-    mut on_change: impl FnMut(String) + 'static,
+    on_change: impl FnMut(&NSControl) + 'static,
     mtm: MainThreadMarker,
 ) -> Retained<NSSearchField> {
     let field = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);
     field.setStringValue(&NSString::from_str(query));
     field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
     field.setSendsSearchStringImmediately(true);
-    action::attach(
-        &field,
-        move |sender| on_change(sender.stringValue().to_string()),
-        mtm,
-    );
+    action::attach(&field, on_change, mtm);
     field
 }
 
