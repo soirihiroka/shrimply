@@ -577,11 +577,9 @@ fn import_bin_files(
         prepared.staged.extend(stages);
         for (index, source) in indices.into_iter().zip(sources) {
             let path = prepared.project.register_asset(Asset::new(source.stored))?;
-            let id = prepared.project.asset_id(&path);
-            prepared
-                .project
-                .asset_import_sources
-                .insert(id, source.original);
+            if !cfg!(target_os = "android") {
+                prepared.project.set_asset_import_source(&path, source.original, None);
+            }
             paths.push((index, path));
         }
     }
@@ -995,11 +993,7 @@ fn apply_import(
                         info.source = backing;
                     } else {
                         let path = project.register_asset(backing.clone())?;
-                        let id = project.asset_id(&path);
-                        project.asset_import_sources.insert(id, source.original);
-                        if let Some(original) = source.original_backing {
-                            project.set_asset_original(&path, Asset::new(original));
-                        }
+                        project.set_asset_import_source(&path, source.original, source.original_backing.map(Asset::new));
                         info.source = backing.with_project_path(path);
                     }
                     info

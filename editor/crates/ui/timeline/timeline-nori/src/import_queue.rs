@@ -845,11 +845,7 @@ fn apply_inspected_files(
                 let path = source
                     .project_path()
                     .expect("registered source has a project path");
-                let id = candidate.asset_id(path);
-                candidate.asset_import_sources.insert(id, local);
-                if let Some(original) = original {
-                    candidate.set_asset_original(path, Asset::new(original));
-                }
+                candidate.set_asset_import_source(path, local, original.map(Asset::new));
             }
             let mut info = info;
             Arc::make_mut(&mut info).source = source;
