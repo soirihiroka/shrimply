@@ -1155,7 +1155,7 @@ impl Switch {
 pub fn search_field(
     query: &str,
     placeholder: &str,
-    on_change: impl FnMut(&NSControl) + 'static,
+    on_change: impl FnMut(&objc2_app_kit::NSControl) + 'static,
     mtm: MainThreadMarker,
 ) -> Retained<NSSearchField> {
     let field = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), NSRect::ZERO);

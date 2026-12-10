@@ -601,16 +601,9 @@ impl State {
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
-        let label = NSString::from_str(&text("Close"));
-        let pane = unsafe {
-            Retained::from_raw(shrimply_media_pane(
-                scroll.view(),
-                &*search,
-                add.view(),
-                &*label,
-            ))
-        }
-        .expect("create native Files controls");
+        let pane =
+            unsafe { Retained::from_raw(shrimply_media_pane(scroll.view(), &*search, add.view())) }
+                .expect("create native Files controls");
         self.visible_scroll.replace(Some(scroll));
         column_append(&drop, &pane);
         drop.into_super().into_super()
