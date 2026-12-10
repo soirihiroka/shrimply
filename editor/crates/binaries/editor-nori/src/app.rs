@@ -133,10 +133,10 @@ enum Command {
     ImportWarnings,
     Path(PathAction),
     MediaFileSync(
-        shrimply_inspector_core::MediaFileSync,
+        Rc<shrimply_inspector_core::MediaFileSync>,
         shrimply_inspector_core::MediaSyncAction,
     ),
-    MediaSyncLocation(shrimply_inspector_core::MediaFileSync),
+    MediaSyncLocation(Rc<shrimply_inspector_core::MediaFileSync>),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
     Preset(usize),
