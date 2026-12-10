@@ -26,17 +26,29 @@ struct Main {
             sheet.appearance = NSAppearance(named: appearance)
             let navigation = NSScrollView()
             navigation.drawsBackground = false
-            let title = NSTextField(labelWithString: "Settings\n\nInfo")
-            title.frame = NSRect(x: 16, y: 290, width: 120, height: 58)
-            let nav = NSView(frame: NSRect(x: 0, y: 0, width: 180, height: 360))
-            nav.addSubview(title)
+            let nav = FileRows(frame: NSRect(x: 0, y: 0, width: 180, height: 54))
+            let first = NSTextField(labelWithString: "Settings")
+            first.frame = NSRect(x: 14, y: 4, width: 120, height: 20)
+            let second = NSTextField(labelWithString: "Info")
+            second.frame = NSRect(x: 14, y: 30, width: 120, height: 20)
+            nav.addSubview(first)
+            nav.addSubview(second)
             navigation.documentView = nav
             let search = NSSearchField()
             search.placeholderString = "Search settings"
             let form = NSView()
-            let formLabel = NSTextField(labelWithString: "FPS      30\n\nResolution      1920 × 1080")
-            formLabel.frame = NSRect(x: 16, y: 300, width: 380, height: 64)
-            form.addSubview(formLabel)
+            let rate = NSPopUpButton(frame: NSRect(x: 132, y: 398, width: 330, height: 26))
+            rate.addItems(withTitles: ["24", "25", "30", "60"])
+            rate.selectItem(withTitle: "30")
+            let fps = NSTextField(labelWithString: "FPS")
+            fps.frame = NSRect(x: 16, y: 401, width: 116, height: 22)
+            let resolution = NSTextField(labelWithString: "Resolution")
+            resolution.frame = NSRect(x: 16, y: 365, width: 116, height: 22)
+            let width = NSTextField(string: "1920")
+            width.frame = NSRect(x: 132, y: 364, width: 162, height: 24)
+            let height = NSTextField(string: "1080")
+            height.frame = NSRect(x: 300, y: 364, width: 162, height: 24)
+            for view in [fps as NSView, rate, resolution, width, height] { form.addSubview(view) }
             let titleLabel = NSTextField(labelWithString: "Inference server")
             let addressLabel = NSTextField(labelWithString: "https://compute.example")
             let radio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
@@ -52,6 +64,10 @@ struct Main {
             wait()
             precondition(sheet.standardWindowButton(.closeButton)?.isHidden ?? true)
             let root = sheet.contentView!
+            let searchBottom = search.convert(search.bounds, to: root).minY
+            let firstTop = first.convert(first.bounds, to: root).maxY
+            log("Settings search-to-first-row gap \(searchBottom - firstTop)")
+            precondition(searchBottom - firstTop < 12)
             let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
             root.cacheDisplay(in: root.bounds, to: bitmap)
             let sidebar = bitmap.colorAt(x: bitmap.pixelsWide / 6, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
@@ -159,8 +175,12 @@ struct Main {
         precondition(projectScroll.autohidesScrollers)
         precondition(projectScroll.scrollerStyle == NSScroller.preferredScrollerStyle)
         projectScroll.documentView = FileRows(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
-        files.contentView = projectScroll
-        projectScroll.layoutSubtreeIfNeeded()
+        let projectSearch = NSSearchField()
+        projectSearch.placeholderString = "Search Projects"
+        files.contentView = SearchPane(scroll: projectScroll, search: projectSearch)
+        files.contentView!.layoutSubtreeIfNeeded()
+        wait()
+        try capture(files, "launcher-top")
         func wheel(_ delta: Int32, _ phase: Int64) {
             let raw = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)!
             raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
@@ -173,6 +193,13 @@ struct Main {
         wheel(30, 2)
         wheel(0, 4)
         log("Launcher refresh actions \(launcher.refreshes)")
+        precondition(launcher.refreshes == 2)
+        var projectBounds = projectScroll.contentView.bounds
+        projectBounds.origin.y = 183
+        projectScroll.contentView.scroll(to: projectBounds.origin)
+        projectScroll.reflectScrolledClipView(projectScroll.contentView)
+        wait()
+        try capture(files, "launcher-scrolled")
     }
 
     static func log(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }

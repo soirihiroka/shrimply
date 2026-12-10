@@ -1,91 +1,95 @@
 import AppKit
+import QuartzCore
 
 @MainActor
 final class SearchPane: NSView {
-    private var splitController: NSSplitViewController?
+    private let list = NSView()
+    private let fade = CAGradientLayer()
+    private let headerHeight: CGFloat
 
     init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
-        super.init(frame: .zero)
-        add?.isBordered = true
+        search.controlSize = .large
         let searchControl: NSView
-        if add == nil { search.controlSize = .large }
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
+            let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
             let searchRow = NSStackView(views: [search])
             searchRow.distribution = .fill
             searchRow.alignment = .centerY
             searchRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+            search.isBezeled = false
             search.drawsBackground = false
             glass.contentView = searchRow
-            let height = add?.fittingSize.height ?? search.intrinsicContentSize.height
+            glass.heightAnchor.constraint(equalToConstant: height).isActive = true
             glass.cornerRadius = height / 2
-            if add == nil {
-                glass.heightAnchor.constraint(equalToConstant: height).isActive = true
-            }
             searchControl = glass
-            add?.bezelStyle = .glass
-            add?.borderShape = .capsule
         } else {
             searchControl = search
-            add?.bezelStyle = .push
+        }
+        if let add {
+            add.isBordered = true
+            if #available(macOS 26.0, *) {
+                add.bezelStyle = .glass
+                add.borderShape = .capsule
+            } else {
+                add.bezelStyle = .push
+            }
         }
         searchControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let toolbar = NSStackView(views: [searchControl] + (add.map { [$0] } ?? []))
         toolbar.distribution = .fill
         toolbar.alignment = .centerY
-        toolbar.spacing = 8
-        let inset: CGFloat = add == nil ? 12 : 8
-        toolbar.edgeInsets = NSEdgeInsets(top: add == nil ? 14 : 6, left: inset, bottom: 6, right: inset)
-        if let add {
-            searchControl.heightAnchor.constraint(equalTo: add.heightAnchor).isActive = true
-        }
+        toolbar.spacing = 6
+        toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        headerHeight = toolbar.fittingSize.height
+        super.init(frame: .zero)
 
-        let content: NSView
-        if #available(macOS 26.0, *) {
-            let list = NSViewController()
-            list.view = scroll
-            let split = NSSplitViewController()
-            let item = NSSplitViewItem(viewController: list)
-            let accessory = NSSplitViewItemAccessoryViewController()
-            let header = NSView(frame: NSRect(origin: .zero, size: toolbar.fittingSize))
-            toolbar.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(toolbar)
-            NSLayoutConstraint.activate([
-                toolbar.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-                toolbar.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-                toolbar.topAnchor.constraint(equalTo: header.topAnchor),
-                toolbar.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-            ])
-            accessory.view = header
-            if #available(macOS 26.1, *) {
-                accessory.preferredScrollEdgeEffectStyle = .soft
-            }
-            split.addSplitViewItem(item)
-            item.addTopAlignedAccessoryViewController(accessory)
-            scroll.automaticallyAdjustsContentInsets = true
-            splitController = split
-            content = split.view
-        } else {
-            let stack = NSStackView(views: [toolbar, scroll])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 0
-            toolbar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            content = stack
+        // AppKit starts the document and its scroller below the header. The clip
+        // view still spans the pane so rows can scroll through the fading edge.
+        scroll.automaticallyAdjustsContentInsets = false
+        var insets = scroll.contentInsets
+        insets.top = headerHeight
+        scroll.contentInsets = insets
+        list.wantsLayer = true
+        fade.startPoint = CGPoint(x: 0.5, y: 1)
+        fade.endPoint = CGPoint(x: 0.5, y: 0)
+        fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor]
+        list.layer?.mask = fade
+
+        list.addSubview(scroll)
+        addSubview(list)
+        addSubview(toolbar)
+        for view in [scroll, list, toolbar] {
+            view.translatesAutoresizingMaskIntoConstraints = false
         }
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.topAnchor.constraint(equalTo: topAnchor),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: list.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: list.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: trailingAnchor),
+            list.topAnchor.constraint(equalTo: topAnchor),
+            list.bottomAnchor.constraint(equalTo: bottomAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            toolbar.topAnchor.constraint(equalTo: topAnchor),
+            toolbar.heightAnchor.constraint(equalToConstant: headerHeight),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
+
+    override func layout() {
+        super.layout()
+        guard bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        fade.locations = [0, NSNumber(value: min(headerHeight / bounds.height, 1)), 1]
+        CATransaction.commit()
+    }
 }
 
 @MainActor
