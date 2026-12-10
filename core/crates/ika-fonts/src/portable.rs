@@ -14,7 +14,7 @@ pub type Paragraph = parley::Layout<()>;
 pub fn ui_layout(text: &str, style: &crate::typography::TextStyle) -> Result<Paragraph, String> {
     use crate::typography::{FontStyle, FontWeight};
     use parley::StyleProperty;
-    let font = crate::Font::Family(style.families.families().to_vec().into());
+    let font = crate::Font::from(&style.families);
     let weight = match style.weight {
         FontWeight::Thin => 100.,
         FontWeight::ExtraLight => 200.,
@@ -46,51 +46,6 @@ pub fn ui_layout(text: &str, style: &crate::typography::TextStyle) -> Result<Par
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
         },
     )
-}
-
-/// Top-left UI geometry. A font without outlines for a cluster uses its missing-glyph outline.
-pub fn ui_outline(layout: &Paragraph) -> Result<Vec<TextSegment>, String> {
-    let mut pen = Pen {
-        outline: Vec::new(),
-        offset: [0.; 2],
-        skew: 0.,
-        current: [0.; 2],
-        bounds: [0.; 4],
-    };
-    for line in layout.lines() {
-        for item in line.items() {
-            if let PositionedLayoutItem::GlyphRun(glyphs) = item {
-                append_run(
-                    &mut pen,
-                    &glyphs,
-                    0.0,
-                    4 * 1024 * 1024,
-                    Some(&mut |pen, glyph| {
-                        let face = FontRef::from_index(glyph.font.data.as_ref(), glyph.font.index)
-                            .map_err(|error| error.to_string())?;
-                        let outlines = face.outline_glyphs();
-                        if let Some(outline) = outlines
-                            .get(glyph.id.into())
-                            .or_else(|| outlines.get(0u32.into()))
-                        {
-                            pen.offset = glyph.position.map(f64::from);
-                            outline
-                                .draw(
-                                    DrawSettings::unhinted(
-                                        Size::new(glyph.size),
-                                        skrifa::instance::LocationRef::default(),
-                                    ),
-                                    pen,
-                                )
-                                .map_err(|error| error.to_string())?;
-                        }
-                        Ok(())
-                    }),
-                )?;
-            }
-        }
-    }
-    Ok(pen.outline)
 }
 
 use crate::{ShapedText, TextSegment};
@@ -157,6 +112,26 @@ pub struct RasterGlyph<'a> {
     pub id: u32,
     pub position: [f32; 2],
     pub size: f32,
+}
+
+pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
+
+impl RasterGlyph<'_> {
+    pub fn bitmap(&self) -> Option<(BitmapGlyph<'_>, f32)> {
+        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index).ok()?;
+        let bitmap = face.bitmap_strikes().glyph_for_size(Size::new(self.size), self.id.into())?;
+        Some((bitmap, self.size / f32::from(face.metrics(Size::unscaled(), skrifa::instance::LocationRef::default()).units_per_em)))
+    }
+    pub fn fallback_outline(&self) -> Result<Vec<TextSegment>, String> {
+        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index).map_err(|error| error.to_string())?;
+        let outlines = face.outline_glyphs();
+        let mut pen = Pen { outline: Vec::new(), offset: self.position.map(f64::from), skew: 0.0, current: [0.; 2], bounds: [0.; 4] };
+        if let Some(outline) = outlines.get(self.id.into()).or_else(|| outlines.get(0u32.into())) {
+            outline.draw(DrawSettings::unhinted(Size::new(self.size), skrifa::instance::LocationRef::default()), &mut pen).map_err(|error| error.to_string())?;
+        }
+        Ok(pen.outline)
+    }
+
 }
 
 /// Visit styled glyphs in top-left layout coordinates and in painting order.

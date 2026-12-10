@@ -7,7 +7,7 @@ use std::{
 use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{self, Corners, FillRule, Path, StrokeOptions},
-    gpu::canvas::Canvas,
+    gpu::canvas::{Bitmap, Canvas},
 };
 use ika_fonts::{
     portable,
@@ -153,9 +153,14 @@ impl FontId {
     }
 }
 
+enum TextRun {
+    Outline(Path),
+    Bitmap(Bitmap, Rect),
+}
+
 pub(crate) struct CachedText {
     pub(crate) paragraph: portable::Paragraph,
-    outline: Path,
+    runs: Vec<TextRun>,
     pub(crate) size: Vec2,
     ink: Rect,
 }
@@ -269,13 +274,26 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>) -> CachedText 
         }
     }
     let size = vec2(paragraph.full_width(), paragraph.height());
-    let outlines = portable::ui_outline(&paragraph).expect("draw Nori UI text");
-    CachedText {
-        paragraph,
-        outline: draw::outline(&outlines),
-        size,
-        ink: Rect::from_min_size(Vec2::ZERO, size),
-    }
+    let mut runs = Vec::new();
+    portable::visit_runs(&paragraph, None, 4 * 1024 * 1024, |_, glyphs| {
+        match glyphs {
+            portable::GlyphDrawing::Outline(outline) => runs.push(TextRun::Outline(draw::outline(outline))),
+            portable::GlyphDrawing::Raster(glyph) => {
+                if let Some((bitmap, units_scale)) = glyph.bitmap() && !matches!(bitmap.data, portable::BitmapData::Mask(_)) {
+                    let scale = vec2(glyph.size / bitmap.ppem_x, glyph.size / bitmap.ppem_y);
+                    let size = vec2(bitmap.width as f32, bitmap.height as f32) * scale;
+                    let mut origin = Vec2::from_array(glyph.position) + vec2(bitmap.bearing_x, -bitmap.bearing_y) * units_scale
+                        + vec2(bitmap.inner_bearing_x, -bitmap.inner_bearing_y) * scale;
+                    if bitmap.placement_origin == portable::BitmapOrigin::BottomLeft { origin.y -= size.y; }
+                    runs.push(TextRun::Bitmap(ika::portable_text::glyph_bitmap(bitmap, Color::WHITE)?, Rect::from_min_size(origin, size)));
+                } else {
+                    runs.push(TextRun::Outline(draw::outline(&glyph.fallback_outline()?)));
+                }
+            }
+        }
+        Ok(())
+    }).expect("draw Nori UI text");
+    CachedText { paragraph, runs, size, ink: Rect::from_min_size(Vec2::ZERO, size) }
 }
 
 pub struct TimelinePainter<'a> {
@@ -431,21 +449,16 @@ impl<'a> TimelinePainter<'a> {
         self.canvas.translate(origin);
         let scale = self.canvas.pixel_scale();
         let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
-        if let Some((order, background)) = SUBPIXEL_ORDER.get().zip(self.text_background)
-            && aligned
-            && scale.x.fract() == 0.0
-            && scale.y.fract() == 0.0
-        {
-            let axis = match order {
-                SubpixelOrder::Rgb => Vec2::X,
-                SubpixelOrder::Bgr => -Vec2::X,
-                SubpixelOrder::VerticalRgb => Vec2::Y,
-                SubpixelOrder::VerticalBgr => -Vec2::Y,
-            };
-            self.canvas
-                .fill_subpixel(&layout.outline, color, background, axis);
-        } else {
-            self.path_filled(&layout.outline, color);
+        let lcd = SUBPIXEL_ORDER.get().zip(self.text_background).filter(|_| aligned && scale.x.fract() == 0.0 && scale.y.fract() == 0.0);
+        for run in &layout.runs {
+            match run {
+                TextRun::Outline(path) => if let Some((order, background)) = lcd {
+                    let axis = match order { SubpixelOrder::Rgb => Vec2::X, SubpixelOrder::Bgr => -Vec2::X,
+                        SubpixelOrder::VerticalRgb => Vec2::Y, SubpixelOrder::VerticalBgr => -Vec2::Y };
+                    self.canvas.fill_subpixel(path, color, background, axis);
+                } else { self.path_filled(path, color); },
+                TextRun::Bitmap(bitmap, bounds) => self.canvas.image(ika_rect(*bounds), bitmap, color.a),
+            }
         }
         self.canvas.restore();
     }

@@ -15,6 +15,8 @@ struct Edit {
     text: String,
     cursor: usize,
     anchor: usize,
+    affinity: Affinity,
+    anchor_affinity: Affinity,
 }
 
 pub struct TextEntry {
@@ -42,6 +44,7 @@ impl TextEntry {
                 text,
                 cursor,
                 anchor: cursor,
+                ..Edit::default()
             },
             past: Vec::new(),
             future: Vec::new(),
@@ -70,11 +73,14 @@ impl TextEntry {
 
     pub fn select_none(&mut self) {
         self.current.anchor = self.current.cursor;
+        self.current.anchor_affinity = self.current.affinity;
     }
 
     fn set_selection(&mut self, cursor: usize, anchor: usize) {
         self.current.cursor = cursor;
         self.current.anchor = anchor;
+        self.current.affinity = Affinity::Downstream;
+        self.current.anchor_affinity = Affinity::Downstream;
     }
 
     pub fn insert(&mut self, text: &str) {
@@ -196,6 +202,8 @@ impl TextEntry {
             Movement::Word(direction) => Movement::Word(self.word_direction(direction)),
             movement => movement,
         };
+        let mut affinity = Affinity::Downstream;
+        let anchor_affinity = self.current.anchor_affinity;
         let next = match movement {
             Movement::End(direction) => {
                 if direction < 0 {
@@ -229,16 +237,15 @@ impl TextEntry {
             }
             Movement::Character(direction) => {
                 let layout = text_layout_with_style(self.text(), &self.font, None);
-                let cursor =
-                    Cursor::from_byte_index(&layout.paragraph, cursor, Affinity::Downstream);
-                if direction < 0 {
-                    cursor.previous_visual(&layout.paragraph).index()
-                } else {
-                    cursor.next_visual(&layout.paragraph).index()
-                }
+                let cursor = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
+                let cursor = if direction < 0 { cursor.previous_visual(&layout.paragraph) } else { cursor.next_visual(&layout.paragraph) };
+                affinity = cursor.affinity();
+                cursor.index()
             }
         };
         self.set_selection(next, if extend { self.current.anchor } else { next });
+        self.current.affinity = affinity;
+        self.current.anchor_affinity = if extend { anchor_affinity } else { affinity };
     }
 
     pub fn delete(&mut self, backwards: bool, word: bool) {
@@ -254,14 +261,15 @@ impl TextEntry {
         self.replace(range, "");
     }
 
-    fn index_at(&self, entry: Rect, position: Vec2) -> usize {
+    fn cursor_at(&self, entry: Rect, position: Vec2) -> Cursor {
         let layout = text_layout_with_style(self.text(), &self.font, None);
         let x = position.x - entry.left() + self.offset;
-        Cursor::from_point(&layout.paragraph, x, 0.0).index()
+        Cursor::from_point(&layout.paragraph, x, 0.0)
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {
-        let index = self.index_at(entry, position);
+        let cursor = self.cursor_at(entry, position);
+        let index = cursor.index();
         let old = self.selection();
         self.gesture = Some(match clicks {
             3 => {
@@ -289,6 +297,8 @@ impl TextEntry {
             _ if old.contains(&index) => SelectionGesture::Existing(index),
             _ => {
                 self.set_selection(index, index);
+                self.current.affinity = cursor.affinity();
+                self.current.anchor_affinity = cursor.affinity();
                 SelectionGesture::Characters
             }
         });
@@ -299,9 +309,10 @@ impl TextEntry {
     }
 
     pub fn drag(&mut self, entry: Rect, position: Vec2) {
-        let index = self.index_at(entry, position);
+        let cursor = self.cursor_at(entry, position);
+        let index = cursor.index();
         match self.gesture.clone() {
-            Some(SelectionGesture::Characters) => self.current.cursor = index,
+            Some(SelectionGesture::Characters) => { self.current.cursor = index; self.current.affinity = cursor.affinity(); }
             Some(SelectionGesture::Word(start)) => {
                 let word = self.word_at(index);
                 if index < start.start {
@@ -332,7 +343,7 @@ impl TextEntry {
         }
         let layout = text_layout_with_style(self.text(), &self.font, None);
         let caret =
-            Cursor::from_byte_index(&layout.paragraph, self.current.cursor, Affinity::Downstream)
+            Cursor::from_byte_index(&layout.paragraph, self.current.cursor, self.current.affinity)
                 .geometry(&layout.paragraph, 0.0)
                 .x0 as f32;
         // Keep the caret visible without jumping back to the start of an overlong line.
@@ -358,8 +369,8 @@ impl TextEntry {
         let selection = self.selection();
         if style.focused && !selection.is_empty() {
             let cursor =
-                |index| Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream);
-            let selection = Selection::new(cursor(selection.start), cursor(selection.end));
+                |index, affinity| Cursor::from_byte_index(&layout.paragraph, index, affinity);
+            let selection = Selection::new(cursor(self.current.anchor, self.current.anchor_affinity), cursor(self.current.cursor, self.current.affinity));
             for (region, _) in selection.geometry(&layout.paragraph) {
                 let selected = Rect::from_xywh(
                     origin.x + region.x0 as f32,

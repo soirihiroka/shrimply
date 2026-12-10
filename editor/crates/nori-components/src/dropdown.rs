@@ -28,6 +28,9 @@ pub struct DropdownState {
 impl DropdownState {
     pub fn highlight(&mut self, index: usize) {
         self.highlighted = Some(index);
+        if self.rows == 0 {
+            return;
+        }
         if index < self.first {
             self.first = index;
         } else if index - self.first >= self.rows {
@@ -106,10 +109,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             below >= wanted || below >= above
         };
         let room = if opens_below { below } else { above };
+        let was_unmeasured = state.rows == 0;
         state.rows = (((room - style.padding * 2.0) / style.row_height).floor() as usize)
             .max(1)
             .min(self.options.len());
         state.first = state.first.min(self.options.len() - state.rows);
+        if was_unmeasured && let Some(index) = state.highlighted { state.highlight(index); }
         let height =
             (style.row_height * state.rows as f32 + style.padding * 2.0).min(available.height());
         let x = if matches!(style.placement, DropdownPlacement::BelowStart) {

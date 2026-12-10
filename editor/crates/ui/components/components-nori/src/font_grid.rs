@@ -10,7 +10,7 @@ use ika::{
     draw::{self, FillRule, Path},
     gpu::canvas::{Bitmap, Canvas, ImageSampling},
 };
-use ika_fonts::catalog::{BitmapData, FontFace};
+use ika_fonts::catalog::FontFace;
 use panko::Affine2;
 
 use crate::{
@@ -268,40 +268,8 @@ impl FontSpecimen {
             .chars()
             .find_map(|character| face.specimen_bitmap(character, size))
             .ok_or("This font has no visible specimen outlines or bitmap glyphs")?;
-        let pixels = [glyph.width, glyph.height];
-        let bitmap = match glyph.data {
-            BitmapData::Png(bytes) => {
-                let raster = ika::image::decode_png(bytes, 1024 * 1024)?;
-                Bitmap::new(raster.size(), raster.rgba8()?)?
-            }
-            BitmapData::Bgra(bytes) => {
-                let mut rgba = bytes.to_vec();
-                for pixel in rgba.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
-                Bitmap::from_premultiplied(pixels, rgba)?
-            }
-            BitmapData::Mask(mask) => {
-                let [red, green, blue] = color
-                    .to_rgb_array()
-                    .map(|channel| (channel * 255.0).round() as u8);
-                let alpha = mask
-                    .decode(glyph.width, glyph.height)
-                    .map_err(|error| format!("font bitmap: {error:?}"))?;
-                let rgba = alpha
-                    .into_iter()
-                    .flat_map(|alpha| [red, green, blue, alpha])
-                    .collect::<Vec<_>>();
-                Bitmap::new(pixels, rgba)?
-            }
-        };
-        let ink = Rect::from_min_size(
-            Vec2::ZERO,
-            Vec2::new(
-                glyph.width as f32 / glyph.ppem_x,
-                glyph.height as f32 / glyph.ppem_y,
-            ) * size,
-        );
+        let ink = Rect::from_min_size(Vec2::ZERO, Vec2::new(glyph.width as f32 / glyph.ppem_x, glyph.height as f32 / glyph.ppem_y) * size);
+        let bitmap = ika::portable_text::glyph_bitmap(glyph, color)?;
         Ok(Self {
             glyphs: SpecimenGlyphs::Raster(bitmap),
             ink,

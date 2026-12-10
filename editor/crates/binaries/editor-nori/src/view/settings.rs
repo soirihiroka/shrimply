@@ -304,10 +304,8 @@ pub(super) fn draw(
 }
 
 fn centered(ui: &Ui<'_>, bounds: Rect, title: &str, background: Color) {
-    ui.painter
-        .on_text_background(background)
-        .with_clip_rect(bounds)
-        .text(
+    let painter = if ui.theme.glass_style().is_some() { ui.painter.clone() } else { ui.painter.on_text_background(background) };
+    painter.with_clip_rect(bounds).text(
             bounds.center(),
             super::Align2::CENTER_CENTER,
             title,

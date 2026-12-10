@@ -23,6 +23,9 @@ pub mod icons;
 #[cfg(feature = "overlay")]
 pub mod overlay;
 
+#[cfg(feature = "portable-text")]
+pub mod portable_text;
+
 #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
 pub mod media;
 
