@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <path id="path4" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter" d="M 13.7325296 9.47622299 C 12.9556408 11.5712566, 10.631341 13, 8 13 C 5.36865854 13, 3.04435921 11.5712566, 2.26746988 9.47622299 M 2.26746964 6.52377701 C 2.88216615 4.86612749, 4.48412085 3.59251881, 6.5 3.1587708 M 9.5 3.1587708 C 11.5158787 3.59251904, 13.1178331 4.86612797, 13.7325296 6.52377701" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="rect2" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" d="M 6.5 1.5 h 3 v 3 h -3 z M 15.5 8 C 15.5 8.82842731, 14.8284273 9.5, 14 9.5 C 13.1715727 9.5, 12.5 8.82842731, 12.5 8 C 12.5 7.17157269, 13.1715727 6.5, 14 6.5 C 14.8284273 6.5, 15.5 7.17157269, 15.5 8 Z M 3.5 8 C 3.5 8.82842731, 2.82842708 9.5, 2 9.5 C 1.17157292 9.5, 0.5 8.82842731, 0.5 8 C 0.5 7.17157269, 1.17157292 6.5, 2 6.5 C 2.82842708 6.5, 3.5 7.17157269, 3.5 8 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>draw shape object ellipse oval circle draw-oval2</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

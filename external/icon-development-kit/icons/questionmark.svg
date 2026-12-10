@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" gpa:version="1" gpa:state="0" id="svg1" width="16" height="16" gpa:state-names="outline small empty">
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>dialog-question ask prompt questionmark</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path id="border" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 6.70555 1.519 L 1.519 6.70555 C 0.804098 7.42045, 0.804098 8.57955, 1.519 9.29445 L 6.70555 14.481 C 7.42045 15.1959, 8.57955 15.1959, 9.29445 14.481 L 14.481 9.29445 C 15.1959 8.57955, 15.1959 7.42045, 14.481 6.70555 L 9.29445 1.519 C 8.57955 0.804098, 7.46227 0.813653, 6.70555 1.519 Z" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 7.0292 3.1393 L 3.1393 7.0292 C 2.6031 7.5653 2.6031 8.4347 3.1393 8.9708 L 7.0292 12.8607 C 7.5653 13.3969 8.4347 13.3969 8.9708 12.8607 L 12.8607 8.9708 C 13.3969 8.4347 13.3969 7.5653 12.8607 7.0292 L 8.9708 3.1393 C 8.4347 2.6031 7.5967 2.6102 7.0292 3.1393 Z" visibility="hidden" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="small" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="path1" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter" d="M 6 7 C 6 5.89543, 6.89543 5, 8 5 C 9.10457 5, 10 5.89543, 10 7 C 10 8.5971, 8 8.69847, 8 10" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 6.5000 7.2500 C 6.5000 6.4216 7.1716 5.7500 8.0000 5.7500 C 8.8284 5.7500 9.5000 6.4216 9.5000 7.2500 C 9.5000 8.4478 8.0000 8.5239 8.0000 9.5000" visibility="hidden" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill="none" gpa:states="small" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="path2" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 7.95703 12 L 8.04688 12" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 7.9678 11.0000 L 8.0352 11.0000" visibility="hidden" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="small" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+</svg>

@@ -1,0 +1,18 @@
+name: Optimistic history probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test HOST_OS=Probe DEV_RUSTFLAGS= 'ARGS=--manifest-path core/Cargo.toml --locked -p shrimply-project-document --features editor --test optimistic_history_probe'

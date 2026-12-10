@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://static.gnome.org/css/inter.css">
+<link rel="stylesheet" href="gnome.css">
+<meta name="title" content="GNOME Symbolic Icons">
+<meta name="description" content="Preview of the parametric symbolics in GNOME">
+
+<!-- Twitter -->
+<meta property="twitter:title" content="GNOME Symbolic Icons">
+<meta property="twitter:image" content="https://icons.design.gnome.org/card.png" />
+<meta property="twitter:card" content="summary_large_image">
+<meta property="twitter:description" content="Preview of the parametric symbolics in GNOME">
+
+<!-- Open Graph -->
+<meta property="og:title" content="GNOME">
+<meta property="og:url" content="https://icons.design.gnome.org">
+<meta property="og:description" content="Preview of the parametric symbolics in GNOME">
+<meta property="og:image" content="https://icons.design.gnome.org/card.png">
+
+<title>Icon List</title>
+
+</head>
+<body>
+
+  <h1><!-- ICON_COUNT --> Symbolic Icons</h1>
+<div class="icon-grid">
+  <!-- include(icons) -->
+  <!-- include(extras) -->
+</div>
+  <aside>This web preview doesn't match the full capabilities of the gtk rendering and is only provided to give a rough preview of what the whole set feels like. Learn more about this <a href="https://gitlab.gnome.org/Teams/Design/icon-development-kit/-/issues/137">icon development kit</a>.</aside>
+
+<div class="stroke-control">
+  <div class="search-wrapper">
+    <input type="text" id="icon-search" placeholder="Find Icon…" />
+    <button id="clear-search" type="button" aria-label="Clear search"><svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+<path class="transparent-fill foreground-stroke" d="m2 7 3-3c0.63935-0.64157 1.5083-1.0015 2.414-1h5.586c1.1046 0 2 0.89543 2 2v6c0 1.1046-0.89543 2-2 2h-6.586c-0.89366 2.317e-4 -1.7389-0.40602-2.297-1.104l-2.234-2.792c-0.50266-0.62874-0.45228-1.5349 0.117-2.104z" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" ></path><path class="transparent-fill foreground-stroke" d="m8 10 4-4m-4 0 4 4" fill="none" stroke-linecap="round" stroke-linejoin="round" ></path></svg></button>
+  </div>
+  <input type="range" id="stroke-slider" min="0.2" max="1" step="0.1" value="0.4">
+  <div id="size-buttons">
+    <button data-size="16">16px</button>
+    <button data-size="24">24px</button>
+    <button data-size="32" class="active">32px</button>
+    <button data-size="64">64px</button>
+  </div>
+  <label><input type="checkbox" id="show-filled"> Show filled</label>
+</div>
+
+  <div id="icon-overlay">
+  <div class="overlay-bg"></div>
+  <div id="overlay-content">
+    <div class="icon"></div>
+    <h2 class="name"></h2>
+    <p class="tags"></p>
+    <div class="action-rows">
+      <button class="action-row" id="download-svg">
+        <svg class="action-icon" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M 8 1 L 8 10 M 4 7 L 8 11 L 12 7 M 2 13 L 14 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="action-label">Download SVG</span>
+      </button>
+      <button class="action-row" id="copy-svg">
+        <svg class="action-icon" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M 3 10 C 1.895 10 1 9.105 1 8 L 1 3 C 1 1.895 1.895 1 3 1 L 8 1 C 9.105 1 10 1.895 10 3 M 6 8 L 6 13 C 6 14.105 6.895 15 8 15 L 13 15 C 14.105 15 15 14.105 15 13 L 15 8 C 15 6.895 14.105 6 13 6 L 8 6 C 6.895 6 6 6.895 6 8 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="action-label">Copy SVG</span>
+      </button>
+      <button class="action-row" id="copy-link">
+        <svg class="action-icon" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M 10 1 L 15 1 L 15 6 M 8 8 L 15 1 M 7 3 L 3 3 C 1.895 3 1 3.895 1 5 L 1 13 C 1 14.105 1.895 15 3 15 L 11 15 C 12.105 15 13 14.105 13 13 L 13 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="action-label">Copy Icon Link</span>
+      </button>
+    </div>
+    <button class="close"><svg viewBox="0 0 16 16" ><path d="m 4 4 h 1 h 0.03125 c 0.253906 0.011719 0.511719 0.128906 0.6875 0.3125 l 2.28125 2.28125 l 2.3125 -2.28125 c 0.265625 -0.230469 0.445312 -0.304688 0.6875 -0.3125 h 1 v 1 c 0 0.285156 -0.035156 0.550781 -0.25 0.75 l -2.28125 2.28125 l 2.25 2.25 c 0.1875 0.1875 0.28125 0.453125 0.28125 0.71875 v 1 h -1 c -0.265625 0 -0.53125 -0.09375 -0.71875 -0.28125 l -2.28125 -2.28125 l -2.28125 2.28125 c -0.1875 0.1875 -0.453125 0.28125 -0.71875 0.28125 h -1 v -1 c 0 -0.265625 0.09375 -0.53125 0.28125 -0.71875 l 2.28125 -2.25 l -2.28125 -2.28125 c -0.210938 -0.195312 -0.304688 -0.46875 -0.28125 -0.75 z m 0 0" /></svg></button>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const slider = document.getElementById('stroke-slider');
+const buttons = document.querySelectorAll('#size-buttons button');
+const grid = document.querySelector('.icon-grid');
+const searchBox = document.getElementById('icon-search');
+const clearButton = document.getElementById('clear-search');
+
+
+// URL Helpers
+function getFilterFromURL() {
+  return decodeURIComponent(window.location.search.slice(1));
+}
+
+function setFilterInURL(value) {
+  const newURL = value
+    ? `${window.location.pathname}?${encodeURIComponent(value)}`
+    : window.location.pathname;
+
+  history.replaceState(null, '', newURL);
+}
+//Counter
+const heading = document.querySelector('h1');
+
+// Stroke-width: piecewise linear interpolation between min/mid/max (matches GTK)
+// Piecewise linear interpolation of stroke-width:
+// scale 0 → min, scale 1 → mid, scale 2 → max
+let displaySize = 32;
+
+function parseFloatAttr(el, name) {
+  const v = el.getAttribute(name);
+  if (v === null) return null;
+  const n = parseFloat(v);
+  return isNaN(n) ? null : n;
+}
+
+// Returns true for elements inside <defs> that are NOT inside a
+// <mask> or <clipPath>.  Stroke-width scaling still needs to reach
+// mask/clipPath children, so those return false.
+function isInsideDefs(el) {
+  let cur = el.parentElement;
+  while (cur) {
+    const tag = cur.tagName.toLowerCase();
+    if (tag === 'mask' || tag === 'clippath') return false;
+    if (tag === 'defs') return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+// Strict variant: returns true for ANY descendant of <defs>,
+// including mask/clipPath children.  Used by applyState so that
+// state toggling never touches mask internals.
+function isInsideDefsStrict(el) {
+  let cur = el.parentElement;
+  while (cur) {
+    if (cur.tagName.toLowerCase() === 'defs') return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function applyStrokeWidth(scale) {
+  grid.querySelectorAll('[data-stroke-mid], [data-stroke-min], [data-stroke-max]').forEach(el => {
+    // Skip elements inside <defs> (masks, clipPaths, filters)
+    if (isInsideDefs(el)) return;
+
+    const mid = parseFloatAttr(el, 'data-stroke-mid')
+            ?? parseFloatAttr(el, 'stroke-width')
+            ?? 2;
+    // Default min/max from mid when not explicitly set
+    const min = parseFloatAttr(el, 'data-stroke-min') ?? mid * 0.25;
+    const max = parseFloatAttr(el, 'data-stroke-max') ?? mid * 1.5;
+    let sw;
+    
+    
+    if (scale <= 1) {
+      sw = min + (mid - min) * scale;
+    } else {
+      sw = mid + (max - mid) * (scale - 1);
+    }
+    
+    el.setAttribute('stroke-width', Math.max(0, sw).toFixed(3));
+  });
+}
+
+// Initial application
+applyStrokeWidth(parseFloat(slider.value) || 1);
+
+// Slider event
+slider.addEventListener('input', () => {
+  applyStrokeWidth(parseFloat(slider.value));
+});
+
+// Size button events — change display size, keep current slider value
+buttons.forEach(btn => {
+  btn.addEventListener('click', () => {
+    const size = parseInt(btn.getAttribute('data-size'));
+    displaySize = size;
+    grid.style.setProperty('--icon-size', size + 'px');
+    grid.style.setProperty('gap', size / 2 + 'px');
+
+    const sizeToScale = { 16: 1.0, 24: 0.6, 32: 0.4, 64: 0.6 };
+    slider.value = sizeToScale[size] ?? 1;
+    applyStrokeWidth(parseFloat(slider.value));
+
+    buttons.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+});
+
+// --- As-you-type filtering feature (uses <title> + external JSON) ---
+let iconList = [];
+
+async function loadKeywords() {
+  try {
+    const res = await fetch('icons_dev_kit.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('icons_dev_kit.json not found');
+    const json = await res.json();
+
+    const icons = Array.from(grid.querySelectorAll('svg'));
+    iconList = json.map(icon => {
+      const el = icons.find(svg => {
+        const title = svg.querySelector('title');
+        return title && title.textContent.trim().toLowerCase() === icon.name.toLowerCase();
+      });
+
+      const keywordsSet = new Set([icon.name, ...(icon.tags || [])]);
+      const keywords = Array.from(keywordsSet)
+        .map(kw => kw.toLowerCase())
+        .join(' ');
+
+      const isExtra = (icon.tags || []).includes('devkitextra');
+
+      return { el, keywords, isExtra };
+    });
+
+    // Apply filter AFTER keywords are ready
+    const initialFilter = getFilterFromURL().toLowerCase();
+    if (initialFilter) {
+      searchBox.value = initialFilter;
+      filterIcons(initialFilter);
+    }
+    updateIconCount();
+
+  } catch (err) {
+    console.warn('Keyword metadata load failed:', err.message);
+  }
+}
+
+// Fall back to the icon's own inline metadata. The JSON can be stale (build
+// predating the icon, or a cached copy), which would leave newly added icons
+// with no entry and thus no overlay on click.
+function metaFromSvg(svg) {
+  const title = svg.querySelector('title');
+  if (!title) return null;
+
+  const name = title.textContent.trim();
+  const tags = Array.from(svg.querySelectorAll('metadata *'))
+    .filter(el => /(^|:)li$/i.test(el.localName))
+    .flatMap(el => el.textContent.trim().split(/\s+/))
+    .filter(Boolean);
+
+  const keywords = Array.from(new Set([name, ...tags]))
+    .map(kw => kw.toLowerCase())
+    .join(' ');
+
+  return { el: svg, keywords, isExtra: svg.classList.contains('devkitextra') };
+}
+
+
+loadKeywords();
+
+
+function updateIconCount() {
+  const extrasUnlocked = document.body.classList.contains('show-extras');
+  const visibleIcons = Array.from(grid.querySelectorAll('svg'))
+    .filter(svg => svg.style.display !== 'none')
+    .filter(svg => extrasUnlocked || !svg.classList.contains('devkitextra'))
+    .length;
+
+  heading.textContent = `${visibleIcons} Symbolic Icon${visibleIcons !== 1 ? 's' : ''}`;
+}
+
+function filterIcons(query) {
+  if (!iconList.length) return;
+
+  iconList.forEach(({ el, keywords }) => {
+    if (!el) return;
+    el.style.display = !query || keywords.includes(query) ? '' : 'none';
+  });
+
+  setFilterInURL(query);
+  clearButton.style.display = query ? 'block' : 'none';
+
+  updateIconCount(); // <-- Add this line
+}
+
+
+// Replace existing search listener with:
+searchBox.addEventListener('input', e => {
+  const query = e.target.value.toLowerCase();
+  filterIcons(query);
+  clearButton.style.display = query ? 'block' : 'none';
+});
+
+// Clear button behavior
+clearButton.addEventListener('click', () => {
+  searchBox.value = '';
+  filterIcons('');
+  clearButton.style.display = 'none';
+  searchBox.focus();
+});
+
+// --- Hidden extras: unlocked with the Konami sequence (up up down down left right left right B A) ---
+const KONAMI = ['arrowup', 'arrowup', 'arrowdown', 'arrowdown',
+                'arrowleft', 'arrowright', 'arrowleft', 'arrowright', 'b', 'a'];
+let konamiIndex = 0;
+
+document.addEventListener('keydown', e => {
+  const key = e.key.toLowerCase();
+  konamiIndex = key === KONAMI[konamiIndex]
+    ? konamiIndex + 1
+    : (key === KONAMI[0] ? 1 : 0);
+  if (konamiIndex === KONAMI.length) {
+    konamiIndex = 0;
+    unlockExtras();
+  }
+});
+
+function unlockExtras() {
+  if (document.body.classList.contains('show-extras')) return;
+  document.body.classList.add('show-extras');
+  filterIcons(searchBox.value.toLowerCase().trim());
+  updateIconCount();
+  showToast('cheat activated!');
+}
+
+// --- Toast ---
+const toast = document.getElementById('toast');
+let toastTimer = null;
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 2000);
+}
+
+const overlay = document.getElementById('icon-overlay');
+const overlayContent = overlay.querySelector('#overlay-content');
+const overlayIcon = overlayContent.querySelector('.icon');
+const overlayName = overlayContent.querySelector('.name');
+const overlayTags = overlayContent.querySelector('.tags');
+const overlayClose = overlayContent.querySelector('.close');
+
+// Show overlay when an icon is clicked
+grid.addEventListener('click', e => {
+  const svg = e.target.closest('svg');
+  if (!svg) return;
+
+  const meta = iconList.find(i => i.el === svg) || metaFromSvg(svg);
+  if (!meta) return;
+
+  // Clone the SVG so viewBox and attributes are preserved
+  const clone = svg.cloneNode(true);
+  clone.removeAttribute('style'); // remove inherited scaling
+
+  overlayIcon.replaceChildren(clone);
+
+  const iconName = meta.keywords.split(' ')[0];
+  overlayName.innerHTML = iconName;
+  overlayTags.innerHTML = meta.keywords.split(' ').slice(1).join(' ');
+
+  // Set up action row hints
+  const dlBtn = document.getElementById('download-svg');
+  const copyLinkBtn = document.getElementById('copy-link');
+  copyLinkBtn.classList.remove('copied');
+  document.getElementById('copy-svg').classList.remove('copied');
+  document.getElementById('copy-svg').querySelector('.action-label').textContent = 'Copy SVG';
+
+  // Store data for handlers
+  overlay.dataset.iconName = iconName;
+  overlay.dataset.iconExtra = meta.isExtra ? 'true' : 'false';
+
+  overlay.classList.add('active'); // trigger scale + fade-in
+});
+
+// Close overlay
+function closeOverlay() {
+  overlay.classList.remove('active'); // triggers fade + scale-out
+}
+
+overlayClose.addEventListener('click', closeOverlay);
+overlay.querySelector('.overlay-bg').addEventListener('click', closeOverlay);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && overlay.classList.contains('active')) closeOverlay();
+});
+
+
+// --- Action row handlers ---
+document.getElementById('copy-svg').addEventListener('click', () => {
+  const svgEl = overlayIcon.querySelector('svg');
+  if (!svgEl) return;
+
+  const clone = svgEl.cloneNode(true);
+  clone.removeAttribute('style');
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+  // Remove hidden elements (inactive states)
+  clone.querySelectorAll('[visibility="hidden"]').forEach(el => el.remove());
+
+  const svgData = new XMLSerializer().serializeToString(clone);
+
+  navigator.clipboard.writeText(svgData).then(() => {
+    const btn = document.getElementById('copy-svg');
+    const label = btn.querySelector('.action-label');
+    label.textContent = 'Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      label.textContent = 'Copy SVG';
+      btn.classList.remove('copied');
+    }, 1500);
+  });
+});
+
+document.getElementById('copy-link').addEventListener('click', () => {
+  const name = overlay.dataset.iconName;
+  const dir = overlay.dataset.iconExtra === 'true' ? 'extras' : 'icons';
+  const rawUrl = 'https://gitlab.gnome.org/Teams/Design/icon-development-kit/-/raw/main/' + dir + '/' + encodeURIComponent(name) + '.svg';
+  navigator.clipboard.writeText(rawUrl).then(() => {
+    const btn = document.getElementById('copy-link');
+    const label = btn.querySelector('.action-label');
+    label.textContent = 'Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      label.textContent = 'Copy Icon Link';
+      btn.classList.remove('copied');
+    }, 1500);
+  });
+});
+
+document.getElementById('download-svg').addEventListener('click', () => {
+  const name = overlay.dataset.iconName;
+  const svgEl = overlayIcon.querySelector('svg');
+  if (!svgEl) return;
+
+  const clone = svgEl.cloneNode(true);
+  // Clean up display artifacts
+  clone.removeAttribute('style');
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+  // Remove hidden elements (inactive states)
+  clone.querySelectorAll('[visibility="hidden"]').forEach(el => el.remove());
+
+  const svgData = new XMLSerializer().serializeToString(clone);
+  const blob = new Blob([svgData], { type: 'image/svg+xml' });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name + '.svg';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+// Helper: read gpa:states from a shape element
+function getGpaStates(el) {
+  return el.getAttribute('gpa:states') ||
+         el.getAttribute('ns0:states') ||
+         el.getAttribute('ns1:states');
+}
+
+// Helper: parse gpa:state-names into an array for an SVG element
+function getStateNames(svg) {
+  return (
+    svg.getAttribute('gpa:state-names') ||
+    svg.getAttribute('ns0:state-names') ||
+    svg.getAttribute('ns1:state-names') ||
+    ''
+  ).trim().split(/\s+/).filter(Boolean);
+}
+
+// Helper: returns 'outline' (first non-empty state)
+function getOutlineState(svg) {
+  return getStateNames(svg).find(n => n !== 'empty') || 'outline';
+}
+
+// Helper: returns 'filled' if the icon has that state, otherwise null
+function getFilledState(svg) {
+  const names = getStateNames(svg);
+  return names.includes('filled') ? 'filled' : null;
+}
+
+// Apply a named state to an SVG — show shapes that belong to it, hide others
+function applyState(svg, targetState) {
+  const outlineState = getOutlineState(svg);
+
+  svg.setAttribute('gpa:state',  targetState);
+  svg.setAttribute('ns0:state',  targetState);
+  svg.setAttribute('ns1:state',  targetState);
+
+  // Process leaf shapes + any <g> that explicitly carries gpa:states
+  const SHAPE_SEL = 'path, rect, circle, ellipse, line, polyline, polygon, use';
+  const candidates = [
+    ...svg.querySelectorAll(SHAPE_SEL),
+    ...Array.from(svg.querySelectorAll('g')).filter(g => getGpaStates(g))
+  ].filter(el => !isInsideDefsStrict(el));
+  candidates.forEach(shape => {
+    const statesAttr = getGpaStates(shape);
+    const states = statesAttr
+      ? statesAttr.replace(/[,'"]/g, ' ').trim().split(/\s+/).filter(Boolean)
+      : [outlineState];
+    const isVisible = states.includes(targetState);
+    if (isVisible) {
+      shape.removeAttribute('visibility');
+    } else {
+      shape.setAttribute('visibility', 'hidden');
+    }
+  });
+}
+
+// On load: show outline state for every icon
+document.querySelectorAll('.icon-grid svg').forEach(svg => {
+  applyState(svg, getOutlineState(svg));
+});
+
+// Checkbox: "Show filled" — switch icons that have a filled state to it
+const showFilled = document.getElementById('show-filled');
+
+showFilled.addEventListener('change', e => {
+  document.querySelectorAll('.icon-grid svg').forEach(svg => {
+    const target = e.target.checked
+      ? (getFilledState(svg) || getOutlineState(svg))
+      : getOutlineState(svg);
+    applyState(svg, target);
+  });
+});
+
+</script>
+
+</body>
+</html>
+

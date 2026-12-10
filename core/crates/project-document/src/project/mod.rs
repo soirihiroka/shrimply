@@ -71,9 +71,10 @@ pub use generated::{
 pub use history::{
     CommitStatus, PreparedProject, ProjectPreparation, ProvisionalGesture, PublishError,
     activate_attached_project, activate_project, activate_remote_project, adopt_attached_snapshot,
-    adopt_project_snapshot, begin_provisional_gesture, can_redo, can_undo, change_history_saved,
-    changed_checkpoint, checkpoint_fingerprint, clear_remote_save_error, commit_coalesced_edit,
-    commit_edit, commit_edit_checked, commit_edit_saved, commit_peer_snapshot, committed_project,
+    adopt_project_snapshot, attached_publication_conflict, begin_provisional_gesture, can_redo,
+    can_undo, change_history_saved, changed_checkpoint, checkpoint_fingerprint,
+    clear_remote_save_error, commit_coalesced_edit, commit_edit, commit_edit_checked,
+    commit_edit_saved, commit_optimistic_coalesced_edit, commit_peer_snapshot, committed_project,
     connect_commit_status, create_new_project_file, create_project_file, finish_coalesced_edit,
     flush_history, has_unpublished_edits, history_destination, history_revision,
     load_project_snapshot, load_project_snapshot_with_fingerprint, poll_commit_status,

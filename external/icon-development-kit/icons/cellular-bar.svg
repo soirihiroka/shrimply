@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<rect x="1" y="7" width="14" height="2" id="hwd" gpa:states="outline" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </rect>
+  <path d="M 10 4 L 9 4 M 13.4921885 2 C 13.2160463 2.00415468, 12.9958448 2.2316699, 13 2.5078125 L 13 4 L 14 4 L 14 2.5078125 C 14 2.22751546, 13.7724857 2.00000024, 13.4921885 2 Z M 5 12 L 5 13.4921885 C 4.99584532 13.7683306, 5.21604538 13.9958448, 5.4921875 14 C 5.77248478 14, 6 13.7724857, 6 13.4921885 L 6 12 Z M 9 12 L 9 13.4921885 C 8.99584579 13.7683306, 9.21604538 13.9958458, 9.4921875 14 C 9.77248478 14, 10 13.7724857, 10 13.4921885 L 10 12 Z M 13 12 L 13 13.4921885 C 13 13.7724857, 13.2275143 14, 13.5078115 14 C 13.7839537 13.9958458, 14.0041542 13.7683306, 14 13.4921885 L 14 12 Z M 1 12 L 1 13.4921885 C 0.995845318 13.7683306, 1.21604538 13.9958448, 1.4921875 14 C 1.77248478 14, 2 13.7724857, 2 13.4921885 L 2 12 Z" gpa:states="outline" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>cellular-bar network-cellular-hardware-disabled</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

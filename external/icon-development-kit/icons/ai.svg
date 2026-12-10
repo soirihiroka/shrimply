@@ -1,0 +1,21 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <path id="path0" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 5.22559881 3.81282353 L 7.16766405 7.18142462 M 9.23594666 7.42760181 L 10.5218744 5.88917732 M 9.58347034 10.2217293 L 12.3296413 12.5617781 M 4.45459414 11.6273546 L 6.60937977 10.4374199 M 5 13 C 5 14.1045694, 4.10456944 15, 3 15 C 1.89543056 15, 1 14.1045694, 1.00000012 13 C 1 11.8954306, 1.89543056 11, 3 11 C 4.10456944 11, 5 11.8954306, 5 13 Z M 15 3.75 C 15 5.26878309, 13.7687826 6.5, 12.25 6.5 C 10.7312174 6.5, 9.5 5.26878309, 9.5 3.75 C 9.5 2.23121691, 10.7312174 1, 12.25 1 C 13.7687826 1, 15 2.23121691, 15 3.75 Z M 6 2.5 C 6 3.32842708, 5.32842731 4, 4.5 4 C 3.67157292 4, 3 3.32842708, 3 2.5 C 3.00000024 1.67157292, 3.67157292 1.00000024, 4.5 1.00000024 C 5.32842684 1.00000036, 6 1.67157304, 6 2.5 Z M 15 13.5 C 15 14.3284273, 14.3284273 15, 13.5 15 C 12.6715727 15, 12 14.3284273, 12 13.5 C 12 12.6715727, 12.6715727 12, 13.5 12 C 14.3284273 12, 15 12.6715727, 15 13.5 Z M 10 9 C 10 10.1045694, 9.10456944 11, 8 11 C 6.89543056 11, 6 10.1045694, 6 9 C 6 7.89543056, 6.89543056 7, 8 7 C 9.10456944 7, 10 7.89543056, 10 9 Z" gpa:stroke="foreground" gpa:fill="none" gpa:transition-type="animate" gpa:transition-easing="ease-in-out" gpa:transition-duration="400ms" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>ai artificial intelligence llm generate hallucinate</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

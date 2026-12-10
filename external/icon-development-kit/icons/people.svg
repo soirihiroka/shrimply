@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" gpa:version="1" gpa:state="0" id="svg1" width="16" height="16" gpa:state-names="outline small empty">
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>people shuman person user account system-users</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path id="people" fill="none" stroke="rgb(0,0,0)" gpa:stroke="foreground" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" d="M 5 8 L 3.86099 8 C 2.31459 8, 1.06099 9.2536, 1.06099 10.8 M 4.83967 6.36644 C 3.85147 5.93407, 3.16099 4.94767, 3.16099 3.8 C 3.16099 2.2536, 4.41459 1, 5.96099 1 C 7.02239 1, 7.94587 1.5906, 8.42072 2.4611 M 15 15 A 2.8 2.8 0 0 0 12.2 12.2 L 8 12.2 A 2.8 2.8 0 0 0 5.2 15 M 12.9 8 C 12.9 9.5464, 11.6464 10.8, 10.1 10.8 C 8.5536 10.8, 7.3 9.5464, 7.3 8 C 7.3 6.4536, 8.5536 5.2, 10.1 5.2 C 11.6464 5.2, 12.9 6.4536, 12.9 8 Z" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+  </path>
+  <path d="M 5.7500 8.0000 L 4.8957 8.0000 C 3.7359 8.0000 2.7957 8.9402 2.7957 10.1000 M 5.6298 6.7748 C 4.8886 6.4506 4.3707 5.7108 4.3707 4.8500 C 4.3707 3.6902 5.3109 2.7500 6.4707 2.7500 C 7.2668 2.7500 7.9594 3.1929 8.3155 3.8458 M 13.2500 13.2500 A 2.1000 2.1000 0.0 0 0 11.1500 11.1500 L 8.0000 11.1500 A 2.1000 2.1000 0.0 0 0 5.9000 13.2500 M 11.6750 8.0000 C 11.6750 9.1598 10.7348 10.1000 9.5750 10.1000 C 8.4152 10.1000 7.4750 9.1598 7.4750 8.0000 C 7.4750 6.8402 8.4152 5.9000 9.5750 5.9000 C 10.7348 5.9000 11.6750 6.8402 11.6750 8.0000 Z" visibility="hidden" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="small" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+</svg>

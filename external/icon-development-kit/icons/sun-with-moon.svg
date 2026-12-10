@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 7.99023438 5.49804688 C 7.77573824 5.49882412, 7.56214714 5.526443, 7.35351562 5.58203077 C 7.59413671 5.66170597, 7.82027149 5.79683352, 8.01171875 5.98828077 C 8.6675539 6.64411545, 8.6675539 7.70744705, 8.01171875 8.36328125 C 7.35588455 9.0191164, 6.29255295 9.0191164, 5.63671875 8.36328125 Q 5.56696415 8.29352665, 5.5078125 8.21875 C 5.55707741 8.78460026, 5.79741096 9.33647346, 6.23046875 9.76953125 C 7.20776272 10.7468271, 8.79223824 10.7468271, 9.76953125 9.76953125 C 10.7468271 8.79223728, 10.7468271 7.20776272, 9.76953125 6.23046875 C 9.27856445 5.73950148, 8.63372231 5.49571514, 7.99023438 5.49804688 Z" id="moon" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <path d="M 8 15 L 8 14.9862099 M 15 8.01379013 L 15 8 M 13 13.0137901 L 13 13 M 8 1.01379001 L 8 1 M 13 3.01378989 L 13 3 M 1 8.01379013 L 1 8 M 3 3.01378989 L 3 3 M 3 13.0137901 L 3 13 M 4.46446609 4.46446609 C 2.51184511 6.41708708, 2.51184511 9.58291245, 4.46446609 11.535533 C 6.41708708 13.4881554, 9.58291245 13.4881554, 11.535533 11.535533 C 13.4881554 9.58291245, 13.4881554 6.41708708, 11.535533 4.46446609 C 9.58291245 2.51184464, 6.41708708 2.51184464, 4.46446609 4.46446609 Z" id="sun" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>moon sun night-light</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

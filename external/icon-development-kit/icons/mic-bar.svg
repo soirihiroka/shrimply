@@ -1,0 +1,27 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline filled empty">
+<path d="M 8 15 L 8 13 M 4.99982405 12.0002337 C 5.83551502 12.6280031, 6.87431526 13, 8 13 C 9.12568474 13, 10.164485 12.6280031, 11.0001764 12.0002337" id="holder" gpa:states="outline filled" stroke-width="2" stroke-linecap="square" stroke-linejoin="round" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path visibility="hidden" d="M 8 0 C 9.6619997 0, 11 1.33800006, 11 3 L 11 5 L 5 5 L 5 3 C 5 1.33800006, 6.33799982 0, 8 0 Z" id="mic" gpa:states="filled" stroke="none" fill-rule="nonzero" fill-opacity="0.25" fill="rgb(0,0,0)" gpa:fill="foreground">
+    </path>
+  <path d="M 10 4 L 10 3 C 10 1.89543045, 9.10456944 1, 8 1 C 6.89543056 1, 6 1.89543045, 6 3 L 6 4 Z" id="outline" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <rect x="1" y="7" width="14" height="2" id="hwd" gpa:states="outline filled" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:stroke="foreground" gpa:fill="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </rect>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>audio-input-microphone microphone audio-headset over-ear headphones audio sound microphone-hardware-disabled</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

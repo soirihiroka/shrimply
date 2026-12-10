@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state-names="outline empty" gpa:state="0">
+  <path d="M 7.7069602 5 C 6.35334873 5.00016117, 5.21963978 5.97167206, 5.08333874 7.24826336 C 4.39490891 7.37498379, 3.89773273 7.94634533, 3.89744329 8.61110973 C 3.89744329 9.37817192, 4.55343485 9.99999905, 5.36264181 9.99999905 C 5.7260499 10.0000114, 9.91294098 10.000102, 10.3443184 9.99999905 C 11.3153658 9.99999905, 12.1025572 9.25380707, 12.1025572 8.33333206 C 12.1025572 7.41285801, 11.3153658 6.66666603, 10.3443184 6.66666603 Q 10.2698278 6.66638947, 10.195509 6.67209625 C 9.82464027 5.67042112, 8.82685757 4.99999666, 7.7069602 5 Z" id="path0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 4.15625 2.15625 L 4.15625 2.0738101 M 1.5625 5.0625 L 1.5625 4.9800601 M 1.03125 9 L 1.03125 8.91755962 M 2.59375 12.6875 L 2.59375 12.6050596 M 5.9375 15 L 5.9375 14.9175596 M 7.96875 1.03125 L 7.96875 0.948809981 M 11.78125 2.15625 L 11.78125 2.0738101 M 14.375 5.0625 L 14.375 4.9800601 M 14.90625 9 L 14.90625 8.91755962 M 13.34375 12.6875 L 13.34375 12.6050596 M 10 15 L 10 14.9175596" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>cloud weather edge computing</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

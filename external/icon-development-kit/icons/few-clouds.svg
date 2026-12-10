@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 12.2344828 3.76551723 L 13 3 M 8 1 L 8 2 M 3 3 L 3.751724 3.73793101 M 2 8 L 1 8 M 8.47241402 15 L 12 15 C 13.6568537 15, 15 13.6568537, 15 12 C 15 10.3431463, 13.6568537 9, 12 9 C 10.8316374 9, 9.81926918 9.66789818, 9.32387638 10.6427174 C 8.97473526 11.3297443, 8.67127419 11.2620745, 7.93150568 11.1780128 C 7.1662302 11.091053, 6.32794809 11.6952543, 6.07577562 12.459384 C 5.99528646 12.7032824, 5.99355841 13.1300316, 6.04641867 13.3819323 C 6.26958179 14.4453955, 7.27091074 15, 8.47241402 15 Z M 5.19736862 9.07016659 C 4.63925743 7.60854387, 5.29811716 5.96342039, 6.7108531 5.29110718 C 8.12358952 4.61879396, 9.81579876 5.14505672, 10.5980759 6.5" id="clouds" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>sun clouds weather-few-clouds</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

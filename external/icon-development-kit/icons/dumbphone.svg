@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 3 7 L 3 1 M 4.98965216 5.01034784 L 11.0103483 5.01034784 C 12.1126146 5.01034784, 13 5.89773273, 13 7 L 13 13.0103483 C 13 14.1126146, 12.1126146 15, 11.0103483 15 L 4.98965216 15 C 3.88738489 15, 3 14.1126146, 3 13.0103483 L 3 7 C 3 5.89773273, 3.88738489 5.01034784, 4.98965216 5.01034784 Z" id="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 9.465518 10.5 L 10.5 10.5 M 5.50716639 10.5 L 6.50026989 10.5 M 9.465518 12.5231047 L 10.5 12.5231047 M 5.50716639 12.5231047 L 6.50026989 12.5231047" id="path4" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>phone phone-old dumb-phone keys</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

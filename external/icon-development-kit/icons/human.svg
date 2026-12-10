@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline filled empty">
+<path visibility="hidden" d="M 5 3.5 C 5 4.88071156, 6.11928844 6, 7.5 6 C 8.88071156 6, 10 4.88071156, 10 3.5 C 10 2.11928797, 8.88071156 1, 7.5 1 C 6.11928844 1, 5 2.11928797, 5 3.5 Z M 2 6 L 13 6 C 13.5522852 6, 14 6.44771528, 14 7 C 14 7.55228472, 13.5522852 8, 13 8 L 11 8 L 11 14 C 11 14.5522852, 10.5522852 15, 10 15 C 9.44771481 15, 9 14.5522852, 9 14 L 9 11.4923582 C 9 10.6681519, 8.33184814 10, 7.50764179 10 L 7.49235821 10 C 6.66815138 10, 6 10.6681519, 6 11.4923582 L 6 14 C 6 14.5522852, 5.55228472 15, 5 15 C 4.44771528 15, 4 14.5522852, 4 14 L 4 8 L 2 8 C 1.44771528 8, 1 7.55228472, 1 7 C 1 6.44771528, 1.44771528 6, 2 6 Z" id="fill" gpa:states="filled" stroke="none" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:fill="foreground">
+    </path>
+  <path d="M 5 3.5 C 5 4.88071156, 6.11928844 6, 7.5 6 C 8.88071156 6, 10 4.88071156, 10 3.5 C 10 2.11928797, 8.88071156 1, 7.5 1 C 6.11928844 1, 5 2.11928797, 5 3.5 Z M 2 6 L 13 6 C 13.5522852 6, 14 6.44771528, 14 7 C 14 7.55228472, 13.5522852 8, 13 8 L 11 8 L 11 14 C 11 14.5522852, 10.5522852 15, 10 15 C 9.44771481 15, 9 14.5522852, 9 14 L 9 11.4923582 C 9 10.6681519, 8.33184814 10, 7.50764179 10 L 7.49235821 10 C 6.66815138 10, 6 10.6681519, 6 11.4923582 L 6 14 C 6 14.5522852, 5.55228472 15, 5 15 C 4.44771528 15, 4 14.5522852, 4 14 L 4 8 L 2 8 C 1.44771528 8, 1 7.55228472, 1 7 C 1 6.44771528, 1.44771528 6, 2 6 Z" id="outline" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>preferences-desktop-accessibility person human figure silhouette accessibility-menu</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

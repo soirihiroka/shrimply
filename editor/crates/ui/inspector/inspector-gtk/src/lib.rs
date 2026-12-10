@@ -328,9 +328,18 @@ fn queue_refresh(state: &Rc<InspectorState>) {
             state.scrolled.upgrade(),
         ) && content.root().is_some()
         {
+            let same_target =
+                state.active_inspector.borrow().as_ref() == Some(&state.core.target());
             if state.core.control_edit_active()
-                || (state.active_inspector.borrow().as_ref() == Some(&state.core.target())
-                    && state.media_properties.upgrade().is_some())
+                || (same_target
+                    && (state.media_properties.upgrade().is_some()
+                        || inspector_focus(&content).is_some_and(|focus| {
+                            focus.is_ancestor(&content)
+                                && (focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
+                                && std::iter::successors(Some(focus), gtk::Widget::parent).any(
+                                    |widget| widget.has_css_class(shrimply_tts_gtk::EDITOR_CLASS),
+                                )
+                        })))
             {
                 return glib::ControlFlow::Continue;
             }

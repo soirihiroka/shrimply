@@ -1,0 +1,98 @@
+<svg
+        xmlns='http://www.w3.org/2000/svg'
+        xmlns:svg='http://www.w3.org/2000/svg'
+        xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+        xmlns:cc='http://creativecommons.org/ns#'
+        xmlns:dc='http://purl.org/dc/elements/1.1/'
+        xmlns:gpa='https://www.gtk.org/grappa'
+        gpa:version='1'
+        gpa:state-names='outline empty'
+        gpa:state='0'
+        width='16'
+        height='16'>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license
+                rdf:resource='https://creativecommons.org/publicdomain/zero/1.0/'/>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>network-vpn-no-route shield tunnel</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <g
+          id='shield group'
+          opacity='0.233083'
+          fill='none'
+          fill-rule='nonzero'
+          stroke='none'>
+    <path
+            id='path1-5'
+            class='transparent-fill foreground-stroke'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='2'
+            stroke-linecap='square'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 6 14 L 3 14'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='150%'
+            gpa:states='outline'>
+    </path>
+    <path
+            id='path5'
+            class='transparent-fill foreground-stroke'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='1'
+            stroke-linecap='round'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 6.48276 14 L 6.48276 14.0345 C 6.48276 14.8534, 7.14661 15.5172, 7.96552 15.5172 L 8 15.5172 C 8.8189 15.5172, 9.48276 14.8534, 9.48276 14.0345 L 9.48276 14 C 9.48276 13.1811, 8.8189 12.5172, 8 12.5172 L 7.96552 12.5172 C 7.14662 12.5172, 6.48276 13.1811, 6.48276 14 Z'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='200%'
+            gpa:states='outline'>
+    </path>
+    <path
+            id='path3'
+            class='transparent-fill foreground-stroke'
+            opacity='0.98'
+            fill='none'
+            stroke='url(#gpa:foreground) rgb(0,0,0)'
+            stroke-opacity='1'
+            stroke-width='2'
+            stroke-linecap='round'
+            stroke-linejoin='round'
+            stroke-miterlimit='4'
+            d='M 13 6 L 13 2 L 8 1 L 3 2 L 3 6 C 3 7.86119, 3.97652 9.58591, 5.57248 10.5435 L 8 12 L 9.21376 11.2717'
+            gpa:stroke-minwidth='25%'
+            gpa:stroke-maxwidth='150%'
+            gpa:states='outline'>
+    </path>
+  </g>
+  <path
+          id='question'
+          class='transparent-fill'
+          fill='none'
+          stroke='rgb(0,0,0)'
+          stroke-width='2'
+          stroke-linecap='round'
+          stroke-linejoin='round'
+          d='M 12 12 L 13.4562 12 C 14.3088 12, 15 11.3088, 15 10.4562 C 14.9758 9.62774, 14.2846 8.97579, 13.4562 9 L 11 9 M 12 15 L 12 14.9816'
+          gpa:stroke-minwidth='25%'
+          gpa:stroke-maxwidth='150%'
+          gpa:stroke='foreground'
+          gpa:states='outline'>
+  </path>
+</svg>

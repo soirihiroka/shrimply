@@ -1,0 +1,47 @@
+<svg
+        xmlns='http://www.w3.org/2000/svg'
+        xmlns:svg='http://www.w3.org/2000/svg'
+        xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+        xmlns:cc='http://creativecommons.org/ns#'
+        xmlns:dc='http://purl.org/dc/elements/1.1/'
+        xmlns:gpa='https://www.gtk.org/grappa'
+        gpa:version='1'
+        gpa:state-names='outline empty'
+        gpa:state='0'
+        id='svg1'
+        width='16'
+        height='16'>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license
+                rdf:resource='https://creativecommons.org/publicdomain/zero/1.0/'/>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>keyframe animation keyframed animated property timeline devkitextra</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <path
+          id='keyframe'
+          style=''
+          fill='none'
+          fill-rule='nonzero'
+          stroke='url(#gpa:foreground) rgb(0,0,0)'
+          stroke-opacity='1'
+          stroke-width='1.69923'
+          stroke-linecap='round'
+          stroke-linejoin='round'
+          stroke-miterlimit='4'
+          d='M 7.3704777657500005 2.9638306221499997 L 2.9638306221499997 7.3704777657500005 C 2.61615117185 7.71815721605 2.61615117185 8.281842783950001 2.9638306221499997 8.62952223425 L 7.3704777657500005 13.036177874 C 7.71815721605 13.383840332 8.281842783950001 13.383840332 8.62952223425 13.036177874 L 13.036177874 8.62952223425 C 13.383840332 8.281842783950001 13.383840332 7.71815721605 13.036177874 7.3704777657500005 L 8.62952223425 2.9638306221499997 C 8.281842783950001 2.61615117185 7.71815721605 2.61615117185 7.3704777657500005 2.9638306221499997 Z'
+          gpa:stroke-minwidth='25%'
+          gpa:stroke-maxwidth='150%'>
+  </path>
+</svg>

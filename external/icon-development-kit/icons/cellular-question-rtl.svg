@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 2 12 L 3.45617199 12 C 4.30880547 12, 5 11.3088055, 5 10.456172 C 4.97579479 9.62774467, 4.2845993 8.97579479, 3.45617199 9 L 1 9 M 2 15 L 2 14.9815998" id="question" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 1.50775921 2 C 1.78390145 2.00414991, 2.00410295 2.2316699, 1.99994767 2.5078125 L 1.99994767 6 L 0.999947667 6 L 0.999947667 2.5078125 C 0.999947667 2.22751546, 1.22746205 2.00000024, 1.50775921 2 Z M 5.49213505 5 C 5.77243233 5, 5.99994755 5.22751522, 5.99994755 5.5078125 L 5.99994755 6 L 4.99994755 6 L 4.99994755 5.5078125 C 4.99579239 5.2316699, 5.21599293 5.00415468, 5.49213505 5 Z M 9.49213505 8 C 9.77243233 8, 9.99994755 8.22751522, 9.99994755 8.5078125 L 9.99994755 13.4921885 C 10.0041018 13.7683306, 9.78390217 13.9958448, 9.50776005 14 C 9.22746277 14, 8.99994755 13.7724857, 8.99994755 13.4921885 L 8.99994755 8.5078125 C 8.99579334 8.23167038, 9.21599293 8.00415516, 9.49213505 8 Z M 13.492135 11 C 13.7724323 11, 13.9999466 11.2275143, 13.9999475 11.5078115 L 13.9999475 13.4921885 C 14.0041018 13.7683306, 13.7839031 13.9958448, 13.50776 14 C 13.2274628 14, 12.9999475 13.7724848, 12.9999475 13.4921885 L 12.9999475 11.5078115 C 12.9957933 11.2316704, 13.2159929 11.0041552, 13.492135 11 Z" id="bars" gpa:states="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.25" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>network-cellular-no-route-rtl</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

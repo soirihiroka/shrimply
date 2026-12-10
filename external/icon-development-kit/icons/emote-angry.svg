@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<circle cx="8" cy="8" r="7" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </circle>
+  <path d="M 10.5 6.5 C 10.5 6.7761426, 10.2761421 7, 10 7 C 9.72385788 7, 9.5 6.7761426, 9.5 6.5 C 9.5 6.2238574, 9.72385788 6, 10 6 C 10.2761421 6, 10.5 6.2238574, 10.5 6.5 Z M 6.5 6.5 C 6.5 6.7761426, 6.2761426 7, 6 7 C 5.7238574 7, 5.5 6.7761426, 5.5 6.5 C 5.5 6.2238574, 5.7238574 6, 6 6 C 6.2761426 6, 6.5 6.2238574, 6.5 6.5 Z M 5 5.5 L 8 6.5 L 11 5.5 M 6 10 L 10 10" id="circle6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>face emote smiley face-angry</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

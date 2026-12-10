@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 7.00804043 8.33842087 C 6.59378242 7.81851339, 6.28949022 7.20697784, 6.12841702 6.53806448 C 5.73298073 4.89587593, 6.26353741 3.16867614, 7.51268053 2.03166437 M 3.55598235 12.0312557 C 2.618608 10.9983482, 2.03704572 9.63743401, 2.00167704 8.14185333 C 1.92678452 4.97498655, 4.32668304 2.29549336, 7.48263693 2.02234697" id="moon" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 8.47241402 15 L 12 15 C 13.6568537 15, 15 13.6568537, 15 12 C 15 10.3431463, 13.6568537 9, 12 9 C 10.8316374 9, 9.81926918 9.66789818, 9.32387638 10.6427174 C 8.97473526 11.3297443, 8.67127419 11.2620754, 7.93150616 11.1780128 C 7.1662302 11.091053, 6.32794809 11.6952543, 6.0757761 12.459384 C 5.99528599 12.7032824, 5.99355602 13.1300316, 6.04641581 13.3819323 C 6.26958179 14.4453964, 7.27091122 15, 8.47241402 15 Z" id="path1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>moon weather-few-clouds-night</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 14.25 13 C 14.25 14.2426414, 13.2426414 15.25, 12 15.25 C 10.7573614 15.25, 9.75 14.2426414, 9.75 13 C 9.75 11.7573614, 10.7573614 10.75, 12 10.75 C 13.2426414 10.75, 14.25 11.7573614, 14.25 13 Z M 6.25000048 3 C 6.25000048 4.24264097, 5.24264145 5.25, 4 5.25 C 2.75736022 5.25, 1.75 4.24264097, 1.75 3 C 1.75 1.7573595, 2.75736022 0.75, 4 0.75 C 5.24264145 0.75, 6.25000048 1.7573595, 6.25000048 3 Z" id="path2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground">
+    </path>
+  <path d="M 4 14 L 4 9" id="path1" stroke-width="2" stroke-linecap="square" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 6.25 3 L 9 3 C 10.6568546 3, 12 4.34314585, 12 6 L 12 10.75 M 4 5.25 L 4 9" id="path8" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>pull-request merge-request version control git svn pull-request-merged</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

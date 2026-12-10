@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 11.5132818 5.23311758 C 10.6639137 6.22086382, 8.99960613 8.36540508, 8.99960613 10.0042038 C 8.99960613 11.6610594, 9.99960613 13.2382812, 11.9996071 13.2382812 C 13.9996071 13.2382812, 14.9719067 11.6608267, 14.9996071 10.0042038 C 15.0268373 8.37570953, 13.3425884 6.22035599, 12.4862051 5.23072481 C 12.2238779 4.92758036, 11.7752352 4.92848778, 11.5132818 5.23311472 Z M 3.51367545 1.22891307 C 2.66430712 2.21665955, 1 4.36120081, 1 6 C 1 7.65685415, 2 9.2340765, 4 9.2340765 C 6 9.2340765, 6.97230005 7.65662241, 7 6 C 7.02722979 4.37150526, 5.34298086 2.21615148, 4.48659849 1.2265203 C 4.2242713 0.923376262, 3.77562833 0.924283326, 3.51367545 1.22891307 Z" id="raindrops" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>rain weather-showers-scattered raindrops</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline state1 empty">
+<path d="M 1 2 L 1 14 C 1 14.5522852, 1.44771528 15, 2 15 L 14 15 C 14.5522852 15, 15 14.5522852, 15 14 L 15 4 L 12 1 L 2 1 C 1.44771528 1, 1 1.44771528, 1 2 Z" id="border" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline state1" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 9.5 9.5 L 12.5 9.5 L 12.5 11 C 12.5 11.8284273, 11.8284273 12.5, 11 12.5 L 9.5 12.5 Z M 6.5 9.5 h 3 v 3 h -3 z M 3.5 9.5 L 6.5 9.5 L 6.5 12.5 L 5 12.5 C 4.17157269 12.5, 3.5 11.8284273, 3.5 11 Z M 9.5 3.5 L 11 3.5 C 11.8284273 3.5, 12.5 4.17157269, 12.5 5 L 12.5 6.5 L 9.5 6.5 Z M 6.5 3.5 h 3 v 3 h -3 z M 3.5 5 L 3.5 9.5 L 12.5 9.5 L 12.5 6.5 L 6.5 6.5 L 6.5 3.5 L 5 3.5 C 4.17157269 3.5, 3.5 4.17157269, 3.5 5 Z" id="pins" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline state1" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>auth-sim card gsm cellular e-sim</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

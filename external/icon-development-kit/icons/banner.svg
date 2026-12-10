@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <defs id="defs1" fill="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke="none" class="foreground foreground-fill" gpa:states="none" gpa:animation-repeat="0" gpa:animation-segment="0" gpa:fill="foreground">
+    </defs>
+  <path id="banner" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" stroke-dashoffset="22.5589" d="M 12 12 L 12 4 C 12 4.63761663, 12.4686918 5, 13 5 L 15 5 L 14 8.95769024 L 15 12.999999 L 12.999999 12.999999 C 12.4477139 12.999999, 12 12.5522842, 12 12 Z M 4 12 L 4 4 C 4 4.63761663, 3.53130746 5, 3 5 L 1 5 L 2 8.95769024 L 1 12.999999 L 3.00000095 12.999999 C 3.55228519 12.999999, 4 12.5522842, 4 12 Z M 4 3 C 4 2.44746232, 4.47966146 2, 5 2 L 11 2 C 11.5633669 2, 12 2.375, 12 3 L 12 11 C 12 10.4474621, 11.5970297 10, 11 10 L 5 10 C 4.49128675 10, 4 10.4254761, 4 11 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>adw banner widget-banner</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

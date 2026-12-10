@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline state1 empty">
+<path d="M 9.5126915 8 L 7.13966751 10.4134436 C 7.13626766 10.4168444, 7.01233721 10.5426493, 6.91174555 10.748621 C 6.5872941 11.4350643, 6.87957144 12.2528963, 7.56333017 12.5800285 C 8.24709129 12.9044809, 9.06760502 12.6121988, 9.39205647 11.9284449 C 9.44570255 11.8072042, 9.49849319 11.5969391, 9.5126915 11.5181761 Z" id="path2" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter" stroke="rgb(0,0,0)" fill="none" gpa:states="outline state1" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path d="M 2 10 L 1 10 C 1 6.13400698, 4.13400698 3, 8 3 C 11.8659935 3, 15 6.13400698, 15 10 L 14 10" id="path3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline state1" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>speedometer tacho power-profile-performance</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

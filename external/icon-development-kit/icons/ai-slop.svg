@@ -1,0 +1,25 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+  <defs id="defs1" class="" gpa:states="none" gpa:animation-repeat="0" gpa:animation-segment="0">
+    </defs>
+  <path id="big slop" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 11.9864454 8.89152431 C 10.8911448 9.22139072, 9.91077137 9.67320061, 9.29198074 10.2919912 C 8.67275047 10.9112206, 8.22073841 11.8925476, 7.89081097 12.9887877 C 7.48491001 14.3374634, 6.51536417 14.3374634, 6.10848713 12.9864559 C 5.77862024 11.8911562, 5.32681036 10.9107809, 4.70801973 10.2919912 C 4.08878994 9.67276096, 3.11702633 9.18712139, 2.01122236 8.89082146 C 0.662537396 8.52944279, 0.662537396 7.47050285, 2.01355481 7.10849905 C 3.10885477 6.77863264, 4.08922911 6.32682228, 4.70801973 5.70803165 C 5.32725 5.08880186, 5.77926207 4.10747528, 6.10918951 3.011235 C 6.47057152 1.66253996, 7.48464918 1.66253996, 7.89146328 3.01340508 C 8.2213335 4.10877132, 8.67315865 5.08921289, 9.29198074 5.70803499 C 9.91121006 6.32726431, 10.8925371 6.77927685, 11.9887772 7.10920382 C 13.3374615 7.51510715, 13.3374615 8.48465729, 11.9864769 8.89152718 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path id="small slop" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" d="M 15.1503601 2.82694268 C 14.7864351 2.93654418, 14.4606962 3.08666277, 14.2550974 3.29226208 C 14.0493498 3.49800777, 13.8991652 3.82406402, 13.7895441 4.18830109 C 13.6546774 4.63641214, 13.3325357 4.63641214, 13.1973476 4.18752623 C 13.0877447 3.82360125, 12.9376268 3.49786162, 12.7320271 3.29226208 C 12.5262833 3.08651686, 12.2034044 2.92515779, 11.835988 2.82670903 C 11.3878736 2.70663691, 11.3878736 2.35479355, 11.8367643 2.234514 C 12.2006893 2.12491274, 12.5264282 1.97479403, 12.7320271 1.76919413 C 12.9377728 1.56344879, 13.0879593 1.23739278, 13.1975822 0.873155594 C 13.3176537 0.425037682, 13.6545916 0.425037682, 13.7897596 0.873876631 C 13.8993597 1.23782349, 14.0494852 1.56358528, 14.2550974 1.76919508 C 14.4608421 1.97494066, 14.7868977 2.12512636, 15.1511364 2.23474813 C 15.5992498 2.36961293, 15.5992498 2.69175673, 15.1503696 2.82694364 Z" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>ai slop generative bullshit caught stealing</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

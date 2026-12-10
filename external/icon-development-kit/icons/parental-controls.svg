@@ -1,0 +1,23 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline state1 empty">
+<path d="M 3.99843693 2.57052851 C 4.03652573 3.3989563, 4.73897552 4.03965187, 5.56740284 4.00156307 C 6.39583015 3.96347427, 7.03652573 3.26102448, 6.99843693 2.43259764 C 6.96034813 1.60417032, 6.25789833 0.963474214, 5.42947102 1.00156295 C 4.6010437 1.03965175, 3.96034813 1.74210155, 3.99843693 2.57052851 Z M 10.999999 8.60344887 C 11.0380888 9.43187618, 11.7405386 10.0725718, 12.5689669 10.034483 C 13.3973932 9.9963932, 14.0380888 9.29394531, 13.999999 8.465518 C 13.9619093 7.63708973, 13.2594624 6.99639416, 12.4310331 7.03448296 C 11.6026068 7.07257318, 10.9619112 7.77502155, 10.999999 8.60344887 Z M 11.999999 15.000001 L 11.999999 12.000001 L 12.999999 12.000001 L 12.999999 15.000001 M 9 11 L 11 12 L 12.999999 12.000001 L 14.5103464 14.000001 M 7 10 L 4 10 M 4 15.000001 L 4.0145402 5.98575974 L 7.00000048 5.99999952 L 7.00000048 15.000001 M 1 9 L 3.49037147 6.1466217 C 3.67022848 5.96676493, 3.8656404 5.98575974, 4.01453972 5.98575974 L 7 5.99999952 L 7.00000048 6.00000048 C 7.27586269 6.00000048, 7.40311527 6.1572175, 7.48894167 6.47752666 L 9 11" id="outline" gpa:states="outline state1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <path visibility="hidden" d="M 3.99843693 2.57052851 C 4.03652573 3.3989563, 4.73897552 4.03965187, 5.56740284 4.00156307 C 6.39583015 3.96347427, 7.03652573 3.26102448, 6.99843693 2.43259764 C 6.96034813 1.60417032, 6.25789833 0.963474214, 5.42947102 1.00156295 C 4.6010437 1.03965175, 3.96034813 1.74210155, 3.99843693 2.57052851 Z M 10.999999 8.60344887 C 11.0380888 9.43187618, 11.7405386 10.0725718, 12.5689669 10.034483 C 13.3973932 9.9963932, 14.0380888 9.29394531, 13.999999 8.465518 C 13.9619093 7.63708973, 13.2594624 6.99639416, 12.4310331 7.03448296 C 11.6026068 7.07257318, 10.9619112 7.77502155, 10.999999 8.60344887 Z M 7.00000048 6.00000048 L 4.01453972 5.98575974 L 4.00806522 10 L 7 10 Z" id="fill" gpa:states="state1" stroke="none" fill-rule="nonzero" fill="rgb(0,0,0)" gpa:fill="foreground">
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>kid parent holding hands preferences-system-parental-controls</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

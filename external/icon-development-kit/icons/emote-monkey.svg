@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline empty">
+<path d="M 10.0001974 9.00374508 L 10.0168772 9.00374508 M 6.00021935 9.00374508 L 6.01689959 9.00374508 M 3 10.5037451 Q 8 12.5037441, 13 10.5037451 M 9.47406101 4.52789593 L 9.47406101 7.00374556 M 6.52593899 4.55651808 L 6.52593899 7.00374556" id="details" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <path d="M 2.95955205 5 L 1.97376704 4.99999475 C 1.62611663 4.99999475, 1.30487442 5.19059515, 1.13104904 5.49999809 C 0.957223535 5.80940151, 0.957223535 6.1906023, 1.13104904 6.50000572 C 1.30487442 6.80940866, 1.62611663 7.00000906, 1.97376704 7.00000906 L 2.95955205 7 M 13 5 L 13.9857845 4.99999475 C 14.3334351 4.99999475, 14.6546774 5.19059515, 14.8285027 5.49999809 C 15.0023279 5.80940151, 15.0023279 6.1906023, 14.8285027 6.50000572 C 14.6546774 6.80940866, 14.3334351 7.00000906, 13.9857845 7.00000906 L 13 7 M 5.17387342 2.00374556 L 10.8261271 2.00374556 C 12.0304527 2.00374556, 13 2.97329307, 13 4.1776185 L 13 11.8298721 C 13 13.0341978, 12.0304527 14.003746, 10.8261271 14.003746 L 5.17387342 14.003746 C 3.96954751 14.003746, 3 13.0341978, 3 11.8298721 L 3 4.1776185 C 3 2.97329307, 3.96954751 2.00374556, 5.17387342 2.00374556 Z M 5.17387342 7.00374556 L 10.8261271 7.00374556 C 12.0304527 7.00374556, 13 7.97329283, 13 9.17761898 L 13 11.8298721 C 13 13.0341978, 12.0304527 14.003746, 10.8261271 14.003746 L 5.17387342 14.003746 C 3.96954751 14.003746, 3 13.0341978, 3 11.8298721 L 3 9.17761898 C 3 7.97329283, 3.96954751 7.00374556, 5.17387342 7.00374556 Z" id="outline" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(0,0,0)" fill="none" gpa:states="outline" gpa:stroke="foreground" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/" />
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>emoji smile face-monkey</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

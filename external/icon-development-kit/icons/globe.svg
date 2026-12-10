@@ -1,0 +1,27 @@
+<svg gpa:rendering="symbolic" xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:gpa="https://www.gtk.org/grappa" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" width="16" height="16" gpa:version="1" gpa:state="0" gpa:state-names="outline state1 empty">
+  <defs id="defs1" class="" gpa:states="none" gpa:animation-repeat="0" gpa:animation-segment="0">
+    </defs>
+  <circle id="outline" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dashoffset="22.5589" cx="8" cy="8" r="7" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline state1" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="150%" >
+    </circle>
+  <path id="detail1" fill="none" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" stroke-dashoffset="22.5589" d="M 11.5181637 7.99091721 C 11.5181637 11.8619251, 9.94436646 14.9999981, 8.00298786 14.999999 C 6.06160927 14.999999, 4.48781109 11.8619261, 4.48781109 7.99091721 C 4.48781109 4.11990833, 6.06160927 0.981835246, 8.00298786 0.981835425 C 9.9443655 0.981836319, 11.5181637 4.11990881, 11.5181637 7.99091721 Z M 13.7902737 4.0481348 C 12.286911 4.98681784, 10.2054319 5.51990986, 8.02674103 5.52424479 C 5.84804964 5.52858019, 3.76063061 5.0037837, 2.24675941 4.07110405 M 13.7902737 11.9768496 C 12.286911 11.038167, 10.2054319 10.5050755, 8.02674103 10.5007401 C 5.84805012 10.4964399, 3.76063108 11.0212021, 2.24675894 11.9538813" gpa:stroke="foreground" gpa:fill="none" gpa:states="outline state1" gpa:stroke-minwidth="25%" gpa:stroke-maxwidth="200%" >
+    </path>
+  <path visibility="hidden" id="detail2" fill="none" fill-opacity="1" fill-rule="nonzero" stroke="url(&quot;#gpa:foreground&quot;) rgb(0,0,0)" stroke-opacity="1" stroke-width="0" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="4" stroke-dasharray="none" stroke-dashoffset="22.5589" d="M 1 8 L 15 8 M 8.00298786 0.981835365 L 8 15" gpa:stroke="foreground" gpa:fill="none" gpa:states="state1">
+    </path>
+  <metadata>
+    <rdf:RDF>
+      <cc:Work>
+        <cc:license rdf:resource="https://creativecommons.org/publicdomain/zero/1.0/"></cc:license>
+        <dc:subject>
+          <rdf:Bag>
+            <rdf:li>globe clock-world timezones earth world adw libadwaita</rdf:li>
+          </rdf:Bag>
+        </dc:subject>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>Jakub Steiner</dc:title>
+          </cc:Agent>
+        </dc:creator>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>

@@ -1,0 +1,67 @@
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+
+build_site:
+  stage: build
+  image: python:3.11-slim
+  script:
+    - python --version
+    - pip install --upgrade pip setuptools  # optional if you need dependencies
+    - python scripts/build.py
+    - python scripts/create-sprite.py
+  artifacts:
+    paths:
+      - public
+    expire_in: 1 week
+
+test_transforms:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python --version
+    - python scripts/check-for-transforms.py
+
+test_fills_and_strokes:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python --version
+    - python scripts/check-missing-fill-or-stroke.py
+
+test_icon_visibility:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python --version
+    - python scripts/check-icon-visibility.py
+
+test_svg_namespace:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python --version
+    - python scripts/check-svg-namespace.py
+
+pages:
+  stage: deploy
+  script:
+    - echo "Publishing GitLab Pages"
+  dependencies:
+    - build_site
+  artifacts:
+    paths:
+      - public
+  only:
+    - main
+
+codespell:
+  image: fedora:latest
+  stage: build
+  script:
+    - dnf install --quiet -y codespell
+    - codespell --check-filenames --ignore-words-list unsecure

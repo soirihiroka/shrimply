@@ -258,7 +258,7 @@ pub fn activate(path: &Path, project: &Project) {
         .is_some();
     let mut in_flight: Option<(ApplyChanges, Arc<Project>)> = None;
     let mut canonical_media = MediaRewrites::new();
-    project::activate_attached_project(project, path, remote, move |before, after| {
+    project::activate_attached_project(project, path, remote, move |before, after, retry| {
         let mut acknowledged = None;
         if let Some((operation, sent)) = &mut in_flight {
             let sent = sent.clone();
@@ -299,9 +299,8 @@ pub fn activate(path: &Path, project: &Project) {
                 asset_import_sources: after.asset_import_sources.clone(),
             };
             let result = publish(&target, &mut operation);
-            in_flight = Some((operation, Arc::new(after.clone())));
-            if remote || !matches!(&result, Err(PublishError::Retry(_))) {
-                in_flight = None;
+            if retry && matches!(&result, Err(PublishError::Retry(_))) {
+                in_flight = Some((operation, Arc::new(after.clone())));
             }
             canonical_media.extend(result?);
         }
@@ -583,7 +582,10 @@ impl Editor {
             )
         });
         match self.send.try_send(SessionUpdates {
-            version: self.version.get(),
+            version: self
+                .version
+                .get()
+                .filter(|_| project::attached_publication_conflict().is_none()),
             presence,
             performance: None,
             device_inventory,
@@ -629,12 +631,15 @@ impl Editor {
             candidate.copy_view_state_from(&project);
             drop(project);
             let candidate_revision = content_revision(&candidate)?;
-            if candidate_revision != revision {
+            if candidate_revision != revision || project::attached_publication_conflict().is_some()
+            {
                 if let Some(media) = &self.media {
                     media.bind(&mut candidate)?;
                 }
                 project::adopt_attached_snapshot(&candidate, started)?;
-                replace_live_project(&self.project, &self.player, &self.selection, candidate);
+                if candidate_revision != revision {
+                    replace_live_project(&self.project, &self.player, &self.selection, candidate);
+                }
             }
         }
         self.version.set(Some(state.version));
