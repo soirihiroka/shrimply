@@ -13,7 +13,7 @@ use std::{
 };
 
 use panko_core::{Time, fraction_from_f64, time_ratio_f64};
-use shrimply_editor_state::player_state::{self, SharedPlayerState};
+use shrimply_editor_state::player_state::{self, SharedPlayerState, Snapshot};
 use shrimply_i18n::text;
 use shrimply_preview_render_core::playback::{self, toolbar};
 use shrimply_project_document::time_format::playback_readout;
@@ -215,7 +215,6 @@ type ClipRange = Rc<Cell<Option<[Time; 2]>>>;
 
 pub struct Playbar {
     pub view: Retained<NSView>,
-    player: SharedPlayerState,
     range: Option<ClipRange>,
     buttons: [Retained<NSButton>; 3],
     progress: Retained<NSSlider>,
@@ -233,12 +232,16 @@ impl Playbar {
         let range = clip.then(|| Rc::new(Cell::new(None)));
         let step = |icon, label, delta| {
             let player = player.clone();
+            let range = range.clone();
             let button = ActionButton::symbol(
                 icon,
                 &text(label),
                 move || {
-                    player_state::set_playing(&player, false);
-                    player_state::step_frames(&player, delta);
+                    playback::step_in_range(
+                        &player,
+                        delta,
+                        range.as_ref().and_then(|range| range.get()),
+                    );
                 },
                 mtm,
             );
@@ -314,7 +317,6 @@ impl Playbar {
         );
         Self {
             view,
-            player: player.clone(),
             range,
             buttons,
             progress,
@@ -329,17 +331,18 @@ impl Playbar {
         }
     }
 
-    pub fn sync(&self) {
-        let snapshot = player_state::snapshot(&self.player);
+    pub fn sync(&self, snapshot: Snapshot) {
         let bound = self.range.as_ref().and_then(|range| range.get());
         let enabled = self.range.is_none() || bound.is_some();
         self.progress.setEnabled(enabled);
         for button in &self.buttons {
             button.setEnabled(enabled);
         }
-        let [start, end] = bound.unwrap_or([Time::ZERO, snapshot.duration]);
-        let elapsed = snapshot.position.clamp(start, end).saturating_sub(start);
-        let duration = end.saturating_sub(start);
+        let (elapsed, duration) = if enabled {
+            playback::visible_times(snapshot, bound)
+        } else {
+            (Time::ZERO, Time::ZERO)
+        };
         self.progress
             .setDoubleValue(time_ratio_f64(elapsed, duration));
         let compact = shrimply_components_core::layout::transport_stacked(

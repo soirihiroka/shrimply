@@ -352,7 +352,7 @@ define_class!(
             shrimply_process_reporting::diagnostics::count(if player.playing { "Callback / playing" } else { "Callback / paused" });
             self.tick_fullscreen(player.playing);
             let previous = self.ivars().playback_display.replace(Some(player));
-            layout.playbar.sync();
+            layout.playbar.sync(player);
             if previous.is_none_or(|old| old.playback_speed != player.playback_speed) {
                 let speed = shrimply_preview_provider_nori::playback::playback_speed_label(player.playback_speed);
                 layout.speed.setStringValue(&NSString::from_str(&speed));
