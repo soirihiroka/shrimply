@@ -181,8 +181,18 @@ impl MediaFileSync {
         self.check_project()?;
         match action {
             MediaSyncAction::Stop => self.store.stop(self.id),
-            MediaSyncAction::KeepLocal => self.store.resolve(self.id, Resolution::KeepLocal),
-            MediaSyncAction::UseServer => self.store.resolve(self.id, Resolution::UseServer),
+            MediaSyncAction::KeepLocal | MediaSyncAction::UseServer => {
+                let binding = self
+                    .binding
+                    .as_ref()
+                    .ok_or("File sync is disabled on this device")?;
+                let resolution = if matches!(action, MediaSyncAction::KeepLocal) {
+                    Resolution::KeepLocal
+                } else {
+                    Resolution::UseServer
+                };
+                self.store.resolve(self.id, &binding.status, resolution)
+            }
             _ => Err("Choose a sync location or open the local file's folder".into()),
         }
     }

@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs::File,
     io,
     sync::{
@@ -87,7 +88,7 @@ struct Sync {
     cache: MediaCache,
     canceled: Arc<AtomicBool>,
     head: Option<ProjectVersion>,
-    observed: std::collections::HashMap<Uuid, Observed>,
+    observed: HashMap<Uuid, Observed>,
 }
 
 struct Observed {
@@ -105,7 +106,7 @@ struct Target<'a> {
 
 impl Sync {
     fn reconcile(&mut self, revision: u64) -> Result<(), String> {
-        let ids = self.store.ids()?;
+        let ids: HashSet<_> = self.store.ids()?.into_iter().collect();
         self.observed.retain(|id, _| ids.contains(id));
         if ids.is_empty() {
             self.head = None;
@@ -118,8 +119,18 @@ impl Sync {
         {
             self.refresh_head()?;
         }
+        let mut head = self.head.take().expect("sync head was fetched");
+        let paths: HashMap<_, _> = head
+            .project
+            .asset_files
+            .keys()
+            .filter_map(|path| {
+                let id = head.project.asset_id(path);
+                ids.contains(&id).then(|| (id, path.clone()))
+            })
+            .collect();
         let mut refresh_head = false;
-        for id in ids {
+        for (id, path) in paths {
             if self.canceled.load(Ordering::Acquire) {
                 break;
             }
@@ -135,32 +146,23 @@ impl Sync {
                 }
             };
             let previous = binding.clone();
-            let mut head = self.head.as_ref().expect("sync head was fetched").clone();
             let project = &head.project;
-            let Some((path, backing)) = project
-                .asset_files
-                .iter()
-                .find(|(path, _)| project.asset_id(path) == id)
-            else {
+            let Some(backing) = project.asset_files.get(&path) else {
                 continue;
             };
-            let path = path.clone();
-            let original = project
-                .asset_originals
-                .get(&path)
-                .unwrap_or(backing)
-                .clone();
+            let original = project.asset_originals.get(&path).unwrap_or(backing);
             match self.reconcile_file(
                 Target {
                     id,
                     path: &path,
-                    source: &original,
+                    source: original,
                 },
                 &slot,
                 &mut binding,
-                &mut head,
+                &head,
             ) {
-                Ok(()) => self.head = Some(head),
+                Ok(Some(version)) => head = version,
+                Ok(None) => {}
                 Err(error) => {
                     refresh_head |= binding.status == Status::Uploading;
                     if let Some(observed) = self.observed.get_mut(&id) {
@@ -175,9 +177,7 @@ impl Sync {
                 tracing::warn!(%id, %error, "Could not save file sync state");
             }
         }
-        if refresh_head {
-            self.head = None;
-        }
+        self.head = (!refresh_head).then_some(head);
         Ok(())
     }
 
@@ -194,8 +194,8 @@ impl Sync {
         target: Target<'_>,
         slot: &LockedBinding,
         binding: &mut Binding,
-        head: &mut ProjectVersion,
-    ) -> Result<(), String> {
+        head: &ProjectVersion,
+    ) -> Result<Option<ProjectVersion>, String> {
         let Target { id, path, source } = target;
         let server = blob_digest(source.path()).ok_or("The project file has no uploaded source")?;
         if !same_extension(&binding.path, source.path()) {
@@ -218,7 +218,7 @@ impl Sync {
                 observed.retry_at = now;
             }
             if now < observed.retry_at || now.duration_since(observed.changed) < SAVE_QUIET_PERIOD {
-                return Ok(());
+                return Ok(None);
             }
             let digest = match &observed.digest {
                 Some(digest) => digest,
@@ -244,7 +244,7 @@ impl Sync {
         }
         if local == Some(server) {
             mark_synced(binding, server);
-            return Ok(());
+            return Ok(None);
         }
         let base = binding.digest.as_deref();
         let resolution = match (&binding.status, local) {
@@ -290,17 +290,18 @@ impl Sync {
                     local: local.to_owned(),
                     server: server.to_owned(),
                 };
-                return Ok(());
+                return Ok(None);
             }
             binding.status = Status::Uploading;
             binding.uploading = Some(local.to_owned());
             slot.write(binding)?;
-            *head = self.upload(head, path, &snapshot, local)?;
+            let published = self.upload(head, path, &snapshot, local)?;
             mark_synced(binding, local);
+            return Ok(Some(published));
         } else {
             binding.status = Status::Missing;
         }
-        Ok(())
+        Ok(None)
     }
 
     fn upload(
@@ -339,12 +340,11 @@ impl Sync {
             None => (original, None),
         };
         imports::replace_synced_asset(&mut draft, path, backing, original, duration)?;
-        let (mut version, _) = self.workspace.publish(
+        let mut version = self.workspace.publish_synced_asset(
             &self.client,
             head.clone(),
             draft,
             &format!("Sync {path}"),
-            Uuid::new_v4(),
             &self.canceled,
         )?;
         self.workspace.bind_media(

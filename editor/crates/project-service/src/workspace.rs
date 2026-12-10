@@ -84,6 +84,13 @@ pub fn project_argument(argument: &OsStr) -> Result<PathBuf, String> {
 type KnownBlobs = Arc<Mutex<BTreeMap<String, MediaBlob>>>;
 type HttpBlobs = Arc<Mutex<BTreeMap<String, Asset>>>;
 
+struct Publication<'a> {
+    label: &'a str,
+    operation: Uuid,
+    canceled: &'a std::sync::atomic::AtomicBool,
+    rebase: bool,
+}
+
 #[derive(Clone)]
 pub struct SharedWorkspace {
     link: ProjectLink,
@@ -275,12 +282,62 @@ impl SharedWorkspace {
     pub fn publish(
         &self,
         client: &ProjectClient,
-        mut head: ProjectVersion,
-        mut after: Project,
+        head: ProjectVersion,
+        after: Project,
         label: &str,
         operation: Uuid,
         canceled: &std::sync::atomic::AtomicBool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
+        self.publish_candidate(
+            client,
+            head,
+            after,
+            Publication {
+                label,
+                operation,
+                canceled,
+                rebase: true,
+            },
+        )
+    }
+
+    pub fn publish_synced_asset(
+        &self,
+        client: &ProjectClient,
+        head: ProjectVersion,
+        after: Project,
+        label: &str,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> Result<ProjectVersion, String> {
+        // Clip metadata was refreshed against this head. Another client may
+        // insert a clip using this asset while its upload is in flight.
+        self.publish_candidate(
+            client,
+            head,
+            after,
+            Publication {
+                label,
+                operation: Uuid::new_v4(),
+                canceled,
+                rebase: false,
+            },
+        )
+        .map(|(version, _)| version)
+    }
+
+    fn publish_candidate(
+        &self,
+        client: &ProjectClient,
+        mut head: ProjectVersion,
+        mut after: Project,
+        publication: Publication<'_>,
+    ) -> Result<(ProjectVersion, MediaRewrites), String> {
+        let Publication {
+            label,
+            operation,
+            canceled,
+            rebase,
+        } = publication;
         let id = self.link.project_id;
         let import_sources = std::mem::take(&mut after.asset_import_sources);
         let register_sources = |before: &Project, after: &Project| {
@@ -305,10 +362,22 @@ impl SharedWorkspace {
                 }
             }
         };
-        if client.receipt(id, operation).map_err(text)?.is_some() {
+        let recover = |before: &Project, published_revision: u64| {
             let version = self.get(client)?;
-            register_sources(&head.project, &version.project);
-            return Ok((version, MediaRewrites::new()));
+            if !import_sources.is_empty() {
+                if version.revision == published_revision {
+                    register_sources(before, &version.project);
+                } else if let Ok(published) = client.revision(id, published_revision) {
+                    register_sources(before, &published.project);
+                }
+            }
+            Ok::<_, String>(version)
+        };
+        if let Some(receipt) = client.receipt(id, operation).map_err(text)? {
+            return Ok((
+                recover(&head.project, receipt.revision)?,
+                MediaRewrites::new(),
+            ));
         }
         let staging = crate::staging_directory()?;
         let (uploads, rewrites) = prepare_uploads(staging.path(), &mut after)?;
@@ -387,15 +456,15 @@ impl SharedWorkspace {
                 }
                 Err(RequestError::Rejected {
                     revision: Some(_), ..
-                }) => head = self.get(client)?,
+                }) => {
+                    if !rebase {
+                        return Err("The project changed while syncing media. Retrying.".into());
+                    }
+                    head = self.get(client)?;
+                }
                 Err(error) => {
-                    if client
-                        .receipt(id, operation)
-                        .is_ok_and(|receipt| receipt.is_some())
-                    {
-                        let version = self.get(client)?;
-                        register_sources(&head.project, &version.project);
-                        return Ok((version, rewrites));
+                    if let Ok(Some(receipt)) = client.receipt(id, operation) {
+                        return Ok((recover(&head.project, receipt.revision)?, rewrites));
                     }
                     return Err(text(error));
                 }

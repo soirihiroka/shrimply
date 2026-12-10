@@ -198,11 +198,16 @@ impl Store {
         }
     }
 
-    pub fn resolve(&self, id: Uuid, resolution: Resolution) -> Result<(), String> {
+    pub fn resolve(
+        &self,
+        id: Uuid,
+        expected: &Status,
+        resolution: Resolution,
+    ) -> Result<(), String> {
         let slot = self.lock(id)?;
         let mut binding = slot.read()?.ok_or("File sync is disabled on this device")?;
-        if !matches!(binding.status, Status::Conflict { .. }) {
-            return Err("The file no longer has a sync conflict".into());
+        if !matches!(expected, Status::Conflict { .. }) || &binding.status != expected {
+            return Err("The sync conflict changed. Open the file menu again.".into());
         }
         binding.resolution = Some(resolution);
         slot.write(&binding)
