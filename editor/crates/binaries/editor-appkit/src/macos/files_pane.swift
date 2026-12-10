@@ -128,6 +128,7 @@ private struct MediaTabs: View {
         self.search = search
         self.filesLabel = filesLabel
         _destination = State(initialValue: search.tag == 0 ? .files : .search)
+        pane.showSearch(search.tag != 0)
     }
 
     var body: some View {

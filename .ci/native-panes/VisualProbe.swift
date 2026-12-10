@@ -159,6 +159,7 @@ struct Main {
         }
         precondition(fieldFrame.height >= 15 && fieldFrame.width > 250)
         precondition(track.maxY <= headerBottom + 1, "Scroll track overlaps the header")
+        log("Glass display state: app active \(NSApp.isActive), Files window key \(files.isKeyWindow), Reduce Transparency \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)")
         func go(_ y: Double) {
             var requested = clip.bounds
             requested.origin.y = y
@@ -180,6 +181,14 @@ struct Main {
         go(180)
         precondition(scroller.doubleValue > 0 && scroller.doubleValue < 1)
         try capture(files, "files-scrolled")
+        for (index, row) in rows.subviews.enumerated() {
+            row.wantsLayer = true
+            row.layer?.backgroundColor = (index.isMultiple(of: 2) ? NSColor.systemCyan : .systemOrange).cgColor
+        }
+        wait()
+        try capture(files, "glass-backdrop-colors")
+        for row in rows.subviews { row.layer?.backgroundColor = nil }
+
         go(rows.bounds.height)
         log("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue > 0.99)
@@ -283,6 +292,7 @@ struct Main {
         projectScroll.reflectScrolledClipView(projectScroll.contentView)
         wait()
         try capture(files, "launcher-scrolled")
+        FileManager.default.createFile(atPath: CommandLine.arguments[1] + "/verified", contents: Data())
     }
 
     static func log(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
