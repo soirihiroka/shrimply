@@ -5,8 +5,7 @@ use crate::items::{
     ItemEdge, item_natural_end_edges_at_address, item_natural_resize_candidates_at_address,
     item_natural_snap_targets_for_item,
 };
-use crate::project::{ItemRef, Project, SequenceScopeId, Time, TrackAddress};
-use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
+use crate::project::{ItemRef, Project, Time, TrackAddress};
 pub use shrimply_timeline_snap::SnapRepo;
 use shrimply_timeline_snap::{SnapQuery, SnapSources, TLSnappable};
 
@@ -62,7 +61,7 @@ pub struct Request<'a> {
 pub struct Cache {
     revision: Option<u64>,
     source_revision: u64,
-    scope: Option<SequenceScopeId>,
+    expanded_paths: Vec<Vec<uuid::Uuid>>,
     ignored: HashSet<uuid::Uuid>,
     beats: Vec<Time>,
 }
@@ -87,7 +86,7 @@ pub fn update(
     let mut ignored = HashSet::new();
     let mut offsets = Vec::new();
     let mut candidates = Vec::new();
-    let scope = if let Some(drag) = request.folded_drag {
+    if let Some(drag) = request.folded_drag {
         let origin = match drag.kind {
             FoldedDragKind::Move | FoldedDragKind::ResizeStart => drag.start,
             FoldedDragKind::ResizeEnd => drag.end,
@@ -115,7 +114,6 @@ pub fn update(
                 );
             }
         }
-        project.item_scope(&drag.key).unwrap_or_default()
     } else if let Some(group) = request.dragged_group {
         for item in &group.items {
             let Some(address) = crate::selection_state::item_address(project, item.key) else {
@@ -132,7 +130,6 @@ pub fn update(
                     .map(|target| target.signed_sub(group.grabbed_start)),
             );
         }
-        SequenceScopeId::root()
     } else if let Some(drag) = request.resize_drag {
         let origin = match drag.edge {
             ItemEdge::Start => drag.start,
@@ -155,21 +152,22 @@ pub fn update(
                     .map(|target| target.signed_sub(offset)),
             );
         }
-        SequenceScopeId::root()
     } else {
         offsets.push(Time::ZERO);
-        SequenceScopeId::root()
-    };
+    }
 
+    let source_revision = shrimply_project_document::source_events::revision();
     if cache.revision != Some(revision)
-        || cache.source_revision != shrimply_project_document::source_events::revision()
-        || cache.scope.as_ref() != Some(&scope)
+        || cache.source_revision != source_revision
+        || cache.expanded_paths != project.expanded_sequence_paths
         || cache.ignored != ignored
         || cache.beats != request.beats
     {
         cache.revision = Some(revision);
-        cache.source_revision = shrimply_project_document::source_events::revision();
-        cache.scope = Some(scope.clone());
+        cache.source_revision = source_revision;
+        cache
+            .expanded_paths
+            .clone_from(&project.expanded_sequence_paths);
         cache.ignored = ignored;
         cache.beats = request.beats;
         let mut snappables = vec![TimelineSnappable::Globals {
@@ -177,7 +175,8 @@ pub fn update(
             beats: cache.beats.clone(),
         }];
         let mut nearest_sources = Vec::<Box<dyn Fn(Time) -> Option<Time>>>::new();
-        for track in SequenceTimeline::new(scope).tracks(project) {
+        for row in crate::items::track_rows(project) {
+            let track = row.address;
             if let Some(items) = project.track(&track) {
                 for item in items.items() {
                     if !cache.ignored.contains(&item.id()) {

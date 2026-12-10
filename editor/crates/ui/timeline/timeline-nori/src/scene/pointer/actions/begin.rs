@@ -93,10 +93,7 @@ pub(in crate::scene::pointer) fn begin_pointer_action(
         && x >= timeline_x(runtime.view)
         && x <= timeline_x(runtime.view) + timeline_width
     {
-        let position = Time::from_seconds_f64(x_to_time(x, runtime.view).max(0.0));
-        let position = runtime.snap_repository.snap(position).unwrap_or(position);
         player_state::set_scrubbing(player_state, true);
-        runtime.pending_seek = Some(position);
         DragMode::Seek
     } else if let Some(gesture) = crate::transitions::Gesture::begin(
         project,

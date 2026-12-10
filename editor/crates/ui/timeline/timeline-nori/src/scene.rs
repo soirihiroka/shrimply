@@ -482,6 +482,29 @@ impl Scene {
             || self.animating()
     }
 
+    fn update_snapping(&mut self, project: &Project, playhead: Time) {
+        crate::snapping::update(
+            project,
+            self.revision,
+            &mut self.snapping_cache,
+            &mut self.snap_repository,
+            crate::snapping::Request {
+                folded_drag: self.folded_drag.as_ref(),
+                dragged_group: self.dragged_group.as_ref(),
+                resize_drag: self.resize_drag.as_ref(),
+                beats: if self.beat_grid_enabled && self.snap_enabled {
+                    beat_grid::snap_targets(project, &self.beats, self.view)
+                } else {
+                    Vec::new()
+                },
+                playhead,
+                distance: self
+                    .snap_enabled
+                    .then(|| crate::math::snap_distance(self.view, self.snap_radius_px)),
+            },
+        );
+    }
+
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {
         let layout = preferences.editor_layout;
         if self.show_tools != layout.timeline_tools_visible

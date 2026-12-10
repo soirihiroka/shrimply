@@ -341,9 +341,7 @@ pub(super) fn draw_dragged_group(
     let placements = group.items.iter().enumerate().filter_map(|(index, item)| {
         let address = crate::selection_state::item_address(project, item.key)?;
         let source_row = row_for_track(project, item.key.kind, item.key.track_index)?;
-        let range = group
-            .preview_range
-            .or_else(|| target_item_times(group, item))?;
+        let range = target_item_times(group, item)?;
         let destination_row = group
             .cross_scope_preview_row
             .or_else(|| {
@@ -362,7 +360,7 @@ pub(super) fn draw_dragged_group(
             destination: (range, destination_row),
             status,
             valid: group.valid_drop,
-            snap_time: snap_time || group.preview_range.is_some(),
+            snap_time,
         })
     });
     draw_collision_indicators(
@@ -392,17 +390,14 @@ pub(super) fn draw_dragged_folded_items(
             .or_else(|| row_for(&item.target_track))
             .unwrap_or(source_row);
         let range = (item.target_start, item.target_end);
-        let track_times = (drag.cross_scope_preview_row.is_none() && drag.valid_drop)
-            .then(|| crate::drop_area::track_preview_range(project, &item.target_track, range))
-            .flatten();
         Some(MovePlacement {
             index,
             address: item.key.clone(),
             source: ((item.start, item.end), source_row),
-            destination: (track_times.unwrap_or(range), destination_row),
+            destination: (range, destination_row),
             status: drag.preview_status,
             valid: drag.valid_drop,
-            snap_time: snap_time || track_times.is_some(),
+            snap_time,
         })
     });
     motion.draw(draw, project, placements);

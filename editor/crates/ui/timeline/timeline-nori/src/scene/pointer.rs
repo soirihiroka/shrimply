@@ -26,8 +26,7 @@ struct TimelinePointerInput {
     middle_released: bool,
     press_origin: Option<Vec2>,
     release_pos: Option<Vec2>,
-    interact_pos: Option<Vec2>,
-    hover_pos: Option<Vec2>,
+    position: Option<Vec2>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -120,6 +119,9 @@ pub(crate) fn handle_timeline_input(
         }
     }
 
+    let playhead = player_state::current_time(player_state);
+    runtime.update_snapping(&project.borrow(), playhead);
+
     let pointer = TimelinePointerInput {
         pressed: runtime.primary_pressed,
         down: runtime.primary_down,
@@ -129,14 +131,13 @@ pub(crate) fn handle_timeline_input(
         middle_released: runtime.middle_released,
         press_origin: runtime.pointer_press_origin,
         release_pos: runtime.pointer_release_pos,
-        interact_pos: runtime.pointer_pos,
-        hover_pos: runtime.pointer_pos,
+        position: runtime.pointer_pos,
     };
 
     let hover_pos = if runtime.pointer_touch && !pointer.down && !pointer.released {
         None
     } else {
-        pointer.interact_pos.or(pointer.hover_pos)
+        pointer.position
     };
     let hovered_button = hover_pos.and_then(|pos| {
         let project = project.borrow();
@@ -167,13 +168,13 @@ pub(crate) fn handle_timeline_input(
     }
 
     if pointer.middle_pressed
-        && let Some(pos) = pointer.press_origin.or(pointer.interact_pos)
+        && let Some(pos) = pointer.press_origin.or(pointer.position)
     {
         runtime.view.begin_pan(pos.as_dvec2());
     }
 
     if (pointer.middle_down || pointer.middle_released)
-        && let Some(pos) = pointer.interact_pos.or(pointer.hover_pos)
+        && let Some(pos) = pointer.position
         && matches!(runtime.view.drag_mode, DragMode::MiddlePan)
     {
         let min_seconds_per_pixel = min_seconds_per_pixel(frame_step_seconds);
@@ -188,7 +189,7 @@ pub(crate) fn handle_timeline_input(
     }
 
     if pointer.pressed
-        && let Some(pos) = pointer.press_origin.or(pointer.interact_pos)
+        && let Some(pos) = pointer.press_origin.or(pointer.position)
     {
         let project = project.borrow();
         begin_pointer_action(
@@ -203,10 +204,16 @@ pub(crate) fn handle_timeline_input(
             track_content_height,
             duration_seconds,
         );
+        if matches!(
+            runtime.view.drag_mode,
+            DragMode::Item | DragMode::ResizeItem
+        ) {
+            runtime.update_snapping(&project, playhead);
+        }
     }
 
     if (pointer.down || pointer.released)
-        && let Some(pos) = pointer.interact_pos.or(pointer.hover_pos)
+        && let Some(pos) = pointer.release_pos.or(pointer.position)
     {
         let project = project.borrow();
         update_pointer_action(
@@ -228,11 +235,7 @@ pub(crate) fn handle_timeline_input(
             runtime.view.drag_start_x as f32,
             runtime.view.drag_start_y as f32,
         );
-        let pos = pointer
-            .release_pos
-            .or(pointer.interact_pos)
-            .or(pointer.hover_pos)
-            .unwrap_or(fallback);
+        let pos = pointer.release_pos.or(pointer.position).unwrap_or(fallback);
         if std::mem::take(&mut runtime.suppress_double_click_selection)
             && runtime.scrollbar_at(pos).is_none()
             && let Some((key, duration)) = insert_caption_on_double_click(

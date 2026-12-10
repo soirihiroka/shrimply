@@ -196,10 +196,10 @@ impl Scene {
             } => {
                 self.modifiers = modifiers;
                 self.pointer_pos = Some(point);
-                self.pointer_release_pos = Some(point);
                 self.pointer_touch = touch;
                 match button {
                     PointerButton::Primary => {
+                        self.pointer_release_pos = Some(point);
                         self.primary_released = true;
                         self.primary_down = false;
                     }
@@ -814,26 +814,6 @@ impl Scene {
         let (duration, step, track_height) = {
             let project = project.borrow();
             let player = player_state::snapshot(&player);
-            crate::snapping::update(
-                &project,
-                self.revision,
-                &mut self.snapping_cache,
-                &mut self.snap_repository,
-                crate::snapping::Request {
-                    folded_drag: self.folded_drag.as_ref(),
-                    dragged_group: self.dragged_group.as_ref(),
-                    resize_drag: self.resize_drag.as_ref(),
-                    beats: if self.beat_grid_enabled {
-                        beat_grid::snap_targets(&project, &self.beats, self.view)
-                    } else {
-                        Vec::new()
-                    },
-                    playhead: player.position,
-                    distance: self
-                        .snap_enabled
-                        .then(|| crate::math::snap_distance(self.view, self.snap_radius_px)),
-                },
-            );
             let virtual_tracks = drawing::active_virtual_tracks(
                 self.dragged_group.as_ref(),
                 self.import_preview.as_ref(),

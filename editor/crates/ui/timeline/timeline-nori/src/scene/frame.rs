@@ -92,32 +92,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         height,
     );
 
-    {
-        let project = project.borrow();
-        let player = player_state::snapshot(player_state);
-        let beats = if runtime.beat_grid_enabled {
-            crate::beat_grid::snap_targets(&project, &runtime.beats, runtime.view)
-        } else {
-            Vec::new()
-        };
-        crate::snapping::update(
-            &project,
-            runtime.revision,
-            &mut runtime.snapping_cache,
-            &mut runtime.snap_repository,
-            crate::snapping::Request {
-                folded_drag: runtime.folded_drag.as_ref(),
-                dragged_group: runtime.dragged_group.as_ref(),
-                resize_drag: runtime.resize_drag.as_ref(),
-                beats,
-                playhead: player.position,
-                distance: runtime
-                    .snap_enabled
-                    .then(|| crate::math::snap_distance(runtime.view, runtime.snap_radius_px)),
-            },
-        );
-    }
-
     pointer::handle_timeline_input(
         project,
         player_state,

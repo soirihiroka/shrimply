@@ -11,7 +11,7 @@ pub fn dragged_group_for_hit(
     collision_mode: DragCollisionMode,
 ) -> Option<DraggedGroup> {
     let (hit_start, _) = item_times(project, hit)?;
-    let pointer_seconds = x_to_time(x, view);
+    let pointer_time = Time::from_seconds_f64(x_to_time(x, view));
     let mut group_items: Vec<_> = selected_items
         .iter()
         .copied()
@@ -33,7 +33,7 @@ pub fn dragged_group_for_hit(
     Some(DraggedGroup {
         grabbed: hit,
         grabbed_start: hit_start,
-        pointer_offset: Time::from_seconds_f64(pointer_seconds).signed_sub(hit_start),
+        pointer_offset: pointer_time.signed_sub(hit_start),
         target_start: hit_start,
         track_offsets: vec![TrackOffset {
             kind: hit.kind,
@@ -47,7 +47,6 @@ pub fn dragged_group_for_hit(
         overwrite_indicators: Vec::new(),
         items: group_items,
         cross_scope_preview_row: None,
-        preview_range: None,
         hover_track: None,
     })
 }
@@ -62,8 +61,7 @@ pub fn update_dragged_group(
 ) {
     let previous_position = drag_position(group);
     let content_y = y + view.scroll_y;
-    let pointer_seconds = x_to_time(x, view) - group.pointer_offset.as_secs_f64();
-    let target = Time::from_seconds_f64(pointer_seconds);
+    let target = Time::from_seconds_f64(x_to_time(x, view)).signed_sub(group.pointer_offset);
     let target = snap_repository.snap(target).unwrap_or(target);
     let earliest_start = group
         .items
@@ -75,7 +73,6 @@ pub fn update_dragged_group(
     group.blocked_indicators.clear();
     group.overwrite_indicators.clear();
     group.cross_scope_preview_row = None;
-    group.preview_range = None;
 
     let hover_track = (y >= RULER_HEIGHT)
         .then(|| crate::math::track_row_at_y(content_y))

@@ -78,13 +78,21 @@ impl SnapRepo {
     }
 
     pub fn snap(&self, time: Time) -> Option<Time> {
+        self.snap_to(time, self.dynamic_time)
+    }
+
+    /// The moving playhead cannot be a snap target while scrubbing.
+    pub fn snap_seek(&self, time: Time) -> Option<Time> {
+        self.snap_to(time, None)
+    }
+
+    fn snap_to(&self, time: Time, playhead: Option<Time>) -> Option<Time> {
         let distance = self.distance?;
-        let time = time.snapped(self.frame_step);
         self.offsets
             .iter()
             .filter_map(|offset| {
                 let at = time.saturating_add(*offset);
-                let target = [nearest(&self.times, at), self.dynamic_time]
+                let target = [nearest(&self.times, at), playhead]
                     .into_iter()
                     .flatten()
                     .chain(self.nearest_sources.iter().filter_map(|source| source(at)))
@@ -98,8 +106,8 @@ impl SnapRepo {
             )
             .min()
             .filter(|(candidate_distance, _)| *candidate_distance <= distance)
-            .map(|(_, candidate)| candidate.snapped(self.frame_step))
-            .or(Some(time))
+            .map(|(_, candidate)| candidate)
+            .or_else(|| Some(time.snapped(self.frame_step)))
     }
 }
 

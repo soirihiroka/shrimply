@@ -26,8 +26,12 @@ pub(in crate::scene::pointer) fn update_pointer_action(
     match drag_mode {
         DragMode::None => {}
         DragMode::Seek => {
-            let position = Time::from_seconds_f64(x_to_time(x, runtime.view).max(0.0));
-            let position = runtime.snap_repository.snap(position).unwrap_or(position);
+            let position = crate::math::time_at_x(runtime.view, x);
+            let position = runtime
+                .snap_repository
+                .snap_seek(position)
+                .unwrap_or(position)
+                .snapped(crate::geometry::frame_step(project));
             runtime.pending_seek = Some(position);
         }
         DragMode::Select => {

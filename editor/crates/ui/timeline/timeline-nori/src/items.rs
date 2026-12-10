@@ -222,7 +222,6 @@ pub struct DraggedGroup {
     pub overwrite_indicators: Vec<DragIndicator>,
     pub items: Vec<DraggedGroupItem>,
     pub cross_scope_preview_row: Option<usize>,
-    pub preview_range: Option<(Time, Time)>,
     pub(crate) hover_track: Option<(usize, DragTrackRow)>,
 }
 
