@@ -1,11 +1,11 @@
 use panko_core::{Fraction, fraction_is_finite};
 use serde_json::{Value, json};
 use shrimply_project_document::project::{
-    COMMON_FRAME_RATES, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
-    MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
-    MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, RepeatStrategy,
-    Time, VideoItem, VideoItemContent, VisualMotionBlur, default_playback_speed,
-    native_playback_fps,
+    COMMON_FRAME_RATES, ClipFrameRate, MAX_MOTION_BLUR_SAMPLES,
+    MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
+    MIN_MOTION_BLUR_SAMPLES, MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
+    MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, RepeatStrategy, Time, VideoItem, VideoItemContent,
+    VisualMotionBlur, default_playback_speed, native_playback_fps,
 };
 
 use crate::{ControlKind, InspectorControl, InspectorSection, NumberSpec};
@@ -22,14 +22,9 @@ pub(super) fn card(item: &VideoItem) -> VideoCard {
         section.add(speed_control(value).live_commit("video-speed"));
         fractions.push(("/playback_speed", default_playback_speed()));
     }
-    if !matches!(
-        item.content,
-        VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
-    ) {
-        let path = "/playback_fps";
-        section.add(frame_rate(path, item.playback_fps));
-        fractions.push((path, native_playback_fps()));
-    }
+    let path = "/frame_rate_limit";
+    section.add(frame_rate(path, item.frame_rate_limit()));
+    fractions.push((path, native_playback_fps()));
     if !matches!(item.content, VideoItemContent::Ebi(_)) {
         section.add(repeat_control(item.repeat_strategy).immediate_commit("video-repeat"));
         values.push(("/repeat_strategy".into(), json!(RepeatStrategy::default())));
@@ -90,11 +85,14 @@ pub(super) fn set_fraction(
             }
             item.playback_speed = value;
         }
-        "/playback_fps" => {
-            if item.playback_fps == value {
+        "/frame_rate_limit" => {
+            if value < native_playback_fps() {
+                return Err("video frame rate must be nonnegative".into());
+            }
+            if item.frame_rate_limit() == value {
                 return Ok(false);
             }
-            item.playback_fps = value;
+            item.frame_rate_limit = Some(ClipFrameRate(value));
         }
         _ => return Err(format!("unsupported video fraction field: {path}")),
     }

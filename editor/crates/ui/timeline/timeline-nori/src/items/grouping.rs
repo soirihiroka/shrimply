@@ -242,6 +242,7 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         item.source_duration = duration;
         item.playback_speed = default_playback_speed();
         item.playback_fps = crate::project::native_playback_fps();
+        item.frame_rate_limit = None;
         item.repeat_strategy = RepeatStrategy::Empty;
         item.stabilize_video = false;
         item.animation_time_offset = Time::ZERO;

@@ -803,6 +803,7 @@ fn apply_video_to_tracks(
             source_duration: info.duration,
             playback_speed: default_playback_speed(),
             playback_fps: shrimply_project_document::project::native_playback_fps(),
+            frame_rate_limit: None,
             repeat_strategy: RepeatStrategy::Hold,
             stabilize_video: false,
             stabilization_method: Default::default(),

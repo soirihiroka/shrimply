@@ -700,7 +700,7 @@ fn external_dependencies(
                 project,
                 address: &prepared.address,
                 item: &prepared.item,
-                position: prepared.time,
+                position: prepared.sample_time,
                 scope_positions: &prepared.scope_positions,
                 require_complete_assets: false,
             },

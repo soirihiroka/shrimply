@@ -302,7 +302,7 @@ impl InspectorController {
         if path == "/stabilization_method" {
             return self.set_video_stabilization_method(target, text);
         }
-        if path == "/playback_fps" {
+        if path == "/frame_rate_limit" {
             return self.set_video_frame_rate(target, text, commit_name);
         }
         validate_video_edit(target, commit_name)?;
@@ -556,7 +556,7 @@ impl InspectorController {
         let item = project
             .video_item_mut(address)
             .ok_or_else(|| "video item is no longer available".to_string())?;
-        if !playback::set_fraction(item, "/playback_fps", value)? {
+        if !playback::set_fraction(item, "/frame_rate_limit", value)? {
             return Ok(());
         }
         shrimply_project_document::project::commit_edit(&project, commit_name);

@@ -331,6 +331,14 @@ impl Catalog for ClipAddress {
             request.playback_speed = Some(speed);
             crate::edit::set_properties(project, &request).map(|_| ())
         }),
+        Field::exact("/frame_rate_limit", |item, project, edit| {
+            let limit: Option<shrimply_project_document::project::ClipFrameRate> =
+                decode(edit.root["frame_rate_limit"].clone())?;
+            if limit.is_some_and(|limit| limit.0 < panko_core::FRACTION_ZERO) {
+                return Err("video frame rate must be nonnegative".into());
+            }
+            item.replace(project, edit.root)
+        }),
         Field::pattern(
             |root, id, _| id == "/repeat_strategy" && root["content"]["kind"] != "sanim",
             |item, project, mut edit| {
