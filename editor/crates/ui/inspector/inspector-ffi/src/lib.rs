@@ -309,7 +309,7 @@ impl CategoryIcon {
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
             Self::Effect => "layers-and-objects-symbolic",
-            Self::Info => "dialog-information-symbolic",
+            Self::Info => "info-outline-symbolic",
             Self::File => "text-x-generic-symbolic",
             Self::Preview => "object-properties-symbolic",
             Self::Performance => "speedometer-symbolic",

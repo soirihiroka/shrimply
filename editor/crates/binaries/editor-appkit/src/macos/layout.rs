@@ -5,7 +5,7 @@ use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSImageScaling,
     NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSLayoutPriorityDefaultLow, NSScrollView, NSScrollerStyle, NSSlider, NSSplitViewController,
+    NSLayoutPriorityDefaultLow, NSScrollView, NSScrollerStyle, NSSplitViewController,
     NSSplitViewDividerStyle, NSSplitViewItem, NSStackView, NSTextAlignment, NSTextField,
     NSTitlePosition, NSView, NSViewController,
 };
@@ -27,6 +27,8 @@ pub const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(
 );
 const TOP_MIN_HEIGHT: f64 = 260.0;
 const TIMELINE_MIN_HEIGHT: f64 = 180.0;
+use shrimply_components_appkit::transport::{Playbar, ROW_HEIGHT};
+
 pub const GAP: f64 = 6.0;
 pub const BUTTON_SIZE: f64 = 28.0;
 
@@ -35,10 +37,7 @@ pub struct Layout {
     pub root_split: Retained<super::layout_split::LayoutSplit>,
     pub inspector_controller: shrimply_inspector_appkit::Inspector,
     pub canvases: [Retained<canvas::CanvasView>; 3],
-    pub progress: Retained<NSSlider>,
-    pub time: Retained<NSTextField>,
     pub speed: Retained<NSTextField>,
-    pub play: Retained<NSButton>,
     pub inspector: super::inspector_split::InspectorSplit,
     pub timeline: Retained<NSSplitViewItem>,
     pub preview_layout: Retained<NSStackView>,
@@ -46,7 +45,7 @@ pub struct Layout {
     pub scopes: super::scopes::Scopes,
     pub preview_host: Retained<NSView>,
     pub preview_tools: Retained<NSScrollView>,
-    pub playbar: Retained<NSView>,
+    pub playbar: Playbar,
     pub fullscreen_button: Retained<NSButton>,
     pub controls_overlay: EffectView,
     pub preview_layout_constraints: Vec<Retained<NSLayoutConstraint>>,
@@ -162,36 +161,6 @@ pub fn set_toggle_selected(button: &NSButton, selected: bool) {
     layer.setBackgroundColor(Some(&background));
     button.setContentTintColor(Some(&foreground));
     button.setState(state);
-}
-
-fn circular_glass_button(button: &NSButton, mtm: MainThreadMarker) -> Retained<NSView> {
-    button.setBordered(false);
-    let effect = EffectView::new(
-        NSRect::new(NSPoint::ZERO, NSSize::new(BUTTON_SIZE, BUTTON_SIZE)),
-        EffectRole::Controls,
-        mtm,
-    );
-    effect.set_corner_radius(BUTTON_SIZE / 2.0);
-    let glass = effect.view();
-    button.setTranslatesAutoresizingMaskIntoConstraints(false);
-    effect.set_content_view(Some(button));
-    for constraint in [
-        button
-            .leadingAnchor()
-            .constraintEqualToAnchor(&glass.leadingAnchor()),
-        button
-            .trailingAnchor()
-            .constraintEqualToAnchor(&glass.trailingAnchor()),
-        button
-            .topAnchor()
-            .constraintEqualToAnchor(&glass.topAnchor()),
-        button
-            .bottomAnchor()
-            .constraintEqualToAnchor(&glass.bottomAnchor()),
-    ] {
-        constraint.setActive(true);
-    }
-    glass.into()
 }
 
 pub(super) fn pane(content: &NSView, mtm: MainThreadMarker) -> Retained<NSView> {
@@ -400,73 +369,14 @@ pub fn build(editor: &Editor) -> Layout {
         preview_canvas.register_paint_tool(tool, button);
     }
 
-    let mut play_button = None;
-    let transport_buttons = [
-        (
-            toolbar::STEP_BACK_ICON,
-            "Step backward",
-            sel!(stepBackward:),
-        ),
-        (toolbar::PLAY_ICON, "Play", sel!(togglePlayback:)),
-        (
-            toolbar::STEP_FORWARD_ICON,
-            "Step forward",
-            sel!(stepForward:),
-        ),
-    ]
-    .map(|(icon, label, action)| {
-        let control = button(icon, label, mtm);
-        control.setEnabled(true);
-        unsafe {
-            control.setTarget(Some(editor));
-            control.setAction(Some(action));
-        }
-        if label == "Play" {
-            play_button = Some(control.clone());
-        } else {
-            let interval = shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK.as_secs_f32();
-            control.setContinuous(true);
-            control.setPeriodicDelay_interval(interval, interval);
-            control.sendActionOn(
-                objc2_app_kit::NSEventMask::LeftMouseDown | objc2_app_kit::NSEventMask::Periodic,
-            );
-        }
-        circular_glass_button(&control, mtm)
-    });
-    let progress = unsafe { NSSlider::sliderWithTarget_action(None, None, mtm) };
-    progress.setEnabled(true);
-    progress.setContinuous(true);
-    progress.sendActionOn(
-        objc2_app_kit::NSEventMask::LeftMouseDown
-            | objc2_app_kit::NSEventMask::LeftMouseDragged
-            | objc2_app_kit::NSEventMask::LeftMouseUp,
-    );
-    progress.setMinValue(0.0);
-    progress.setMaxValue(1.0);
-    unsafe {
-        progress.setTarget(Some(editor));
-        progress.setAction(Some(sel!(seek:)));
-    }
-    let time = NSTextField::labelWithString(&NSString::from_str("—:—:— / —:—:—"), mtm);
-    time.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
-        NSFont::systemFontSize(),
-        unsafe { objc2_app_kit::NSFontWeightRegular },
-    )));
-    time.setTextColor(Some(&NSColor::secondaryLabelColor()));
     let fullscreen = button(toolbar::FULLSCREEN_ICON, "Fullscreen Preview", mtm);
     fullscreen.setEnabled(true);
     unsafe {
         fullscreen.setTarget(Some(editor));
         fullscreen.setAction(Some(sel!(togglePreviewFullscreen:)));
     }
-    let fullscreen_glass = circular_glass_button(&fullscreen, mtm);
-    let playbar = super::transport::build(
-        transport_buttons,
-        progress.clone(),
-        time.clone(),
-        fullscreen_glass,
-        mtm,
-    );
+    let transport = Playbar::new(&session.player_state, &fullscreen, false, mtm);
+    let playbar = &transport.view;
     let preview_host = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
     preview_host.setTranslatesAutoresizingMaskIntoConstraints(false);
     preview_host.setContentHuggingPriority_forOrientation(
@@ -516,7 +426,7 @@ pub fn build(editor: &Editor) -> Layout {
         constraint.setActive(true);
     }
     let controls_overlay = EffectView::new(NSRect::ZERO, EffectRole::Controls, mtm);
-    controls_overlay.set_corner_radius(super::transport::ROW_HEIGHT / 2.0);
+    controls_overlay.set_corner_radius(ROW_HEIGHT / 2.0);
     let overlay_view = controls_overlay.view();
     overlay_view.setContentHuggingPriority_forOrientation(
         NSLayoutPriorityDefaultLow,
@@ -548,7 +458,7 @@ pub fn build(editor: &Editor) -> Layout {
     ];
     let preview_layout = column_stack(0.0, mtm);
     preview_layout.addArrangedSubview(&preview_host);
-    preview_layout.addArrangedSubview(&playbar);
+    preview_layout.addArrangedSubview(playbar);
     let preview_layout_constraints = vec![
         preview_host
             .leadingAnchor()
@@ -624,10 +534,7 @@ pub fn build(editor: &Editor) -> Layout {
         root_split,
         inspector_controller,
         canvases: [preview_canvas, timeline_canvas, meter_canvas],
-        progress,
-        time,
         speed,
-        play: play_button.expect("play button created"),
         inspector,
         timeline,
         preview_layout,
@@ -635,7 +542,7 @@ pub fn build(editor: &Editor) -> Layout {
         scopes,
         preview_host,
         preview_tools,
-        playbar,
+        playbar: transport,
         fullscreen_button: fullscreen,
         controls_overlay,
         preview_layout_constraints,

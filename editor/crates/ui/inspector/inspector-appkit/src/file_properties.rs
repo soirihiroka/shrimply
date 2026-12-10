@@ -10,8 +10,8 @@ use objc2_foundation::{
     ns_string,
 };
 use shrimply_components_appkit::{
-    ActionButton, ReadOnlyField, ScopedUrl, SingleLineTextInput, attach_menu,
-    column_append_intrinsic, column_stack, inset, row_stack,
+    ActionButton, ScopedUrl, SingleLineTextInput, attach_menu, column_append_intrinsic,
+    column_stack, inset, row_stack,
 };
 use shrimply_i18n::text;
 use shrimply_inspector_core::{MediaFileProperties, file_selection::FileSelection};
@@ -126,26 +126,14 @@ fn details(
     mtm: MainThreadMarker,
 ) -> Retained<NSPopover> {
     let popover = NSPopover::new(mtm);
-    let column = column_stack(super::CONTROL_SPACING, mtm);
-    let fields: Vec<_> = std::iter::once(("File path", properties.path))
-        .chain(properties.fields)
-        .map(|(label, value)| (text(label), value))
-        .collect();
-    let label_width = fields
-        .iter()
-        .map(|(label, _)| {
-            NSTextField::labelWithString(&NSString::from_str(label), mtm)
-                .intrinsicContentSize()
-                .width
-        })
-        .fold(0.0, f64::max);
-    for (label, value) in fields {
-        column_append_intrinsic(
-            &column,
-            &ReadOnlyField::row(&label, &value, label_width, mtm),
-        );
-    }
-    show_popover(&popover, &column, anchor, position, mtm);
+    let rows = std::iter::once(("File path", properties.path.as_str(), false)).chain(
+        properties
+            .fields
+            .iter()
+            .map(|(label, value)| (*label, value.as_str(), false)),
+    );
+    let group = super::info::group(rows);
+    show_popover(&popover, &group, anchor, position, mtm);
     popover
 }
 

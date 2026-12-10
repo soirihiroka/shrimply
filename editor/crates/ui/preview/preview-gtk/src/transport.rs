@@ -9,10 +9,102 @@ use crate::preview_toolbar;
 use crate::{player_state, project::Time};
 use player_state::{SharedPlayerState, Snapshot};
 
-pub(crate) fn play_button(
-    player: &SharedPlayerState,
-    range: Option<Rc<Cell<Option<[Time; 2]>>>>,
-) -> gtk::Button {
+type ClipRange = Rc<Cell<Option<[Time; 2]>>>;
+
+pub struct Playbar {
+    pub widget: gtk::Box,
+    range: Option<ClipRange>,
+    sync: Rc<dyn Fn()>,
+}
+
+impl Playbar {
+    pub fn new(player: &SharedPlayerState, trailing: &gtk::Button, clip: bool) -> Self {
+        let range = clip.then(|| Rc::new(Cell::new(None)));
+        let play = play_button(player, range.clone());
+        let step = |icon, label, delta| {
+            let button = gtk::Button::from_icon_name(icon);
+            button.set_tooltip_i18n(label);
+            button.add_css_class("flat");
+            attach_step_button(&button, player.clone(), delta);
+            button
+        };
+        let back = step(preview_toolbar::STEP_BACK_ICON, "Step back one frame", -1);
+        let forward = step(
+            preview_toolbar::STEP_FORWARD_ICON,
+            "Step forward one frame",
+            1,
+        );
+        let progress = seek_scale();
+        progress.set_tooltip_i18n("Playback");
+        let time = gtk::Label::builder().css_classes(["monospace"]).build();
+        let seek = PlaybarSeek::attach(&progress, player, range.clone());
+        let widget = controls(&[&back, &play, &forward], &progress, &time, trailing);
+        let sync: Rc<dyn Fn()> = Rc::new({
+            let time = time.downgrade();
+            let progress = progress.downgrade();
+            let buttons = [back, play, forward].map(|button| button.downgrade());
+            let state = Rc::downgrade(player);
+            let range = range.clone();
+            let seek = seek.clone();
+            move || {
+                let (Some(time), Some(progress), Some(state)) =
+                    (time.upgrade(), progress.upgrade(), state.upgrade())
+                else {
+                    return;
+                };
+                let snapshot = player_state::snapshot(&state);
+                let bound = range.as_ref().and_then(|range| range.get());
+                let enabled = range.is_none() || bound.is_some();
+                let [start, end] = bound.unwrap_or([Time::ZERO, snapshot.duration]);
+                time.set_label(&crate::time_format::playback_readout(
+                    snapshot.position.clamp(start, end).saturating_sub(start),
+                    end.saturating_sub(start),
+                    time.width_chars() == 0,
+                ));
+                progress.set_sensitive(enabled);
+                for button in buttons.iter().filter_map(|button| button.upgrade()) {
+                    button.set_sensitive(enabled);
+                }
+                seek.sync(&progress, snapshot);
+            }
+        });
+        let alive = widget.downgrade();
+        let update = sync.clone();
+        player_state::connect_while_alive_named(
+            player,
+            "preview playbar",
+            move || alive.upgrade().is_some(),
+            move |_| update(),
+        );
+        progress.add_tick_callback({
+            let player = player.clone();
+            move |_, _| {
+                seek.flush(&player);
+                glib::ControlFlow::Continue
+            }
+        });
+        time.connect_width_chars_notify({
+            let sync = sync.clone();
+            move |_| sync()
+        });
+        sync();
+        Self {
+            widget,
+            range,
+            sync,
+        }
+    }
+
+    pub fn set_range(&self, range: Option<[Time; 2]>) {
+        if let Some(current) = &self.range
+            && current.replace(range) != range
+        {
+            (self.sync)();
+        }
+    }
+}
+
+fn play_button(player: &SharedPlayerState, range: Option<ClipRange>) -> gtk::Button {
     let button = gtk::Button::from_icon_name(preview_toolbar::PLAY_ICON);
     button.add_css_class("flat");
     let update = |button: &gtk::Button, playing| {
@@ -50,7 +142,7 @@ pub(crate) fn play_button(
     button
 }
 
-pub(crate) fn seek_scale() -> gtk::Scale {
+fn seek_scale() -> gtk::Scale {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
     scale.set_draw_value(false);
     scale.set_hexpand(true);
@@ -64,18 +156,18 @@ enum SeekInput {
 }
 
 #[derive(Default)]
-pub(super) struct PlaybarSeek {
+struct PlaybarSeek {
     input: Cell<Option<SeekInput>>,
     pending: Cell<Option<Time>>,
     syncing: Cell<bool>,
-    range: Option<Rc<Cell<Option<[Time; 2]>>>>,
+    range: Option<ClipRange>,
 }
 
 impl PlaybarSeek {
     pub(super) fn attach(
         scale: &gtk::Scale,
         player: &SharedPlayerState,
-        range: Option<Rc<Cell<Option<[Time; 2]>>>>,
+        range: Option<ClipRange>,
     ) -> Rc<Self> {
         let seek = Rc::new(Self {
             range,
@@ -178,11 +270,11 @@ impl PlaybarSeek {
     }
 }
 
-pub(super) fn controls(
+fn controls(
     buttons: &[&gtk::Button],
     progress: &gtk::Scale,
     time: &gtk::Label,
-    fullscreen: &gtk::Button,
+    trailing: &gtk::Button,
 ) -> gtk::Box {
     const GAP: i32 = 8;
     const TIME_COLUMNS: i32 = 34;
@@ -190,7 +282,7 @@ pub(super) fn controls(
     for button in buttons {
         transport.append(*button);
     }
-    fullscreen.set_hexpand(false);
+    trailing.set_hexpand(false);
     let first = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     let second = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, GAP);
@@ -200,7 +292,7 @@ pub(super) fn controls(
         transport.upcast_ref::<gtk::Widget>(),
         progress.upcast_ref(),
         time.upcast_ref(),
-        fullscreen.upcast_ref(),
+        trailing.upcast_ref(),
     ];
     for widget in widgets {
         first.append(widget);
@@ -295,4 +387,47 @@ pub(super) fn controls(
     host.set_margin_end(GAP);
     host.append(&bin);
     host
+}
+
+fn attach_step_button(button: &gtk::Button, player_state: SharedPlayerState, delta: i32) {
+    let press_generation = Rc::new(Cell::new(0u64));
+    let click = gtk::GestureClick::new();
+    click.set_button(1);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+
+    let pressed_state = player_state.clone();
+    let pressed_generation = press_generation.clone();
+    click.connect_pressed(move |_, _, _, _| {
+        let generation = pressed_generation.get().wrapping_add(1);
+        pressed_generation.set(generation);
+        player_state::set_playing(&pressed_state, false);
+        player_state::step_frames(&pressed_state, delta);
+
+        let repeat_state = pressed_state.clone();
+        let repeat_generation = pressed_generation.clone();
+        glib::timeout_add_local(
+            shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK,
+            move || {
+                if repeat_generation.get() != generation {
+                    return glib::ControlFlow::Break;
+                }
+
+                player_state::set_playing(&repeat_state, false);
+                player_state::step_frames(&repeat_state, delta);
+                glib::ControlFlow::Continue
+            },
+        );
+    });
+
+    let released_generation = press_generation.clone();
+    click.connect_released(move |_, _, _, _| {
+        released_generation.set(released_generation.get().wrapping_add(1));
+    });
+
+    let cancelled_generation = press_generation.clone();
+    click.connect_cancel(move |_, _| {
+        cancelled_generation.set(cancelled_generation.get().wrapping_add(1));
+    });
+
+    button.add_controller(click);
 }

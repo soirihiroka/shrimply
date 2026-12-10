@@ -1,22 +1,17 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use adw::prelude::*;
 use gtk::glib;
-use shrimply_components_gtk::ui::I18nWidgetExt;
 use shrimply_preview_render_core::CaptureTarget;
 
 use crate::{
-    PreviewMedia, Time, playback_shortcuts, player_state,
+    PreviewMedia, playback_shortcuts, player_state,
     player_state::SharedPlayerState,
     preferences::store::SharedPreferences,
     preview_focus,
     preview_surface::{Mode, PreviewController},
     project::Project,
-    selection_state, time_format,
-    transport::{self, PlaybarSeek},
+    selection_state,
 };
 
 pub fn inspect_video(
@@ -115,97 +110,4 @@ pub fn inspect_video(
         }
     });
     root
-}
-
-pub struct ClipTransport {
-    pub widget: gtk::Box,
-    range: Rc<Cell<Option<[Time; 2]>>>,
-    sync: Rc<dyn Fn()>,
-}
-
-impl ClipTransport {
-    pub fn new(player: &SharedPlayerState, info: &gtk::Button) -> Self {
-        let range = Rc::new(Cell::new(None));
-        let play = transport::play_button(player, Some(range.clone()));
-        play.add_css_class("circular");
-        let scale = transport::seek_scale();
-        scale.set_tooltip_i18n("Playback");
-        let seek = PlaybarSeek::attach(&scale, player, Some(range.clone()));
-        let elapsed = gtk::Label::builder().css_classes(["monospace"]).build();
-        let duration = gtk::Label::builder().css_classes(["monospace"]).build();
-        let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        end.append(&duration);
-        end.append(info);
-        let readout = gtk::CenterBox::builder()
-            .start_widget(&elapsed)
-            .end_widget(&end)
-            .build();
-        play.set_halign(gtk::Align::Center);
-        play.set_valign(gtk::Align::Center);
-        let times = gtk::Overlay::builder().child(&readout).build();
-        times.add_overlay(&play);
-        times.set_measure_overlay(&play, true);
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.set_margin_start(8);
-        widget.set_margin_end(8);
-        widget.append(&scale);
-        widget.append(&times);
-        let tick_seek = seek.clone();
-        let sync: Rc<dyn Fn()> = Rc::new({
-            let scale = scale.downgrade();
-            let play = play.downgrade();
-            let elapsed = elapsed.downgrade();
-            let duration = duration.downgrade();
-            let player = Rc::downgrade(player);
-            let range = range.clone();
-            move || {
-                let (Some(scale), Some(play), Some(elapsed), Some(duration), Some(player)) = (
-                    scale.upgrade(),
-                    play.upgrade(),
-                    elapsed.upgrade(),
-                    duration.upgrade(),
-                    player.upgrade(),
-                ) else {
-                    return;
-                };
-                let state = player_state::snapshot(&player);
-                let [start, end] = range.get().unwrap_or([Time::ZERO; 2]);
-                scale.set_sensitive(range.get().is_some());
-                play.set_sensitive(range.get().is_some());
-                elapsed.set_label(&time_format::playback_time(
-                    state.position.clamp(start, end).saturating_sub(start),
-                ));
-                duration.set_label(&time_format::playback_time(end.saturating_sub(start)));
-                seek.sync(&scale, state);
-            }
-        });
-        scale.add_tick_callback({
-            let player = player.clone();
-            let seek = tick_seek;
-            move |_, _| {
-                seek.flush(&player);
-                glib::ControlFlow::Continue
-            }
-        });
-        let alive = widget.downgrade();
-        let update = sync.clone();
-        player_state::connect_while_alive_named(
-            player,
-            "inspector transport",
-            move || alive.upgrade().is_some(),
-            move |_| update(),
-        );
-        sync();
-        Self {
-            widget,
-            range,
-            sync,
-        }
-    }
-
-    pub fn set_range(&self, range: Option<[Time; 2]>) {
-        if self.range.replace(range) != range {
-            (self.sync)();
-        }
-    }
 }

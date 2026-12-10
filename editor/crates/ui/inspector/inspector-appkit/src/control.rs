@@ -2,9 +2,9 @@ use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSControlSize, NSLineBreakMode,
-    NSStackView, NSView, NSWorkspace,
+    NSStackView, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSString};
 use panko::Color;
 use panko_core::{Fraction, fraction_new};
 use shrimply_components_appkit::{
@@ -115,16 +115,10 @@ pub(super) fn append_section(
     column: &NSStackView,
     section: &InspectorSection,
     context: &Context,
-    info_label_width: Option<f64>,
     mtm: MainThreadMarker,
 ) {
     for control in section.controls.iter().filter(|control| control.visible) {
-        let row = if info_label_width.is_some() && control.kind == ControlKind::ReadOnly {
-            read_only(control, info_label_width, mtm)
-        } else {
-            view(control, context, mtm)
-        };
-        column_append_intrinsic(column, &row);
+        column_append_intrinsic(column, &view(control, context, mtm));
     }
 }
 
@@ -196,7 +190,7 @@ fn editor_view(
                 | ControlKind::VisualCache
         )
     {
-        return read_only(control, None, mtm);
+        return read_only(control, mtm);
     }
     let view: Retained<NSView> = match control.kind {
         ControlKind::Boolean | ControlKind::LayeredBoolean => {
@@ -232,9 +226,10 @@ fn editor_view(
         ControlKind::Color | ControlKind::LayeredColor => color(control, context, mtm),
         ControlKind::Vector2 | ControlKind::LayeredVector2 => vector2(control, context, mtm),
         ControlKind::Vector3 | ControlKind::LayeredVector3 => vector3(control, context, mtm),
-        ControlKind::LayeredDrawing => read_only(control, None, mtm),
-        ControlKind::ReadOnly => read_only(control, None, mtm),
-        ControlKind::FileLocation => file_location(control, mtm),
+        ControlKind::LayeredDrawing | ControlKind::ReadOnly => read_only(control, mtm),
+        ControlKind::FileLocation => {
+            super::info::group([(control.label.as_str(), control.value.as_str(), true)])
+        }
         ControlKind::InfoHeading | ControlKind::InfoArtwork | ControlKind::InfoLoading => {
             super::info::view(control, mtm)
         }
@@ -647,35 +642,8 @@ fn vector3(
     labelled(control, builder.build_with_handles(mtm).widget, mtm)
 }
 
-fn read_only(
-    control: &InspectorControl,
-    label_width: Option<f64>,
-    mtm: MainThreadMarker,
-) -> Retained<NSView> {
-    let value = if control.value.is_empty() {
-        control.components.join(", ")
-    } else {
-        control.value.clone()
-    };
-    if let Some(width) = label_width.filter(|_| !control.label.is_empty()) {
-        return ReadOnlyField::row(&control.label, &value, width, mtm);
-    }
-    let field = ReadOnlyField::new(&value, false, mtm);
-    labelled(control, field.view().as_super().into(), mtm)
-}
-
-fn file_location(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {
-    let path = control.value.clone();
-    let field = ReadOnlyField::with_action(
-        &control.value,
-        "Reveal in Finder",
-        move || {
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-            NSWorkspace::sharedWorkspace()
-                .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
-        },
-        mtm,
-    );
+fn read_only(control: &InspectorControl, mtm: MainThreadMarker) -> Retained<NSView> {
+    let field = ReadOnlyField::new(&super::info::value(control), false, mtm);
     labelled(control, field.view().as_super().into(), mtm)
 }
 

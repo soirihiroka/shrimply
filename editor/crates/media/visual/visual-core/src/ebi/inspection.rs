@@ -49,12 +49,16 @@ impl FrameSources {
         self.element_tree = Some((address, tree));
     }
 
-    pub fn transform_group(&mut self, group: &ItemAddress, transform: Option<panko::Mat3>) {
+    pub fn transform_elements(&mut self, layer: &ItemAddress, transform: Option<panko::Mat3>) {
         let Some((address, tree)) = &mut self.element_tree else {
             return;
         };
-        if address.sequence_path().strip_prefix(group.sequence_path())
-            .and_then(|path| path.first()) != Some(&group.item_id())
+        if &*address != layer
+            && address
+                .sequence_path()
+                .strip_prefix(layer.sequence_path())
+                .and_then(|path| path.first())
+                != Some(&layer.item_id())
         {
             return;
         }

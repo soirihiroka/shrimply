@@ -128,7 +128,7 @@ impl CardBody {
             child.removeFromSuperview();
         }
         self.context.focus.prune();
-        control::append_section(&controls, &self.section.borrow(), &self.context, None, mtm);
+        control::append_section(&controls, &self.section.borrow(), &self.context, mtm);
     }
 
     fn poll(&self, mtm: MainThreadMarker) {
@@ -640,10 +640,6 @@ impl State {
             if self.project_dialog && index != selected {
                 continue;
             }
-            if self.project_dialog && category.key == shrimply_inspector_core::project::INFO_PAGE.0 {
-                self.visible_scroll.replace(None);
-                return info::project_view(category);
-            }
             let scroll = if category.key == shrimply_inspector_core::preview::CATEGORY {
                 let mut mounted = self.preview.borrow_mut();
                 let playback = mounted.get_or_insert_with(|| {
@@ -685,8 +681,7 @@ impl State {
                     objc2_app_kit::NSLayoutPriorityRequired,
                     objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
                 );
-                let label_width =
-                    (category.key == "info").then(|| info::label_width(category, mtm));
+                let information = matches!(category.key, "info" | "file");
                 for item in &category.items {
                     match item {
                         InspectorListItem::Item(item) => column_append_intrinsic(
@@ -694,7 +689,11 @@ impl State {
                             &self.card(&document.target, item, &context, mtm),
                         ),
                         InspectorListItem::Flat(section) => {
-                            control::append_section(&column, section, &context, label_width, mtm);
+                            if information {
+                                info::append(&column, section, &context, mtm);
+                            } else {
+                                control::append_section(&column, section, &context, mtm);
+                            }
                         }
                     }
                 }

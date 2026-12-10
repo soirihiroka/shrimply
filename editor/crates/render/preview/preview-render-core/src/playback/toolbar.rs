@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use panko_core::Fraction;
+pub use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 use shrimply_preview_provider_nori::playback::{
     LoadingIndicator, playback_speed_label, rendered_frame_rate_label,
 };

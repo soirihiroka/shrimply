@@ -16,6 +16,9 @@ shrimply-code-editor-ffi = { workspace = true, features = ["copilot"] }
 shrimply-project-evaluation.workspace = true
 shrimply-components-core = { workspace = true }
 shrimply-i18n.workspace = true
+shrimply-editor-state.workspace = true
+shrimply-preview-render-core.workspace = true
+shrimply-project-document.workspace = true
 shrimply-surface-metal.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-framegraph-appkit = { workspace = true }

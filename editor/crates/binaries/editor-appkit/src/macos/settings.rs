@@ -150,7 +150,7 @@ impl SettingsList {
 
 enum InspectorSettings {
     Project(shrimply_inspector_appkit::Inspector, &'static str),
-    Properties(shrimply_inspector_appkit::Properties),
+    Properties(Box<shrimply_inspector_appkit::Properties>),
 }
 
 impl InspectorSettings {
@@ -445,7 +445,7 @@ impl SettingsWindow {
             mtm,
             store,
             Preferences::default(),
-            Some(InspectorSettings::Properties(properties)),
+            Some(InspectorSettings::Properties(Box::new(properties))),
         )
         .present(parent);
     }

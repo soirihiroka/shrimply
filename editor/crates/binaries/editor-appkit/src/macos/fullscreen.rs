@@ -87,7 +87,7 @@ impl Editor {
         }
         if active {
             let restore = Restore {
-                controls_hidden: layout.playbar.isHidden(),
+                controls_hidden: layout.playbar.view.isHidden(),
                 toolbar_visible: window.toolbar().is_some_and(|toolbar| toolbar.isVisible()),
             };
             let playing = player_state::snapshot(
@@ -111,7 +111,7 @@ impl Editor {
                 constraint.setActive(false);
             }
             layout.preview_tools.removeFromSuperview();
-            layout.playbar.removeFromSuperview();
+            layout.playbar.view.removeFromSuperview();
             layout
                 .preview_layout
                 .removeArrangedSubview(&layout.preview_host);
@@ -120,13 +120,14 @@ impl Editor {
             for constraint in &layout.fullscreen_constraints {
                 constraint.setActive(true);
             }
-            layout.playbar.setHidden(false);
+            layout.playbar.view.setHidden(false);
             layout
                 .playbar
+                .view
                 .setTranslatesAutoresizingMaskIntoConstraints(false);
             layout
                 .controls_overlay
-                .set_content_view(Some(&layout.playbar));
+                .set_content_view(Some(&layout.playbar.view));
             layout
                 .preview_host
                 .addSubview(layout.controls_overlay.view());
@@ -165,11 +166,13 @@ impl Editor {
             layout
                 .preview_layout
                 .insertArrangedSubview_atIndex(&layout.preview_host, 0);
-            layout.preview_layout.addArrangedSubview(&layout.playbar);
+            layout
+                .preview_layout
+                .addArrangedSubview(&layout.playbar.view);
             for constraint in &layout.preview_layout_constraints {
                 constraint.setActive(true);
             }
-            layout.playbar.setHidden(restore.controls_hidden);
+            layout.playbar.view.setHidden(restore.controls_hidden);
             layout
                 .viewer
                 .insertArrangedSubview_atIndex(&layout.preview_tools, 0);
@@ -300,12 +303,13 @@ impl Editor {
         }
         let controls_point = layout
             .playbar
+            .view
             .convertPoint_fromView(event.locationInWindow(), None);
         let in_controls = !layout.controls_overlay.view().isHidden()
             && NSMouseInRect(
                 controls_point,
-                layout.playbar.bounds(),
-                layout.playbar.isFlipped(),
+                layout.playbar.view.bounds(),
+                layout.playbar.view.isFlipped(),
             );
         let (reveal, enter) = {
             let mut state = self.ivars().fullscreen.borrow_mut();
