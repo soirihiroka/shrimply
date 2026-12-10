@@ -228,8 +228,9 @@ struct Main {
         if #available(macOS 26.0, *) {
             precondition(searchButton.bezelStyle == .glass && mediaAdd.bezelStyle == .glass)
         }
-        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(mediaSearch.window == nil || mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(!searchButton.isHidden && !mediaAdd.isHidden)
+        let collapsedSize = searchButton.frame.size
         precondition(abs(mediaAdd.frame.minX - searchButton.frame.maxX - 6) < 0.5)
         searchButton.performClick(nil)
         wait()
@@ -243,8 +244,12 @@ struct Main {
         try capture(files, "files-expanded-search")
         button(mediaPane, tooltip: "Close")!.performClick(nil)
         wait()
-        precondition(mediaSearch.isHiddenOrHasHiddenAncestor && !searchButton.isHidden)
+        precondition(mediaSearch.window == nil || mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(searchButton.window === files && searchButton.frame.size == collapsedSize)
         precondition(mediaSearch.stringValue.isEmpty && mediaProbe.mediaQueries.last == "")
+        searchButton.performClick(nil)
+        wait()
+        precondition(mediaSearch.window === files && mediaSearch.currentEditor() != nil)
         files.toolbar = nil
 
         let launcher = LauncherProbe()
