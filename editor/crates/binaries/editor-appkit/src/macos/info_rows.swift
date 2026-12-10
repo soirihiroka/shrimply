@@ -12,6 +12,7 @@ private final class RevealFileButton: NSButton {
         controlSize = .small
         target = self
         action = #selector(reveal)
+        setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 

@@ -152,6 +152,13 @@ struct Main {
             scroll.reflectScrolledClipView(clip)
             wait()
         }
+        precondition(files.makeFirstResponder(field))
+        let editor = field.currentEditor() as! NSTextView
+        editor.insertText("opus", replacementRange: editor.selectedRange())
+        precondition(editor.string == "opus")
+        try capture(files, "files-typing")
+        files.makeFirstResponder(nil)
+        field.stringValue = ""
         go(-rows.bounds.height)
         log("Top endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue < 0.01)

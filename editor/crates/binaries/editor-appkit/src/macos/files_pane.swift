@@ -15,6 +15,7 @@ final class SearchPane: NSView {
             let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
             let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
             icon.contentTintColor = .secondaryLabelColor
+            icon.addGestureRecognizer(NSClickGestureRecognizer(target: search, action: #selector(NSTextField.selectText(_:))))
             icon.setContentHuggingPriority(.required, for: .horizontal)
             icon.setContentCompressionResistancePriority(.required, for: .horizontal)
             let searchRow = NSStackView(views: [icon, search])
