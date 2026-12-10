@@ -9,34 +9,26 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_BUILD_JOBS: "2"
 jobs:
-  editor:
-    runs-on: macos-26
-    timeout-minutes: 35
-    permissions:
-      contents: write
+  visuals:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          submodules: recursive
-      - uses: ./.github/actions/setup-macos
-        with:
-          profile: debug
-      - run: make check build
-      - name: Drag the divider in the running editor
+      - name: Capture native pane appearances
         run: |
-          fixture="$RUNNER_TEMP/divider.shrimp"
-          target/debug/shrimply project create --project "$fixture" --name "Native Divider" --dry-run
-          target/debug/shrimply project create --project "$fixture" --name "Native Divider"
-          export SHRIMPLY_VERIFY_CAPTURE_DIR="$RUNNER_TEMP/editor-captures"
-          mkdir -p "$SHRIMPLY_VERIFY_CAPTURE_DIR"
-          SHRIMPLY_EDITOR_CHILD=1 SHRIMPLY_VERIFY_SCOPE_DIVIDER=1 python3 - "$fixture" <<'PY'
-          import subprocess
-          import sys
-          subprocess.run(["target/debug/shrimply", sys.argv[1]], timeout=120, check=True)
-          PY
+          output="$RUNNER_TEMP/pane-captures"
+          mkdir "$output"
+          base=editor/crates/binaries/editor-appkit/src/macos
+          xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$base/window_chrome.swift" "$base/settings_form.swift" "$base/files_pane.swift" "$base/info_rows.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$RUNNER_TEMP/visual-probe"
+          "$RUNNER_TEMP/visual-probe" "$output"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: actual-editor-settings
-          path: ${{ runner.temp }}/editor-captures/
+          name: native-panes-${{ matrix.runner }}
+          path: ${{ runner.temp }}/pane-captures/

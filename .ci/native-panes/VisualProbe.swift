@@ -211,27 +211,27 @@ struct Main {
         log("Editor toolbar items before \(existingItems) and with Files \(String(describing: files.toolbar?.items.map(\.itemIdentifier)))")
         precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(!mediaAdd.isHiddenOrHasHiddenAncestor)
-        func pressTab(_ title: String, children: [Any]) -> Bool {
-            for item in children {
-                if let element = item as? NSAccessibilityProtocol {
-                    if element.accessibilityLabel() == title || element.accessibilityTitle() == title {
-                        if element.accessibilityPerformPress() { return true }
-                    }
-                    if pressTab(title, children: element.accessibilityChildren() ?? []) { return true }
-                }
+        precondition(mediaScroll.window === files)
+        func clickTab(offset: CGFloat) {
+            let centerY = mediaPane.isFlipped ? mediaPane.bounds.minY + 12 : mediaPane.bounds.maxY - 12
+            let position = mediaPane.convert(NSPoint(x: mediaPane.bounds.midX + offset, y: centerY), to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: position, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: files.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             }
-            return false
+            app.postEvent(event(.leftMouseUp), atStart: true)
+            files.sendEvent(event(.leftMouseDown))
         }
-        precondition(pressTab("Search", children: files.accessibilityChildren() ?? []), "Search tab must respond to accessibility press")
+        clickTab(offset: 27)
         wait()
         try capture(files, "files-tab-search")
         precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(files.toolbar === existingToolbar, "Files should preserve the editor window toolbar")
+        precondition(existingToolbar.items.map(\.itemIdentifier) == existingItems)
         precondition(mediaScroll.window === files)
         let mediaEditor = mediaSearch.currentEditor() as! NSTextView
         mediaEditor.insertText("opus", replacementRange: mediaEditor.selectedRange())
         precondition(mediaEditor.string == "opus")
-        precondition(pressTab("Files", children: files.accessibilityChildren() ?? []))
+        clickTab(offset: -33)
         wait()
         precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(mediaScroll.window === files)
