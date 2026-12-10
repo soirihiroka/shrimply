@@ -280,6 +280,9 @@ impl Runtime<'_, '_> {
                 }
                 if let ExprKind::List(children) = &expr.kind {
                     for child in children {
+                        if observed.fixed_children.contains(&child.cache_id) {
+                            continue;
+                        }
                         let native = matches!(&child.kind, ExprKind::Call { callee, .. }
                             if match &callee.kind {
                                 ExprKind::Name(name) => prelude::builtin(name),
@@ -287,7 +290,7 @@ impl Runtime<'_, '_> {
                                     .and_then(|method| prelude::builtin(&method.name)),
                             }.is_some_and(|builtin| builtin.result == Type::Element));
                         if !native && self.signal_in(child, env) {
-                            return Err(self.error("S140","reactive child topology is unsupported; construct fixed native shapes with reactive scalar properties, or snapshot the child/factory result with let before placing it in children",child.span));
+                            return Err(self.error("S140","reactive child topology is unsupported; animate properties of a fixed child, or snapshot the child choice with let before placing it in children",child.span));
                         }
                     }
                     continue;

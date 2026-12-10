@@ -88,3 +88,6 @@ fn identity<T>(value: T): T { return value }
     {4}
 </collect>
 ```
+
+An inline child function can return a fixed element with animated properties.
+Pass those values as `sig` parameters and use them on the child's properties.

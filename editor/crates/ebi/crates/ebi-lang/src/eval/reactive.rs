@@ -205,6 +205,7 @@ impl Runtime<'_, '_> {
         Ok(values)
     }
     pub(super) fn read_reactive(&mut self, id: Id, span: Span) -> Result<Value, Diagnostic> {
+        self.observe_signal_sample();
         let node = self.reactive.nodes.get(&id).ok_or_else(|| {
             self.error("S140", "reactive binding escaped its lexical scope", span)
         })?;

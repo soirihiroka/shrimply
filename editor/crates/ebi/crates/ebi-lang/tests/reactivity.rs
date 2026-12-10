@@ -724,3 +724,53 @@ fn returned_nested_plans_keep_private_function_cells_alive() {
         );
     }
 }
+
+#[test]
+fn literal_children_keep_live_properties_of_inline_factories() {
+    for group in [
+        r#"<Box width={100pt} height={100pt} scale={1 + progress}>{tile(progress)}</Box>"#,
+        r#"Box(width=100pt,height=100pt,scale=1 + progress,children=[tile(progress)])"#,
+    ] {
+        let source = format!(
+            r#"mut progress = 0
+fn<sig> tile(sig amount: Number): Element {{
+    return Box(width=40pt,height=40pt,fill=Color("dark3").mix(Color("red1"), amount))
+}}
+{group}
+animate(progress,to=1,duration=1s,ease="linear")
+wait(1s)"#
+        );
+        let animation = run(&source).animation;
+        for (time, scale, paint) in [(0, 1, "dark3"), (1, 2, "red1")] {
+            let layers = animation.sample(time.into()).unwrap();
+            let parent = &layers[0];
+            let children = parent.geometry.children().unwrap();
+            assert_eq!(children.len(), 1);
+            assert_eq!(parent.scale, Fraction::from(scale));
+            assert_eq!(
+                children[0].fill,
+                ebi_core::Paint::Solid(ebi_core::Color::parse(paint).unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn literal_children_reject_factories_selecting_elements_with_a_signal_argument() {
+    let mut files = MemorySources::default();
+    files.insert(
+        "main.ebi",
+        r#"mut choose = true
+fn<sig> pick(sig branch: Bool): Element {
+    if branch { return Box(width=30pt,height=30pt) }
+    return Box(width=60pt,height=30pt)
+}
+<Box width={100pt} height={100pt}>{pick(choose)}</Box>
+wait(1s)"#,
+    );
+    let error = Engine::default()
+        .prepare("main.ebi", &files, &BTreeMap::new())
+        .unwrap_err();
+    assert_eq!(error.code, "S140");
+    assert!(error.message.contains("topology"), "{error}");
+}

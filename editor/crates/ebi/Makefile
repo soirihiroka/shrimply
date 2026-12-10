@@ -591,3 +591,8 @@ web-check:
 		echo 'Native GUI dependencies in the Ebi WebAssembly runtime' >&2; exit 1; \
 	fi
 	$(call web_cargo,check --locked)
+
+.PHONY: verify-inline-children
+verify-inline-children:
+	$(CARGO) clippy -p ebi-lang --no-default-features --lib -- -D warnings
+	$(CARGO) test -p ebi-lang --no-default-features --test reactivity literal_children
