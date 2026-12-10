@@ -302,9 +302,6 @@ impl InspectorController {
         if path == "/stabilization_method" {
             return self.set_video_stabilization_method(target, text);
         }
-        if path == "/frame_rate_limit" {
-            return self.set_video_frame_rate(target, text, commit_name);
-        }
         validate_video_edit(target, commit_name)?;
         let mut project = self.project.borrow_mut();
         let InspectorTarget::Item(address) = target else {
@@ -522,48 +519,6 @@ impl InspectorController {
             &self.player_state,
             player_state::ProjectChange {
                 duration,
-                video: true,
-                ..player_state::ProjectChange::default()
-            },
-        );
-        Ok(())
-    }
-
-    fn set_video_frame_rate(
-        &self,
-        target: &InspectorTarget,
-        text: &str,
-        commit_name: &str,
-    ) -> Result<(), String> {
-        validate_video_edit(target, commit_name)?;
-        let (numerator, denominator) = text
-            .split_once('/')
-            .ok_or_else(|| format!("invalid video frame rate: {text}"))?;
-        let numerator = numerator
-            .parse::<i64>()
-            .map_err(|_| format!("invalid video frame-rate numerator: {numerator}"))?;
-        let denominator = denominator
-            .parse::<i64>()
-            .map_err(|_| format!("invalid video frame-rate denominator: {denominator}"))?;
-        if numerator < 0 || denominator <= 0 {
-            return Err("video frame rate must be nonnegative and finite".to_string());
-        }
-        let value = panko_core::fraction_new(numerator, denominator);
-        let InspectorTarget::Item(address) = target else {
-            unreachable!("validated video target must be an item")
-        };
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        if !playback::set_fraction(item, "/frame_rate_limit", value)? {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, commit_name);
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
                 video: true,
                 ..player_state::ProjectChange::default()
             },

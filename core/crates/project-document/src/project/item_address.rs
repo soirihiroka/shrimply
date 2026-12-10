@@ -1350,6 +1350,14 @@ impl Project {
     }
 
     fn video_sequence_for_path(&self, path: &[Uuid]) -> Option<Option<Uuid>> {
+        self.walk_video_sequence_path(path, |_| Some(()))
+    }
+
+    fn walk_video_sequence_path(
+        &self,
+        path: &[Uuid],
+        mut visit: impl FnMut(&VideoItem) -> Option<()>,
+    ) -> Option<Option<Uuid>> {
         let mut tracks = self.video_tracks.as_slice();
         let mut sequence_id = None;
         for host_id in path {
@@ -1360,6 +1368,7 @@ impl Project {
             let VideoItemContent::FoldedSequence(reference) = host.content else {
                 return None;
             };
+            visit(host)?;
             sequence_id = Some(reference.sequence_id);
             tracks = &self.folded_sequence(reference.sequence_id)?.video_tracks;
         }
@@ -1390,6 +1399,21 @@ impl Project {
         }
     }
 
+    pub fn visual_sequence_sample_position(
+        &self,
+        path: &[Uuid],
+        mut position: Time,
+    ) -> Option<Time> {
+        self.walk_video_sequence_path(path, |host| {
+            if position < host.start || position >= host.end {
+                return None;
+            }
+            position = super::video_source_time_at(host, host.playback_sample_time(position))?;
+            Some(())
+        })?;
+        Some(position)
+    }
+
     pub fn audio_tracks_for_path(&self, path: &[Uuid]) -> Option<&[AudioTrack]> {
         match self.audio_sequence_for_path(path)? {
             Some(sequence_id) => Some(&self.folded_sequence(sequence_id)?.audio_tracks),
@@ -1410,24 +1434,16 @@ impl Project {
             ItemKind::Comment => sequence_path.is_empty().then(Vec::new),
             ItemKind::Caption => sequence_path.is_empty().then(Vec::new),
             ItemKind::Video => {
-                let mut tracks = self.video_tracks.as_slice();
                 let mut hosts = Vec::with_capacity(sequence_path.len());
-                for host_id in sequence_path {
-                    let host = tracks
-                        .iter()
-                        .flat_map(|track| &track.items)
-                        .find(|item| item.id == *host_id)?;
-                    let VideoItemContent::FoldedSequence(reference) = host.content else {
-                        return None;
-                    };
+                self.walk_video_sequence_path(sequence_path, |host| {
                     hosts.push(SequenceHostTime {
                         start: host.start,
                         end: host.end,
                         offset: host.time_offset,
                         speed: host.playback_speed,
                     });
-                    tracks = &self.folded_sequence(reference.sequence_id)?.video_tracks;
-                }
+                    Some(())
+                })?;
                 Some(hosts)
             }
             ItemKind::Audio => {

@@ -187,7 +187,6 @@ pub fn external_dependencies(request: ChainRequest<'_>) -> Result<Vec<ExternalDe
         let Some(source) = external_mask_source(
             request.project,
             request.address,
-            request.position,
             request.scope_positions,
             mask.item_id,
         ) else {
@@ -203,11 +202,11 @@ pub fn external_dependencies(request: ChainRequest<'_>) -> Result<Vec<ExternalDe
 fn external_mask_source(
     project: &Project,
     address: &ItemAddress,
-    position: Time,
     scope_positions: &[Time],
     item_id: Option<uuid::Uuid>,
 ) -> Option<ExternalDependency> {
     let item_id = item_id?;
+    let position = *scope_positions.last()?;
     let tracks = project.video_tracks_for_path(address.sequence_path())?;
     let active =
         crate::sequence::active_tracks(tracks, position, Some(std::slice::from_ref(&item_id)))
@@ -274,7 +273,6 @@ pub fn modifier(
             source: external_mask_source(
                 request.project,
                 request.address,
-                request.position,
                 request.scope_positions,
                 mask.item_id,
             ),

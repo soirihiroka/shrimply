@@ -268,6 +268,13 @@ pub struct Scene {
     stabilization_pending: bool,
     live_recording_enabled: bool,
     live_recording_generation: u64,
+    live_frames: std::collections::HashMap<uuid::Uuid, HeldLiveFrame>,
+}
+
+struct HeldLiveFrame {
+    interval: Time,
+    accepted: std::time::Instant,
+    frame: std::sync::Arc<LivePreviewFrame>,
 }
 
 pub fn active_live_recording(
@@ -498,6 +505,7 @@ impl Scene {
         self.blender_loading = false;
         self.gaussians.clear();
         self.objs.clear();
+        self.live_frames.clear();
         self.stabilization_pending = false;
     }
 
@@ -507,6 +515,13 @@ impl Scene {
         time: Time,
         accuracy: CompositeAccuracy,
     ) -> Result<Option<FramePlan>, String> {
+        self.live_frames.retain(|id, _| {
+            project.video_item_by_id(*id).is_some_and(|item| {
+                item.is_live()
+                    && item.frame_rate_limit()
+                        != shrimply_project_document::project::native_playback_fps()
+            })
+        });
         self.paint_caches.retain(|item_id, _| {
             project
                 .video_item_by_id(*item_id)

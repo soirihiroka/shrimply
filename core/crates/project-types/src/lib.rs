@@ -60,6 +60,7 @@ pub const COMMON_FRAME_RATES: &[FrameRate] = &[
     FrameRate::new(Fraction::new_raw(1, 1), "1"),
     FrameRate::new(Fraction::new_raw(5, 1), "5"),
     FrameRate::new(Fraction::new_raw(10, 1), "10"),
+    FrameRate::new(Fraction::new_raw(12, 1), "12"),
     FrameRate::new(Fraction::new_raw(15, 1), "15"),
     FrameRate::new(Fraction::new_raw(24_000, 1_001), "23.976"),
     FrameRate::new(Fraction::new_raw(24, 1), "24"),

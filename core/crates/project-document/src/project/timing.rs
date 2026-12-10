@@ -56,13 +56,11 @@ impl VideoItem {
     }
 
     pub fn evaluation_frame_rate(&self, project_fps: Fraction) -> Fraction {
-        let rate = match self.frame_rate_limit {
-            Some(ClipFrameRate(rate))
-                if rate != native_playback_fps() || !self.legacy_fps_is_source_rate() =>
-            {
-                rate
-            }
-            _ => self.playback_fps,
+        let limit = self.frame_rate_limit();
+        let rate = if limit == native_playback_fps() && self.legacy_fps_is_source_rate() {
+            self.playback_fps
+        } else {
+            limit
         };
         if rate > FRACTION_ZERO && panko_core::fraction_is_finite(rate) {
             rate
@@ -81,6 +79,9 @@ impl VideoItem {
 
     pub fn playback_sample_time(&self, position: Time) -> Time {
         let rate = self.frame_rate_limit();
+        if rate == native_playback_fps() {
+            return position;
+        }
         let elapsed = position.signed_sub(self.start);
         panko_core::frame_index(elapsed, rate)
             .and_then(|frame| panko_core::time_from_signed_frame(frame, rate))

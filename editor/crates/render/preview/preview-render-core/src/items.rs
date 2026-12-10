@@ -142,9 +142,9 @@ impl Scene {
             let mut item_scope_positions = scope_positions.clone();
             *item_scope_positions
                 .last_mut()
-                .expect("prepared item has an active sequence scope") = sample_time;
-            let audio_time = if sample_time != item_time {
-                project.sequence_time_to_timeline(&address.track(), sample_time)
+                .expect("prepared item has an active sequence scope") = item_time;
+            let audio_time = if scope.path.is_empty() && sample_time != item_time {
+                Some(sample_time)
             } else {
                 endpoint_time
             };
