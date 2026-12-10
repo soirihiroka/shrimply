@@ -8,16 +8,12 @@ use ika::{
     gpu::{canvas::ImageSampling, wgpu::TextureView},
 };
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_app_kit::{
-    NSColor, NSColorSpace, NSEvent, NSFont, NSLayoutConstraint, NSSlider, NSTextField, NSView,
-};
-use objc2_foundation::{
-    MainThreadMarker, NSEdgeInsets, NSObjectProtocol, NSRect, NSSize, NSString,
-};
+use objc2_app_kit::{NSColor, NSColorSpace, NSEvent, NSLayoutConstraint, NSTextField, NSView};
+use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSRect, NSSize, NSString};
 use panko::Color;
 use panko_core::{Time, fraction_new, time_ratio_f64};
 use shrimply_components_appkit::{
-    ActionButton, Spinner, attach_control, column_append, column_stack, inset, row_stack, symbol,
+    ActionButton, Spinner, column_append, column_stack, row_stack, transport::Playbar,
 };
 use shrimply_editor_state::{
     player_state::{self, SharedPlayerState},
@@ -29,15 +25,9 @@ use shrimply_inspector_core::{
     preview::{Preview, capture_target, media_kind, playback_range, waveform_bars},
 };
 use shrimply_preview_interaction_nori::surface::{Surface, overlay_canvas};
-use shrimply_preview_render_core::{
-    playback::{PreviewMedia, toolbar},
-    worker::VideoEvent,
-};
+use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
 use shrimply_preview_render_metal::{Frame, Presenter, spawn_inspection_worker};
-use shrimply_project_document::{
-    project::{ItemKind, Project},
-    time_format,
-};
+use shrimply_project_document::project::{ItemKind, Project};
 use shrimply_surface_metal::CanvasRenderer;
 use shrimply_timeline_edit::selection_state;
 
@@ -109,7 +99,8 @@ pub(super) struct Playback {
     status: Retained<NSTextField>,
     spinner: Spinner,
     height: Option<Retained<NSLayoutConstraint>>,
-    transport: Option<Transport>,
+    transport: Option<Playbar>,
+    range: Range,
     renderer: Option<CanvasRenderer>,
     video: Option<Video>,
     failed: bool,
@@ -117,15 +108,6 @@ pub(super) struct Playback {
     previous: Option<Preview>,
     position: Option<Time>,
     palette: Option<[Color; 2]>,
-}
-
-struct Transport {
-    range: Range,
-    progress: Retained<NSSlider>,
-    elapsed: Retained<NSTextField>,
-    duration: Retained<NSTextField>,
-    play: ActionButton,
-    playing: Option<bool>,
 }
 
 impl Playback {
@@ -195,87 +177,18 @@ impl Playback {
         status.setHidden(true);
         spinner.view().setHidden(true);
 
-        let info = ActionButton::symbol("dialog-information-symbolic", &text("Info"), open, mtm);
-        let bar = column_stack(0.0, mtm);
-        let row = row_stack(6.0, mtm);
-        let transport = if height.is_some() {
-            let play = ActionButton::symbol(
-                toolbar::PLAY_ICON,
-                &text("Play"),
-                {
-                    let player = player.clone();
-                    let range = range.clone();
-                    move || {
-                        shrimply_preview_render_core::playback::toggle_in_range(
-                            &player,
-                            range.get(),
-                        );
-                    }
-                },
-                mtm,
-            );
-            let elapsed = time_label(mtm);
-            let duration = time_label(mtm);
-            row.addArrangedSubview(&elapsed);
-            let left = NSView::new(mtm);
-            let right = NSView::new(mtm);
-            row.addArrangedSubview(&left);
-            row.addArrangedSubview(play.view());
-            row.addArrangedSubview(&right);
-            row.addArrangedSubview(&duration);
-            play.view()
-                .centerXAnchor()
-                .constraintEqualToAnchor(&row.centerXAnchor())
-                .setActive(true);
-            let progress = unsafe { NSSlider::sliderWithTarget_action(None, None, mtm) };
-            progress.setMinValue(0.0);
-            progress.setMaxValue(1.0);
-            progress.setContinuous(true);
-            attach_control(
-                &progress,
-                {
-                    let player = player.clone();
-                    let range = range.clone();
-                    move |control| {
-                        const SCALE: i64 = 1_000_000;
-                        seek(
-                            &player,
-                            &range,
-                            (control.doubleValue() * SCALE as f64).round() as i64,
-                            SCALE,
-                        );
-                    }
-                },
-                mtm,
-            );
-            column_append(&bar, &progress);
-            Some(Transport {
-                range,
-                progress,
-                elapsed,
-                duration,
-                play,
-                playing: None,
-            })
+        let info = ActionButton::symbol("info-outline-symbolic", &text("Info"), open, mtm);
+        let transport = height
+            .as_ref()
+            .map(|_| Playbar::new(player, info.view(), true, mtm));
+        if let Some(transport) = &transport {
+            column_append(&root, &transport.view);
         } else {
+            let row = row_stack(0.0, mtm);
             row.addArrangedSubview(&NSView::new(mtm));
-            None
-        };
-        row.addArrangedSubview(info.view());
-        column_append(&bar, &row);
-        column_append(
-            &root,
-            &inset(
-                &bar,
-                NSEdgeInsets {
-                    top: 0.0,
-                    left: 8.0,
-                    bottom: 4.0,
-                    right: 8.0,
-                },
-                mtm,
-            ),
-        );
+            row.addArrangedSubview(info.view());
+            column_append(&root, &row);
+        }
 
         Self {
             target,
@@ -286,6 +199,7 @@ impl Playback {
             spinner,
             height,
             transport,
+            range,
             renderer: None,
             video: None,
             failed: false,
@@ -314,35 +228,14 @@ impl Playback {
             return;
         }
         let snapshot = player_state::snapshot(player);
-        if let Some(transport) = &mut self.transport {
+        if let Some(transport) = &self.transport {
             let range = match model {
                 Preview::Waveform { range, .. } => Some(*range),
                 _ => playback_range(&project.borrow(), &self.target, snapshot.position),
             };
-            transport.range.set(range);
-            transport.progress.setEnabled(range.is_some());
-            transport.play.view().setEnabled(range.is_some());
-            let [start, end] = range.unwrap_or([Time::ZERO; 2]);
-            let duration = end.saturating_sub(start);
-            let elapsed = snapshot.position.clamp(start, end).saturating_sub(start);
-            transport
-                .progress
-                .setDoubleValue(time_ratio_f64(elapsed, duration));
-            update_time(&transport.elapsed, elapsed);
-            update_time(&transport.duration, duration);
-            if transport.playing.replace(snapshot.playing) != Some(snapshot.playing) {
-                let (icon, label) = if snapshot.playing {
-                    (toolbar::PAUSE_ICON, "Pause")
-                } else {
-                    (toolbar::PLAY_ICON, "Play")
-                };
-                let label = text(label);
-                transport.play.view().setImage(Some(&symbol(icon, &label)));
-                transport
-                    .play
-                    .view()
-                    .setToolTip(Some(&NSString::from_str(&label)));
-            }
+            self.range.set(range);
+            transport.set_range(range);
+            transport.sync();
         }
         let changed = self.previous.as_ref() != Some(model);
         if changed {
@@ -350,8 +243,18 @@ impl Playback {
         }
         if self.kind == ItemKind::Video {
             let size = project.borrow().canvas_size;
-            let height = self.root.bounds().size.width * f64::from(size.height)
+            let natural = self.root.bounds().size.width * f64::from(size.height)
                 / f64::from(size.width.max(1));
+            let height = self
+                .root
+                .enclosingScrollView()
+                .and_then(|scroll| {
+                    let transport = self.transport.as_ref()?;
+                    Some(natural.min(
+                        (scroll.contentSize().height - transport.view.frame().size.height).max(1.0),
+                    ))
+                })
+                .unwrap_or(natural);
             if let Some(constraint) = &self.height
                 && height > 0.0
                 && constraint.constant() != height
@@ -492,8 +395,13 @@ impl Playback {
                     .transpose()?;
             }
             if let Some(texture) = &video.texture {
+                let source = texture.texture().size();
+                let aspect = f64::from(source.width) / f64::from(source.height.max(1));
+                let width = size.width.min(size.height * aspect);
+                let height = width / aspect;
+                let margin = (size.width - width) / 2.0;
                 canvas.image_view_premultiplied(
-                    rect([0.0, 0.0, size.width as f32, size.height as f32]),
+                    rect([margin as f32, 0.0, (margin + width) as f32, height as f32]),
                     texture,
                     1.0,
                     ImageSampling::Trilinear,
@@ -533,22 +441,6 @@ impl Playback {
         }
         self.redraw = !renderer.present(&canvas, Color::default())?;
         Ok(())
-    }
-}
-
-fn time_label(mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-        NSFont::smallSystemFontSize(),
-        0.0,
-    )));
-    label
-}
-
-fn update_time(label: &NSTextField, time: Time) {
-    let text = NSString::from_str(&time_format::playback_time(time));
-    if label.stringValue() != text {
-        label.setStringValue(&text);
     }
 }
 

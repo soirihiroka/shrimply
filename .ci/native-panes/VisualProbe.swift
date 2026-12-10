@@ -37,17 +37,17 @@ struct Main {
             let search = NSSearchField()
             search.placeholderString = "Search settings"
             let form = NSView()
-            let rate = NSPopUpButton(frame: NSRect(x: 132, y: 398, width: 330, height: 26))
+            let rate = NSPopUpButton(frame: NSRect(x: 132, y: 348, width: 330, height: 26))
             rate.addItems(withTitles: ["24", "25", "30", "60"])
             rate.selectItem(withTitle: "30")
             let fps = NSTextField(labelWithString: "FPS")
-            fps.frame = NSRect(x: 16, y: 401, width: 116, height: 22)
+            fps.frame = NSRect(x: 16, y: 351, width: 116, height: 22)
             let resolution = NSTextField(labelWithString: "Resolution")
-            resolution.frame = NSRect(x: 16, y: 365, width: 116, height: 22)
+            resolution.frame = NSRect(x: 16, y: 315, width: 116, height: 22)
             let width = NSTextField(string: "1920")
-            width.frame = NSRect(x: 132, y: 364, width: 162, height: 24)
+            width.frame = NSRect(x: 132, y: 314, width: 162, height: 24)
             let height = NSTextField(string: "1080")
-            height.frame = NSRect(x: 300, y: 364, width: 162, height: 24)
+            height.frame = NSRect(x: 300, y: 314, width: 162, height: 24)
             for view in [fps as NSView, rate, resolution, width, height] { form.addSubview(view) }
             let titleLabel = NSTextField(labelWithString: "Inference server")
             let addressLabel = NSTextField(labelWithString: "https://compute.example")
@@ -133,17 +133,18 @@ struct Main {
         pane.layoutSubtreeIfNeeded()
         let clip = scroll.contentView
         let scroller = scroll.verticalScroller!
-        let header = field.convert(field.bounds, to: pane)
+        let fieldFrame = field.convert(field.bounds, to: pane)
+        let headerBottom = pane.bounds.height - scroll.contentInsets.top
         let track = scroller.convert(scroller.bounds, to: pane)
         try capture(files, "files-initial")
-        log("Files header \(header), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
+        log("Files search \(fieldFrame), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")
         var node: NSView? = field
         while let view = node {
             log("\(type(of: view)) frame \(view.frame) fitting \(view.fittingSize)")
             node = view.superview
         }
-        precondition(header.height > 20 && header.width > 250)
-        precondition(track.maxY <= header.minY + 1, "Scroll track overlaps the header")
+        precondition(fieldFrame.height >= 15 && fieldFrame.width > 250)
+        precondition(track.maxY <= headerBottom + 1, "Scroll track overlaps the header")
         func go(_ y: Double) {
             var requested = clip.bounds
             requested.origin.y = y

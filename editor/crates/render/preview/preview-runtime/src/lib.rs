@@ -45,11 +45,7 @@ pub mod timeline {
 }
 
 pub fn playback_time_label(position: Time, duration: Time) -> String {
-    format!(
-        "{} / {}",
-        time_format::playback_time(position),
-        time_format::playback_time(duration)
-    )
+    time_format::playback_readout(position, duration, false)
 }
 
 pub use shrimply_preview_interaction_nori::controller;

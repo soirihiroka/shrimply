@@ -4,11 +4,12 @@ use shrimply_components_gtk::tr;
 use shrimply_components_gtk::ui::I18nFileFilterExt;
 use shrimply_components_gtk::ui::I18nMenuExt;
 use shrimply_components_gtk::ui::I18nWidgetExt;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 mod fullscreen;
 mod inspect;
-pub use inspect::{ClipTransport, inspect_video};
+pub use inspect::inspect_video;
+pub use transport::Playbar;
 mod paint_toolbar;
 mod preview_surface;
 mod rail;
@@ -58,8 +59,6 @@ use gtk::{gdk, gio, glib};
 use shrimply_components_gtk::ui::ActivityIndicator;
 use shrimply_paint_edit_nori::{PAINT_PREVIEW_STATE, PaintPreviewState};
 use shrimply_playback_performance as playback_performance;
-
-use shrimply_preview_provider_nori::playback::STEP_REPEAT_TICK;
 
 pub fn new(
     project: Rc<RefCell<Project>>,
@@ -157,13 +156,6 @@ fn player(
     );
 
     let duration = project.borrow().duration();
-    let progress_scale = transport::seek_scale();
-
-    let step_back_button = gtk::Button::from_icon_name(preview_toolbar::STEP_BACK_ICON);
-    step_back_button.set_tooltip_i18n("Step back one frame");
-    let play_button = transport::play_button(&player_state, None);
-    let step_forward_button = gtk::Button::from_icon_name(preview_toolbar::STEP_FORWARD_ICON);
-    step_forward_button.set_tooltip_i18n("Step forward one frame");
     let fullscreen_button = gtk::Button::from_icon_name(preview_toolbar::FULLSCREEN_ICON);
     fullscreen_button.set_tooltip_i18n("Fullscreen preview");
     fullscreen_button.set_visible(!read_only);
@@ -183,14 +175,7 @@ fn player(
             button.set_active(snapshot.preview_guides_visible);
         }
     });
-    step_back_button.add_css_class("flat");
-    step_forward_button.add_css_class("flat");
     fullscreen_button.add_css_class("flat");
-    let time_label = gtk::Label::builder()
-        .halign(gtk::Align::Start)
-        .width_chars(34)
-        .build();
-    time_label.add_css_class("monospace");
     let (playback_speed, playback_speed_label) =
         rail::readout(tr!("x1").as_ref(), rail::LAYOUT.slot_size);
     rail::slot(&playback_speed);
@@ -206,14 +191,8 @@ fn player(
     frame_rate_button.set_tooltip_i18n("Performance");
     frame_rate_button.set_child(Some(&frame_rate));
 
-    let playbar_controls = transport::controls(
-        &[&step_back_button, &play_button, &step_forward_button],
-        &progress_scale,
-        &time_label,
-        &fullscreen_button,
-    );
+    let playbar_controls = Playbar::new(&player_state, &fullscreen_button, false).widget;
     playbar_controls.set_valign(gtk::Align::Start);
-    playbar_controls.set_vexpand(false);
     let layout = rail::LAYOUT;
     let left_bar = gtk::Box::new(gtk::Orientation::Vertical, layout.spacing);
     left_bar.set_width_request(layout.width);
@@ -314,27 +293,14 @@ fn player(
 
     player_state::set_duration(&player_state, duration);
 
-    let playbar_seek = transport::PlaybarSeek::attach(&progress_scale, &player_state, None);
-    update_controls(
-        &time_label,
-        &playback_speed_label,
-        &progress_scale,
-        &playbar_seek,
-        &player_state,
-    );
-
-    attach_frame_pump(
-        PreviewFramePumpWidgets {
-            preview_area: preview_area.clone(),
-            video_surface: video_surface.clone(),
-            loading_indicator,
-            frame_rate_label: frame_rate_label.clone(),
-            playbar_seek: playbar_seek.clone(),
-            ocr_button,
-            ocr_indicator,
-        },
-        player_state.clone(),
-    );
+    attach_frame_pump(PreviewFramePumpWidgets {
+        preview_area: preview_area.clone(),
+        video_surface: video_surface.clone(),
+        loading_indicator,
+        frame_rate_label: frame_rate_label.clone(),
+        ocr_button,
+        ocr_indicator,
+    });
 
     let caption_surface = video_surface.widget().downgrade();
     player_state::connect_named(&player_state, "video player caption render", move |event| {
@@ -346,24 +312,27 @@ fn player(
         }
     });
 
-    let controls_state = Rc::downgrade(&player_state);
-    let controls_time_label = time_label.downgrade();
-    let controls_playback_speed_label = playback_speed_label.downgrade();
-    let controls_progress_scale = progress_scale.downgrade();
-    player_state::connect_named(&player_state, "video player controls update", move |_| {
-        let (Some(player), Some(time), Some(speed), Some(scale)) = (
-            controls_state.upgrade(),
-            controls_time_label.upgrade(),
-            controls_playback_speed_label.upgrade(),
-            controls_progress_scale.upgrade(),
-        ) else {
-            return;
-        };
-        update_controls(&time, &speed, &scale, &playbar_seek, &player);
-    });
+    let speed = playback_speed_label.downgrade();
+    let state = Rc::downgrade(&player_state);
+    let sync_speed = move || {
+        if let (Some(speed), Some(state)) = (speed.upgrade(), state.upgrade()) {
+            let label = crate::playback_speed_label(player_state::snapshot(&state).playback_speed);
+            speed.set_label(&label);
+            speed.set_tooltip_text(Some(&shrimply_components_gtk::i18n::text_args(
+                "Playback speed %{speed}",
+                &[("speed", label)],
+            )));
+        }
+    };
+    sync_speed();
+    let alive = playback_speed_label.downgrade();
+    player_state::connect_while_alive_named(
+        &player_state,
+        "preview speed",
+        move || alive.upgrade().is_some(),
+        move |_| sync_speed(),
+    );
 
-    attach_step_button(&step_back_button, player_state.clone(), -1);
-    attach_step_button(&step_forward_button, player_state.clone(), 1);
     if let Some(scopes) = scopes {
         fullscreen::attach(
             fullscreen::Widgets {
@@ -416,23 +385,20 @@ struct PreviewFramePumpWidgets {
     video_surface: PreviewController,
     loading_indicator: ActivityIndicator,
     frame_rate_label: gtk::Label,
-    playbar_seek: Rc<transport::PlaybarSeek>,
     ocr_button: gtk::ToggleButton,
     ocr_indicator: ActivityIndicator,
 }
 
-fn attach_frame_pump(widgets: PreviewFramePumpWidgets, player_state: SharedPlayerState) {
+fn attach_frame_pump(widgets: PreviewFramePumpWidgets) {
     let PreviewFramePumpWidgets {
         preview_area,
         video_surface,
         loading_indicator,
         frame_rate_label,
-        playbar_seek,
         ocr_button,
         ocr_indicator,
     } = widgets;
     preview_area.add_tick_callback(move |_, _| {
-        playbar_seek.flush(&player_state);
         let update = video_surface.poll_media();
         if !update.running {
             return glib::ControlFlow::Break;
@@ -708,63 +674,4 @@ fn preview_popover(area: &gtk::GLArea, menu: &gio::Menu, x: f64, y: f64) -> gtk:
 fn show_preview_error(area: &gtk::GLArea, heading: &str, body: &str) {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));
     dialog.present(area.root().and_downcast::<gtk::Window>().as_ref());
-}
-
-fn update_controls(
-    time_label: &gtk::Label,
-    playback_speed_label: &gtk::Label,
-    progress_scale: &gtk::Scale,
-    playbar_seek: &transport::PlaybarSeek,
-    player_state: &SharedPlayerState,
-) {
-    let snapshot = player_state::snapshot(player_state);
-    time_label.set_label(&playback_time_label(snapshot.position, snapshot.duration));
-    let playback_speed_text = crate::playback_speed_label(snapshot.playback_speed);
-    playback_speed_label.set_label(&playback_speed_text);
-    playback_speed_label.set_tooltip_text(Some(&shrimply_components_gtk::i18n::text_args(
-        "Playback speed %{speed}",
-        &[("speed", playback_speed_text)],
-    )));
-
-    playbar_seek.sync(progress_scale, snapshot);
-}
-
-fn attach_step_button(button: &gtk::Button, player_state: SharedPlayerState, delta: i32) {
-    let press_generation = Rc::new(Cell::new(0u64));
-    let click = gtk::GestureClick::new();
-    click.set_button(1);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
-
-    let pressed_state = player_state.clone();
-    let pressed_generation = press_generation.clone();
-    click.connect_pressed(move |_, _, _, _| {
-        let generation = pressed_generation.get().wrapping_add(1);
-        pressed_generation.set(generation);
-        player_state::set_playing(&pressed_state, false);
-        player_state::step_frames(&pressed_state, delta);
-
-        let repeat_state = pressed_state.clone();
-        let repeat_generation = pressed_generation.clone();
-        glib::timeout_add_local(STEP_REPEAT_TICK, move || {
-            if repeat_generation.get() != generation {
-                return glib::ControlFlow::Break;
-            }
-
-            player_state::set_playing(&repeat_state, false);
-            player_state::step_frames(&repeat_state, delta);
-            glib::ControlFlow::Continue
-        });
-    });
-
-    let released_generation = press_generation.clone();
-    click.connect_released(move |_, _, _, _| {
-        released_generation.set(released_generation.get().wrapping_add(1));
-    });
-
-    let cancelled_generation = press_generation.clone();
-    click.connect_cancel(move |_, _| {
-        cancelled_generation.set(cancelled_generation.get().wrapping_add(1));
-    });
-
-    button.add_controller(click);
 }

@@ -590,10 +590,18 @@ impl OfflineAudioRenderer {
         start: Time,
         duration: Time,
     ) -> Result<Vec<f32>, String> {
-        let timeline_start = self.cached_item.as_ref().unwrap_or(item).start
+        let timeline_start = self
+            .cached_item
+            .as_ref()
+            .unwrap_or(item)
+            .start
             .saturating_add(start)
             .as_sample_frame(self.sample_rate);
-        self.render_frames(item, timeline_start, duration.as_sample_frame(self.sample_rate) as usize)
+        self.render_frames(
+            item,
+            timeline_start,
+            duration.as_sample_frame(self.sample_rate) as usize,
+        )
     }
 
     pub(crate) fn render_frames(
@@ -603,7 +611,8 @@ impl OfflineAudioRenderer {
         count: usize,
     ) -> Result<Vec<f32>, String> {
         let item = self.cached_item.as_ref().unwrap_or(item);
-        self.session.render_processed_item_frames(item, timeline_start, count)
+        self.session
+            .render_processed_item_frames(item, timeline_start, count)
     }
 }
 

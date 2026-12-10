@@ -9,7 +9,7 @@ use shrimply_components_gtk::{tr, ui::I18nWidgetExt};
 use shrimply_inspector_core::preview::{
     Preview, capture_target, media_kind, playback_range, waveform_bars,
 };
-use shrimply_preview_gtk::{ClipTransport, inspect_video};
+use shrimply_preview_gtk::{Playbar, inspect_video};
 use shrimply_project_document::project::{ItemKind, Time};
 
 use crate::{InspectorContext, player_state, properties};
@@ -17,7 +17,7 @@ use crate::{InspectorContext, player_state, properties};
 pub(super) struct Page {
     pub root: gtk::Box,
     audio_frame: Option<gtk::Overlay>,
-    player: Option<ClipTransport>,
+    player: Option<Playbar>,
     audio: Option<Waveform>,
     status: gtk::Stack,
     spinner: adw::Spinner,
@@ -31,7 +31,7 @@ impl Page {
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::Start)
             .build();
-        let info = gtk::Button::from_icon_name("dialog-information-symbolic");
+        let info = gtk::Button::from_icon_name("info-outline-symbolic");
         info.add_css_class("flat");
         info.set_tooltip_i18n("Info");
         let properties_context = context.clone();
@@ -41,7 +41,7 @@ impl Page {
 
         let kind = media_kind(&context.list_target).expect("Inspect has a media kind");
         let player = matches!(kind, ItemKind::Audio | ItemKind::Video)
-            .then(|| ClipTransport::new(&context.player_state, &info));
+            .then(|| Playbar::new(&context.player_state, &info, true));
         let audio = (kind == ItemKind::Audio).then(|| Waveform::new(&context.player_state));
 
         let spinner = adw::Spinner::new();

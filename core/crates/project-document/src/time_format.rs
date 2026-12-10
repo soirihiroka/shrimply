@@ -34,6 +34,24 @@ pub fn playback_time(time: Time) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{subsecond:02}")
 }
 
+pub fn playback_readout(position: Time, duration: Time, compact: bool) -> String {
+    let format_time = |time: Time| {
+        if !compact {
+            return playback_time(time);
+        }
+        let seconds = time.as_sample_frame(1);
+        let hours = seconds / 3600;
+        let minutes = seconds / 60 % 60;
+        let seconds = seconds % 60;
+        if duration >= Time::from_seconds(3600) {
+            format!("{hours:02}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{minutes:02}:{seconds:02}")
+        }
+    };
+    format!("{} / {}", format_time(position), format_time(duration))
+}
+
 pub fn playback_speed_suffix(playback_speed: Fraction) -> String {
     let playback_speed = playback_speed_or_default(playback_speed);
     if fraction_numerator(playback_speed) == 1 && fraction_denominator(playback_speed) == 1 {
