@@ -1552,6 +1552,8 @@ impl Tabs {
                 mtm,
             )
         };
+        selector.setSegmentStyle(objc2_app_kit::NSSegmentStyle::Rounded);
+        selector.setSegmentDistribution(objc2_app_kit::NSSegmentDistribution::FillEqually);
         selector.setSelectedSegment(selected as isize);
         for (index, page) in pages.iter().enumerate() {
             if let Some(icon) = &page.symbol {

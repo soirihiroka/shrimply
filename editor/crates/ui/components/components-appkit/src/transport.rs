@@ -245,7 +245,7 @@ impl Playbar {
                 },
                 mtm,
             );
-            let button = Retained::from(button.view());
+            let button = Retained::<NSButton>::from(button.view());
             let interval = toolbar::STEP_REPEAT_TICK.as_secs_f32();
             button.setContinuous(true);
             button.setPeriodicDelay_interval(interval, interval);

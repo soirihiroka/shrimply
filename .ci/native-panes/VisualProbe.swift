@@ -106,6 +106,15 @@ struct Main {
             log("Info group at \(width) frame \(group.frame)")
             try capture(info, "grouped-info-\(Int(width))")
         }
+        let segments = NSSegmentedControl(labels: ["Effect", "Inspect"], trackingMode: .selectOne, target: nil, action: nil)
+        segments.segmentStyle = .rounded
+        segments.segmentDistribution = .fillEqually
+        segments.selectedSegment = 0
+        segments.frame = NSRect(x: 18, y: 38, width: info.contentView!.bounds.width - 36, height: 28)
+        info.contentView!.addSubview(segments)
+        segments.selectedSegment = 1
+        precondition(segments.isSelected(forSegment: 1) && !segments.isSelected(forSegment: 0))
+        try capture(info, "native-segments")
         let files = makeWindow(.editor, title: "Files", size: NSSize(width: 420, height: 460), minimum: .zero)
         let scroll = NSScrollView()
         scroll.drawsBackground = false
