@@ -16,7 +16,6 @@ mod scopes;
 pub mod settings;
 mod shortcuts;
 mod timeline;
-mod transport;
 mod trust;
 
 use objc2::rc::Retained;
@@ -35,7 +34,6 @@ use objc2_foundation::{
 };
 use shrimply_cross_ui_core::editor::{EditorSession, ProjectLoader};
 use shrimply_editor_state::player_state;
-use shrimply_preview_render_core::playback::toolbar;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -354,23 +352,11 @@ define_class!(
             shrimply_process_reporting::diagnostics::count(if player.playing { "Callback / playing" } else { "Callback / paused" });
             self.tick_fullscreen(player.playing);
             let previous = self.ivars().playback_display.replace(Some(player));
-            if previous.is_none_or(|old| old.position != player.position || old.duration != player.duration) {
-                layout.progress.setDoubleValue(panko_core::time_ratio_f64(player.position, player.duration));
-                let time = NSString::from_str(&format!("{} / {}", shrimply_project_document::time_format::playback_time(player.position), shrimply_project_document::time_format::playback_time(player.duration)));
-                if layout.time.stringValue() != time {
-                    layout.time.setStringValue(&time);
-                    layout.playbar.setNeedsLayout(true);
-                }
-            }
+            layout.playbar.sync();
             if previous.is_none_or(|old| old.playback_speed != player.playback_speed) {
                 let speed = shrimply_preview_provider_nori::playback::playback_speed_label(player.playback_speed);
                 layout.speed.setStringValue(&NSString::from_str(&speed));
                 layout.speed.setToolTip(Some(&NSString::from_str(&format!("Playback speed {speed}"))));
-            }
-            if previous.is_none_or(|old| old.playing != player.playing) {
-                let (icon, label) = if player.playing { (toolbar::PAUSE_ICON, "Pause") } else { (toolbar::PLAY_ICON, "Play") };
-                layout.play.setToolTip(Some(&NSString::from_str(label)));
-                layout.play.setImage(Some(&layout::symbol(icon, label)));
             }
             let [preview, ..] = &layout.canvases;
             let rendered = layout.canvases.iter().map(|canvas| canvas.render())
@@ -384,28 +370,6 @@ define_class!(
                     }
                 }
             }
-        }
-
-        #[unsafe(method(togglePlayback:))]
-        fn toggle_playback(&self, _sender: &NSObject) {
-            player_state::toggle_playing(&self.ivars().session.get().expect("project loaded").player_state);
-        }
-
-        #[unsafe(method(stepBackward:))]
-        fn step_backward(&self, _sender: &NSObject) { self.step(false); }
-
-        #[unsafe(method(stepForward:))]
-        fn step_forward(&self, _sender: &NSObject) { self.step(true); }
-
-        #[unsafe(method(seek:))]
-        fn seek(&self, sender: &objc2_app_kit::NSSlider) {
-            let session = self.ivars().session.get().expect("project loaded");
-            let scrubbing = NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|event| {
-                matches!(event.r#type(), objc2_app_kit::NSEventType::LeftMouseDown | objc2_app_kit::NSEventType::LeftMouseDragged)
-            });
-            player_state::set_scrubbing(&session.player_state, scrubbing);
-            let player = player_state::snapshot(&session.player_state);
-            player_state::seek_time(&session.player_state, player.duration.scaled(panko_core::fraction_from_f64(sender.doubleValue())));
         }
 
         #[unsafe(method(activateProjectMenu:))]
@@ -641,12 +605,6 @@ fn text_undo_manager(
 impl Editor {
     fn show_error(&self, error: &str) {
         error_alert::show(self.mtm(), error);
-    }
-
-    fn step(&self, forward: bool) {
-        let session = self.ivars().session.get().expect("project loaded");
-        player_state::set_playing(&session.player_state, false);
-        player_state::step_frames(&session.player_state, if forward { 1 } else { -1 });
     }
 
     fn update_editor_layout(

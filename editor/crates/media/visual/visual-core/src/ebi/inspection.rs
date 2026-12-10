@@ -53,7 +53,7 @@ impl FrameSources {
         let Some((address, tree)) = &mut self.element_tree else {
             return;
         };
-        if address != layer
+        if &*address != layer
             && address
                 .sequence_path()
                 .strip_prefix(layer.sequence_path())

@@ -72,14 +72,14 @@ impl ScrollingColumn {
     }
 
     pub fn position(&self) -> f64 {
-        self.scroll.contentView().bounds().origin.y
+        (self.scroll.contentView().bounds().origin.y + self.scroll.contentInsets().top).max(0.0)
     }
 
     pub fn set_position(&self, position: f64) {
         self.scroll.layoutSubtreeIfNeeded();
         let clip = self.scroll.contentView();
         let mut bounds = clip.bounds();
-        bounds.origin.y = position;
+        bounds.origin.y = position - self.scroll.contentInsets().top;
         clip.scrollToPoint(clip.constrainBoundsRect(bounds).origin);
         self.scroll.reflectScrolledClipView(&clip);
     }

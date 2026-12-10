@@ -6,13 +6,24 @@ use objc2_app_kit::{
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString,
 };
-use shrimply_components_appkit::{ReadOnlyField, Spinner, column_append_intrinsic, control_row, row_stack};
+use shrimply_components_appkit::{
+    ReadOnlyField, Spinner, column_append_intrinsic, control_row, row_stack,
+};
 use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorSection};
+use std::borrow::Cow;
 
 use crate::control;
 
 unsafe extern "C" {
     fn shrimply_info_group(rows: *const NSArray<NSArray<NSString>>) -> *mut NSView;
+}
+
+pub(super) fn value(control: &InspectorControl) -> Cow<'_, str> {
+    if control.value.is_empty() {
+        Cow::Owned(control.components.join(", "))
+    } else {
+        Cow::Borrowed(&control.value)
+    }
 }
 
 pub(super) fn group<'a>(
@@ -40,21 +51,34 @@ pub(super) fn append(
     context: &control::Context,
     mtm: MainThreadMarker,
 ) {
-    let visible: Vec<_> = section.controls.iter().filter(|control| control.visible).collect();
+    let visible: Vec<_> = section
+        .controls
+        .iter()
+        .filter(|control| control.visible)
+        .collect();
     let detail = |control: &InspectorControl| {
-        matches!(control.kind, ControlKind::ReadOnly | ControlKind::FileLocation)
+        matches!(
+            control.kind,
+            ControlKind::ReadOnly | ControlKind::FileLocation
+        )
     };
     for controls in visible.chunk_by(|a, b| detail(a) == detail(b)) {
         if detail(controls[0]) {
-            let entries: Vec<_> = controls.iter().map(|control| {
-                let value = if control.value.is_empty() {
-                    control.components.join(", ")
-                } else {
-                    control.value.clone()
-                };
-                (control.label.as_str(), value, control.kind == ControlKind::FileLocation)
-            }).collect();
-            let group = group(entries.iter().map(|(label, value, file)| (*label, value.as_str(), *file)));
+            let entries: Vec<_> = controls
+                .iter()
+                .map(|control| {
+                    (
+                        control.label.as_str(),
+                        value(control),
+                        control.kind == ControlKind::FileLocation,
+                    )
+                })
+                .collect();
+            let group = group(
+                entries
+                    .iter()
+                    .map(|(label, value, file)| (*label, value.as_ref(), *file)),
+            );
             column_append_intrinsic(column, &group);
         } else {
             for control in controls {

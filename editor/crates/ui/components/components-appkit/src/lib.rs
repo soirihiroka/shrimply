@@ -19,6 +19,7 @@ pub use scoped_url::{ScopedUrl, pasteboard_file_urls};
 mod scrolling;
 mod spinner;
 mod text_input;
+pub mod transport;
 
 pub use action::{attach as attach_control, attach_menu};
 pub use color_picker::{ColorPicker, ColorPickerBuilder};

@@ -22,7 +22,8 @@ private final class LauncherProjectScroll: NSScrollView {
         if event.phase.contains(.began) { pull = 0 }
         if event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty,
            event.phase.contains(.began) || event.phase.contains(.changed) {
-            if let documentView, documentVisibleRect.minY <= documentView.bounds.minY,
+            if let documentView,
+               documentVisibleRect.minY <= documentView.bounds.minY - contentInsets.top,
                abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
                 pull = max(0, pull + event.scrollingDeltaY)
             } else {

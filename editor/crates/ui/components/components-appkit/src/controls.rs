@@ -1430,35 +1430,6 @@ impl ReadOnlyField {
         Self { root }
     }
 
-    pub fn row(
-        label: &str,
-        value: &str,
-        label_width: f64,
-        mtm: MainThreadMarker,
-    ) -> Retained<NSView> {
-        let row = row_stack(
-            f64::from(shrimply_components_core::layout::CONTROL_ROW_GAP),
-            mtm,
-        );
-        row.setAlignment(NSLayoutAttribute::FirstBaseline);
-        let label = control_label(label, mtm);
-        label.setContentCompressionResistancePriority_forOrientation(
-            NSLayoutPriorityDefaultLow,
-            NSLayoutConstraintOrientation::Horizontal,
-        );
-        row.addArrangedSubview(&label);
-        row.addArrangedSubview(&Self::text(value, false, mtm));
-
-        let preferred = label.widthAnchor().constraintEqualToConstant(label_width);
-        preferred.setPriority(objc2_app_kit::NSLayoutPriorityDefaultHigh);
-        preferred.setActive(true);
-        label
-            .widthAnchor()
-            .constraintLessThanOrEqualToAnchor_multiplier(&row.widthAnchor(), 0.45)
-            .setActive(true);
-        row.into_super()
-    }
-
     fn text(value: &str, right_aligned: bool, mtm: MainThreadMarker) -> Retained<NSTextField> {
         let field = NSTextField::labelWithString(&NSString::from_str(value), mtm);
         field.setSelectable(true);
