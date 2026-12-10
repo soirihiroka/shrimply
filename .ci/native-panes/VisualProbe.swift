@@ -134,7 +134,7 @@ struct Main {
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add to Media Bin")!, target: nil, action: nil)
         add.widthAnchor.constraint(equalToConstant: 28).isActive = true
         add.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let pane = Unmanaged<NSView>.fromOpaque(makeSearchPane(pointer(scroll), pointer(field), pointer(add))).takeRetainedValue()
+        let pane = SearchPane(scroll: scroll, search: field, add: add)
         files.contentView = pane
         files.center()
         files.makeKeyAndOrderFront(nil)
@@ -179,6 +179,36 @@ struct Main {
         log("Bottom endpoint \(scroll.documentVisibleRect), scroller value \(scroller.doubleValue)")
         precondition(scroller.doubleValue > 0.99)
         precondition(abs(scroll.documentVisibleRect.maxY - rows.bounds.maxY) <= 1, "The range must finish after the final file")
+
+        let mediaScroll = NSScrollView()
+        mediaScroll.documentView = FileRows(frame: NSRect(x: 0, y: 0, width: 400, height: 650))
+        let mediaSearch = NSSearchField()
+        mediaSearch.placeholderString = "Find media"
+        let mediaAdd = NSButton(title: "Add", target: nil, action: nil)
+        let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaTabs(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd), pointer("Files" as NSString))).takeRetainedValue()
+        files.contentView = mediaPane
+        wait()
+        try capture(files, "files-tab-browse")
+        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(!mediaAdd.isHiddenOrHasHiddenAncestor)
+        func descendants(_ root: NSView) -> [NSView] {
+            [root] + root.subviews.flatMap(descendants)
+        }
+        log("Media tabs descendants: \(descendants(mediaPane).map { type(of: $0) })")
+        if let nativeTab = descendants(mediaPane).compactMap({ $0 as? NSTabView }).first {
+            precondition(nativeTab.numberOfTabViewItems == 2)
+            nativeTab.selectTabViewItem(at: 1)
+            wait()
+            precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
+            precondition(mediaScroll.window === files)
+            try capture(files, "files-tab-search")
+            nativeTab.selectTabViewItem(at: 0)
+            wait()
+            precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
+            precondition(mediaScroll.window === files)
+        } else {
+            preconditionFailure("Find the native presentation of the SwiftUI tabs")
+        }
 
         let launcher = LauncherProbe()
         installLauncherMainMenu(pointer(launcher))

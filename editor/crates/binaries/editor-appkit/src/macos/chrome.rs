@@ -38,7 +38,6 @@ unsafe extern "C" {
     fn shrimply_search_pane(
         scroll: *const NSScrollView,
         search: *const NSSearchField,
-        add: *const NSButton,
     ) -> *mut NSView;
     fn shrimply_settings_list_controls(
         owner: *const AnyObject,
@@ -108,7 +107,7 @@ pub fn install_launcher_main_menu(owner: &AnyObject) {
 }
 
 pub fn launcher_search_pane(scroll: &NSScrollView, search: &NSSearchField) -> Retained<NSView> {
-    unsafe { Retained::from_raw(shrimply_search_pane(scroll, search, std::ptr::null())) }
+    unsafe { Retained::from_raw(shrimply_search_pane(scroll, search)) }
         .expect("create native launcher Search pane")
 }
 

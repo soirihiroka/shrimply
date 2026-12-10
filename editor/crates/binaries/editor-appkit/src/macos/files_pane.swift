@@ -7,6 +7,7 @@ final class SearchPane: NSView {
     private let list = NSView()
     private let fade = CAGradientLayer()
     private let fadeHeight: CGFloat
+    private let searchControl: NSView
 
     init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
         search.controlSize = .large
@@ -51,11 +52,13 @@ final class SearchPane: NSView {
         let toolbar = NSStackView(views: [searchControl] + (add.map { [$0] } ?? []))
         toolbar.distribution = .fill
         toolbar.alignment = .centerY
+        toolbar.detachesHiddenViews = false
         toolbar.spacing = 6
         toolbar.edgeInsets = NSEdgeInsets(top: 8, left: 6, bottom: 0, right: 6)
         let headerHeight = toolbar.fittingSize.height
         // Let the transition reach just past the capsule's lower edge.
         fadeHeight = headerHeight + (headerHeight - toolbar.edgeInsets.top) / 2
+        self.searchControl = searchControl
         super.init(frame: .zero)
 
         // AppKit starts the document and its scroller below the header. The clip
@@ -94,6 +97,10 @@ final class SearchPane: NSView {
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
 
+    func showSearch(_ show: Bool) {
+        searchControl.isHidden = !show
+    }
+
     override func layout() {
         super.layout()
         guard bounds.height > 0 else { return }
@@ -106,12 +113,87 @@ final class SearchPane: NSView {
 }
 
 @MainActor
+private struct MediaTabs: View {
+    private enum Destination: Hashable { case files, search }
+
+    private let pane: SearchPane
+    private let search: NSSearchField
+    private let filesLabel: String
+    @State private var destination: Destination
+
+    init(pane: SearchPane, search: NSSearchField, filesLabel: String) {
+        self.pane = pane
+        self.search = search
+        self.filesLabel = filesLabel
+        _destination = State(initialValue: search.stringValue.isEmpty ? .files : .search)
+    }
+
+    var body: some View {
+        TabView(selection: $destination) {
+            Tab(filesLabel, systemImage: "folder", value: .files) {
+                MediaTabMount(pane: pane, search: search, selected: destination == .files, searching: false)
+            }
+            Tab(value: .search, role: .search) {
+                MediaTabMount(pane: pane, search: search, selected: destination == .search, searching: true)
+            }
+        }
+        .onChange(of: destination) {
+            if destination == .files && !search.stringValue.isEmpty {
+                search.stringValue = ""
+                search.sendAction(search.action, to: search.target)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct MediaTabMount: NSViewRepresentable {
+    let pane: SearchPane
+    let search: NSSearchField
+    let selected: Bool
+    let searching: Bool
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ host: NSView, context: Context) {
+        // Both tabs use the same file list and its existing selection and drag targets.
+        guard selected, pane.superview !== host else { return }
+        pane.removeFromSuperview()
+        pane.frame = host.bounds
+        pane.autoresizingMask = [.width, .height]
+        pane.showSearch(searching)
+        host.addSubview(pane)
+        if searching {
+            Task { @MainActor in
+                guard pane.superview === host else { return }
+                host.window?.makeFirstResponder(search)
+            }
+        }
+    }
+}
+
+@MainActor
 @_cdecl("shrimply_search_pane")
 public func makeSearchPane(
-    _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer, _ addPointer: UnsafeRawPointer?
+    _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer
 ) -> UnsafeMutableRawPointer {
     let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
     let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
-    let add = addPointer.map { Unmanaged<NSButton>.fromOpaque($0).takeUnretainedValue() }
-    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add)).toOpaque()
+    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search)).toOpaque()
+}
+
+@MainActor
+@_cdecl("shrimply_media_tabs")
+public func makeMediaTabs(
+    _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer,
+    _ addPointer: UnsafeRawPointer, _ filesLabel: UnsafeRawPointer
+) -> UnsafeMutableRawPointer {
+    let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
+    let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
+    let add = Unmanaged<NSButton>.fromOpaque(addPointer).takeUnretainedValue()
+    let label = Unmanaged<NSString>.fromOpaque(filesLabel).takeUnretainedValue() as String
+    let pane = SearchPane(scroll: scroll, search: search, add: add)
+    let host = NSHostingView(rootView: MediaTabs(pane: pane, search: search, filesLabel: label))
+    host.sizingOptions = []
+    return Unmanaged.passRetained(host).toOpaque()
 }

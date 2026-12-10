@@ -22,7 +22,7 @@ mod tts;
 use objc2::ClassType;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSButton, NSScrollView, NSSearchField, NSStackView, NSView};
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets};
+use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
 use shrimply_components_appkit::{
     InspectorCard, ScrollingColumn, Switch, Tab, Tabs, ViewHost, column_append_intrinsic,
     column_stack, inset,
@@ -42,10 +42,11 @@ const CONTENT_INSET: f64 = 12.0;
 const CONTROL_SPACING: f64 = 8.0;
 
 unsafe extern "C" {
-    fn shrimply_search_pane(
+    fn shrimply_media_tabs(
         scroll: *const NSScrollView,
         search: *const NSSearchField,
         add: *const NSButton,
+        files_label: *const NSString,
     ) -> *mut NSView;
 }
 
@@ -595,10 +596,16 @@ impl State {
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
+        let label = NSString::from_str(&text("Files"));
         let pane = unsafe {
-            Retained::from_raw(shrimply_search_pane(scroll.view(), &*search, add.view()))
+            Retained::from_raw(shrimply_media_tabs(
+                scroll.view(),
+                &*search,
+                add.view(),
+                &*label,
+            ))
         }
-        .expect("create native Files pane");
+        .expect("create native Files and Search tabs");
         self.visible_scroll.replace(Some(scroll));
         column_append(&drop, &pane);
         drop.into_super().into_super()
