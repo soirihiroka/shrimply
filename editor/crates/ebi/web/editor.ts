@@ -1,5 +1,6 @@
 import { editorHeight, editorInset as inset, editorRowHeight as rowHeight } from "./playground-markup";
 import { editorPaint, type EditorGpu } from "./editor-paint";
+import { inlinePixelScale } from "./preview";
 const graphemes = new Intl.Segmenter();
 const isMac = navigator.platform.startsWith("Mac");
 const minDiagnosticWidth = 2;
@@ -501,7 +502,7 @@ export function connectEditor(canvas: HTMLCanvasElement, menu: HTMLElement, mode
     if (refreshFind && !findBar.hidden) showFind();
     const height = scroller.clientHeight;
     if (!height) return;
-    paint.begin(width, height, devicePixelRatio);
+    paint.begin(width, height, inlinePixelScale(width, height));
 
     const [anchor, cursor] = model.selection();
     const first = Math.min(anchor, cursor);

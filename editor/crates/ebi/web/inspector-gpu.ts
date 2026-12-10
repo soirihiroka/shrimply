@@ -1,4 +1,4 @@
-import { freePlayer, type Player } from "./preview";
+import { freePlayer, inlinePixelScale, type Player } from "./preview";
 
 type GpuDevice = {
   lost: Promise<unknown>;
@@ -112,9 +112,9 @@ export function inspectorTextLayer(
       }
 
       const viewport = canvas.getBoundingClientRect();
-      const ratio = devicePixelRatio;
-      const width = Math.round(viewport.width * ratio);
-      const height = Math.round(viewport.height * ratio);
+      const ratio = inlinePixelScale(viewport.width, viewport.height);
+      const width = Math.floor(viewport.width * ratio);
+      const height = Math.floor(viewport.height * ratio);
       if (width <= 0 || height <= 0) return;
       const range = document.createRange();
       const elements: HTMLElement[] = [];

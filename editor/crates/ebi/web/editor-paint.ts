@@ -70,8 +70,8 @@ export function editorPaint(canvas: HTMLCanvasElement, font: string, signal: Abo
 
   function begin(width: number, height: number, ratio: number) {
     scale = ratio;
-    const pixelWidth = Math.max(1, Math.round(width * scale));
-    const pixelHeight = Math.max(1, Math.round(height * scale));
+    const pixelWidth = Math.max(1, Math.floor(width * scale));
+    const pixelHeight = Math.max(1, Math.floor(height * scale));
     if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
     if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
     context.setTransform(scale, 0, 0, scale, 0, 0);

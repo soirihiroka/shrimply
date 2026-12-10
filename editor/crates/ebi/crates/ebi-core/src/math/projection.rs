@@ -12,7 +12,7 @@ use crate::{
 use imbl::{OrdMap, Vector};
 use panko::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 const NUM: Type = Type::Numeric(Unit::Number);
 const LEN: Type = Type::Numeric(Unit::Length);
@@ -484,12 +484,22 @@ impl Series {
         )
     }
 
-    pub fn input_type() -> Type {
+    fn record_types() -> (Type, BTreeMap<String, Type>) {
         let current = Self::ty();
-        let Type::Record(mut legacy) = current.clone() else {
+        let Type::Record(mut previous) = current.clone() else {
             unreachable!("3D series record")
         };
-        legacy.remove("opaque");
+        previous.remove("opaque");
+        (current, previous)
+    }
+
+    pub fn object_type() -> Type {
+        let (current, previous) = Self::record_types();
+        Type::Union(vec![current, Type::Record(previous)])
+    }
+
+    pub fn input_type() -> Type {
+        let (current, mut legacy) = Self::record_types();
         let programmable = legacy.clone();
         for field in ["vertex_shader", "fragment_shader", "generator", "model"] {
             legacy.remove(field);

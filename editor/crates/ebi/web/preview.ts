@@ -16,6 +16,12 @@ export type Player = {
 };
 
 export const defaultFrameRate = 60;
+const defaultPixelBudget = 1280 * 720;
+const minimumPixelBudget = 320 * 180;
+
+export function inlinePixelScale(width: number, height: number, budget = defaultPixelBudget) {
+  return Math.min(devicePixelRatio, Math.sqrt(budget / (width * height)));
+}
 
 export function describe(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -73,7 +79,7 @@ export function mountPreview(
   signal: AbortSignal,
 ) {
   const previewBox = panel.querySelector<HTMLElement>(".ebi-preview")!;
-  const canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
+  let canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
   const icon = playback.querySelector("path")!;
@@ -110,6 +116,8 @@ export function mountPreview(
   let dirtySize = true;
   let failed = false;
   let recovering = false;
+  let pixelBudget = defaultPixelBudget;
+  let attemptedPixels = canvas.width * canvas.height;
   let onScreen = false;
   let preparing = false;
   let disposed: Promise<void> | undefined;
@@ -160,6 +168,12 @@ export function mountPreview(
     return player;
   }
 
+  function backingSize() {
+    const { width, height } = canvas.getBoundingClientRect();
+    const scale = inlinePixelScale(width, height, pixelBudget);
+    return [Math.floor(width * scale), Math.floor(height * scale)] as const;
+  }
+
   let videoPending = false;
   function schedule() {
     if (!activeSignal.aborted && onScreen && requested && !failed && !frame && !drawing &&
@@ -205,10 +219,11 @@ export function mountPreview(
       const resizing = dirtySize;
       if (resizing) {
         dirtySize = false;
-        const rect = canvas.getBoundingClientRect();
-        const width = Math.round(rect.width * devicePixelRatio);
-        const height = Math.round(rect.height * devicePixelRatio);
-        if (width > 0 && height > 0) renderer.resize(width, height);
+        const [width, height] = backingSize();
+        if (width > 0 && height > 0) {
+          attemptedPixels = width * height;
+          renderer.resize(width, height);
+        }
       }
       seek = seekTime;
       seekTime = undefined;
@@ -264,13 +279,32 @@ export function mountPreview(
       videoPending = false;
       if (!renderer) player = undefined;
       if (activeSignal.aborted || requested !== evaluation) return;
-      if (renderer?.needs_recovery && !recovering) {
-        recovering = true;
-        seekTime ??= seek;
-        freePlayer(canvas, renderer);
+      if (renderer?.needs_recovery) {
         player = applied = undefined;
-        dirtySize = true;
-        return;
+        freePlayer(canvas, renderer);
+        const smallerBudget = Math.max(minimumPixelBudget, Math.floor(attemptedPixels / 4));
+        if (!recovering || smallerBudget < pixelBudget) {
+          recovering = true;
+          pixelBudget = Math.min(pixelBudget, smallerBudget);
+          seekTime ??= seek;
+          const [width, height] = backingSize();
+          // Recreate the canvas context as well as the device after a GPU failure.
+          const replacement = canvas.cloneNode(false) as HTMLCanvasElement;
+          observer.unobserve(canvas);
+          visibility.unobserve(canvas);
+          if (width > 0 && height > 0) {
+            replacement.width = width;
+            replacement.height = height;
+            attemptedPixels = width * height;
+          }
+          canvas.replaceWith(replacement);
+          canvas = replacement;
+          observer.observe(canvas);
+          visibility.observe(canvas);
+          dirtySize = true;
+          setStage("Restarting WebGPU…");
+          return;
+        }
       }
       failed = true;
       playback.hidden = timeline.hidden = true;
