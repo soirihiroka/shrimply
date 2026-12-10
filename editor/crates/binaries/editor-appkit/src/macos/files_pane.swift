@@ -82,8 +82,9 @@ final class SearchPane: NSView {
         toolbar.alignment = .centerY
         toolbar.detachesHiddenViews = true
         if let openButton, let add {
-            openButton.widthAnchor.constraint(equalTo: add.widthAnchor).isActive = true
-            openButton.heightAnchor.constraint(equalTo: add.heightAnchor).isActive = true
+            let size = add.fittingSize
+            openButton.widthAnchor.constraint(equalToConstant: size.width).isActive = true
+            openButton.heightAnchor.constraint(equalToConstant: size.height).isActive = true
         }
         toolbar.spacing = 6
         toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)

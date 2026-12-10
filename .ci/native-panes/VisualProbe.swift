@@ -230,7 +230,7 @@ struct Main {
         }
         precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
         precondition(!searchButton.isHidden && !mediaAdd.isHidden)
-        precondition(abs(searchButton.frame.maxX - mediaAdd.frame.minX) == 6)
+        precondition(abs(mediaAdd.frame.minX - searchButton.frame.maxX - 6) < 0.5)
         searchButton.performClick(nil)
         wait()
         precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
