@@ -237,8 +237,13 @@ impl TextEntry {
             }
             Movement::Character(direction) => {
                 let layout = text_layout_with_style(self.text(), &self.font, None);
-                let cursor = Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
-                let cursor = if direction < 0 { cursor.previous_visual(&layout.paragraph) } else { cursor.next_visual(&layout.paragraph) };
+                let cursor =
+                    Cursor::from_byte_index(&layout.paragraph, cursor, self.current.affinity);
+                let cursor = if direction < 0 {
+                    cursor.previous_visual(&layout.paragraph)
+                } else {
+                    cursor.next_visual(&layout.paragraph)
+                };
                 affinity = cursor.affinity();
                 cursor.index()
             }
@@ -312,7 +317,10 @@ impl TextEntry {
         let cursor = self.cursor_at(entry, position);
         let index = cursor.index();
         match self.gesture.clone() {
-            Some(SelectionGesture::Characters) => { self.current.cursor = index; self.current.affinity = cursor.affinity(); }
+            Some(SelectionGesture::Characters) => {
+                self.current.cursor = index;
+                self.current.affinity = cursor.affinity();
+            }
             Some(SelectionGesture::Word(start)) => {
                 let word = self.word_at(index);
                 if index < start.start {
@@ -342,10 +350,13 @@ impl TextEntry {
             return;
         }
         let layout = text_layout_with_style(self.text(), &self.font, None);
-        let caret =
-            Cursor::from_byte_index(&layout.paragraph, self.current.cursor, self.current.affinity)
-                .geometry(&layout.paragraph, 0.0)
-                .x0 as f32;
+        let caret = Cursor::from_byte_index(
+            &layout.paragraph,
+            self.current.cursor,
+            self.current.affinity,
+        )
+        .geometry(&layout.paragraph, 0.0)
+        .x0 as f32;
         // Keep the caret visible without jumping back to the start of an overlong line.
         self.offset = self
             .offset
@@ -370,7 +381,10 @@ impl TextEntry {
         if style.focused && !selection.is_empty() {
             let cursor =
                 |index, affinity| Cursor::from_byte_index(&layout.paragraph, index, affinity);
-            let selection = Selection::new(cursor(self.current.anchor, self.current.anchor_affinity), cursor(self.current.cursor, self.current.affinity));
+            let selection = Selection::new(
+                cursor(self.current.anchor, self.current.anchor_affinity),
+                cursor(self.current.cursor, self.current.affinity),
+            );
             for (region, _) in selection.geometry(&layout.paragraph) {
                 let selected = Rect::from_xywh(
                     origin.x + region.x0 as f32,

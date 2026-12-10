@@ -268,7 +268,13 @@ impl FontSpecimen {
             .chars()
             .find_map(|character| face.specimen_bitmap(character, size))
             .ok_or("This font has no visible specimen outlines or bitmap glyphs")?;
-        let ink = Rect::from_min_size(Vec2::ZERO, Vec2::new(glyph.width as f32 / glyph.ppem_x, glyph.height as f32 / glyph.ppem_y) * size);
+        let ink = Rect::from_min_size(
+            Vec2::ZERO,
+            Vec2::new(
+                glyph.width as f32 / glyph.ppem_x,
+                glyph.height as f32 / glyph.ppem_y,
+            ) * size,
+        );
         let bitmap = ika::portable_text::glyph_bitmap(glyph, color)?;
         Ok(Self {
             glyphs: SpecimenGlyphs::Raster(bitmap),

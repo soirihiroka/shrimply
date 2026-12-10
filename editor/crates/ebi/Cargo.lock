@@ -3566,10 +3566,20 @@ name = "nori"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "nori-theme",
  "panko",
  "panko-geometry",
  "panko-interpolation",
  "web-time",
+]
+
+[[package]]
+name = "nori-theme"
+version = "0.1.0"
+dependencies = [
+ "ika-fonts",
+ "panko",
+ "panko-interpolation",
 ]
 
 [[package]]
@@ -5288,6 +5298,7 @@ dependencies = [
 name = "shrimply-cross-ui-theme"
 version = "0.1.0"
 dependencies = [
+ "nori-theme",
  "panko",
 ]
 

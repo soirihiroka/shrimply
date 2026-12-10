@@ -167,7 +167,9 @@ impl Recording {
                 match command {
                     draw::Command::Draw(primitive) => {
                         if let Some(draw::Image::NativeVideo(video)) = &primitive.image
-                            && !frames.iter().any(|frame| frame.frame.id() == video.frame.id())
+                            && !frames
+                                .iter()
+                                .any(|frame| frame.frame.id() == video.frame.id())
                         {
                             frames.push(video);
                         }

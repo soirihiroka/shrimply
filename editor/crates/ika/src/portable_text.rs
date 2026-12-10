@@ -1,5 +1,8 @@
 //! GPU textures for Rust-decoded embedded font glyphs.
-use crate::{fonts::portable::{BitmapData, BitmapGlyph}, gpu::canvas::Bitmap};
+use crate::{
+    fonts::portable::{BitmapData, BitmapGlyph},
+    gpu::canvas::Bitmap,
+};
 use panko::Color;
 
 pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, String> {
@@ -11,13 +14,22 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
         }
         BitmapData::Bgra(bytes) => {
             let mut rgba = bytes.to_vec();
-            for pixel in rgba.as_chunks_mut::<4>().0 { pixel.swap(0, 2); }
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
             Bitmap::from_premultiplied(size, rgba)
         }
         BitmapData::Mask(mask) => {
-            let [r, g, b] = color.to_rgb_array().map(|value| (value * 255.0).round() as u8);
-            let alpha = mask.decode(size[0], size[1]).map_err(|error| format!("font bitmap: {error:?}"))?;
-            let rgba = alpha.into_iter().flat_map(|alpha| [r, g, b, alpha]).collect::<Vec<_>>();
+            let [r, g, b] = color
+                .to_rgb_array()
+                .map(|value| (value * 255.0).round() as u8);
+            let alpha = mask
+                .decode(size[0], size[1])
+                .map_err(|error| format!("font bitmap: {error:?}"))?;
+            let rgba = alpha
+                .into_iter()
+                .flat_map(|alpha| [r, g, b, alpha])
+                .collect::<Vec<_>>();
             Bitmap::new(size, rgba)
         }
     }

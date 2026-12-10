@@ -1,6 +1,9 @@
 //! Native colors are data; shared theme code retains all drawing semantics.
 use serde_json::Value;
-use shrimply_components_nori::{Color, theme::Style};
+use shrimply_components_nori::{
+    Color,
+    theme::{self, Style},
+};
 use shrimply_cross_ui_theme::PlatformPalette;
 
 const COLOR_ROLES: [&str; 10] = [
@@ -52,7 +55,7 @@ impl NativePalette {
 
     pub fn apply(self) {
         if let Some(style) = self.style {
-            style.activate(self.dark);
+            theme::activate(style, self.dark);
             return;
         }
         let [

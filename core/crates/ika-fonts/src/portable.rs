@@ -119,19 +119,45 @@ pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
 impl RasterGlyph<'_> {
     pub fn bitmap(&self) -> Option<(BitmapGlyph<'_>, f32)> {
         let face = FontRef::from_index(self.font.data.as_ref(), self.font.index).ok()?;
-        let bitmap = face.bitmap_strikes().glyph_for_size(Size::new(self.size), self.id.into())?;
-        Some((bitmap, self.size / f32::from(face.metrics(Size::unscaled(), skrifa::instance::LocationRef::default()).units_per_em)))
+        let bitmap = face
+            .bitmap_strikes()
+            .glyph_for_size(Size::new(self.size), self.id.into())?;
+        Some((
+            bitmap,
+            self.size
+                / f32::from(
+                    face.metrics(Size::unscaled(), skrifa::instance::LocationRef::default())
+                        .units_per_em,
+                ),
+        ))
     }
     pub fn fallback_outline(&self) -> Result<Vec<TextSegment>, String> {
-        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index).map_err(|error| error.to_string())?;
+        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index)
+            .map_err(|error| error.to_string())?;
         let outlines = face.outline_glyphs();
-        let mut pen = Pen { outline: Vec::new(), offset: self.position.map(f64::from), skew: 0.0, current: [0.; 2], bounds: [0.; 4] };
-        if let Some(outline) = outlines.get(self.id.into()).or_else(|| outlines.get(0u32.into())) {
-            outline.draw(DrawSettings::unhinted(Size::new(self.size), skrifa::instance::LocationRef::default()), &mut pen).map_err(|error| error.to_string())?;
+        let mut pen = Pen {
+            outline: Vec::new(),
+            offset: self.position.map(f64::from),
+            skew: 0.0,
+            current: [0.; 2],
+            bounds: [0.; 4],
+        };
+        if let Some(outline) = outlines
+            .get(self.id.into())
+            .or_else(|| outlines.get(0u32.into()))
+        {
+            outline
+                .draw(
+                    DrawSettings::unhinted(
+                        Size::new(self.size),
+                        skrifa::instance::LocationRef::default(),
+                    ),
+                    &mut pen,
+                )
+                .map_err(|error| error.to_string())?;
         }
         Ok(pen.outline)
     }
-
 }
 
 /// Visit styled glyphs in top-left layout coordinates and in painting order.
