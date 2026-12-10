@@ -7,19 +7,41 @@ final class SearchPane: NSView {
     private let list = NSView()
     private let fade = CAGradientLayer()
     private let fadeHeight: CGFloat
+    private let search: NSSearchField
     private let searchControl: NSView
+    private let openButton: NSButton?
+    private let spacer: NSView?
 
-    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil) {
+    init(scroll: NSScrollView, search: NSSearchField, add: NSButton? = nil, closeLabel: String? = nil) {
+        self.search = search
+        let openButton = add.map { _ in
+            NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: search.placeholderString)!, target: nil, action: nil)
+        }
+        self.openButton = openButton
+        let spacer = openButton.map { _ in NSView() }
+        self.spacer = spacer
+        let closeButton = closeLabel.map { label in
+            let button = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: label)!, target: nil, action: nil)
+            button.isBordered = false
+            button.toolTip = label
+            return button
+        }
         search.controlSize = .large
         let searchControl: NSView
         if #available(macOS 26.0, *) {
             let height = max(add?.fittingSize.height ?? 0, search.fittingSize.height)
-            let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
-            icon.contentTintColor = .secondaryLabelColor
-            icon.addGestureRecognizer(NSClickGestureRecognizer(target: search, action: #selector(NSTextField.selectText(_:))))
-            icon.setContentHuggingPriority(.required, for: .horizontal)
-            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let searchRow = NSStackView(views: [icon, search])
+            let leading: NSView
+            if let closeButton {
+                leading = closeButton
+            } else {
+                let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
+                icon.contentTintColor = .secondaryLabelColor
+                icon.addGestureRecognizer(NSClickGestureRecognizer(target: search, action: #selector(NSTextField.selectText(_:))))
+                leading = icon
+            }
+            leading.setContentHuggingPriority(.required, for: .horizontal)
+            leading.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let searchRow = NSStackView(views: [leading, search])
             searchRow.distribution = .fill
             searchRow.alignment = .centerY
             searchRow.spacing = 6
@@ -35,24 +57,34 @@ final class SearchPane: NSView {
             glass.sizingOptions = []
             glass.heightAnchor.constraint(equalToConstant: height).isActive = true
             searchControl = glass
+        } else if let closeButton {
+            let row = NSStackView(views: [closeButton, search])
+            row.distribution = .fill
+            row.alignment = .centerY
+            searchControl = row
         } else {
             searchControl = search
         }
-        if let add {
-            add.isBordered = true
+        for button in [openButton, add].compactMap({ $0 }) {
+            button.isBordered = true
             if #available(macOS 26.0, *) {
-                add.bezelStyle = .glass
-                add.borderShape = .capsule
+                button.bezelStyle = .glass
+                button.borderShape = .capsule
             } else {
-                add.bezelStyle = .push
+                button.bezelStyle = .push
             }
         }
         searchControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let toolbar = NSStackView(views: [searchControl] + (add.map { [$0] } ?? []))
+        let controls: [NSView?] = [spacer, searchControl, openButton, add]
+        let toolbar = NSStackView(views: controls.compactMap { $0 })
         toolbar.distribution = .fill
         toolbar.alignment = .centerY
-        toolbar.detachesHiddenViews = false
+        toolbar.detachesHiddenViews = true
+        if let openButton, let add {
+            openButton.widthAnchor.constraint(equalTo: add.widthAnchor).isActive = true
+            openButton.heightAnchor.constraint(equalTo: add.heightAnchor).isActive = true
+        }
         toolbar.spacing = 6
         toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
         let topInset: CGFloat = 8
@@ -62,6 +94,12 @@ final class SearchPane: NSView {
         fadeHeight = headerHeight + toolbarHeight / 2
         self.searchControl = searchControl
         super.init(frame: .zero)
+        openButton?.toolTip = search.placeholderString
+        openButton?.target = self
+        openButton?.action = #selector(openSearch)
+        closeButton?.target = self
+        closeButton?.action = #selector(closeSearch)
+        showSearch(openButton == nil || search.tag != 0)
 
         // AppKit starts the document and its scroller below the header. The clip
         // view still spans the pane so rows can scroll through the fading edge.
@@ -99,8 +137,26 @@ final class SearchPane: NSView {
 
     required init?(coder: NSCoder) { fatalError("SearchPane requires AppKit controls") }
 
-    func showSearch(_ show: Bool) {
+    private func showSearch(_ show: Bool) {
         searchControl.isHidden = !show
+        spacer?.isHidden = show
+        openButton?.isHidden = show
+    }
+
+    @objc private func openSearch() {
+        showSearch(true)
+        search.tag = 1
+        search.sendAction(search.action, to: search.target)
+        layoutSubtreeIfNeeded()
+        window?.makeFirstResponder(search)
+    }
+
+    @objc private func closeSearch() {
+        search.abortEditing()
+        search.stringValue = ""
+        search.tag = 0
+        search.sendAction(search.action, to: search.target)
+        showSearch(false)
     }
 
     override func layout() {
@@ -115,68 +171,6 @@ final class SearchPane: NSView {
 }
 
 @MainActor
-private struct MediaTabs: View {
-    private enum Destination: Hashable { case files, search }
-
-    private let pane: SearchPane
-    private let search: NSSearchField
-    private let filesLabel: String
-    @State private var destination: Destination
-
-    init(pane: SearchPane, search: NSSearchField, filesLabel: String) {
-        self.pane = pane
-        self.search = search
-        self.filesLabel = filesLabel
-        _destination = State(initialValue: search.tag == 0 ? .files : .search)
-        pane.showSearch(search.tag != 0)
-    }
-
-    var body: some View {
-        TabView(selection: $destination) {
-            Tab(filesLabel, systemImage: "folder", value: .files) {
-                MediaTabMount(pane: pane, selected: destination == .files)
-            }
-            Tab(value: .search, role: .search) {
-                MediaTabMount(pane: pane, selected: destination == .search)
-            }
-        }
-        .tabViewStyle(.grouped)
-        .onChange(of: destination, initial: true) {
-            let searching = destination == .search
-            search.tag = searching ? 1 : 0
-            if searching {
-                Task { @MainActor in
-                    guard search.tag != 0 else { return }
-                    pane.window?.makeFirstResponder(search)
-                }
-            } else {
-                search.abortEditing()
-                search.stringValue = ""
-            }
-            pane.showSearch(searching)
-            search.sendAction(search.action, to: search.target)
-        }
-    }
-}
-
-@MainActor
-private struct MediaTabMount: NSViewRepresentable {
-    let pane: SearchPane
-    let selected: Bool
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ host: NSView, context: Context) {
-        // Both tabs use the same file list and its existing selection and drag targets.
-        guard selected, pane.superview !== host else { return }
-        pane.removeFromSuperview()
-        pane.frame = host.bounds
-        pane.autoresizingMask = [.width, .height]
-        host.addSubview(pane)
-    }
-}
-
-@MainActor
 @_cdecl("shrimply_search_pane")
 public func makeSearchPane(
     _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer
@@ -187,17 +181,14 @@ public func makeSearchPane(
 }
 
 @MainActor
-@_cdecl("shrimply_media_tabs")
-public func makeMediaTabs(
+@_cdecl("shrimply_media_pane")
+public func makeMediaPane(
     _ scrollPointer: UnsafeRawPointer, _ searchPointer: UnsafeRawPointer,
-    _ addPointer: UnsafeRawPointer, _ filesLabel: UnsafeRawPointer
+    _ addPointer: UnsafeRawPointer, _ closeLabel: UnsafeRawPointer
 ) -> UnsafeMutableRawPointer {
     let scroll = Unmanaged<NSScrollView>.fromOpaque(scrollPointer).takeUnretainedValue()
     let search = Unmanaged<NSSearchField>.fromOpaque(searchPointer).takeUnretainedValue()
     let add = Unmanaged<NSButton>.fromOpaque(addPointer).takeUnretainedValue()
-    let label = Unmanaged<NSString>.fromOpaque(filesLabel).takeUnretainedValue() as String
-    let pane = SearchPane(scroll: scroll, search: search, add: add)
-    let host = NSHostingView(rootView: MediaTabs(pane: pane, search: search, filesLabel: label))
-    host.sizingOptions = []
-    return Unmanaged.passRetained(host).toOpaque()
+    let label = Unmanaged<NSString>.fromOpaque(closeLabel).takeUnretainedValue() as String
+    return Unmanaged.passRetained(SearchPane(scroll: scroll, search: search, add: add, closeLabel: label)).toOpaque()
 }

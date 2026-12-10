@@ -42,11 +42,11 @@ const CONTENT_INSET: f64 = 12.0;
 const CONTROL_SPACING: f64 = 8.0;
 
 unsafe extern "C" {
-    fn shrimply_media_tabs(
+    fn shrimply_media_pane(
         scroll: *const NSScrollView,
         search: *const NSSearchField,
         add: *const NSButton,
-        files_label: *const NSString,
+        close_label: *const NSString,
     ) -> *mut NSView;
 }
 
@@ -602,16 +602,16 @@ impl State {
             scroll.view().setMenu(Some(&menu));
             drop.setMenu(Some(&menu));
         }
-        let label = NSString::from_str(&text("Files"));
+        let label = NSString::from_str(&text("Close"));
         let pane = unsafe {
-            Retained::from_raw(shrimply_media_tabs(
+            Retained::from_raw(shrimply_media_pane(
                 scroll.view(),
                 &*search,
                 add.view(),
                 &*label,
             ))
         }
-        .expect("create native Files and Search tabs");
+        .expect("create native Files controls");
         self.visible_scroll.replace(Some(scroll));
         column_append(&drop, &pane);
         drop.into_super().into_super()

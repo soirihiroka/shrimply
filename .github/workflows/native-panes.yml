@@ -38,7 +38,17 @@ jobs:
           PLIST
           xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$base/window_chrome.swift" "$base/settings_form.swift" "$base/files_pane.swift" "$base/info_rows.swift" "$base/launcher_chrome.swift" .ci/native-panes/VisualProbe.swift -o "$bundle/Contents/MacOS/visual-probe"
           xcrun vtool -show-build "$bundle/Contents/MacOS/visual-probe"
-          open -n -W --stdout "$output/stdout.log" --stderr "$output/stderr.log" "$bundle" --args "$output"
+          open -n --stdout "$output/stdout.log" --stderr "$output/stderr.log" "$bundle" --args "$output" external-capture
+          for ((i=0; i<1200; i++)); do
+            [[ -f "$output/verified" ]] && break
+            if [[ -f "$output/capture-request" ]]; then
+              read -r number shot < "$output/capture-request"
+              rm "$output/capture-request"
+              screencapture -x -o -l"$number" "$output/$shot.png"
+              touch "$output/captured-$shot"
+            fi
+            sleep 0.1
+          done
           cat "$output/stderr.log" "$output/stdout.log"
           test -f "$output/verified"
       - uses: actions/upload-artifact@v7

@@ -137,7 +137,8 @@ struct Main {
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add to Media Bin")!, target: nil, action: nil)
         add.widthAnchor.constraint(equalToConstant: 28).isActive = true
         add.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let pane = SearchPane(scroll: scroll, search: field, add: add)
+        field.tag = 1
+        let pane = SearchPane(scroll: scroll, search: field, add: add, closeLabel: "Close")
         files.contentView = pane
         files.center()
         files.makeKeyAndOrderFront(nil)
@@ -208,44 +209,41 @@ struct Main {
         let mediaProbe = LauncherProbe()
         mediaSearch.target = mediaProbe
         mediaSearch.action = #selector(LauncherProbe.filterMedia(_:))
-        let mediaAdd = NSButton(title: "Add", target: nil, action: nil)
-        let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaTabs(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd), pointer("Files" as NSString))).takeRetainedValue()
+        let mediaAdd = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add")!, target: nil, action: nil)
+        mediaAdd.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        mediaAdd.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let mediaPane = Unmanaged<NSView>.fromOpaque(makeMediaPane(pointer(mediaScroll), pointer(mediaSearch), pointer(mediaAdd), pointer("Close" as NSString))).takeRetainedValue()
         let existingToolbar = NSToolbar(identifier: "Editor toolbar")
         files.toolbar = existingToolbar
         existingToolbar.insertItem(withItemIdentifier: .flexibleSpace, at: 0)
         let existingItems = existingToolbar.items.map(\.itemIdentifier)
         files.contentView = mediaPane
         wait()
-        try capture(files, "files-tab-browse")
-        log("Editor toolbar items before \(existingItems) and with Files \(String(describing: files.toolbar?.items.map(\.itemIdentifier)))")
-        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
-        precondition(!mediaAdd.isHiddenOrHasHiddenAncestor)
-        precondition(mediaScroll.window === files)
-        func clickTab(offset: CGFloat) {
-            let centerY = mediaPane.isFlipped ? mediaPane.bounds.minY + 12 : mediaPane.bounds.maxY - 12
-            let position = mediaPane.convert(NSPoint(x: mediaPane.bounds.midX + offset, y: centerY), to: nil)
-            func event(_ type: NSEvent.EventType) -> NSEvent {
-                NSEvent.mouseEvent(with: type, location: position, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: files.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-            }
-            app.postEvent(event(.leftMouseUp), atStart: true)
-            files.sendEvent(event(.leftMouseDown))
-            files.sendEvent(event(.leftMouseUp))
+        try capture(files, "files-two-buttons")
+        func button(_ view: NSView, tooltip: String) -> NSButton? {
+            if let button = view as? NSButton, button.toolTip == tooltip { return button }
+            return view.subviews.lazy.compactMap { button($0, tooltip: tooltip) }.first
         }
-        clickTab(offset: 27)
+        let searchButton = button(mediaPane, tooltip: "Find media")!
+        if #available(macOS 26.0, *) {
+            precondition(searchButton.bezelStyle == .glass && mediaAdd.bezelStyle == .glass)
+        }
+        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
+        precondition(!searchButton.isHidden && !mediaAdd.isHidden)
+        precondition(abs(searchButton.frame.maxX - mediaAdd.frame.minX) == 6)
+        searchButton.performClick(nil)
         wait()
-        try capture(files, "files-tab-search")
-        log("Media Search tab state \(mediaSearch.tag), visible \(!mediaSearch.isHiddenOrHasHiddenAncestor)")
         precondition(!mediaSearch.isHiddenOrHasHiddenAncestor)
-        precondition(files.toolbar === existingToolbar, "Files should preserve the editor window toolbar")
-        precondition(existingToolbar.items.map(\.itemIdentifier) == existingItems)
+        precondition(searchButton.isHidden)
+        precondition(files.toolbar === existingToolbar && existingToolbar.items.map(\.itemIdentifier) == existingItems)
         precondition(mediaScroll.window === files)
         let mediaEditor = mediaSearch.currentEditor() as! NSTextView
         mediaEditor.insertText("opus", replacementRange: mediaEditor.selectedRange())
         precondition(mediaEditor.string == "opus")
-        clickTab(offset: -33)
+        try capture(files, "files-expanded-search")
+        button(mediaPane, tooltip: "Close")!.performClick(nil)
         wait()
-        precondition(mediaSearch.isHiddenOrHasHiddenAncestor)
-        precondition(mediaScroll.window === files)
+        precondition(mediaSearch.isHiddenOrHasHiddenAncestor && !searchButton.isHidden)
         precondition(mediaSearch.stringValue.isEmpty && mediaProbe.mediaQueries.last == "")
         files.toolbar = nil
 
@@ -299,6 +297,18 @@ struct Main {
     static func pointer(_ object: AnyObject) -> UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()) }
     static func wait() { RunLoop.current.run(until: .now.addingTimeInterval(0.5)) }
     static func capture(_ window: NSWindow, _ name: String) throws {
+        if CommandLine.arguments.count > 2 {
+            let directory = URL(fileURLWithPath: CommandLine.arguments[1])
+            let request = directory.appendingPathComponent("capture-request")
+            let acknowledgment = directory.appendingPathComponent("captured-\(name)")
+            try "\(window.windowNumber) \(name)\n".write(to: request, atomically: true, encoding: .utf8)
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: acknowledgment.path) && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+            }
+            precondition(FileManager.default.fileExists(atPath: acknowledgment.path), "Capture request timed out")
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(CommandLine.arguments[1])/\(name).png"]
