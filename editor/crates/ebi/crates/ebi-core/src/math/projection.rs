@@ -428,6 +428,8 @@ pub struct Series {
     normals: Vec<[f64; 3]>,
     #[serde(default)]
     lit: bool,
+    #[serde(default)]
+    opaque: bool,
     width: Fraction,
     radius: Fraction,
     paint: Paint,
@@ -463,6 +465,7 @@ impl Series {
                 ("triangles", list_type(vector_type(NUM, 3))),
                 ("normals", points_type(3, Unit::Number)),
                 ("lit", Type::Bool),
+                ("opaque", Type::Bool),
                 ("width", LEN),
                 ("radius", LEN),
                 ("fill", Paint::ty()),
@@ -486,12 +489,19 @@ impl Series {
         let Type::Record(mut legacy) = current.clone() else {
             unreachable!("3D series record")
         };
+        legacy.remove("opaque");
+        let programmable = legacy.clone();
         for field in ["vertex_shader", "fragment_shader", "generator", "model"] {
             legacy.remove(field);
         }
         let previous = legacy.clone();
         legacy.remove("normals");
-        Type::Union(vec![current, Type::Record(previous), Type::Record(legacy)])
+        Type::Union(vec![
+            current,
+            Type::Record(programmable),
+            Type::Record(previous),
+            Type::Record(legacy),
+        ])
     }
 
     pub fn read(value: &Value) -> Result<Self, String> {
@@ -578,6 +588,11 @@ impl Series {
             normals,
             lit: fields
                 .get("lit")
+                .map(Value::boolean)
+                .transpose()?
+                .unwrap_or(false),
+            opaque: fields
+                .get("opaque")
                 .map(Value::boolean)
                 .transpose()?
                 .unwrap_or(false),
@@ -865,6 +880,7 @@ impl Scene {
                     fragment: series.fragment_shader.clone(),
                     fill: series.paint.clone(),
                     lit: series.lit,
+                    opaque: series.opaque,
                     generator: series.generator.clone(),
                 })
             })
@@ -1396,6 +1412,7 @@ impl Series {
             ),
             ("model".to_owned(), vector_list(&self.model, Unit::Number)?),
             ("lit".to_owned(), Value::Bool(self.lit)),
+            ("opaque".to_owned(), Value::Bool(self.opaque)),
             ("width".to_owned(), number(self.width, Unit::Length)),
             ("radius".to_owned(), number(self.radius, Unit::Length)),
             ("fill".to_owned(), self.paint.value()),

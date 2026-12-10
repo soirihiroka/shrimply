@@ -118,7 +118,7 @@ impl Draw {
         match &self.kind {
             DrawKind::Geometry { coverage, .. } => *coverage,
             DrawKind::Stroke { .. } => Coverage::Opaque,
-            DrawKind::Mesh(_) => Coverage::Mixed,
+            DrawKind::Mesh(mesh) => mesh.coverage(),
             DrawKind::Material(_) | DrawKind::BackdropLayer { .. } => {
                 unreachable!("materials render in flat layers")
             }
@@ -156,17 +156,19 @@ impl Coverage {
         if primitive.opacity < 1. || primitive.brush.stops.iter().all(|stop| stop[3] < 1.) {
             return Self::Translucent;
         }
-        if primitive.brush.stops.iter().any(|stop| stop[3] < 1.)
-            || primitive
-                .clips
-                .iter()
-                .any(|clip| clip.corners.fitted_radius(clip.bounds) > 0.)
-        {
+        if primitive.brush.stops.iter().any(|stop| stop[3] < 1.) || has_rounded_clip(primitive) {
             Self::Mixed
         } else {
             Self::Opaque
         }
     }
+}
+
+fn has_rounded_clip(primitive: &Geometry) -> bool {
+    primitive
+        .clips
+        .iter()
+        .any(|clip| clip.corners.fitted_radius(clip.bounds) > 0.)
 }
 
 struct Pass {
@@ -1139,6 +1141,7 @@ impl GpuRenderer {
                         self.format,
                         [mesh.vertex, mesh.fragment],
                         &textures,
+                        mesh.opaque && geometry.opacity >= 1. && !has_rounded_clip(geometry),
                     )?;
                     if let Some(generator) = mesh.generator {
                         program.generated =

@@ -253,6 +253,8 @@ pub struct ProgrammableMesh<'a> {
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
     pub camera: [[f32; 4]; 3],
+    /// Set when the fragment shader (or default shaded fill) always outputs full opacity.
+    pub opaque: bool,
     pub vertex: Option<MeshShader<'a>>,
     pub fragment: Option<MeshShader<'a>>,
     pub textures: Vec<MeshTexture<'a>>,

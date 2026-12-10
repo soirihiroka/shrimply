@@ -530,6 +530,7 @@ pub struct Mesh {
     pub fragment: Option<Arc<Program>>,
     pub fill: crate::Paint,
     pub lit: bool,
+    pub opaque: bool,
     pub generator: Option<Arc<Generator>>,
 }
 

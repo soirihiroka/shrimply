@@ -349,6 +349,7 @@ impl render::DrawCommand for Command {
                         },
                         indices: &mesh.indices,
                         camera: mesh.camera,
+                        opaque: mesh.opaque,
                         vertex: mesh.vertex.as_deref().map(mesh_program),
                         fragment: mesh.fragment.as_deref().map(mesh_program),
                         textures: mesh

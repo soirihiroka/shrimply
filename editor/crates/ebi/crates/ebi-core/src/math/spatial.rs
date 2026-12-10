@@ -257,6 +257,9 @@ impl Op {
                 ("lit", Type::Bool, false),
             ]);
         }
+        if self == Self::Mesh {
+            parameters.push(("opaque", Type::Bool, false));
+        }
         (parameters, Series::ty())
     }
 

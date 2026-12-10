@@ -48,6 +48,9 @@ To make an upright label follow a point in the scene, use `project3d(point, came
 
 ## Mesh shaders
 
+Set `opaque = true` on a `Mesh3D` whose fragment shader or fill always outputs
+fully opaque color so WebGPU can skip its transparency pass.
+
 ```ebi-demo-open
 fn stretch(ctx: VertexContext): List<Length, 3> {
     let p = ctx.position

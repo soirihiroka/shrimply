@@ -437,6 +437,10 @@ pub fn series_value(
             args.get("lit").cloned().unwrap_or(Value::Bool(false)),
         ),
         (
+            "opaque".to_owned(),
+            args.get("opaque").cloned().unwrap_or(Value::Bool(false)),
+        ),
+        (
             "triangles".to_owned(),
             args.get("triangles")
                 .cloned()

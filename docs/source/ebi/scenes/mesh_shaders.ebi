@@ -419,6 +419,7 @@ let backdrop = Mesh3D(
         [sky_distance, sky_edge, sky_edge],
     ],
     [[0, 1, 2], [1, 3, 2]],
+    opaque = true,
     fragment = sky_fragment(sky = environment, eye_height = camera_height),
 )
 
@@ -434,6 +435,7 @@ mut turn = 0
 sig ocean_phase = TAU * turn
 let sun_direction = [-0.953, 0.293, 0.082]
 sig ocean = Mesh3D(
+    opaque = true,
     vertex_count = band_vertices(foreground) + band_vertices(middle) + band_vertices(horizon),
     triangle_count = band_triangles(foreground) +
         seam_triangles(middle) +

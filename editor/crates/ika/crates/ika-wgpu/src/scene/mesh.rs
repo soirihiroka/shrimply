@@ -20,7 +20,7 @@ const DEFAULT_FRAGMENT: &str =
 
 struct Pipelines {
     opaque: wgpu::RenderPipeline,
-    translucent: wgpu::RenderPipeline,
+    translucent: Option<wgpu::RenderPipeline>,
 }
 
 pub(super) struct Prepared {
@@ -30,9 +30,20 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn coverage(&self) -> Coverage {
+        if self.pipelines.translucent.is_some() {
+            Coverage::Mixed
+        } else {
+            Coverage::Opaque
+        }
+    }
+
     pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, translucent: bool) {
         pass.set_pipeline(if translucent {
-            &self.pipelines.translucent
+            self.pipelines
+                .translucent
+                .as_ref()
+                .expect("translucent mesh pass")
         } else {
             &self.pipelines.opaque
         });
@@ -43,7 +54,7 @@ impl Prepared {
 pub(super) struct Renderer {
     layout: Option<Layout>,
     fallback: wgpu::TextureView,
-    pipelines: Cache<[String; 2], Pipelines>,
+    pipelines: Cache<([String; 2], bool), Pipelines>,
     generators: Cache<String, wgpu::ComputePipeline>,
     generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
@@ -74,16 +85,18 @@ impl Renderer {
         format: wgpu::TextureFormat,
         stages: [Option<MeshShader<'_>>; 2],
         images: &[Arc<CachedImage>],
+        opaque: bool,
     ) -> Result<Prepared, String> {
         if images.len() > TEXTURE_BINDINGS.len() {
             return Err("too many mesh fragment textures".into());
         }
-        let key = std::array::from_fn(|index| {
+        let sources = std::array::from_fn(|index| {
             stages[index]
                 .as_ref()
                 .map_or("", |shader| shader.source)
                 .to_owned()
         });
+        let key = (sources, opaque);
         let layout = self.layout.get_or_insert_with(|| {
             let mut entries = Vec::new();
             entries.extend([0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
@@ -170,7 +183,8 @@ impl Renderer {
             };
             let pipelines = Arc::new(Pipelines {
                 opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
-                translucent: create("mesh_translucent", false, &transparency::targets()),
+                translucent: (!opaque)
+                    .then(|| create("mesh_translucent", false, &transparency::targets())),
             });
             self.pipelines.insert(key, pipelines.clone(), bytes);
             pipelines
@@ -315,8 +329,11 @@ impl Renderer {
         let bytes =
             generated.vertices.size() + generated.indices.size() + generated.indirect.size();
         let generated = Arc::new(generated);
-        self.generated
-            .insert(draw, generated.clone(), bytes as usize);
+        self.generated.insert(
+            draw,
+            generated.clone(),
+            usize::try_from(bytes).unwrap_or(usize::MAX),
+        );
         Ok(generated)
     }
 
