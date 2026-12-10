@@ -14,6 +14,7 @@ pub use shrimply_components_appkit::symbol;
 use shrimply_components_appkit::{
     ActivityIndicator, EffectRole, EffectView, ScrollingColumn, column_stack, row_stack,
     sized_symbol,
+    transport::{Playbar, ROW_HEIGHT},
 };
 use shrimply_preview_interaction_nori::surface::paint_toolbar::Action;
 use shrimply_preview_render_core::playback::toolbar::{self, RailSlot, SideRail};
@@ -27,9 +28,7 @@ pub const MINIMUM_WINDOW_SIZE: NSSize = NSSize::new(
 );
 const TOP_MIN_HEIGHT: f64 = 260.0;
 const TIMELINE_MIN_HEIGHT: f64 = 180.0;
-use shrimply_components_appkit::transport::{Playbar, ROW_HEIGHT};
 
-pub const GAP: f64 = 6.0;
 pub const BUTTON_SIZE: f64 = 28.0;
 
 pub struct Layout {
