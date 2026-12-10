@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use super::*;
 use shrimply_components_gtk::ui::I18nWidgetExt;
 
