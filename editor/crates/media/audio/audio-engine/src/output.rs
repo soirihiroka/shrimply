@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use cpal::traits::DeviceTrait;
+use panko_core::{Fraction, Time, time_from_sample_frame};
+use shrimply_project_document::project::scaled_time_delta;
 
 use super::CHANNELS;
 use super::SharedAudioLevels;
@@ -38,16 +40,23 @@ pub(super) struct OutputState {
     pub(super) recoverable_error_log: Arc<Mutex<Option<Instant>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum TransportKind {
-    Playback,
+    Playback { position: Time, speed: Fraction },
     Audition,
+}
+
+#[derive(Clone, Copy)]
+struct OutputAnchor {
+    frame: u64,
+    playback_at: Instant,
 }
 
 /// Each playback or audition owns its output cursor. A callback from a
 /// previous window can only advance or stop that window's transport.
 pub(super) struct Transport {
     kind: TransportKind,
+    clock: Mutex<Option<OutputAnchor>>,
     pub(super) active: AtomicBool,
     pub(super) start_frame: u64,
     pub(super) cursor_frame: AtomicU64,
@@ -94,6 +103,7 @@ impl OutputState {
         }
         let transport = Arc::new(Transport {
             kind,
+            clock: Mutex::new(None),
             active: AtomicBool::new(true),
             start_frame,
             cursor_frame: AtomicU64::new(start_frame),
@@ -118,6 +128,24 @@ impl OutputState {
         {
             transport.active.store(false, Ordering::Release);
         }
+    }
+
+    pub(super) fn playback_time_at(&self, now: Instant, sample_rate: u32) -> Option<Time> {
+        let current = self.transport.lock().expect("audio transport lock poisoned");
+        let transport = current.as_ref()?;
+        let TransportKind::Playback { position, speed } = transport.kind else {
+            return None;
+        };
+        let clock = *transport.clock.lock().expect("audio playback clock poisoned");
+        let Some(anchor) = clock else {
+            return Some(position);
+        };
+        // The newest submitted buffer may still be queued in the device.
+        let offset = time_from_sample_frame(anchor.frame - transport.start_frame, sample_rate);
+        let elapsed = offset
+            .saturating_add(Time::from_duration(now.saturating_duration_since(anchor.playback_at)))
+            .saturating_sub(Time::from_duration(anchor.playback_at.saturating_duration_since(now)));
+        Some(position.saturating_add(scaled_time_delta(elapsed, speed)))
     }
 }
 
@@ -225,45 +253,47 @@ pub(super) fn build_stream(
     sample_format: cpal::SampleFormat,
     output_state: OutputState,
 ) -> Result<cpal::Stream, String> {
-    let error_state = output_state.clone();
     match sample_format {
-        cpal::SampleFormat::F32 => device
-            .build_output_stream(
-                *config,
-                move |data: &mut [f32], _| write_output(data, &output_state, |sample| sample),
-                move |error| handle_output_error(error, &error_state),
-                Some(STREAM_INIT_TIMEOUT),
-            )
-            .map_err(|error| error.to_string()),
-        cpal::SampleFormat::I16 => device
-            .build_output_stream(
-                *config,
-                move |data: &mut [i16], _| {
-                    write_output(data, &output_state, |sample| {
-                        (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-                    });
-                },
-                move |error| handle_output_error(error, &error_state),
-                Some(STREAM_INIT_TIMEOUT),
-            )
-            .map_err(|error| error.to_string()),
-        cpal::SampleFormat::U16 => device
-            .build_output_stream(
-                *config,
-                move |data: &mut [u16], _| {
-                    write_output(data, &output_state, |sample| {
-                        ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
-                    });
-                },
-                move |error| handle_output_error(error, &error_state),
-                Some(STREAM_INIT_TIMEOUT),
-            )
-            .map_err(|error| error.to_string()),
+        cpal::SampleFormat::F32 => build_output_stream(device, *config, output_state, |sample| sample),
+        cpal::SampleFormat::I16 => build_output_stream(device, *config, output_state, |sample| {
+            (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+        }),
+        cpal::SampleFormat::U16 => build_output_stream(device, *config, output_state, |sample| {
+            ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
+        }),
         other => Err(format!("Unsupported audio output sample format {other:?}")),
     }
 }
 
-fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: impl Fn(f32) -> T) {
+fn build_output_stream<T: cpal::SizedSample + Copy>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    output_state: OutputState,
+    convert: impl Fn(f32) -> T + Send + 'static,
+) -> Result<cpal::Stream, String> {
+    let error_state = output_state.clone();
+    device
+        .build_output_stream(
+            config,
+            move |data, info| {
+                let now = Instant::now();
+                let timestamp = info.timestamp();
+                let latency = timestamp.playback.duration_since(timestamp.callback);
+                let playback_at = now.checked_add(latency).unwrap_or(now);
+                write_output(data, &output_state, playback_at, &convert);
+            },
+            move |error| handle_output_error(error, &error_state),
+            Some(STREAM_INIT_TIMEOUT),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn write_output<T: Copy>(
+    output: &mut [T],
+    output_state: &OutputState,
+    playback_at: Instant,
+    convert: impl Fn(f32) -> T,
+) {
     let window = playback_window(output_state);
     let current = output_state
         .transport
@@ -281,6 +311,7 @@ fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: 
     let mut cursor = transport.map_or(0, |transport| {
         transport.cursor_frame.load(Ordering::Acquire)
     });
+    let first_frame = cursor;
     let mut peaks = [0.; CHANNELS];
     for frame in output.chunks_mut(output_state.output_channels) {
         let (left, right) = samples.map_or((0., 0.), |(transport, window)| {
@@ -295,6 +326,12 @@ fn write_output<T: Copy>(output: &mut [T], output_state: &OutputState, convert: 
         }
     }
     if let Some(transport) = transport {
+        if cursor > first_frame
+            && matches!(transport.kind, TransportKind::Playback { .. })
+            && let Ok(mut clock) = transport.clock.try_lock()
+        {
+            *clock = Some(OutputAnchor { frame: first_frame, playback_at });
+        }
         transport.cursor_frame.store(cursor, Ordering::Release);
         if cursor >= transport.end_frame {
             transport.active.store(false, Ordering::Release);
@@ -319,9 +356,12 @@ fn next_frame(
         return (0., 0.);
     }
     let samples = window.and_then(|window| window.sample_at(*cursor));
-    // Native playback follows the device clock through an underrun. Auditions
-    // wait for their first samples so a slow seek cannot consume the preview.
-    if samples.is_some() || transport.kind == TransportKind::Playback {
+    // Start on the first mixed sample. Once playback starts, silence during
+    // underruns still occupies its place on the device timeline.
+    if samples.is_some()
+        || (matches!(transport.kind, TransportKind::Playback { .. })
+            && *cursor > transport.start_frame)
+    {
         *cursor += 1;
     }
     samples.unwrap_or((0., 0.))
@@ -409,15 +449,21 @@ mod tests {
 
     #[test]
     fn playback_output_stops_at_its_own_endpoint_and_discards_old_audio() {
+        let playback = TransportKind::Playback {
+            position: Time::from_seconds(1),
+            speed: Fraction::from(2_u64),
+        };
+        let now = Instant::now();
+        let playback_at = now + Duration::from_millis(20);
         for end in [3, 12] {
             let state = OutputState::new(6, 2, Arc::default());
-            let old = state.begin_transport(TransportKind::Playback, 0, 3);
+            let old = state.begin_transport(playback, 0, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
             fail_output("worker error before the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_some());
             assert!(state.observe_failure(false).is_none());
-            let active = state.begin_transport(TransportKind::Playback, 0, end);
+            let active = state.begin_transport(playback, 0, end);
             fail_output("worker error after the seek".into(), &state, Some(&old));
             assert!(state.failure.lock().unwrap().is_none());
             let mut cursor = 0;
@@ -425,16 +471,27 @@ mod tests {
             assert_eq!(cursor, 0);
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
 
-            let mut underrun = [f32::NAN; CHANNELS];
-            write_output(&mut underrun, &state, |sample| sample);
-            assert_eq!(underrun, [0., 0.]);
-            assert_eq!(active.cursor_frame.load(Ordering::Acquire), 1);
+            let mut pending = [f32::NAN; 2 * CHANNELS];
+            write_output(&mut pending, &state, now, |sample| sample);
+            assert_eq!(pending, [0.; 2 * CHANNELS]);
+            assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
+
+            window.store_chunk(&active, 0, vec![0.5; CHANNELS], 0, 12);
+            *state.window.write().unwrap() = Arc::new(window.clone());
+            write_output(&mut pending, &state, playback_at, |sample| sample);
+            assert_eq!(pending, [0.5, 0.5, 0., 0.]);
+            assert_eq!(active.cursor_frame.load(Ordering::Acquire), 2);
+            assert_eq!(state.playback_time_at(now, 1_000), Some(Time::from_seconds(1)));
 
             window.store_chunk(&active, 0, vec![0.5; end as usize * CHANNELS], 0, 12);
             *state.window.write().unwrap() = Arc::new(window);
-            let audio_samples = (end as usize - 1) * CHANNELS;
+            let audio_samples = (end as usize - 2) * CHANNELS;
             let mut hardware = vec![f32::NAN; audio_samples + CHANNELS];
-            write_output(&mut hardware, &state, |sample| sample);
+            write_output(&mut hardware, &state, playback_at + Duration::from_millis(2), |sample| sample);
+            assert_eq!(
+                state.playback_time_at(playback_at + Duration::from_millis(1), 1_000),
+                Some(Time::from_fraction(1_002, 1_000)),
+            );
             assert_eq!(hardware[audio_samples..], [0.0, 0.0]);
             assert!(
                 hardware[..audio_samples]
@@ -444,12 +501,12 @@ mod tests {
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), end);
             assert!(!active.active.load(Ordering::Acquire));
 
-            let failing = state.begin_transport(TransportKind::Playback, 0, 3);
+            let failing = state.begin_transport(playback, 0, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             assert_eq!(state.observe_failure(true).unwrap().message, "mix error");
             assert!(state.observe_failure(true).is_none());
 
-            let failing = state.begin_transport(TransportKind::Playback, 0, 3);
+            let failing = state.begin_transport(playback, 0, 3);
             fail_output("mix error".into(), &state, Some(&failing));
             fail_output("device disconnected".into(), &state, None);
             let failure = state.observe_failure(false).unwrap();
@@ -464,6 +521,7 @@ mod tests {
     fn playback_audition_waits_for_audio_and_routes_stereo_to_the_device() {
         let audition = Transport {
             kind: TransportKind::Audition,
+            clock: Mutex::new(None),
             active: AtomicBool::new(true),
             start_frame: 10,
             cursor_frame: AtomicU64::new(10),

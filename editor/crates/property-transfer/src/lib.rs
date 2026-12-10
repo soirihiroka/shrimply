@@ -225,9 +225,9 @@ fn adapt_visual_playback(source: &VideoItem, target: &mut VideoItem) {
     if supports_speed(source) && supports_speed(target) {
         target.playback_speed = source.playback_speed;
     }
-    if supports_frame_rate(source) && supports_frame_rate(target) {
-        target.playback_fps = source.playback_fps;
-    }
+    target.frame_rate_limit = Some(shrimply_project_document::project::ClipFrameRate(
+        source.frame_rate_limit(),
+    ));
 }
 
 fn supports_speed(item: &VideoItem) -> bool {
@@ -245,13 +245,6 @@ fn supports_speed(item: &VideoItem) -> bool {
             | VideoItemContent::LayeredImage(_)
             | VideoItemContent::FoldedSequence(_)
     ) && !item.is_static_visual_media()
-}
-
-fn supports_frame_rate(item: &VideoItem) -> bool {
-    !matches!(
-        item.content,
-        VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
-    )
 }
 
 fn adapt_stabilization(source: &VideoItem, target: &mut VideoItem) {

@@ -672,7 +672,7 @@ pub fn run_gpu_worker<C, F>(
                         project_fps: project.fps,
                     });
                 }
-                if current.accuracy.continuous_playback() && !current.accuracy.content_accurate() {
+                if current.accuracy.realtime_playback() {
                     if channels.event_tx.replace_preview(event) {
                         shrimply_profiling::increment("Preview / Superseded playback frames");
                     }
@@ -690,7 +690,10 @@ pub fn run_gpu_worker<C, F>(
         let Some(current) = request else {
             continue;
         };
-        if pending.len() >= PREVIEW_DISPLAY_SURFACES
+        // Realtime frames use a single GPU slot. When the GPU falls behind,
+        // the next slot goes to the newest clock position, skipping the backlog.
+        if (current.accuracy.realtime_playback() && !pending.is_empty())
+            || pending.len() >= PREVIEW_DISPLAY_SURFACES
             || pending
                 .iter()
                 .any(|pending| pending.request.id == current.id)
@@ -728,7 +731,7 @@ pub fn run_gpu_worker<C, F>(
                             position: current.position,
                         });
                     }
-                    if !current.accuracy.content_accurate() {
+                    if current.accuracy.realtime_playback() {
                         // The next clock step will sample the newest decoded sources.
                         // A source wake after this submission must not spend another
                         // display interval compositing the same playback position.

@@ -94,9 +94,11 @@ clip.
 - **Keyframes and animation:** Add a keyframe at the playhead, then use the
   keyframe graph to adjust timing and easing. Use
   [property expressions](../ebi/expressions.md) for procedural animation.
-- **Playback:** For visual clips, speed and frame rate are under
-  **Options → Playback**. For clips with a repeat strategy, use **Options →
-  Repeat** on visual clips or **Playback → Repeat** on audio clips.
+- **Playback:** Use **Options → Playback → Frame rate** to limit how often a
+  visual clip and its keyframed properties update. Choose **Native** for the
+  source's usual cadence. The limit applies in preview and export, and the
+  keyframe graph keeps its timeline timing. The Playback panel also offers
+  speed and repeat where supported.
 - **Video modifiers:** Vector modifiers work on paths and raster modifiers work
   on pixels. A modifier that converts between the two changes which modifiers
   can follow it.

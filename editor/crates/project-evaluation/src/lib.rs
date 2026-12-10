@@ -159,11 +159,7 @@ impl VisualEvaluation {
             duration,
             item_start: item.start,
             item_end: item.end,
-            fps: if item.playback_fps == shrimply_project_document::project::native_playback_fps() {
-                project.fps
-            } else {
-                item.playback_fps
-            },
+            fps: item.evaluation_frame_rate(project.fps),
             canvas_size: project.canvas_size,
             source_width: item.source_width,
             source_height: item.source_height,

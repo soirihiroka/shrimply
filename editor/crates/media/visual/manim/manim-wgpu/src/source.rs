@@ -397,14 +397,6 @@ impl Source {
     }
 }
 
-pub fn effective_fps(item: &VideoItem, project_fps: Fraction) -> Fraction {
-    if item.playback_fps == shrimply_project_document::project::native_playback_fps() {
-        project_fps
-    } else {
-        item.playback_fps
-    }
-}
-
 impl Drop for Source {
     fn drop(&mut self) {
         self.cancel_compile();

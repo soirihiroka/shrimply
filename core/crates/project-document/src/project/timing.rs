@@ -44,6 +44,50 @@ pub fn video_source_time(item: &VideoItem, position: Time) -> Time {
 }
 
 impl VideoItem {
+    pub fn frame_rate_limit(&self) -> Fraction {
+        if let Some(limit) = self.frame_rate_limit {
+            return limit.0;
+        }
+        if self.legacy_fps_is_source_rate() {
+            native_playback_fps()
+        } else {
+            self.playback_fps
+        }
+    }
+
+    pub fn evaluation_frame_rate(&self, project_fps: Fraction) -> Fraction {
+        let limit = self.frame_rate_limit();
+        let rate = if limit == native_playback_fps() && self.legacy_fps_is_source_rate() {
+            self.playback_fps
+        } else {
+            limit
+        };
+        if rate > FRACTION_ZERO && panko_core::fraction_is_finite(rate) {
+            rate
+        } else {
+            project_fps
+        }
+    }
+
+    fn legacy_fps_is_source_rate(&self) -> bool {
+        // Importers also used playback_fps to record the nominal rate of footage.
+        matches!(
+            self.content,
+            VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
+        )
+    }
+
+    pub fn playback_sample_time(&self, position: Time) -> Time {
+        let rate = self.frame_rate_limit();
+        if rate == native_playback_fps() {
+            return position;
+        }
+        let elapsed = position.signed_sub(self.start);
+        panko_core::frame_index(elapsed, rate)
+            .and_then(|frame| panko_core::time_from_signed_frame(frame, rate))
+            .map_or(position, |elapsed| self.start.saturating_add(elapsed))
+    }
+
     pub fn playback_repeat_strategy(&self) -> RepeatStrategy {
         if matches!(self.content, VideoItemContent::Ebi(_)) {
             RepeatStrategy::Hold

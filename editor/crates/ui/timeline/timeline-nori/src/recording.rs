@@ -429,6 +429,7 @@ impl Scene {
             source_duration: finished.duration,
             playback_speed: default_playback_speed(),
             playback_fps: project::native_playback_fps(),
+            frame_rate_limit: None,
             repeat_strategy: RepeatStrategy::Hold,
             stabilize_video: false,
             stabilization_method: Default::default(),

@@ -10,6 +10,7 @@ pub(super) struct PreparedItem<'a> {
     pub motion_blur_source: Option<Cow<'a, VideoItem>>,
     pub address: ItemAddress,
     pub time: Time,
+    pub sample_time: Time,
     pub content_time: Time,
     pub capture_branch: CaptureBranch,
     pub scope_positions: Vec<Time>,
@@ -137,18 +138,24 @@ impl Scene {
                 .flatten();
             let endpoint_time = morph.map(|endpoint| endpoint.sample_time);
             let item_time = endpoint_time.unwrap_or(position);
+            let sample_time = active.item.playback_sample_time(item_time);
             let mut item_scope_positions = scope_positions.clone();
             *item_scope_positions
                 .last_mut()
                 .expect("prepared item has an active sequence scope") = item_time;
-            let endpoint_audio = endpoint_time.map(|time| {
+            let audio_time = if scope.path.is_empty() && sample_time != item_time {
+                Some(sample_time)
+            } else {
+                endpoint_time
+            };
+            let sampled_audio = audio_time.map(|time| {
                 let audio = self
                     .audio_sampler
                     .sample(project, time, self.audio_revision);
                 self.sampled_audio.push(audio.clone());
                 audio
             });
-            let item_audio = endpoint_audio.as_ref().unwrap_or(audio);
+            let item_audio = sampled_audio.as_ref().unwrap_or(audio);
             let item = if endpoint_time.is_some() || branch != CaptureBranch::Normal {
                 Cow::Borrowed(active.item)
             } else {
@@ -165,7 +172,7 @@ impl Scene {
                     &address,
                     &item,
                     project.canvas_size,
-                    item_time,
+                    sample_time,
                 )? {
                     Some(cached) => (Cow::Owned(cached), Some(item)),
                     None => (item, None),
@@ -184,7 +191,7 @@ impl Scene {
             if !ignore_visibility
                 && !resolve_bool(
                     &item.visibility,
-                    &VisualEvaluation::for_item_with_audio(project, &item, item_time, item_audio),
+                    &VisualEvaluation::for_item_with_audio(project, &item, sample_time, item_audio),
                     &mut self.expressions,
                 )
             {
@@ -192,10 +199,12 @@ impl Scene {
             }
             let content_time = if branch == CaptureBranch::Item && snap_content {
                 shrimply_visual_core::transparent_fill::snapped_transparent_fill_position(
-                    project, &item, item_time,
+                    project,
+                    &item,
+                    sample_time,
                 )
             } else {
-                shrimply_visual_core::transparent_fill::render_position(project, &item, item_time)
+                shrimply_visual_core::transparent_fill::render_position(project, &item, sample_time)
             };
             let source_time = match item.content {
                 VideoItemContent::Media
@@ -216,7 +225,7 @@ impl Scene {
                 | VideoItemContent::Shape(_)
                 | VideoItemContent::Text(_)
                 | VideoItemContent::Paint(_) => {
-                    if shrimply_project_document::project::generated_item_time(&item, item_time)
+                    if shrimply_project_document::project::generated_item_time(&item, sample_time)
                         .is_none()
                     {
                         continue;
@@ -230,7 +239,7 @@ impl Scene {
                     project,
                     &item,
                     reference,
-                    item_time,
+                    sample_time,
                     &scope.ancestors,
                 )?
                 else {
@@ -293,10 +302,11 @@ impl Scene {
                 motion_blur_source,
                 address,
                 time: item_time,
+                sample_time,
                 content_time,
                 capture_branch: branch,
                 scope_positions: item_scope_positions,
-                audio: endpoint_audio,
+                audio: sampled_audio,
                 clip_transition,
                 morph_peer: morph.map(|endpoint| endpoint.peer_id),
                 children,

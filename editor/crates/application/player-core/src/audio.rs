@@ -11,6 +11,7 @@ pub fn connect_audio_playback(
     player_state: &player_state::SharedPlayerState,
     audio_player: &Rc<shrimply_audio_engine::AudioPlayer>,
 ) {
+    player_state.borrow_mut().audio_player = Rc::downgrade(audio_player);
     let project = Rc::downgrade(project);
     let media_player = Rc::downgrade(audio_player);
     let audio_alive = media_player.clone();
@@ -39,10 +40,12 @@ pub fn connect_audio_playback(
                 event,
                 player_state::PlayerEvent::Project(change) if change.audio
             );
-            let natural_playback = matches!(
+            let seek = matches!(
                 event,
                 player_state::PlayerEvent::State(player_state::StateChange {
-                    position: Some(player_state::PositionChange::Playback),
+                    position: Some(
+                        player_state::PositionChange::Seek | player_state::PositionChange::Step
+                    ),
                     ..
                 })
             );
@@ -51,9 +54,7 @@ pub fn connect_audio_playback(
             }
             if playing_changed
                 || (snapshot.playing
-                    && ((position_changed && !natural_playback)
-                        || playback_speed_changed
-                        || project_audio_changed))
+                    && (seek || playback_speed_changed || project_audio_changed))
             {
                 media_player.set_playing(
                     snapshot.playing,
@@ -61,18 +62,7 @@ pub fn connect_audio_playback(
                     snapshot.playback_speed,
                 );
             }
-            if position_changed
-                && !snapshot.playing
-                && matches!(
-                    event,
-                    player_state::PlayerEvent::State(player_state::StateChange {
-                        position: Some(
-                            player_state::PositionChange::Seek | player_state::PositionChange::Step
-                        ),
-                        ..
-                    })
-                )
-            {
+            if position_changed && !snapshot.playing && seek {
                 media_player.preview_from(snapshot.position);
             }
             if position_changed || playing_changed || playback_speed_changed {

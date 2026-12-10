@@ -202,7 +202,8 @@ fn fill_play(
     let fill_until = cursor.saturating_add(lookahead_frames).min(playback_end);
     let duration_frames = shared.duration_frames.load(Ordering::SeqCst);
     let chunk_frames = frames_for_ms(state.sample_rate, CHUNK_MS);
-    if cursor.saturating_sub(next_output_frame) >= chunk_frames as u64 {
+    let behind = cursor.saturating_sub(next_output_frame);
+    if behind >= chunk_frames as u64 || (behind > 0 && state.tempo.is_none()) {
         // Re-anchor from the transport origin after an underrun. The next
         // resampler window starts at the position the device now needs.
         let offset = cursor.saturating_sub(transport.start_frame) as usize;
@@ -340,9 +341,16 @@ fn playback_worker_reanchors_tempo_after_missing_device_buffers() {
     let start = 4_800;
     let cursor = 9_600;
     let output = OutputState::new(48_000, 2, Arc::default());
-    let transport = output.begin_transport(TransportKind::Playback, start, 26_400);
-    transport.cursor_frame.store(cursor, Ordering::Release);
     let speed = Fraction::from(2_u64);
+    let transport = output.begin_transport(
+        TransportKind::Playback {
+            position: panko_core::time_from_sample_frame(start, sample_rate),
+            speed,
+        },
+        start,
+        26_400,
+    );
+    transport.cursor_frame.store(cursor, Ordering::Release);
     let mut state = WorkerState {
         project: Project::default(),
         sessions: HashMap::new(),

@@ -76,6 +76,10 @@ impl CompositeAccuracy {
         self.continuous_playback
     }
 
+    pub const fn realtime_playback(self) -> bool {
+        self.continuous_playback() && !self.content_accurate()
+    }
+
     pub const fn settled(self, loading: bool) -> bool {
         (self.content_accurate() || (self.time_accurate() && !self.local_scrub())) && !loading
     }

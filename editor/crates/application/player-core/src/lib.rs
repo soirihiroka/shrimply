@@ -82,6 +82,8 @@ pub struct PlayerState {
     scrubbing: bool,
     playback_speed: Fraction,
     clock: Option<PlaybackAnchor>,
+    #[cfg(feature = "audio")]
+    audio_player: std::rc::Weak<shrimply_audio_engine::AudioPlayer>,
     revision: u64,
     listeners: Vec<ListenerEntry>,
     collaborators: Rc<[Collaborator]>,
@@ -112,6 +114,8 @@ pub fn new(duration: Time, frame_rate: Fraction) -> SharedPlayerState {
         scrubbing: false,
         playback_speed: default_playback_speed(),
         clock: None,
+        #[cfg(feature = "audio")]
+        audio_player: std::rc::Weak::new(),
         revision: 0,
         listeners: Vec::new(),
         collaborators: Rc::from([]),
@@ -170,7 +174,7 @@ pub fn current_time(state: &SharedPlayerState) -> Time {
 pub fn refresh_project(state: &SharedPlayerState, change: ProjectChange) {
     update(state, |state| {
         let now = Instant::now();
-        advance_to(state, now);
+        advance_to(state, now, false);
         if let Some(frame_rate) = change.frame_rate {
             assert_positive_frame_rate(frame_rate);
             state.frame_rate = frame_rate;
@@ -179,7 +183,9 @@ pub fn refresh_project(state: &SharedPlayerState, change: ProjectChange) {
         if let Some(duration) = change.duration {
             state.duration = duration.max(Time::ZERO);
         }
-        reset_clock(state, now);
+        if change.audio {
+            reset_clock(state, now);
+        }
         state.revision = state.revision.wrapping_add(1);
         Some(PlayerEvent::Project(change))
     });
@@ -235,7 +241,7 @@ pub fn set_playing_at(state: &SharedPlayerState, playing: bool, now: Instant) {
         if playing {
             state.scrubbing = false;
         }
-        let position_changed = advance_to(state, now);
+        let position_changed = advance_to(state, now, !playing);
         if state.playing == playing {
             return position_changed.then_some(PlayerEvent::State(StateChange {
                 position: Some(PositionChange::Playback),
@@ -268,7 +274,7 @@ pub fn set_playback_speed(state: &SharedPlayerState, playback_speed: Fraction) {
     );
     update(state, |state| {
         let now = Instant::now();
-        let position_changed = advance_to(state, now);
+        let position_changed = advance_to(state, now, false);
         if state.playback_speed == playback_speed {
             return position_changed.then_some(PlayerEvent::State(StateChange {
                 position: Some(PositionChange::Playback),
@@ -295,7 +301,7 @@ pub fn tick(state: &SharedPlayerState) {
         if !state.playing {
             return None;
         }
-        let position_changed = advance_to(state, Instant::now());
+        let position_changed = advance_to(state, Instant::now(), false);
         position_changed.then_some(PlayerEvent::State(StateChange {
             position: Some(PositionChange::Playback),
             ..StateChange::default()
@@ -312,28 +318,28 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
     );
     let state = state.borrow();
     let anchor = state.clock.filter(|_| state.playing)?;
-    let elapsed = anchor.started_at.elapsed();
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(anchor.started_at);
     let step = frame_step(state.frame_rate).seconds / state.playback_speed;
     let interval = Time::from_duration(minimum_interval);
-    let deadline = if step < interval.seconds {
+    let delay = if step < interval.seconds {
         // Fast playback samples at host cadence, without restarting its anchor on UI events.
         let refresh_rate = Fraction::from(1_u64) / interval.seconds;
         let next = frame_index(Time::from_duration(elapsed), refresh_rate)
             .expect("validated refresh cadence")
             .checked_add(1)
             .expect("playback refresh index overflow");
-        time_from_signed_frame(next, refresh_rate).expect("validated refresh cadence")
+        time_from_signed_frame(next, refresh_rate)
+            .expect("validated refresh cadence")
+            .saturating_sub(Time::from_duration(elapsed))
     } else {
+        let position = playback_time_at(&state, anchor, now);
         Time {
-            seconds: state.position.signed_sub(anchor.position).seconds / state.playback_speed
+            seconds: state.position.signed_sub(position).seconds / state.playback_speed
                 + step / Fraction::from(2_u64),
         }
     };
-    Some(
-        deadline
-            .as_nonnegative_duration_ceil()
-            .saturating_sub(anchor.started_at.elapsed()),
-    )
+    Some(delay.as_nonnegative_duration_ceil().saturating_sub(now.elapsed()))
 }
 
 pub fn step_playback_speed_forward(state: &SharedPlayerState) {
@@ -395,27 +401,28 @@ fn seek_inner(
     }))
 }
 
-fn advance_to(state: &mut PlayerState, now: Instant) -> bool {
-    if !state.playing {
+fn advance_to(state: &mut PlayerState, now: Instant, stopping: bool) -> bool {
+    let Some(anchor) = state.clock.filter(|_| state.playing) else {
         return false;
-    }
-    let position = playback_position_at(state, now);
-    if position == state.position {
-        return false;
-    }
-    state.position = position;
-    true
+    };
+    let position = playback_time_at(state, anchor, now).snapped(frame_step(state.frame_rate));
+    // Device latency estimates can fluctuate. Only an explicit stop may apply
+    // an earlier event time to a playhead that has already advanced.
+    let position = if stopping { position } else { position.max(state.position) };
+    std::mem::replace(&mut state.position, position) != position
 }
 
-fn playback_position_at(state: &mut PlayerState, now: Instant) -> Time {
-    let anchor = state.clock.unwrap_or(PlaybackAnchor {
-        position: state.position,
-        started_at: now,
-    });
-    state.clock = Some(anchor);
+fn playback_time_at(state: &PlayerState, anchor: PlaybackAnchor, now: Instant) -> Time {
+    #[cfg(feature = "audio")]
+    if let Some(position) = state
+        .audio_player
+        .upgrade()
+        .and_then(|audio| audio.playback_time_at(now))
+    {
+        return position;
+    }
     let elapsed = now.saturating_duration_since(anchor.started_at);
-    let delta = scaled_time_delta(Time::from_duration(elapsed), state.playback_speed)
-        .snapped(frame_step(state.frame_rate));
+    let delta = scaled_time_delta(Time::from_duration(elapsed), state.playback_speed);
     anchor.position.saturating_add(delta)
 }
 

@@ -1,11 +1,11 @@
 use panko_core::{Fraction, fraction_is_finite};
 use serde_json::{Value, json};
 use shrimply_project_document::project::{
-    COMMON_FRAME_RATES, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
+    ClipFrameRate, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
     MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, RepeatStrategy,
     Time, VideoItem, VideoItemContent, VisualMotionBlur, default_playback_speed,
-    native_playback_fps,
+    frame_rate_choices, native_playback_fps,
 };
 
 use crate::{ControlKind, InspectorControl, InspectorSection, NumberSpec};
@@ -22,14 +22,9 @@ pub(super) fn card(item: &VideoItem) -> VideoCard {
         section.add(speed_control(value).live_commit("video-speed"));
         fractions.push(("/playback_speed", default_playback_speed()));
     }
-    if !matches!(
-        item.content,
-        VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
-    ) {
-        let path = "/playback_fps";
-        section.add(frame_rate(path, item.playback_fps));
-        fractions.push((path, native_playback_fps()));
-    }
+    let path = "/frame_rate_limit";
+    section.add(frame_rate(path, item.frame_rate_limit()));
+    fractions.push((path, native_playback_fps()));
     if !matches!(item.content, VideoItemContent::Ebi(_)) {
         section.add(repeat_control(item.repeat_strategy).immediate_commit("video-repeat"));
         values.push(("/repeat_strategy".into(), json!(RepeatStrategy::default())));
@@ -90,11 +85,14 @@ pub(super) fn set_fraction(
             }
             item.playback_speed = value;
         }
-        "/playback_fps" => {
-            if item.playback_fps == value {
+        "/frame_rate_limit" => {
+            if value < native_playback_fps() {
+                return Err("video frame rate must be nonnegative".into());
+            }
+            if item.frame_rate_limit() == value {
                 return Ok(false);
             }
-            item.playback_fps = value;
+            item.frame_rate_limit = Some(ClipFrameRate(value));
         }
         _ => return Err(format!("unsupported video fraction field: {path}")),
     }
@@ -102,20 +100,14 @@ pub(super) fn set_fraction(
 }
 
 fn frame_rate(path: &str, fps: Fraction) -> InspectorControl {
-    let current = fraction_text(fps);
-    let mut choices = vec![(fraction_text(native_playback_fps()), "Native".to_string())];
-    choices.extend(
-        COMMON_FRAME_RATES
-            .iter()
-            .map(|rate| (fraction_text(rate.value), rate.label.to_string())),
+    let native = native_playback_fps();
+    let choices = std::iter::once((fraction_text(native), "Native".to_string())).chain(
+        frame_rate_choices(fps)
+            .into_iter()
+            .filter(|(rate, _)| *rate != native)
+            .map(|(rate, label)| (fraction_text(rate), label)),
     );
-    if choices.iter().all(|(value, _)| value != &current) {
-        choices.push((
-            current.clone(),
-            shrimply_project_document::project::fraction_as_label(fps),
-        ));
-    }
-    crate::selector::selector(path, "Frame rate", current, choices)
+    crate::selector::selector(path, "Frame rate", fraction_text(fps), choices)
         .immediate_commit("video-frame-rate")
 }
 
@@ -200,6 +192,23 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let result = match path {
+        "/frame_rate_limit" => {
+            return Some((|| {
+                let (numerator, denominator) = text
+                    .split_once('/')
+                    .ok_or_else(|| format!("invalid video frame rate: {text}"))?;
+                let numerator = numerator
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid video frame-rate numerator: {numerator}"))?;
+                let denominator = denominator
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid video frame-rate denominator: {denominator}"))?;
+                if denominator <= 0 {
+                    return Err("video frame-rate denominator must be positive".into());
+                }
+                set_fraction(item, path, panko_core::fraction_new(numerator, denominator))
+            })());
+        }
         "/repeat_strategy" if matches!(item.content, VideoItemContent::Ebi(_)) => {
             return Some(Err(
                 "Ebi repetition is defined in the source animation".into()

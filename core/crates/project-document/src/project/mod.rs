@@ -461,6 +461,8 @@ pub struct VisualItem {
         serialize_with = "serialize_fraction"
     )]
     pub playback_fps: Fraction,
+    #[serde(default)]
+    pub frame_rate_limit: Option<ClipFrameRate>,
     pub repeat_strategy: RepeatStrategy,
     #[serde(default)]
     pub stabilize_video: bool,
@@ -523,6 +525,16 @@ pub struct VisualItem {
 
 pub type VideoTrack = VisualTrack;
 pub type VideoItem = VisualItem;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipFrameRate(
+    #[serde(
+        deserialize_with = "deserialize_fraction",
+        serialize_with = "serialize_fraction"
+    )]
+    pub Fraction,
+);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct VisualMotionBlur {

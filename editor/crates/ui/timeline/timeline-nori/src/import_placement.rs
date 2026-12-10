@@ -124,6 +124,7 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
             source_duration: info.duration,
             playback_speed: default_playback_speed(),
             playback_fps: shrimply_project_document::project::native_playback_fps(),
+            frame_rate_limit: None,
             repeat_strategy: repeat_strategy_for_import(info),
             stabilize_video: false,
             stabilization_method: Default::default(),

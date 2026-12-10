@@ -90,6 +90,7 @@ impl Scene {
                 layers.push(live_recording_layer(project, frame));
             }
             let time = prepared.time;
+            let sample_time = prepared.sample_time;
             let content_time = prepared.content_time;
             let capture_host = prepared.capture_branch
                 == shrimply_visual_core::modifier_input::CaptureBranch::Host;
@@ -113,19 +114,18 @@ impl Scene {
             let item = item.as_ref();
             let motion_blur_item = prepared.motion_blur_source.as_deref().unwrap_or(item);
             shrimply_project_document::project::validate_visual_transitions(item)?;
-            let evaluation = VisualEvaluation::for_item_with_audio(project, item, time, audio);
-            let transform = shrimply_project_evaluation::resolve_item_transform_with_audio(
-                project,
-                item,
-                time,
-                audio,
+            let evaluation =
+                VisualEvaluation::for_item_with_audio(project, item, sample_time, audio);
+            let transform = shrimply_project_evaluation::resolve_transform(
+                &item.transform,
+                &evaluation,
                 &mut self.expressions,
             );
             let motion_blur_transform = if prepared.motion_blur_source.is_some() {
                 shrimply_project_evaluation::resolve_item_transform_with_audio(
                     project,
                     motion_blur_item,
-                    time,
+                    sample_time,
                     audio,
                     &mut self.expressions,
                 )
@@ -138,7 +138,7 @@ impl Scene {
                 shrimply_visual_core::motion_blur::Request {
                     project,
                     item: motion_blur_item,
-                    position: time,
+                    position: sample_time,
                     current: motion_blur_transform.composed(),
                     content_accurate: self.requested_accuracy.content_accurate(),
                 },
@@ -398,7 +398,7 @@ impl Scene {
                     });
                     let status = source.poll_in_project(
                         item,
-                        time,
+                        sample_time,
                         project.canvas_size,
                         project.fps,
                         self.strict_sources,
@@ -452,7 +452,7 @@ impl Scene {
                 }
 
                 VideoItemContent::Manim(_) => {
-                    let fps = shrimply_manim_wgpu::effective_fps(item, project.fps);
+                    let fps = item.evaluation_frame_rate(project.fps);
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         self.manim.entry(item.id)
                     {
@@ -652,10 +652,36 @@ impl Scene {
                     (Source::Obj(Box::new(plan)), width, height)
                 }
                 VideoItemContent::Live(_) if !item.has_recorded_live_media() => {
-                    let Some(frame) = shrimply_video_recording::live_preview::item_frame(item.id)
+                    let Some(mut frame) =
+                        shrimply_video_recording::live_preview::item_frame(item.id)
                     else {
+                        self.live_frames.remove(&item.id);
                         continue;
                     };
+                    if let Some(interval) = panko_core::time_from_frame(1, item.frame_rate_limit())
+                    {
+                        let now = std::time::Instant::now();
+                        let held =
+                            self.live_frames
+                                .entry(item.id)
+                                .or_insert_with(|| HeldLiveFrame {
+                                    interval,
+                                    accepted: now,
+                                    frame: frame.clone(),
+                                });
+                        if held.interval != interval
+                            || (held.frame.serial != frame.serial
+                                && Time::from_duration(now.duration_since(held.accepted))
+                                    >= interval)
+                        {
+                            *held = HeldLiveFrame {
+                                interval,
+                                accepted: now,
+                                frame: frame.clone(),
+                            };
+                        }
+                        frame = held.frame.clone();
+                    }
                     let width = frame.width;
                     let height = frame.height;
                     raster_transform *= crate::live_clip_frame_transform(item, &frame);
@@ -704,7 +730,7 @@ impl Scene {
                         project,
                         address: &address,
                         item,
-                        position: time,
+                        position: sample_time,
                         scope_positions: &prepared.scope_positions,
                         require_complete_assets: modifier_input,
                     },

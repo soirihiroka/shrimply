@@ -96,41 +96,27 @@ pub(crate) fn mix_project_range_result(
     sample_rate: u32,
 ) -> Result<Vec<f32>, String> {
     let mut mixed = vec![0.0; frame_count * CHANNELS];
-    for samples in
-        mix_project_tracks_range_result(project, sessions, start_frame, frame_count, sample_rate)?
-    {
-        mix_samples(&mut mixed, 0, &samples);
+    if frame_count == 0 || project.audio_tracks.is_empty() {
+        return Ok(mixed);
     }
-    Ok(mixed)
-}
-
-fn mix_project_tracks_range_result(
-    project: &Project,
-    sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
-    start_frame: u64,
-    frame_count: usize,
-    sample_rate: u32,
-) -> Result<Vec<Vec<f32>>, String> {
-    let mut tracks = vec![vec![0.0; frame_count * CHANNELS]; project.audio_tracks.len()];
-    if frame_count == 0 {
-        return Ok(tracks);
-    }
-
+    let mut track_samples = vec![0.0; mixed.len()];
+    let mut sequence_stack = Vec::new();
     let end_frame = start_frame.saturating_add(frame_count as u64);
-    for (track, mixed) in project.audio_tracks.iter().zip(&mut tracks) {
+    for track in &project.audio_tracks {
+        track_samples.fill(0.0);
         mix_track_range_result(
             project,
             track,
             sessions,
-            mixed,
+            &mut track_samples,
             start_frame,
             end_frame,
             sample_rate,
-            &mut Vec::new(),
+            &mut sequence_stack,
         )?;
+        mix_samples(&mut mixed, 0, &track_samples);
     }
-
-    Ok(tracks)
+    Ok(mixed)
 }
 
 fn mix_project_selected_range(

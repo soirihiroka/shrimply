@@ -70,10 +70,15 @@ pub fn prepare_geometry(
         extensions,
     } = preparation;
     let item = project.video_item(address)?;
-    let sequence_position = project.timeline_time_to_sequence(&address.track(), position)?;
+    let sequence_position =
+        project.visual_sequence_sample_position(address.sequence_path(), position)?;
     let keyframe_time = project.keyframe_time(address, position)?;
-    let evaluation =
-        VisualEvaluation::for_item_with_audio(project, item, sequence_position, audio_analysis);
+    let evaluation = VisualEvaluation::for_item_with_audio(
+        project,
+        item,
+        item.playback_sample_time(sequence_position),
+        audio_analysis,
+    );
     let mut source_bounds = HashMap::from([(item.id, item_source_bounds(project, item))]);
     update_text_source_bounds(&mut source_bounds, item, &evaluation, expression_cache);
     let tracked_camera = item
@@ -123,6 +128,11 @@ pub fn prepare_snap_scene(
     let Some(tracks) = project.video_tracks_for_path(selected.sequence_path()) else {
         return scene;
     };
+    let Some(sequence_position) =
+        project.visual_sequence_sample_position(selected.sequence_path(), position)
+    else {
+        return scene;
+    };
     for track in tracks.iter().filter(|track| track.enabled) {
         for item in &track.items {
             let address = ItemAddress::Video {
@@ -133,21 +143,13 @@ pub fn prepare_snap_scene(
             if &address == selected {
                 continue;
             }
-            let Some((start, end)) = project.projected_item_times(&address) else {
-                continue;
-            };
-            if position < start || position >= end {
+            if sequence_position < item.start || sequence_position >= item.end {
                 continue;
             }
-            let Some(sequence_position) =
-                project.timeline_time_to_sequence(&address.track(), position)
-            else {
-                continue;
-            };
             let evaluation = VisualEvaluation::for_item_with_audio(
                 project,
                 item,
-                sequence_position,
+                item.playback_sample_time(sequence_position),
                 preparation.audio_analysis,
             );
             if !shrimply_project_evaluation::resolve_bool(

@@ -93,7 +93,7 @@ impl AudioRuntime {
             return;
         }
         let transport = self.output.begin_transport(
-            TransportKind::Playback,
+            TransportKind::Playback { position, speed },
             frame,
             frame.saturating_add(output_frames),
         );

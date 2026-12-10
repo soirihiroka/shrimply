@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use panko_core::Fraction;
 
@@ -166,6 +167,12 @@ impl AudioPlayer {
             runtime.output.stop_transport();
             runtime.send(AudioCommand::Pause);
         }
+    }
+
+    pub fn playback_time_at(&self, now: Instant) -> Option<Time> {
+        let state = self.state.borrow();
+        let runtime = state.runtime.as_ref()?;
+        runtime.output.playback_time_at(now, runtime.sample_rate)
     }
 
     pub fn stop(&self) {
