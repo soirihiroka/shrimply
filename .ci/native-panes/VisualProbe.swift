@@ -144,6 +144,8 @@ struct Main {
         let scroller = scroll.verticalScroller!
         let fieldFrame = field.convert(field.bounds, to: pane)
         let headerBottom = pane.bounds.height - scroll.contentInsets.top
+        precondition(scroll.contentInsets.top == 36, "28-point glass capsule plus eight points above it")
+        precondition(pane.bounds.height - fieldFrame.maxY >= 8, "the field stays inside the padded header")
         let track = scroller.convert(scroller.bounds, to: pane)
         try capture(files, "files-initial")
         log("Files search \(fieldFrame), track \(track), viewport \(scroll.documentVisibleRect), insets \(scroll.contentInsets)")

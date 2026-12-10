@@ -54,10 +54,12 @@ final class SearchPane: NSView {
         toolbar.alignment = .centerY
         toolbar.detachesHiddenViews = false
         toolbar.spacing = 6
-        toolbar.edgeInsets = NSEdgeInsets(top: 8, left: 6, bottom: 0, right: 6)
-        let headerHeight = toolbar.fittingSize.height
+        toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        let topInset: CGFloat = 8
+        let toolbarHeight = toolbar.fittingSize.height
+        let headerHeight = topInset + toolbarHeight
         // Let the transition reach just past the capsule's lower edge.
-        fadeHeight = headerHeight + (headerHeight - toolbar.edgeInsets.top) / 2
+        fadeHeight = headerHeight + toolbarHeight / 2
         self.searchControl = searchControl
         super.init(frame: .zero)
 
@@ -90,8 +92,8 @@ final class SearchPane: NSView {
             list.bottomAnchor.constraint(equalTo: bottomAnchor),
             toolbar.leadingAnchor.constraint(equalTo: leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            toolbar.topAnchor.constraint(equalTo: topAnchor),
-            toolbar.heightAnchor.constraint(equalToConstant: headerHeight),
+            toolbar.topAnchor.constraint(equalTo: topAnchor, constant: topInset),
+            toolbar.heightAnchor.constraint(equalToConstant: toolbarHeight),
         ])
     }
 
