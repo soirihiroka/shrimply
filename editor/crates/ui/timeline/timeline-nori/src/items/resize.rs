@@ -57,10 +57,7 @@ pub fn update_resize_drag(
 ) {
     let minimum_duration = crate::geometry::frame_step(project);
     let target = Time::from_seconds_f64(x_to_time(x, view));
-    let target = snap_repository
-        .snap(target)
-        .unwrap_or(target)
-        .snapped(minimum_duration);
+    let target = crate::snapping::snap_to_frame(snap_repository, target, minimum_duration);
 
     match drag.edge {
         ItemEdge::Start => {

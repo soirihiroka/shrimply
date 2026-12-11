@@ -9,6 +9,10 @@ use crate::project::{ItemRef, Project, Time, TrackAddress};
 pub use shrimply_timeline_snap::SnapRepo;
 use shrimply_timeline_snap::{SnapQuery, SnapSources, TLSnappable};
 
+pub(crate) fn snap_to_frame(repository: &SnapRepo, time: Time, frame_step: Time) -> Time {
+    repository.snap(time).unwrap_or(time).snapped(frame_step)
+}
+
 enum TimelineSnappable<'a> {
     Globals {
         duration: Time,

@@ -20,10 +20,8 @@ pub fn insert(
     }
     let project_state = &*project;
     let time = crate::math::time_at_x(view, x);
-    let snapped_time = snap_repository
-        .snap(time)
-        .unwrap_or(time)
-        .snapped(project_state.frame_step());
+    let snapped_time =
+        crate::snapping::snap_to_frame(snap_repository, time, project_state.frame_step());
     let track_info = crate::items::track_at_y(project_state, y + view.scroll_y);
     let has_hit = hit_item_at(project_state, view, x, y).is_some();
     if has_hit {
