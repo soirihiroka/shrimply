@@ -59,7 +59,8 @@ pub fn update_resize_drag(
     let target = Time::from_seconds_f64(x_to_time(x, view));
     let target = snap_repository
         .snap(target)
-        .unwrap_or_else(|| target.snapped(minimum_duration));
+        .unwrap_or(target)
+        .snapped(minimum_duration);
 
     match drag.edge {
         ItemEdge::Start => {

@@ -62,7 +62,10 @@ pub fn update_dragged_group(
     let previous_position = drag_position(group);
     let content_y = y + view.scroll_y;
     let target = Time::from_seconds_f64(x_to_time(x, view)).signed_sub(group.pointer_offset);
-    let target = snap_repository.snap(target).unwrap_or(target);
+    let target = snap_repository
+        .snap(target)
+        .unwrap_or(target)
+        .snapped(project.frame_step());
     let earliest_start = group
         .items
         .iter()

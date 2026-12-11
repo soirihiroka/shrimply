@@ -391,9 +391,6 @@ fn apply_group_drag(
             &member.target_track,
             (member.target_start, member.target_end),
         )?;
-        if start >= end {
-            return None;
-        }
         let mut item = candidate.take_item(&member.key)?;
         match &mut item {
             ProjectItem::Comment(_) => return None,

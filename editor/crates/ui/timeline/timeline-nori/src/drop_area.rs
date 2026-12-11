@@ -170,7 +170,7 @@ impl DropDestination {
             Self::NewTrack(path) => {
                 let start = project.timeline_time_to_sequence_path(source.kind(), path, start)?;
                 let end = project.timeline_time_to_sequence_path(source.kind(), path, end)?;
-                let (start, end) = ordered_times(start, end);
+                let (start, end) = frame_aligned_range(start, end, project.frame_step())?;
                 let moved = project.move_item_to_new_track(source, path, start, end)?;
                 if !project.expanded_sequence_paths.contains(path) {
                     project.expanded_sequence_paths.push(path.clone());
@@ -195,7 +195,7 @@ pub(crate) fn track_drop_range(
 ) -> Option<(Time, Time)> {
     let start = project.timeline_time_to_sequence(track, start)?;
     let end = project.timeline_time_to_sequence(track, end)?;
-    Some(ordered_times(start, end))
+    frame_aligned_range(start, end, project.frame_step())
 }
 
 trait DropArea {
@@ -284,8 +284,10 @@ fn destination_allowed(
     }
 }
 
-fn ordered_times(first: Time, second: Time) -> (Time, Time) {
-    (first.min(second), first.max(second))
+fn frame_aligned_range(first: Time, second: Time, step: Time) -> Option<(Time, Time)> {
+    let start = first.min(second).snapped(step);
+    let end = first.max(second).snapped(step);
+    (start < end).then_some((start, end))
 }
 
 fn root_folder_at(
