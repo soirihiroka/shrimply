@@ -1,0 +1,16 @@
+name: Verify Ika path bounds
+on:
+  push:
+    branches: ['verify/ika-path-bounds-*-focused']
+permissions:
+  contents: read
+jobs:
+  bounds:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Test Ika 2D
+        run: make -o native-deps test 'ARGS=-p ika-2d --lib --locked'
