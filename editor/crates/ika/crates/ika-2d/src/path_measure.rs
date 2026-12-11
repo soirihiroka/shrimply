@@ -153,8 +153,30 @@ pub fn bounds(path: &Path) -> crate::Rect {
             ),
             _ => None,
         })
-        .reduce(|a, b| a.union(&b))
+        // A horizontal or vertical segment can supply an extreme despite having zero area.
+        .reduce(|a, b| crate::Rect::new(a.min.min(b.min), a.max.max(b.max)))
         .unwrap_or_else(|| crate::rect([0.; 4]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_include_extrema_on_axis_aligned_edges() {
+        let mut path = Path::builder();
+        for (start, corner, tip) in [
+            ([-10., -7.], [10., -7.], [0., 8.]),
+            ([-7., -10.], [-7., 10.], [8., 0.]),
+        ] {
+            path.begin(start.into());
+            path.line_to(corner.into());
+            path.line_to(tip.into());
+            path.end(true);
+        }
+
+        assert_eq!(bounds(&path.build()), crate::rect([-10., -10., 10., 10.]));
+    }
 }
 
 pub fn contours(path: &Path) -> Vec<Path> {

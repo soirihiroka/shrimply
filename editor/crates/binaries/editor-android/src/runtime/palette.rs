@@ -1,9 +1,6 @@
 //! Native colors are data; shared theme code retains all drawing semantics.
 use serde_json::Value;
-use shrimply_components_nori::{
-    Color,
-    theme::{self, Style},
-};
+use shrimply_components_nori::Color;
 use shrimply_cross_ui_theme::PlatformPalette;
 
 const COLOR_ROLES: [&str; 10] = [
@@ -23,7 +20,6 @@ const COLOR_ROLES: [&str; 10] = [
 pub(crate) struct NativePalette {
     dark: bool,
     argb: [u32; COLOR_ROLES.len()],
-    style: Option<Style>,
 }
 
 impl NativePalette {
@@ -31,14 +27,6 @@ impl NativePalette {
         let dark = request["dark"]
             .as_bool()
             .ok_or("Native palette requires a dark-mode flag")?;
-        if let Some(id) = request["style"].as_str() {
-            let style = Style::from_id(id).ok_or("Unknown Nori theme")?;
-            return Ok(Self {
-                dark,
-                argb: [0; COLOR_ROLES.len()],
-                style: Some(style),
-            });
-        }
         let mut argb = [0; COLOR_ROLES.len()];
         for (target, key) in argb.iter_mut().zip(COLOR_ROLES) {
             *target = request[key]
@@ -46,18 +34,10 @@ impl NativePalette {
                 .and_then(|value| u32::try_from(value).ok())
                 .ok_or_else(|| format!("Native palette requires an ARGB color for {key}"))?;
         }
-        Ok(Self {
-            dark,
-            argb,
-            style: None,
-        })
+        Ok(Self { dark, argb })
     }
 
     pub fn apply(self) {
-        if let Some(style) = self.style {
-            theme::activate(style, self.dark);
-            return;
-        }
         let [
             window_bg,
             window_fg,

@@ -31,40 +31,6 @@ pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_editorPaneBound
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_dev_shrimply_app_NativeLayout_noriTheme(
-    env: *mut JNIEnv,
-    _class: jclass,
-    id: jstring,
-    dark: jni::sys::jboolean,
-) -> jni::sys::jfloatArray {
-    use shrimply_components_nori::theme::Style;
-    let id = unsafe { string(env, id) };
-    let style = Style::from_id(&id).expect("known Nori theme");
-    let theme = shrimply_components_nori::theme::activate(style, dark);
-    let colors = theme.colors;
-    let mut values = vec![theme.radius];
-    for color in [
-        colors.window_bg,
-        colors.window_fg,
-        colors.view_bg,
-        colors.sidebar_bg,
-        colors.card_bg,
-        colors.headerbar_border,
-        colors.accent_bg,
-        colors.accent_fg,
-    ] {
-        values.extend([color.r, color.g, color.b, color.a]);
-    }
-    unsafe {
-        let result = ((**env).v1_1.NewFloatArray)(env, values.len() as i32);
-        assert!(!result.is_null(), "allocate theme data");
-        ((**env).v1_1.SetFloatArrayRegion)(env, result, 0, values.len() as i32, values.as_ptr());
-        assert!(!((**env).v1_2.ExceptionCheck)(env), "write theme data");
-        result
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NativeLayout_panelDividerWidth(
     _env: *mut JNIEnv,
     _class: jclass,
