@@ -17,6 +17,23 @@ impl FontStack {
         Self::from_entries(vec![family.into()])
     }
 
+    /// Try a user-selected face before the original fallbacks. Invalid display
+    /// names from imported documents leave the UI stack unchanged.
+    pub fn prefer(self, family: &str) -> Self {
+        if validate_family(family).is_err() || self.entries[0].eq_ignore_ascii_case(family) {
+            return self;
+        }
+        let mut entries = Vec::with_capacity(self.entries.len() + 1);
+        entries.push(family.to_owned());
+        entries.extend(
+            self.entries
+                .iter()
+                .filter(|name| !name.eq_ignore_ascii_case(family))
+                .cloned(),
+        );
+        Self::from_entries(entries)
+    }
+
     pub fn fallback(self, family: impl Into<String>) -> Self {
         let family = family.into();
         if self

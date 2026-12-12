@@ -144,6 +144,12 @@ impl FontId {
         text_layout("", self, None).size.y
     }
 
+    pub fn family(self, name: &str) -> TextStyle {
+        let mut style = self.resolve();
+        style.families = style.families.prefer(name);
+        style
+    }
+
     pub(crate) fn resolve(self) -> TextStyle {
         let mut font = TYPOGRAPHY.with_borrow(|typography| typography.resolve(self.role).clone());
         if let Some(size) = self.size {
@@ -156,6 +162,12 @@ impl FontId {
             font.style = style;
         }
         font
+    }
+}
+
+impl From<FontId> for TextStyle {
+    fn from(id: FontId) -> Self {
+        id.resolve()
     }
 }
 
@@ -627,20 +639,21 @@ impl<'a> TimelinePainter<'a> {
         &self,
         bounds: Rect,
         text: impl AsRef<str>,
-        font: FontId,
+        font: impl Into<TextStyle>,
         color: Color,
     ) {
         let text = text.as_ref();
         if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
             return;
         }
-        let natural = text_layout(text, font, None);
+        let style = font.into();
+        let natural = text_layout_with_style(text, &style, None, false);
         // Compare logical advances before quantizing the cache key. Subtracting a
         // measured run from a right edge can lose a fraction of a pixel.
         let layout = if natural.size.x <= bounds.width() + 1. / 64. {
             natural
         } else {
-            text_layout(text, font, Some(bounds.width()))
+            text_layout_with_style(text, &style, Some(bounds.width()), false)
         };
         let origin = vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5);
         self.draw_text(origin, &layout, color);

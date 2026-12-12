@@ -141,7 +141,8 @@ impl<'a> TextField<'a> {
         };
         self.inline = true;
         let entry = frame.theme.entry_style(false);
-        let mut area = bounds.outset(vec2(if entry.filled_row.is_some() { -7. } else { -4. }, 0.));
+        let inset = if entry.filled_row.is_some() { 16. } else { 12. };
+        let mut area = bounds.outset(vec2(entry.horizontal_padding - inset, 0.));
         // AdwEntryRow interpolates the empty state over 150 ms.
         let (raised, focus, _) = frame.control_motion(
             action,
@@ -185,9 +186,9 @@ impl<'a> TextField<'a> {
         let normal = self.font.resolve().size;
         let size = normal + (FontId::supporting().resolve().size - normal) * raised;
         let color = if focused {
-            frame.colors().primary
+            entry.focused_label
         } else {
-            frame.colors().foreground.alpha_multiply(0.65)
+            entry.placeholder
         };
         frame
             .painter

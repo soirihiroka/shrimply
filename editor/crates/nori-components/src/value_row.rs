@@ -12,6 +12,7 @@ pub struct ValueRow<'a, A, C> {
     button: Button<'a, A>,
     value: &'a str,
     subtitle: &'a str,
+    font: Option<ika_fonts::typography::TextStyle>,
     prefix: Option<Icon<'a>>,
     trailing: C,
 }
@@ -22,12 +23,17 @@ impl<'a, A, C> ValueRow<'a, A, C> {
             button: Button::new(title, action).radius(Radius::Fixed(0.)),
             value,
             subtitle: "",
+            font: None,
             prefix: None,
             trailing,
         }
     }
     pub fn subtitle(mut self, subtitle: &'a str) -> Self {
         self.subtitle = subtitle;
+        self
+    }
+    pub fn value_font(mut self, font: impl Into<ika_fonts::typography::TextStyle>) -> Self {
+        self.font = Some(font.into());
         self
     }
     pub fn prefix(mut self, icon: Icon<'a>) -> Self {
@@ -48,7 +54,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
         if let Some(target) = ui.last_target(action) {
             target.value = Some(self.value.into());
         }
-        let font = FontId::body();
+        let font = self.font.unwrap_or_else(|| FontId::body().resolve());
 
         let prefix_width = if self.prefix.is_some() {
             Icon::SIZE + 6.
@@ -59,7 +65,11 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
             row_content(slot),
             title,
             self.subtitle,
-            font.width(self.value).ceil() + prefix_width,
+            crate::canvas::text_layout_with_style(self.value, &font, None, false)
+                .size
+                .x
+                .ceil()
+                + prefix_width,
             Icon::SIZE + VALUE_GAP,
         );
         let [mut value, trailing] = row(

@@ -366,6 +366,7 @@ pub struct EntryStyle {
     pub icon_gap: f32,
     pub icon: Color,
     pub placeholder: Color,
+    pub focused_label: Color,
 }
 
 impl EntryStyle {
@@ -385,6 +386,7 @@ impl EntryStyle {
             icon_gap: 4.,
             icon: colors.foreground.alpha_multiply(0.70),
             placeholder: colors.foreground.alpha_multiply(0.65),
+            focused_label: colors.foreground,
         }
     }
 }

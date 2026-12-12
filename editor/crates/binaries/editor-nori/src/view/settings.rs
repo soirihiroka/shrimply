@@ -1069,6 +1069,7 @@ fn draw_row(
             Action::Choice(*choice),
             Icon::new("external-link-symbolic"),
         )
+        .value_font(FontId::body().family(&option.label))
         .subtitle(subtitle)
         .disabled(!option.enabled);
         ui.draw(

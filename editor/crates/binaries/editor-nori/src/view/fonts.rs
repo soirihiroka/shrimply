@@ -33,7 +33,7 @@ pub(super) fn selector(
                     Item::square(if external { 16. } else { 0. }),
                 ],
             );
-            painter.system_text_ellipsized(label, name, FontId::body().semibold(), color);
+            painter.system_text_ellipsized(label, name, FontId::body().family(name), color);
             if cloud {
                 Icon::new("cloud-symbolic")
                     .size(14.)
