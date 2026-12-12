@@ -110,8 +110,6 @@ foreach ($license in @(
     [Text.UTF8Encoding]::new($false)
 )
 
-$uv = (Get-Command uv.exe -ErrorAction Stop).Source
-Copy-Item $uv (Join-Path $stage "uv.exe")
 $manimSource = Join-Path $root "editor/crates/media/visual/manim/manim-bridge/python"
 $manim = Join-Path $stage "resources/manim-worker"
 New-Item -ItemType Directory -Force $manim | Out-Null
@@ -126,7 +124,7 @@ $project = $project -replace 'manimgl = \{ path = .*', "manimgl = { url = `"http
     $project,
     [Text.UTF8Encoding]::new($false)
 )
-& $uv lock --python 3.14 --project $manim
+& uv.exe lock --python 3.14 --project $manim
 if ($LASTEXITCODE -ne 0) { throw "Could not lock bundled Manim environment" }
 
 & (Join-Path $stage "shrimply.exe") --version

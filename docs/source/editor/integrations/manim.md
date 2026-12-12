@@ -8,8 +8,12 @@ Manim files need approval before they run. See [Source trust](../integrations.md
 
 ## Create a scene
 
-Shrimply uses a pinned version of ManimGL. The Flatpak downloads the Manim
-environment the first time you open a Manim scene, then reuses it offline.
+Shrimply uses a pinned version of ManimGL. On Windows and Flatpak, the first
+time you open a Manim scene, Shrimply downloads the Manim environment and
+caches it for offline use. Windows uses `uv` from the `UV` environment variable
+or your `PATH` when available. Otherwise, Shrimply downloads and verifies
+`uv.exe` and keeps it in `%LOCALAPPDATA%\Shrimply\uv`.
+
 Scene files import `manimlib` and define at least one `Scene` subclass.
 
 ```python

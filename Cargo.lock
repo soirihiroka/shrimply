@@ -9503,8 +9503,11 @@ dependencies = [
  "shrimply-manim-ir",
  "shrimply-path-core",
  "shrimply-project-document",
+ "shrimply-resource-pipeline",
  "shrimply-trust-core",
+ "tempfile",
  "tracing",
+ "zip",
 ]
 
 [[package]]

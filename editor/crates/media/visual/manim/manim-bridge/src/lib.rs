@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod macos_source_access;
+#[cfg(windows)]
+mod windows_uv;
 
 use panko_core::Fraction;
 use shrimply_asset::{Asset, AssetSnapshot};
@@ -205,26 +207,29 @@ fn uv_executable() -> Result<PathBuf, String> {
             return Ok(macos.join("uv"));
         }
     }
+    if let Some(uv) = std::env::var_os("UV") {
+        return Ok(uv.into());
+    }
     #[cfg(windows)]
     {
-        let executable =
-            std::env::current_exe().map_err(|error| format!("locate bundled uv: {error}"))?;
-        if let Some(directory) = executable.parent() {
-            let bundled = directory.join("uv.exe");
-            if bundled.is_file() {
-                return Ok(bundled);
-            }
-        }
+        windows_uv::executable().map_err(|error| format!("prepare uv for Manim: {error}"))
     }
-
-    Ok(std::env::var_os("UV").unwrap_or_else(|| "uv".into()).into())
+    #[cfg(not(windows))]
+    Ok("uv".into())
 }
 
 fn python_command(module: &str) -> Result<(Command, bool), String> {
     let python = "3.14";
+    #[cfg(any(target_os = "linux", windows))]
+    let app = std::env::current_exe()
+        .map_err(|error| format!("locate installed Manim worker: {error}"))?;
+    #[cfg(windows)]
+    let installed = {
+        let project = app.with_file_name("resources/manim-worker");
+        project.is_dir().then_some(project)
+    };
     #[cfg(target_os = "linux")]
-    let installed = std::env::current_exe()
-        .map_err(|error| format!("locate installed Manim worker: {error}"))?
+    let installed = app
         .ancestors()
         .map(|prefix| {
             prefix.join("share/shrimply/editor/crates/media/visual/manim/manim-bridge/python")
@@ -242,23 +247,17 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
         python
     };
     let executable = uv_executable()?;
-    let macos = executable
+    #[cfg(target_os = "macos")]
+    let installed = executable
         .parent()
-        .filter(|path| path.file_name().is_some_and(|name| name == "MacOS"));
-    let project = macos
+        .filter(|path| path.file_name().is_some_and(|name| name == "MacOS"))
         .and_then(Path::parent)
-        .map(|contents| contents.join("Resources/manim-worker"))
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("python"));
-    #[cfg(windows)]
-    let project = executable
-        .parent()
-        .map(|directory| directory.join("resources/manim-worker"))
-        .filter(|project| project.is_dir())
-        .unwrap_or(project);
-    #[cfg(target_os = "linux")]
+        .map(|contents| contents.join("Resources/manim-worker"));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let installed: Option<PathBuf> = None;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let installed_environment = installed.is_some();
-    #[cfg(target_os = "linux")]
-    let project = installed.unwrap_or(project);
+    let project = installed.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("python"));
     let mut command = Command::new(&executable);
     command
         .args(["run", "--python", python, "--project"])
@@ -274,11 +273,26 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
         ]);
     }
     let environment = std::env::var_os("UV_PROJECT_ENVIRONMENT").map(PathBuf::from);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let environment = if installed_environment {
+        #[cfg(any(target_os = "linux", windows))]
         let environment = match environment {
             Some(path) => path,
             None => shrimply_path_core::cache_directory()?.join("manim"),
+        };
+        #[cfg(target_os = "macos")]
+        let environment = {
+            use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
+
+            let cache = NSFileManager::defaultManager()
+                .URLsForDirectory_inDomains(
+                    NSSearchPathDirectory::CachesDirectory,
+                    NSSearchPathDomainMask::UserDomainMask,
+                )
+                .firstObject()
+                .and_then(|url| url.to_file_path())
+                .ok_or("could not locate the Manim environment cache")?;
+            cache.join("dev.shrimply.Shrimply/manim")
         };
         command
             .args(["--frozen", "--no-dev", "--no-editable"])
@@ -289,27 +303,6 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
         environment
     };
     let environment = environment.unwrap_or_else(|| project.join(".venv"));
-    #[cfg(target_os = "macos")]
-    let environment = if macos.is_some() {
-        use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
-
-        let cache = NSFileManager::defaultManager()
-            .URLsForDirectory_inDomains(
-                NSSearchPathDirectory::CachesDirectory,
-                NSSearchPathDomainMask::UserDomainMask,
-            )
-            .firstObject()
-            .and_then(|url| url.to_file_path())
-            .ok_or("could not locate the Manim environment cache")?;
-        let environment = cache.join("dev.shrimply.Shrimply/manim");
-        command
-            .args(["--frozen", "--no-dev", "--no-editable"])
-            .env("UV_PROJECT_ENVIRONMENT", &environment)
-            .env("PYTHONDONTWRITEBYTECODE", "1");
-        environment
-    } else {
-        environment
-    };
     let environment_ready = environment.join("pyvenv.cfg").is_file();
     command
         .arg("python")

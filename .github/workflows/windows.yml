@@ -78,16 +78,17 @@ jobs:
           SHRIMPLY_DEV_BUILD: "1"
         run: make windows-package
 
-      - name: Verify the packaged Dev version
+      - name: Verify the portable application
         shell: powershell
+        working-directory: dist/shrimply-windows-x86_64
         run: |
-          if (!(Test-Path .\dist\shrimply-windows-x86_64\shrimply-red-worker.exe)) {
-            throw "The Windows package is missing the RED decoder worker"
+          foreach ($file in "shrimply-red-worker.exe", "shrimply-braw-worker.exe", "resources/manim-worker/uv.lock") {
+            if (!(Test-Path $file -PathType Leaf)) { throw "The Windows package is missing $file" }
           }
-          if (!(Test-Path .\dist\shrimply-windows-x86_64\shrimply-braw-worker.exe)) {
-            throw "The Windows package is missing the Blackmagic RAW decoder worker"
+          if (Test-Path .\uv.exe) {
+            throw "Manim should provision uv on demand"
           }
-          $version = & .\dist\shrimply-windows-x86_64\shrimply.exe --version
+          $version = & .\shrimply.exe --version
           $hash = $env:GITHUB_SHA.Substring(0, 7)
           if ($LASTEXITCODE -ne 0 -or $version -notmatch "^shrimply dev-.+-\($hash\)$") {
             throw "Unexpected Shrimply version: $version"
