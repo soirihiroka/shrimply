@@ -1,9 +1,13 @@
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 type Models<T> = Result<Vec<T>, String>;
@@ -55,7 +59,10 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
         &mut self,
         server_url: &str,
         cached: Option<Models<T>>,
+#[cfg(not(target_arch = "wasm32"))]
         load: fn(&str) -> Models<T>,
+#[cfg(target_arch = "wasm32")]
+load: impl AsyncFn(&str)->Models<T>+'static,
     ) -> Option<Models<T>> {
         self.request_with_waker(server_url, cached, load, None)
     }
@@ -64,7 +71,10 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
         &mut self,
         server_url: &str,
         cached: Option<Models<T>>,
+#[cfg(not(target_arch = "wasm32"))]
         load: fn(&str) -> Models<T>,
+#[cfg(target_arch = "wasm32")]
+load: impl AsyncFn(&str)->Models<T>+'static,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Option<Models<T>> {
         if self
@@ -82,14 +92,17 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
                 }
                 let url = server_url.to_string();
                 let sender = self.sender.clone();
-                std::thread::spawn(move || {
-                    let result = load(&url);
+                let done=move |url,result|{
                     if sender.send((url, result)).is_ok()
                         && let Some(wake) = wake
                     {
                         wake();
                     }
-                });
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+std::thread::spawn(move || {let result=load(&url);done(url,result);});
+                #[cfg(target_arch = "wasm32")]
+wasm_bindgen_futures::spawn_local(async move {let result=load(&url).await;done(url,result);});
                 None
             })
             .clone()

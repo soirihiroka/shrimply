@@ -16,7 +16,7 @@ type Source = {
   prefetch?: { start: number; abort: AbortController; ready: Promise<void> };
 };
 type Metadata = { width: number; height: number; rotation: number; duration: number; proresDepth: number; braw: number; premultiplied: number };
-type Frame = { time: number; decoded: number | VideoFrame | Uint8Array };
+type Frame = { time: number; grain?: Uint8Array; decoded: number | VideoFrame | Uint8Array };
 type Session = {
   source: number;
   context: number;
@@ -24,6 +24,7 @@ type Session = {
   prores: boolean;
   braw: boolean;
   codec?: VideoDecoder;
+  grain?: { handle: number; first?: VideoDecoderConfig; pending: Map<number, Uint8Array> };
   failure?: string;
   target: number;
   eof: boolean;
@@ -35,7 +36,7 @@ type Session = {
 type Request =
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; braw?: boolean; bitmapLimits?: [number, number] }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -208,6 +209,8 @@ function reset(ffmpeg: Module, session: Session) {
   for (const frame of session.frames) release(ffmpeg, frame);
   session.frames.length = 0;
   session.codec = undefined;
+  if (session.grain) call(ffmpeg, "split_close", session.grain.handle);
+  session.grain = undefined;
   session.failure = undefined;
   session.eof = false;
   session.discardedTimestamp = undefined;
@@ -275,7 +278,18 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
   const decoder = new VideoDecoder({
     output(frame) {
       if (session.codec === decoder) {
-        storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame });
+        const grain = session.grain?.pending.get(frame.timestamp);
+        if (grain) {
+          session.grain!.pending.delete(frame.timestamp);
+          const { width, height } = sources.get(session.source)!.metadata!;
+          const matrix = frame.colorSpace.matrix;
+          if (frame.format !== "I420" || frame.visibleRect?.width !== width ||
+              frame.visibleRect.height !== height ||
+              (matrix && !["bt709", "bt470bg", "smpte170m"].includes(matrix))) {
+            session.failure = "Unsupported AV1 grain output";
+          }
+        }
+        storeFrame(ffmpeg, session, { time: frame.timestamp, decoded: frame, grain });
         session.decodeReady?.();
       } else frame.close();
     },
@@ -374,6 +388,45 @@ async function flushDecoder(decoder: VideoDecoder) {
   }
 }
 
+// A fresh decoder starts at a keyframe. Keep clean streams on the original
+// path and associate grain with presentation timestamps across decoder delay.
+function av1Packet(ffmpeg: Module, session: Session, pointer: number, size: number, time: number) {
+  const split = session.grain!;
+  const length = call(ffmpeg, "split_packet", split.handle, 0, pointer, size);
+  if (split.first) {
+    if (length <= 0) {
+      call(ffmpeg, "split_close", split.handle);
+      session.grain = undefined;
+      return;
+    }
+    session.codec!.configure({ ...split.first, hardwareAcceleration: "prefer-software" });
+    split.first = undefined;
+  }
+  check(length, "split AV1 grain");
+  if (!length) return;
+  if (split.pending.has(time) || split.pending.size >= 32) throw new Error("Unsupported AV1 frame order");
+  const table = call(ffmpeg, "split_grain", split.handle, 0);
+  if (!table) throw new Error("Could not prepare AV1 grain");
+  split.pending.set(time, ffmpeg.HEAPU8.slice(table, table + call(ffmpeg, "split_grain_bytes", split.handle)));
+  const clean = call(ffmpeg, "split_data", split.handle);
+  return ffmpeg.HEAPU8.subarray(clean, clean + length);
+}
+
+async function grainFrame(frame: VideoFrame, grain: Uint8Array, { width, height }: Metadata) {
+  const size = width * height;
+  const bytes = new Uint8Array(16 + size * 3 / 2 + grain.length);
+  const { matrix, fullRange } = frame.colorSpace;
+  const flags = Number(!!fullRange) | (matrix === "bt470bg" || matrix === "smpte170m" ? 2 : 0);
+  new Uint32Array(bytes.buffer, 0, 4).set([width, height, height, flags]);
+  await frame.copyTo(bytes.subarray(16), { layout: [
+    { offset: 0, stride: width },
+    { offset: size, stride: width / 2 },
+    { offset: size * 5 / 4, stride: width / 2 },
+  ] });
+  bytes.set(grain, bytes.length - grain.length);
+  return bytes;
+}
+
 async function fill(ffmpeg: Module, session: Session) {
   let batch = 0;
   while (!closest(session) && !session.eof) {
@@ -408,10 +461,11 @@ async function fill(ffmpeg: Module, session: Session) {
         // lookahead and let the compositor's device decode only the selected frame.
         storeFrame(ffmpeg, session, { time, decoded: ffmpeg.HEAPU8.slice(pointer, pointer + size) });
       } else {
+        const clean = session.grain && av1Packet(ffmpeg, session, pointer, size, time);
         decoder.decode(new EncodedVideoChunk({
           type: call(ffmpeg, "ika_packet_key", session.context) ? "key" : "delta",
           timestamp: time,
-          data: ffmpeg.HEAPU8.subarray(pointer, pointer + size),
+          data: clean ?? ffmpeg.HEAPU8.subarray(pointer, pointer + size),
         }));
       }
     } else {
@@ -426,6 +480,7 @@ async function fill(ffmpeg: Module, session: Session) {
     }
     batch++;
   }
+  if (session.failure) throw new Error(session.failure);
 }
 
 function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metadata: Metadata) {
@@ -499,6 +554,11 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
         source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata);
       }
       configure(ffmpeg, session, source.decoderConfig, request.mode !== "playback");
+      if (session.codec && request.av1 && source.decoderConfig?.codec.startsWith("av01")) {
+        const { width, height } = source.metadata;
+        const handle = call(ffmpeg, "split_open", width, height, 1);
+        if (handle) session.grain = { handle, first: source.decoderConfig, pending: new Map() };
+      }
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
     if (seek) {
@@ -509,8 +569,10 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     } catch (error) {
       abortIfSuperseded();
       if (!session.codec) throw error;
+      const retryOriginal = !!session.grain;
       reset(ffmpeg, session);
-      check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
+      if (retryOriginal) configure(ffmpeg, session, source.decoderConfig!, request.mode !== "playback");
+      if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
       await fill(ffmpeg, session);
     }
@@ -533,6 +595,9 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     } else if (selected.decoded instanceof Uint8Array) {
       if (session.braw) context.postMessage({ ...result, braw: selected.decoded });
       else context.postMessage({ ...result, prores: selected.decoded });
+    } else if (selected.grain) {
+      const av1 = await grainFrame(selected.decoded, selected.grain, source.metadata);
+      context.postMessage({ ...result, av1 }, [av1.buffer]);
     } else if (!request.bitmapLimits) {
       const frame = selected.decoded.clone();
       context.postMessage({ ...result, video: frame }, [frame]);

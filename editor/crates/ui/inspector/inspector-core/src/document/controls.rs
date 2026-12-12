@@ -7,6 +7,7 @@ impl InspectorController {
         target: &InspectorTarget,
         control: &InspectorControl,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
         if control.kind == ControlKind::LayeredBoolean
             && control.path.starts_with("/content/layers/")
         {
@@ -127,6 +128,7 @@ impl InspectorController {
         server_url: &str,
     ) -> Result<(), String> {
         match control.kind {
+            #[cfg(not(target_arch = "wasm32"))]
             ControlKind::Analysis => {
                 let status = self
                     .control_analysis_presentation(
@@ -148,6 +150,7 @@ impl InspectorController {
                 control.tooltip = status.tooltip.as_str().into();
                 control.analysis = Some(status);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             ControlKind::AudioCache | ControlKind::VisualCache => {
                 let id = control.target_id.ok_or("cache control has no target")?;
                 let status = self.cache_status(target, control.kind, id);
@@ -167,6 +170,7 @@ impl InspectorController {
                 control.busy = status.active();
                 control.analysis = Some(status);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             ControlKind::BeatDetection => control.busy = self.audio_beat_detection_loading(target),
             ControlKind::VisualCacheQuality if self.analysis_backend.visual_cache_images => {
                 control.kind = ControlKind::ReadOnly;
@@ -189,6 +193,7 @@ impl InspectorController {
         if !control.sensitive || !control.action_sensitive {
             return Err("inspector action is unavailable".into());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         match control.kind {
             ControlKind::AudioCache => {
                 return self.toggle_audio_cache(
@@ -205,6 +210,7 @@ impl InspectorController {
             _ => {}
         }
         let action = control.action.ok_or("control has no action")?;
+        #[cfg(not(target_arch = "wasm32"))]
         if action == crate::InspectorControlAction::CreateEbiBinFile {
             if *target != InspectorTarget::MediaBin || self.target() != *target {
                 return Err("The Media Bin is no longer selected".into());
@@ -214,15 +220,18 @@ impl InspectorController {
         if let Some(result) = self.activate_live_action(target, action) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(status) = self.control_analysis_presentation(target, action, server_url)?
             && !status.sensitive
         {
             return Err("analysis action is unavailable".into());
         }
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleSam2Analysis { modifier_id, .. } => {
                 self.toggle_sam2_analysis(target, modifier_id, server_url.into())
             }
+            #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleCameraAnalysis => {
                 self.toggle_camera_analysis(target, server_url.into())
             }

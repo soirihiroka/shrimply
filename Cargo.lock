@@ -8637,8 +8637,10 @@ dependencies = [
  "nori-ui",
  "panko",
  "panko-geometry",
+ "pollster",
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -9257,9 +9259,12 @@ name = "shrimply-inspector-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "ebi-lang",
  "hashbrown 0.17.2",
+ "hound",
  "ika",
  "ika-fonts",
+ "js-sys",
  "panko",
  "panko-core",
  "panko-geometry",
@@ -9307,6 +9312,10 @@ dependencies = [
  "tempfile",
  "tracing",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -9645,6 +9654,17 @@ dependencies = [
  "shrimply-affine-l1-stabilization",
  "shrimply-vision",
  "tracing",
+]
+
+[[package]]
+name = "shrimply-npm"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "reqwest",
+ "shrimply-resource-pipeline",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]
@@ -10067,6 +10087,7 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
  "icu_locale",
+ "js-sys",
  "libc",
  "panko",
  "panko-core",
@@ -10101,6 +10122,10 @@ dependencies = [
  "strum 0.28.0",
  "tracing",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "windows 0.101.0",
 ]
 
@@ -10385,6 +10410,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-font-picker-ffi",
  "shrimply-i18n",
+ "shrimply-npm",
  "shrimply-path-core",
  "shrimply-preferences-core",
  "shrimply-project-service",

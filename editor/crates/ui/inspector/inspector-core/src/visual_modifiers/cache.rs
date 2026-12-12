@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::modifier_cache;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
@@ -18,6 +19,7 @@ pub(crate) struct ActiveVisualCaches {
     >,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn presentation(
     value: &CacheModifier,
     index: usize,
@@ -73,6 +75,7 @@ pub(super) fn presentation(
     section
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn visual_cache_status(
     address: &shrimply_project_document::project::ItemAddress,
     id: uuid::Uuid,
@@ -88,6 +91,7 @@ pub fn visual_cache_status(
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_visual_caches(&self) -> bool {
         let mut active = self.visual_cache_transitions.borrow_mut();
         if active.project_path != shrimply_project_document::project::active_project_path() {
@@ -148,6 +152,7 @@ impl InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_visual_cache(
         &self,
         target: &InspectorTarget,

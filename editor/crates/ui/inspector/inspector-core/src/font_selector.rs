@@ -94,12 +94,18 @@ impl Browser {
             self.status = "Loading installed fonts…".to_string();
         }
         let sender = self.sender.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         thread::spawn(move || {
             let _ = sender.send(Message::Catalog(font_cache::available_families()));
+        });
+        #[cfg(target_arch = "wasm32")]
+wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(Message::Catalog(font_cache::browser_catalog().await));
         });
         true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn search(&mut self, query: impl Into<String>) -> bool {
         let previous_generation = self.generation;
         let generation = self.set_query(query);
@@ -130,6 +136,7 @@ impl Browser {
         self.generation
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_lookup(&mut self, generation: u64) -> bool {
         if generation != self.generation || self.lookup_generation == Some(generation) {
             return false;
@@ -146,6 +153,7 @@ impl Browser {
         let generation = self.generation;
         let query = self.query.clone();
         let sender = self.sender.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         thread::spawn(move || {
             let _ = sender.send(Message::Lookup {
                 generation,
@@ -155,6 +163,7 @@ impl Browser {
         true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request_previews(&mut self, range: Range<usize>, format: PreviewFormat) {
         let end = range.end.min(self.visible.len());
         let wanted = self.visible[range.start.min(end)..end]
@@ -210,13 +219,20 @@ impl Browser {
             "Loading cached font…"
         }
         .to_string();
+        #[cfg(not(target_arch = "wasm32"))]
         let lookup = self.lookup.clone();
         let sender = self.sender.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         thread::spawn(move || {
             let _ = sender.send(Message::Activation(font_cache::activate_selection(
                 family,
                 lookup.as_ref(),
             )));
+        });
+        #[cfg(target_arch = "wasm32")]
+wasm_bindgen_futures::spawn_local(async move {
+            let result=font_cache::activate_browser_family(&family.name).await.map(|()|family);
+            let _=sender.send(Message::Activation(result));
         });
         Ok(())
     }
@@ -237,6 +253,7 @@ impl Browser {
                         self.status.clear();
                     }
                     self.rebuild();
+                    #[cfg(not(target_arch = "wasm32"))]
                     self.begin_lookup(self.generation);
                 }
                 Message::Preview {
@@ -272,6 +289,7 @@ impl Browser {
                         ),
                         Some(Err(_)) => {}
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
                     self.start_preview_jobs();
                 }
                 Message::Lookup { generation, result } if generation == self.generation => {
@@ -335,6 +353,7 @@ impl Browser {
             font_cache::matching_families(&self.families, &self.query, self.lookup.as_ref());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn start_preview_jobs(&mut self) {
         const MAX_PREVIEW_WORKERS: usize = 2;
         while self.active_previews < MAX_PREVIEW_WORKERS {
@@ -352,7 +371,8 @@ impl Browser {
             let sender = self.sender.clone();
             let current_generation = Arc::clone(&self.current_generation);
             let lookup = self.lookup.clone();
-            thread::spawn(move || {
+            #[cfg(not(target_arch = "wasm32"))]
+        thread::spawn(move || {
                 let result = (current_generation.load(Ordering::Acquire) == generation)
                     .then(|| match format {
                         PreviewFormat::Typeface => font_cache::prepare_cached_preview(&family),

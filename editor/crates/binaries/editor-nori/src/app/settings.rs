@@ -613,10 +613,17 @@ impl App {
             self.ui.dialog = Some(dialog);
             return Ok(());
         }
-        let document = self
-            .settings
-            .bridge
-            .apply_with_path(&store, &request, path)?;
+        let document = if let Some(code) = request["copy_code"].as_str() {
+            crate::window::clipboard::copy(code)?;
+            self.settings.bridge.snapshot(&store)
+        } else if let Some(url) = request["browser_link"].as_str() {
+            commands::open_external(url)?;
+            self.settings.bridge.snapshot(&store)
+        } else {
+            self.settings
+                .bridge
+                .apply_with_path(&store, &request, path)?
+        };
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
                 self.ui.dialog = Some(model::dialog(page, &document));
@@ -691,6 +698,8 @@ impl App {
     }
 
     pub(super) fn poll_settings(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        shrimply_settings_ffi::copilot::poll();
         if self.poll_history() {
             return true;
         }
@@ -716,6 +725,15 @@ impl App {
             return false;
         }
         let document = self.settings.bridge.snapshot(&store);
+        let login = &document["copilot_login"];
+        if let Some(url) = login["browser"].as_str() {
+            let mut reply = login["browser_reply"].clone();
+            reply["success"] = json!(commands::open_external(url).is_ok());
+            if let Err(error) = self.settings_apply(reply) {
+                self.report(error);
+            }
+            return true;
+        }
         let mut dialog = model::dialog(page, &document);
         self.restore_settings_panel(&mut dialog);
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);

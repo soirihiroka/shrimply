@@ -25,6 +25,7 @@ pub(super) struct Settings {
     pub(super) acceleration: Option<Acceleration>,
     blender_picker: bool,
     copilot_login: Option<u64>,
+    copilot: super::copilot::Settings,
     blender: Option<Receiver<Result<PathBuf, String>>>,
     cli: Option<Receiver<Result<Option<String>, String>>>,
     cli_status: Option<Result<Option<String>, String>>,
@@ -46,7 +47,10 @@ impl Settings {
         if self.nonfree.pending() {
             return true;
         }
-        self.blender.is_some() || self.cli.is_some()
+        self.blender.is_some()
+            || self.cli.is_some()
+            || self.copilot_login.is_some()
+            || self.copilot.pending()
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
@@ -192,7 +196,7 @@ impl Settings {
             "settings:command-line",
         );
         groups.insert(0, group);
-        groups.push(super::copilot::settings_group());
+        groups.push(self.copilot.settings_group());
     }
 
     pub(super) fn apply(
@@ -213,6 +217,7 @@ impl Settings {
                     .as_str()
                     .ok_or("Acceleration device is required")?,
             )?,
+            Some("desktop_copilot_install") => self.copilot.install()?,
             Some("desktop_copilot_login") => {
                 self.copilot_login = super::copilot::log_in()?.or(self.copilot_login);
             }
@@ -258,11 +263,7 @@ impl Settings {
                 self.blender_picker = false;
                 self.error = None;
                 let path = path.ok_or("Blender binary is required")?.to_owned();
-                let (send, receive) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = send.send(preferences::validate_blender_binary(&path));
-                });
-                self.blender = Some(receive);
+                self.blender = Some(start(move || preferences::validate_blender_binary(&path)));
             }
             _ => return Err("Settings action is unavailable".into()),
         }
@@ -270,17 +271,24 @@ impl Settings {
     }
 
     fn check_cli(&mut self, install: bool) {
-        let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
-            let result = if install {
+        self.cli = Some(start(move || {
+            if install {
                 preferences::cli::install().map(Some)
             } else {
                 preferences::cli::status()
-            };
-            let _ = send.send(result);
-        });
-        self.cli = Some(receive);
+            }
+        }));
     }
+}
+
+pub(super) fn start<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Receiver<Result<T, String>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver
 }
 
 pub(super) fn poll<T>(result: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {

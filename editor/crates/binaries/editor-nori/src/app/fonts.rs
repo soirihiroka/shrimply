@@ -20,10 +20,11 @@ use shrimply_inspector_core::{
     font_cache::{self, FontSource, GoogleFamily},
     font_selector::{Browser, GOOGLE_LOOKUP_DELAY},
 };
-use std::{
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 use winit::keyboard::{Key, NamedKey};
 
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -41,10 +42,10 @@ pub(crate) struct Fonts {
 
 impl Fonts {
     pub(super) fn search(&mut self, query: &str) {
-        self.lookup = Some((
-            Instant::now() + GOOGLE_LOOKUP_DELAY,
-            self.browser.set_query(query),
-        ));
+        let generation = self.browser.set_query(query);
+        if !cfg!(target_arch = "wasm32") {
+            self.lookup = Some((Instant::now() + GOOGLE_LOOKUP_DELAY, generation));
+        }
     }
 
     pub(super) fn choose(&mut self, index: usize) -> Result<(), String> {
@@ -109,12 +110,24 @@ impl App {
         destination: Option<Destination>,
     ) {
         let remote = Arc::new(Mutex::new(None::<GoogleFamily>));
+        #[cfg(not(target_arch = "wasm32"))]
         let lookup = remote.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let loader = FontLoader::new(2, 128, move |key: &KeyFace| {
             let family = (key.2 < 0)
                 .then(|| lookup.lock().expect("font lookup").clone())
                 .flatten();
             let face = font_cache::preview_face(&key.0, key.1, key.2, family.as_ref())?;
+            let color = if key.3 {
+                panko::Color::<f32>::WHITE
+            } else {
+                panko::Color::<f32>::BLACK
+            };
+            FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, color)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let loader = FontLoader::new(2, 128, async |key: KeyFace| {
+            let face = font_cache::browser_face(&key.0).await?;
             let color = if key.3 {
                 panko::Color::<f32>::WHITE
             } else {
@@ -144,10 +157,13 @@ impl App {
         let Some(fonts) = self.ui.dialog.as_mut().and_then(|d| d.fonts.as_mut()) else {
             return false;
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let lookup = fonts
             .lookup
             .take_if(|(at, _)| Instant::now() >= *at)
             .is_some_and(|(_, generation)| fonts.browser.begin_lookup(generation));
+        #[cfg(target_arch = "wasm32")]
+        let lookup = false;
         let poll = fonts.browser.poll();
         if poll.visible_changed {
             *fonts.remote.lock().expect("font lookup") = fonts.browser.lookup().cloned();

@@ -187,6 +187,7 @@ pub struct AudioModifierKeyframeMove {
 
 pub type CameraAnalysis =
     fn(Project, ItemAddress, shrimply_3dgs_core::TrackingCameraSource, String);
+#[cfg(not(target_arch = "wasm32"))]
 pub type TransparentFillAnalysis =
     fn(
         Project,
@@ -198,12 +199,14 @@ pub type VisualCacheBake = fn(Project, ItemAddress, uuid::Uuid) -> Result<(), St
 #[derive(Clone, Copy, Default)]
 pub struct InspectorAnalysisBackend {
     pub(crate) camera: Option<CameraAnalysis>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transparent_fill: Option<TransparentFillAnalysis>,
     pub(crate) visual_cache: Option<VisualCacheBake>,
     pub(crate) visual_cache_images: bool,
 }
 
 impl InspectorAnalysisBackend {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn native() -> Self {
         #[cfg(target_os = "macos")]
         return Self::default()
@@ -222,6 +225,7 @@ impl InspectorAnalysisBackend {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn transparent_fill(mut self, analyze: TransparentFillAnalysis) -> Self {
         self.transparent_fill = Some(analyze);
         self
@@ -247,12 +251,15 @@ pub struct InspectorController {
     pub(crate) selection_state: SharedSelectionState,
     fixed_target: Option<InspectorTarget>,
     pub(crate) preferences: Option<shrimply_editor_state::preferences::SharedPreferences>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project_fonts: Rc<RefCell<Option<crate::font_cache::ProjectFontActivation>>>,
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
     pub(crate) expression_cache: Rc<RefCell<shrimply_project_evaluation::TransformExpressionCache>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) audio_sampler: Rc<RefCell<shrimply_audio_engine::streaming::FrameAudioSampler>>,
     pub(crate) analysis_transitions: Rc<RefCell<HashMap<AnalysisTransitionKey, u64>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transparent_fill_statuses:
         Rc<RefCell<HashMap<AnalysisTransitionKey, CachedTransparentFillStatus>>>,
     pub(crate) visual_cache_transitions: Rc<RefCell<crate::visual_modifiers::ActiveVisualCaches>>,
@@ -260,20 +267,28 @@ pub struct InspectorController {
     pub(crate) audio_cache_transitions: Rc<RefCell<crate::CacheStatusTracker<InspectorTarget>>>,
     pub(crate) beat_detection_loading: Rc<std::cell::Cell<bool>>,
     pub(crate) camera_analysis_transitions: Rc<RefCell<std::collections::HashSet<ItemAddress>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sam2_analysis_transitions: Rc<RefCell<crate::visual_modifiers::ActiveSam2Analyses>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) camera_models: Rc<RefCell<crate::model_catalog::ModelCatalog>>,
     pub(crate) voice_models: Rc<RefCell<crate::voice_models::VoiceModels>>,
     pub(crate) tts_runtime: Rc<RefCell<crate::tts::editor::Runtime>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) video_generation_runtime: Rc<RefCell<crate::video_generation::Runtime>>,
     pub(crate) media_metadata: Rc<RefCell<crate::info::metadata::Metadata>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview: Rc<RefCell<crate::preview::State>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct CachedTransparentFillStatus {
     pub(crate) revision: u64,
     pub(crate) prepared: shrimply_visual_core::transparent_fill::analysis::PreparedStatus,
@@ -312,32 +327,42 @@ impl InspectorController {
             selection_state,
             fixed_target: None,
             preferences: None,
+            #[cfg(not(target_arch = "wasm32"))]
             project_fonts: Rc::default(),
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             keyframe_clipboard: Rc::new(crate::keyframe_model::KeyframeClipboardCache::new()),
             expression_cache: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
             audio_sampler: Rc::new(RefCell::new(
                 shrimply_audio_engine::streaming::FrameAudioSampler::preview(
                     shrimply_audio_engine::streaming::EXPRESSION_SAMPLE_RATE_HZ,
                 ),
             )),
             analysis_transitions: Rc::new(RefCell::new(HashMap::new())),
+            #[cfg(not(target_arch = "wasm32"))]
             transparent_fill_statuses: Rc::new(RefCell::new(HashMap::new())),
             visual_cache_transitions: Rc::new(RefCell::new(Default::default())),
             analysis_backend: InspectorAnalysisBackend::default(),
             audio_cache_transitions: Rc::new(RefCell::new(Default::default())),
             beat_detection_loading: Rc::new(std::cell::Cell::new(false)),
             camera_analysis_transitions: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
             sam2_analysis_transitions: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
             camera_models: Rc::new(RefCell::new(Default::default())),
             voice_models: Rc::new(RefCell::new(Default::default())),
             tts_runtime: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
             video_generation_runtime: Rc::new(RefCell::new(Default::default())),
             media_metadata,
+            #[cfg(not(target_arch = "wasm32"))]
             preview: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             visual_sources: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
             bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),
+            #[cfg(not(target_arch = "wasm32"))]
             ebi_reflection: Rc::new(RefCell::new(Default::default())),
         }
     }
@@ -364,6 +389,7 @@ impl InspectorController {
             .expect("inspector preferences must be configured")
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_project_fonts(self) -> Self {
         let preferences = shrimply_editor_state::preferences::snapshot(self.preferences());
         self.project_fonts
@@ -379,6 +405,7 @@ impl InspectorController {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn audio_sampler(
         &self,
     ) -> Rc<RefCell<shrimply_audio_engine::streaming::FrameAudioSampler>> {
@@ -390,9 +417,14 @@ impl InspectorController {
         position: Time,
     ) -> shrimply_project_evaluation::FrameAudioAnalysis {
         let revision = crate::model::player_snapshot(&self.player_state).revision;
-        self.audio_sampler
-            .borrow_mut()
-            .sample(&self.project.borrow(), position, revision)
+        self.sample_audio(&self.project.borrow(),position,revision)
+    }
+
+    pub(crate) fn sample_audio(&self,project:&Project,position:Time,revision:u64)->shrimply_project_evaluation::FrameAudioAnalysis{
+        #[cfg(not(target_arch = "wasm32"))]
+{self.audio_sampler.borrow_mut().sample(project,position,revision)}
+        #[cfg(target_arch = "wasm32")]
+{shrimply_project_evaluation::FrameAudioAnalysis::silent(project.audio_tracks.len())}
     }
 
     pub fn target(&self) -> InspectorTarget {
@@ -503,6 +535,7 @@ impl InspectorController {
         camera_models: Option<&Result<Vec<String>, String>>,
     ) -> InspectorSnapshot {
         let project = self.project.borrow();
+        #[cfg(not(target_arch = "wasm32"))]
         if !matches!(
             &target,
             InspectorTarget::Project | InspectorTarget::Item(ItemAddress::Video { .. })
@@ -543,6 +576,7 @@ impl InspectorController {
                         .as_ref()
                         .map(|preferences| &preferences.default_text_font_family),
                 );
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some((card, inspection)) = self.ebi_presentation(item) {
                     video.visual.insert(0, card);
                     video.ebi = Some(inspection);
@@ -595,6 +629,7 @@ impl InspectorController {
         if let Some(result) = self.set_live_field(target, path, text) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.relink_executable_source(target, path, text) {
             return result;
         }

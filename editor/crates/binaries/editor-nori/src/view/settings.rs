@@ -89,12 +89,15 @@ pub(crate) fn draw(
         .as_ref()
         .filter(|p| p.category == crate::app::settings::Page::Export);
     let form = dialog.creation.is_some();
+    // When the theme reserves a persistent action bar, move the primary
+    // footer row there. It must not remain in the scroll or tab order.
+    let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = if let Some(panel) = export.or_else(|| dialog.panel.as_ref().filter(|_| form)) {
         // AdwPreferencesPage propagates natural height. The modal constrains
         // that request to the space available inside the window margins.
         let group = panel_group(ui.theme, form);
-        let rows = panel
-            .groups
+        let groups = &panel.groups[..panel.groups.len() - usize::from(footer_action)];
+        let rows = groups
             .iter()
             .map(|g| {
                 let (title, gap) =
@@ -106,7 +109,7 @@ pub(crate) fn draw(
                 title + gap + extent
             })
             .sum::<f32>();
-        let footer = if style.actions_in_header || form {
+        let footer = if style.actions_in_header || (form && !footer_action) {
             0.
         } else {
             style.footer.height
@@ -115,7 +118,7 @@ pub(crate) fn draw(
             + footer
             + 2. * PAGE_VERTICAL_PADDING
             + rows
-            + GROUP_SPACING * panel.groups.len().saturating_sub(1) as f32;
+            + GROUP_SPACING * groups.len().saturating_sub(1) as f32;
         let height = height.min(style.form_max_height.unwrap_or(parent.height()));
         vec2(if form { 520. } else { 640. }, height)
     } else if config {
@@ -135,7 +138,7 @@ pub(crate) fn draw(
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             if standalone {
                 use nori_ui::SheetResponse;
-                let response = if export {
+                let response = if export || footer_action {
                     let index = dialog.choices.len() - 1;
                     let submit = &dialog.choices[index];
                     SheetResponse::confirm(
@@ -149,7 +152,7 @@ pub(crate) fn draw(
                 };
                 let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
-                draw_page(dialog, ui, sheet.content, appearance);
+                draw_page(dialog, ui, sheet.content, appearance, footer_action);
             } else {
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
@@ -242,7 +245,7 @@ fn navigation(
             theme.colors.window_bg
         };
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
-        draw_page(dialog, ui, sheet.content, appearance);
+        draw_page(dialog, ui, sheet.content, appearance, false);
     }
 }
 
@@ -539,7 +542,13 @@ fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
     );
 }
 
-fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Appearance) {
+fn draw_page(
+    dialog: &mut Dialog,
+    ui: &mut Ui<'_>,
+    content: Rect,
+    appearance: Appearance,
+    footer_action: bool,
+) {
     let theme = ui.theme;
     let control_height = theme.sheet_style().control_height;
     let folder_space = control_height + 8.;
@@ -590,6 +599,8 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let heading = FontId::body().semibold();
     let row_group = panel_group(theme, form);
     let remeasure = panel.layout_changed(viewport.width());
+    let count = panel.groups.len() - usize::from(footer_action);
+    let body = &mut panel.groups[..count];
     let fields = &mut panel.fields;
     if remeasure {
         // Natural sheet height depends on wrapping at the allocated content width.
@@ -597,7 +608,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             ui.controls.redraw_at(std::time::Instant::now());
         }
         let row_width = area_for(viewport).width();
-        for entry in panel.groups.iter_mut().flat_map(|g| &mut g.rows) {
+        for entry in body.iter_mut().flat_map(|g| &mut g.rows) {
             if let SettingRow::Dimensions {
                 title,
                 edits,
@@ -658,7 +669,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let mut groups = ui.scratch.vec();
     let bottom_padding = if history { 16. } else { page_padding };
     let mut height = bottom_padding + page_padding;
-    for (index, group) in panel.groups.iter().enumerate() {
+    for (index, group) in body.iter().enumerate() {
         if index > 0 {
             height += group_gap;
         }
@@ -782,7 +793,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
-        for (group, bounds) in panel.groups.iter_mut().zip(stack(list, group_gap, &groups)) {
+        for (group, bounds) in body.iter_mut().zip(stack(list, group_gap, &groups)) {
             let ink = bounds.outset(Vec2::splat(group_gap / 2.));
             if ink.bottom() <= content.top() || ink.top() >= content.bottom() {
                 group.layer = None;

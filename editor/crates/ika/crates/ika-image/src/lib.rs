@@ -69,3 +69,8 @@ pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, Str
     writer.finish().map_err(error)?;
     Ok(png)
 }
+
+pub const RASTER_EXTENSIONS: &[&str] = &[
+    "png", "avif", "bmp", "cur", "dds", "exr", "ff", "gif", "hdr", "heic", "heif", "hif", "ico",
+    "jfif", "jpeg", "jpg", "jxl", "pam", "pbm", "pgm", "pnm", "ppm", "tga", "tif", "tiff", "webp",
+];

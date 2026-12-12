@@ -8,6 +8,7 @@ pub mod camera_source;
 pub mod caption;
 pub mod comment;
 pub mod document;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "video/ebi_parameters.rs"]
 pub mod ebi_parameters;
 mod edit_transaction;
@@ -47,20 +48,22 @@ pub mod tts;
 mod value;
 pub use edit_transaction::{InspectorEditTransaction, InspectorGraphEdit, same_graph_control};
 pub mod video;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod video_generation;
 pub mod visual_modifiers;
 
 pub use alpha_mask::AlphaMaskPresentation;
 pub use audio_cache::{
     AudioCachePresentation, AudioCachePreset, CacheStatusPoll, CacheStatusTracker,
-    audio_cache_control, audio_cache_presentation, audio_cache_preset, audio_cache_status,
+    audio_cache_control, audio_cache_preset,
 };
 pub use audio_modifiers::{
     AudioModifierControl, AudioModifierOption, AudioModifierScalarPresentation,
     audio_modifier_catalog, audio_modifier_controls, audio_title, cached_voice_change_models,
-    default_audio_modifier_effect, same_audio_modifier_effect, voice_change_model_catalog,
-    voice_change_models,
+    default_audio_modifier_effect, same_audio_modifier_effect,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use audio_modifiers::{voice_change_model_catalog,voice_change_models};
 pub use camera_source::CameraSourcePresentation;
 pub use document::BasicInspectorAction;
 pub use info::InspectorMedia;
@@ -71,9 +74,9 @@ pub use model::{
     CacheStatus, CameraAnalysis, INSPECTOR_MIN_WIDTH, InspectorAnalysisBackend,
     InspectorCapabilities, InspectorCommit, InspectorController, InspectorDetail,
     InspectorExpressionOutput, InspectorRuntime, InspectorSnapshot, TimelineModeChange,
-    TransparentFillAnalysis, VisualCacheBake, VisualCacheStatus, cache_control_presentation,
+    VisualCacheBake, VisualCacheStatus, cache_control_presentation,
 };
-pub use project::{MediaFileProperties, MediaFileSync, MediaSyncAction, ProjectPresentation};
+pub use project::{MediaFileProperties, MediaSyncAction, ProjectPresentation};
 pub use section::{
     ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole,
     InspectorControl, InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint,
@@ -88,10 +91,18 @@ pub use video::{
 pub use visual_modifiers::{
     OpacityModifierPresentation, TransformModifierPresentation,
     VisualModifierAlphaMaskPresentation, VisualModifierBodyPresentation, VisualModifierChoice,
-    VisualModifierPresentation, default_visual_modifier_effect, sam2_analysis_control,
-    visual_cache_status, visual_modifier_catalog, visual_modifier_presentations,
+    VisualModifierPresentation, default_visual_modifier_effect,  visual_modifier_catalog, visual_modifier_presentations,
 };
 
 pub mod voice_models;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod trust;
+#[cfg(not(target_arch = "wasm32"))]
+pub use project::MediaFileSync;
+#[cfg(not(target_arch = "wasm32"))]
+pub use audio_cache::{audio_cache_status,audio_cache_presentation};
+#[cfg(not(target_arch = "wasm32"))]
+pub use model::TransparentFillAnalysis;
+#[cfg(not(target_arch = "wasm32"))]
+pub use visual_modifiers::{sam2_analysis_control,visual_cache_status};

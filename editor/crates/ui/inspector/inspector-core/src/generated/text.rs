@@ -398,12 +398,7 @@ pub fn font_axes(text: &TextItem) -> Vec<crate::font_cache::FontAxis> {
     let Some(family) = text.font_families.first() else {
         return Vec::new();
     };
-    let capabilities = match family {
-        FontFamily::GoogleFonts { name } => {
-            crate::font_cache::cached_capabilities(name).unwrap_or_default()
-        }
-        FontFamily::Local { name } => crate::font_cache::local_capabilities(name),
-    };
+    let capabilities=crate::font_cache::capabilities(family);
     capabilities
         .axes
         .into_iter()

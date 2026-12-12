@@ -1,3 +1,5 @@
+mod av1;
+
 use super::{Metadata, Mode};
 use futures_channel::oneshot;
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -453,11 +455,17 @@ pub struct BrowserDecoder {
     slots: HashMap<String, Cursor>,
     pixels: u64,
     missing: bool,
-    prores: Option<shrimply_prores::Decoder>,
-    braw: Option<shrimply_braw::Decoder>,
-    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    gpu: Option<VideoGpu>,
     direct_video_frame: Option<bool>,
     scrub_cache: ScrubCache,
+}
+
+struct VideoGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    prores: Option<shrimply_prores::Decoder>,
+    braw: shrimply_braw::Decoder,
+    av1: Option<av1::Grain>,
 }
 
 #[derive(Default)]
@@ -484,10 +492,14 @@ struct DecodedSample {
 impl BrowserDecoder {
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.clear();
-        self.prores =
-            enable_prores.then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone()));
-        self.braw = Some(shrimply_braw::Decoder::new(device.clone(), queue.clone()));
-        self.gpu = Some((device, queue));
+        self.gpu = Some(VideoGpu {
+            prores: enable_prores
+                .then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone())),
+            braw: shrimply_braw::Decoder::new(device.clone(), queue.clone()),
+            av1: None,
+            device,
+            queue,
+        });
         self.direct_video_frame = None;
     }
 
@@ -598,9 +610,10 @@ impl BrowserDecoder {
             slot.target = None;
         }
         slot.playback_time = playback.then_some(micros);
-        let mut use_prores =
-            self.prores.is_some() && source.0.prores_depth != 0 && !slot.prores_rejected;
-        let use_braw = self.braw.is_some() && source.0.braw;
+        let mut use_prores = self.gpu.as_ref().is_some_and(|g| g.prores.is_some())
+            && source.0.prores_depth != 0
+            && !slot.prores_rejected;
+        let use_braw = self.gpu.is_some() && source.0.braw;
         let gpu_packet_codec = use_prores || use_braw;
         if let Some(pending) = slot.queued.as_mut() {
             match pending.try_recv() {
@@ -608,7 +621,6 @@ impl BrowserDecoder {
                     slot.queued = None;
                     let cache_frame = slot.target.is_some_and(|(_, mode)| mode != Mode::Playback);
                     let requested_at = slot.target.map(|(time, _)| time);
-                    let gpu = self.gpu.as_ref().filter(|_| cache_frame);
                     let speculative = playback
                         && requested_at != Some(micros)
                         && slot
@@ -620,9 +632,8 @@ impl BrowserDecoder {
                             let decoded = DecodedSample::receive(
                                 reply,
                                 source,
-                                self.prores.as_mut(),
-                                self.braw.as_mut(),
-                                gpu,
+                                self.gpu.as_mut(),
+                                cache_frame,
                                 slot.current.as_ref(),
                                 requested_at,
                             )?;
@@ -729,17 +740,26 @@ impl BrowserDecoder {
             set(&sample, "prores", &JsValue::from_bool(use_prores))?;
             set(&sample, "braw", &JsValue::from_bool(use_braw))?;
             if !gpu_packet_codec {
+                set(
+                    &sample,
+                    "av1",
+                    &JsValue::from_bool(
+                        self.gpu
+                            .as_ref()
+                            .is_some_and(|g| g.queue.as_webgpu().is_some()),
+                    ),
+                )?;
                 let direct = self.direct_video_frame.get_or_insert_with(|| {
                     self.gpu
                         .as_ref()
-                        .and_then(|(device, queue)| can_copy_video_frame(device, queue))
+                        .and_then(|g| can_copy_video_frame(&g.device, &g.queue))
                         .unwrap_or(false)
                 });
                 if !*direct {
                     let max = self
                         .gpu
                         .as_ref()
-                        .map_or_else(wgpu::Limits::default, |(device, _)| device.limits())
+                        .map_or_else(wgpu::Limits::default, |g| g.device.limits())
                         .max_texture_dimension_2d;
                     let bitmap_limits = Array::of2(
                         &max.into(),
@@ -819,9 +839,8 @@ impl DecodedSample {
     fn receive(
         reply: JsValue,
         source: &Source,
-        prores: Option<&mut shrimply_prores::Decoder>,
-        braw: Option<&mut shrimply_braw::Decoder>,
-        gpu: Option<&(wgpu::Device, wgpu::Queue)>,
+        gpu: Option<&mut VideoGpu>,
+        cache_frame: bool,
         previous: Option<&Self>,
         requested_at: Option<f64>,
     ) -> Result<Self, String> {
@@ -830,9 +849,11 @@ impl DecodedSample {
             .ok_or("missing video frame timestamp")?;
         let next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(timestamp);
         let video = if let Some(frame) = external_image(&reply) {
-            if let (ExternalImageSource::VideoFrame(_), Some((device, queue))) = (&frame, gpu) {
+            if let (ExternalImageSource::VideoFrame(_), Some(gpu)) =
+                (&frame, gpu.filter(|_| cache_frame))
+            {
                 // Scrub history owns GPU textures so it cannot retain decoder output surfaces.
-                let texture = ika_wgpu::copy_external_rgba(device, queue, &frame);
+                let texture = ika_wgpu::copy_external_rgba(&gpu.device, &gpu.queue, &frame);
                 close_external(&frame);
                 Some(BrowserVideo::Texture {
                     view: texture?.create_view(&Default::default()),
@@ -841,8 +862,23 @@ impl DecodedSample {
             } else {
                 Some(BrowserVideo::External(frame))
             }
+        } else if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
+            let gpu = gpu.ok_or("AV1 WebGPU device is missing")?;
+            let view = av1::Grain::decode(
+                &mut gpu.av1,
+                &gpu.device,
+                &gpu.queue,
+                data,
+                source.metadata().coded_size,
+            )?;
+            Some(BrowserVideo::Texture {
+                view,
+                premultiplied: false,
+            })
         } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
-            let decoder = prores.ok_or("ProRes WebGPU device is missing")?;
+            let decoder = gpu
+                .and_then(|g| g.prores.as_mut())
+                .ok_or("ProRes WebGPU device is missing")?;
             let view = decoder.decode(
                 &packet.to_vec(),
                 source.0.prores_depth,
@@ -853,7 +889,7 @@ impl DecodedSample {
                 premultiplied: source.0.premultiplied,
             })
         } else if let Ok(packet) = get(&reply, "braw")?.dyn_into::<Uint8Array>() {
-            let decoder = braw.ok_or("BRAW WebGPU device is missing")?;
+            let decoder = &mut gpu.ok_or("BRAW WebGPU device is missing")?.braw;
             let view =
                 decoder.decode(&packet.to_vec(), &shrimply_braw::DevelopOptions::default())?;
             Some(BrowserVideo::Texture {

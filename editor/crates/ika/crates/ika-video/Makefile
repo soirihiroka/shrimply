@@ -1,6 +1,8 @@
 REPO_ROOT := $(abspath ../../../../..)
 FFMPEG := $(REPO_ROOT)/external/ffmpeg
 LIBCODEC_WEB := $(REPO_ROOT)/vendor/libcodec/shrimply-video-codec/src/web.c
+AV1 := $(REPO_ROOT)/vendor/libcodec/shrimply-decode/av1
+AV1_SOURCES := $(AV1)/split.c $(AV1)/grain.c
 BUILD ?= $(REPO_ROOT)/target/ika-video-wasm
 OUTPUT ?= $(BUILD)/pkg
 EMCC ?= emcc
@@ -31,9 +33,10 @@ $(BUILD)/archives: $(BUILD)/config.h
 	$(MAKE) -C "$(BUILD)" $(ARCHIVES)
 	touch "$@"
 
-$(OUTPUT)/ika-ffmpeg.js: $(LIBCODEC_WEB) Makefile $(BUILD)/archives
+$(OUTPUT)/ika-ffmpeg.js: $(LIBCODEC_WEB) $(AV1_SOURCES) Makefile $(BUILD)/archives
 	mkdir -p "$(OUTPUT)"
-	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" "$(LIBCODEC_WEB)" \
+	$(EMCC) -O3 -msimd128 $(ZLIB_FLAGS) -I"$(BUILD)" -I"$(FFMPEG)" -I"$(FFMPEG)/libavcodec" \
+		-DHAVE_AV_CONFIG_H -DBUILDING_avcodec "$(LIBCODEC_WEB)" $(AV1_SOURCES) \
 		$(addprefix $(BUILD)/,$(ARCHIVES)) -sMODULARIZE=1 -sEXPORT_ES6=1 \
 		-sENVIRONMENT=worker -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \
 		-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=268435456 \

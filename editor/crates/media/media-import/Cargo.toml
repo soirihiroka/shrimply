@@ -35,3 +35,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ika = { workspace = true, features=["image"] }
+ebi-lang.workspace=true

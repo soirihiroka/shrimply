@@ -144,13 +144,9 @@ pub struct EditorSession {
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(not(target_arch = "wasm32"))]
     asset_changes: async_channel::Receiver<shrimply_asset::AssetChange>,
-    #[cfg(not(target_arch = "wasm32"))]
     pending_cursor: Rc<Cell<Option<project::Time>>>,
-    #[cfg(not(target_arch = "wasm32"))]
     commit_status: Rc<RefCell<project::CommitStatus>>,
-    #[cfg(not(target_arch = "wasm32"))]
     project_metadata: RefCell<(String, Vec<String>)>,
-    #[cfg(not(target_arch = "wasm32"))]
     title_dirty: Rc<Cell<bool>>,
     #[cfg(not(target_arch = "wasm32"))]
     sync_error: RefCell<Option<String>>,
@@ -236,10 +232,13 @@ impl EditorSession {
         Ok(None)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(project: Project, forced: &[VersionMismatch]) -> Result<Self, String> {
+    pub fn new(project: Project, #[cfg(not(target_arch = "wasm32"))]
+forced: &[VersionMismatch], #[cfg(target_arch = "wasm32")]
+preferences:preferences::SharedPreferences) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
         let project = Rc::new(RefCell::new(project));
+        #[cfg(not(target_arch = "wasm32"))]
         project.borrow().watch_assets()?;
         let player_state = Self::player(&project);
         let pending_cursor = Rc::new(Cell::new(None));
@@ -254,7 +253,9 @@ impl EditorSession {
                 ));
             }
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let watched_project = project.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         player_state::connect_named(&player_state, "watch project assets", move |event| {
             if matches!(
                 event,
@@ -268,11 +269,17 @@ impl EditorSession {
                 tracing::error!(%error, "could not watch project assets");
             }
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let preferences = preferences::open_with_defaults();
+        #[cfg(not(target_arch = "wasm32"))]
         let preference = preferences::snapshot(&preferences);
+        #[cfg(not(target_arch = "wasm32"))]
         shrimply_blender_core::set_binary(preference.blender_binary);
+        #[cfg(not(target_arch = "wasm32"))]
         shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
+        #[cfg(not(target_arch = "wasm32"))]
         let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
+        #[cfg(not(target_arch = "wasm32"))]
         let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
         let commit_status = Rc::new(RefCell::new(project::CommitStatus::Idle));
         let current_commit_status = commit_status.clone();
@@ -287,6 +294,7 @@ impl EditorSession {
             RefCell::new((project.name.clone(), project.tags.clone()))
         };
         let selection_state = selection_state::new();
+        #[cfg(not(target_arch = "wasm32"))]
         let editing = attached::Editor::new(
             &project::active_project_path(),
             project.clone(),
@@ -295,33 +303,41 @@ impl EditorSession {
             forced,
         )?;
         Ok(Self {
+    #[cfg(not(target_arch = "wasm32"))]
     history_supported: !forced.iter().any(|mismatch| {
         matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
     }),
+            #[cfg(not(target_arch = "wasm32"))]
             editing: RefCell::new(Some(editing)),
             project,
             player_state,
+            #[cfg(not(target_arch = "wasm32"))]
             playback_performance,
             selection_state,
             preview_focus: preview_focus::new(),
             preferences,
+            #[cfg(not(target_arch = "wasm32"))]
             audio_levels,
+            #[cfg(not(target_arch = "wasm32"))]
             audio_player,
             property_clipboard: shrimply_property_transfer::new_clipboard(),
+            #[cfg(not(target_arch = "wasm32"))]
             asset_changes: shrimply_asset::subscribe(),
             pending_cursor,
             commit_status,
             project_metadata,
             title_dirty,
+            #[cfg(not(target_arch = "wasm32"))]
             sync_error: RefCell::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
             live_coordinator: RefCell::new(Some(
                 shrimply_editing_runtime::live_recording::LiveRecordingCoordinator::new(),
             )),
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&self, advance_playback: bool) -> SessionUpdate {
+        #[cfg(not(target_arch = "wasm32"))]
         let version_notice = {
             let editing = self.editing.borrow();
             let Some(editing) = editing.as_ref() else {
@@ -336,10 +352,13 @@ impl EditorSession {
             }
             notice
         };
+#[cfg(target_arch = "wasm32")]
+project::poll_autosave();
         project::poll_commit_status();
         if advance_playback {
             player_state::tick(&self.player_state);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let streaming_video = {
             let mut coordinator = self.live_coordinator.borrow_mut();
             let coordinator = coordinator
@@ -348,10 +367,13 @@ impl EditorSession {
             coordinator.poll(&self.project, &self.player_state, &self.selection_state);
             coordinator.is_streaming_video()
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let audio_playback_stopped = self.audio_player.take_failure();
+        #[cfg(not(target_arch = "wasm32"))]
         if audio_playback_stopped.is_some() {
             player_state::set_playing(&self.player_state, false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         while let Ok(change) = self.asset_changes.try_recv() {
             let (audio, video, registered) = {
                 let mut project = self.project.borrow_mut();
@@ -394,6 +416,7 @@ impl EditorSession {
             let project = self.project.borrow();
             let mut metadata = self.project_metadata.borrow_mut();
             if metadata.0 != project.name || metadata.1 != project.tags {
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Err(error) = shrimply_project_service::catalog::register(
                     &project::active_project_path(),
                     &project,
@@ -414,18 +437,27 @@ impl EditorSession {
             }
         }
         SessionUpdate {
+            #[cfg(not(target_arch = "wasm32"))]
             audio_playback_stopped,
             recording_error: shrimply_editor_state::live_state::take_recording_error(),
+            #[cfg(not(target_arch = "wasm32"))]
             version_notice,
             title: self.title_dirty.replace(false).then(|| self.title()),
+            #[cfg(not(target_arch = "wasm32"))]
             streaming_video,
+#[cfg(target_arch = "wasm32")]
+audio_playback_stopped:None,
+#[cfg(target_arch="wasm32")]
+version_notice:None,
+#[cfg(target_arch="wasm32")]
+streaming_video:false,
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn title(&self) -> EditorTitle {
         let project = self.project.borrow();
         let status = self.commit_status.borrow();
+        #[cfg(not(target_arch = "wasm32"))]
         if !matches!(*status, project::CommitStatus::SaveFailed(_))
             && let Some(error) = self.sync_error.borrow().as_ref()
         {
@@ -524,7 +556,8 @@ mod storage {
         current.with_file_name(name)
     }
 
-    pub(super) fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {
+}
+fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {
         let text = match status {
             project::CommitStatus::InProgress(action) => shrimply_i18n::text_args(
                 "%{project} — %{action}",
@@ -563,6 +596,10 @@ mod storage {
         }
     }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use files::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod files {use super::*;
     impl Drop for EditorSession {
         fn drop(&mut self) {
             self.audio_player.stop();
@@ -1075,33 +1112,4 @@ impl EditorSession {
         }
         player_state
     }
-    #[cfg(target_arch = "wasm32")]
-    pub fn open_browser(
-        mut project: Project,
-        preferences: preferences::SharedPreferences,
-    ) -> Result<Self, String> {
-        project.ensure_ids();
-        project.normalize_media_relative_transforms();
-        project.validate()?;
-        project::activate_browser_project(&project);
-        let project = Rc::new(RefCell::new(project));
-        Ok(Self {
-            player_state: Self::player(&project),
-            project,
-            preferences,
-            selection_state: selection_state::new(),
-            preview_focus: preview_focus::new(),
-            property_clipboard: shrimply_property_transfer::new_clipboard(),
-        })
     }
-    #[cfg(target_arch = "wasm32")]
-    pub fn title(&self) -> EditorTitle {
-        let name = self.project.borrow().name.clone();
-        EditorTitle {
-            text: name.clone(),
-            name,
-            saving: false,
-            save_error: None,
-        }
-    }
-}

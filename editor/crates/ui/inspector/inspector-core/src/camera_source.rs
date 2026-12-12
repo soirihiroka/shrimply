@@ -8,6 +8,7 @@ use shrimply_3dgs_core::{
     TrackingSettings, VGGT_SLAM_TRACKING_MODEL,
 };
 use shrimply_project_document::project::{ItemAddress, Project, VideoItemContent};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::camera_reconstruction::{self, AnalysisStatus};
 use strum::IntoEnumIterator;
 
@@ -47,7 +48,11 @@ pub fn presentation(
     source: &CameraSource,
     models: Option<&TrackingModels>,
 ) -> CameraSourcePresentation {
+#[cfg(target_arch = "wasm32")]
+let running=false;
+    #[cfg(not(target_arch = "wasm32"))]
     let status = tracking_status(project, address, source);
+    #[cfg(not(target_arch = "wasm32"))]
     let running = status.as_ref().is_some_and(analysis_running);
     let mut section = InspectorSection::default();
 
@@ -166,6 +171,7 @@ pub fn presentation(
             .immediate_commit(ANALYSIS_FPS_COMMIT),
     );
 
+    #[cfg(not(target_arch = "wasm32"))]
     let status_text = match models {
         None => "Checking compute server...".to_string(),
         Some(Err(error)) => format!("Server unavailable: {error}"),
@@ -178,6 +184,8 @@ pub fn presentation(
                 .expect("tracked camera must have analysis status"),
         ),
     };
+#[cfg(not(target_arch = "wasm32"))]
+{
     section.add(
         InspectorControl::new(
             ControlKind::ReadOnly,
@@ -196,6 +204,7 @@ pub fn presentation(
         can_analyze,
     ));
 
+}
     CameraSourcePresentation {
         custom: false,
         section,
@@ -211,6 +220,7 @@ pub fn cached_tracking_models(server_url: &str) -> Option<TrackingModels> {
         .cloned()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tracking_models(server_url: &str) -> TrackingModels {
     if let Some(models) = cached_tracking_models(server_url) {
         return models;
@@ -233,6 +243,7 @@ pub fn tracking_models(server_url: &str) -> TrackingModels {
     models
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn status_label(status: &AnalysisStatus) -> String {
     match status {
         AnalysisStatus::NotAnalyzed => shrimply_i18n::text("Not analyzed").into_owned(),
@@ -269,6 +280,7 @@ pub fn status_label(status: &AnalysisStatus) -> String {
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_camera_analysis(&self) -> bool {
         let changed = {
             let project = self.project.borrow();
@@ -342,6 +354,7 @@ impl InspectorController {
         }))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn camera_analysis_control(
         &self,
         target: &InspectorTarget,
@@ -351,6 +364,7 @@ impl InspectorController {
             .map(|(presentation, _)| presentation)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn camera_analysis_state(
         &self,
         target: &InspectorTarget,
@@ -383,6 +397,7 @@ impl InspectorController {
         ))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_camera_analysis(
         &self,
         target: &InspectorTarget,
@@ -455,6 +470,7 @@ impl InspectorController {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn analysis_control(
     status: &AnalysisStatus,
     matching: bool,
@@ -476,6 +492,7 @@ fn analysis_control(
     control
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn analysis_presentation(
     status: &AnalysisStatus,
     matching: bool,
@@ -520,6 +537,7 @@ fn analysis_presentation(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn tracking_status(
     project: &Project,
     address: &ItemAddress,
@@ -531,6 +549,7 @@ fn tracking_status(
     Some(project_status(project, address, source))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn project_status(
     project: &Project,
     address: &ItemAddress,
@@ -555,6 +574,7 @@ fn project_status(
     camera_reconstruction::status(selected_item_id(project, address), source)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn analysis_running(status: &AnalysisStatus) -> bool {
     matches!(
         status,

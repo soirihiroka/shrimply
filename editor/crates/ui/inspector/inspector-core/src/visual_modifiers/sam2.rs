@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::sam2::analysis as sam2_analysis;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
@@ -14,6 +15,7 @@ pub const EDIT_COMMIT: &str = "edit-sam2-prompts";
 pub const ANALYZE_TOOLTIP: &str =
     "Precompute compact CPU mask frames so normal playback does not run SAM2";
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type ActiveAnalyses =
     std::collections::HashMap<sam2_analysis::AnalysisTarget, (u64, u64)>;
 
@@ -131,6 +133,8 @@ pub(super) fn presentation(
         remove.prefix_icon = "user-trash-symbolic".to_string();
         section.add(remove);
     }
+#[cfg(not(target_arch = "wasm32"))]
+{
     let can_analyze = !value.points.is_empty() || value.box_prompt.is_some();
     let prompt_signature = value.prompt_signature();
     let analysis = sam2_analysis_control(
@@ -159,9 +163,11 @@ pub(super) fn presentation(
         EDIT_COMMIT,
     ));
     section.set_target(modifier_id);
+}
     section
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sam2_analysis_control(
     target: &sam2_analysis::AnalysisTarget,
     generation: u64,
@@ -246,6 +252,7 @@ pub fn sam2_analysis_control(
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_sam2_analysis(&self) -> bool {
         let changed = {
             let mut active = self.sam2_analysis_transitions.borrow_mut();
@@ -446,6 +453,7 @@ impl InspectorController {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_sam2_analysis(
         &self,
         target: &InspectorTarget,
@@ -500,6 +508,7 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         edit: impl FnOnce(&mut Sam2Modifier) -> bool,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
         let analysis_target = sam2_analysis::AnalysisTarget {
             address: super::video_address(target)?.clone(),
             modifier_id,
@@ -509,6 +518,7 @@ impl InspectorController {
         if !edit(sam2) {
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         sam2_analysis::invalidate_if_stale(
             &analysis_target,
             sam2.analysis_generation,

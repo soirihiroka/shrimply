@@ -472,10 +472,7 @@ impl InspectorController {
             graphs.push((ScalarField::RotationDegrees.path().to_string(), graph));
         }
         let player = crate::model::player_snapshot(&self.player_state);
-        let audio =
-            self.audio_sampler
-                .borrow_mut()
-                .sample(&project, player.position, player.revision);
+        let audio=self.sample_audio(&project,player.position,player.revision);
         let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
             &project, item, position, &audio,
         );

@@ -156,9 +156,11 @@ impl InspectorController {
             return self.cancel_tts_generation(target);
         }
         let settings = self.tts_model_settings(target, model)?;
+        #[cfg(not(target_arch = "wasm32"))]
         if project::has_unpublished_edits() {
             project::flush_history()?;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(conflict) = project::attached_publication_conflict() {
             return Err(conflict);
         }

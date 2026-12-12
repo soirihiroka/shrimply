@@ -587,10 +587,7 @@ impl InspectorController {
         });
         let value: TimelineValue<T> = serde_json::from_value(serialized)
             .map_err(|error| format!("invalid timeline expression value at {path}: {error}"))?;
-        let audio =
-            self.audio_sampler
-                .borrow_mut()
-                .sample(&project, player.position, player.revision);
+        let audio=self.sample_audio(&project,player.position,player.revision);
         let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
             &project, item, position, &audio,
         );
@@ -633,10 +630,7 @@ impl InspectorController {
             .ok_or_else(|| "modifier expression item is no longer available".to_string())?;
         let value = timeline(item, path, timeline_id)
             .ok_or_else(|| format!("modifier expression timeline is unavailable: {path}"))?;
-        let audio =
-            self.audio_sampler
-                .borrow_mut()
-                .sample(&project, player.position, player.revision);
+        let audio=self.sample_audio(&project,player.position,player.revision);
         let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
             &project, item, position, &audio,
         );
@@ -731,10 +725,7 @@ impl InspectorController {
             .ok_or_else(|| "color expression item is no longer available".to_string())?;
         let value = video_color_value(item, path, timeline_id)
             .ok_or_else(|| format!("color timeline is no longer available: {path}"))?;
-        let audio =
-            self.audio_sampler
-                .borrow_mut()
-                .sample(&project, player.position, player.revision);
+        let audio=self.sample_audio(&project,player.position,player.revision);
         let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
             &project, item, position, &audio,
         );

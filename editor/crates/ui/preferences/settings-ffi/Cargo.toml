@@ -6,12 +6,12 @@ edition = "2024"
 [dependencies]
 serde_json.workspace = true
 shrimply-components-core.workspace = true
-shrimply-font-picker-ffi.workspace = true
 shrimply-i18n.workspace = true
 shrimply-preferences-core.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-font-picker-ffi.workspace=true
 async-channel.workspace = true
 shrimply-asset.workspace = true
 shrimply-project-service.workspace = true
@@ -19,6 +19,7 @@ shrimply-trust-core.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-npm.workspace = true
 shrimply-path-core.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]

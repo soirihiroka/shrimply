@@ -10,6 +10,7 @@ use shrimply_project_protocol::{LiveRecordingSessionState, LiveSessionSummary, M
 use shrimply_project_types::{LiveDeviceDescriptor, LiveMediaKind};
 use uuid::Uuid;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::ProjectClient;
 
 #[derive(Clone, Default)]
@@ -18,6 +19,7 @@ pub struct MeshSnapshot {
     pub local_host_id: String,
     pub local_host_name: String,
     pub project_id: Option<Uuid>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub client: Option<ProjectClient>,
     pub hosts: Vec<MeshHostDevices>,
     pub local_devices: Arc<[LiveDeviceDescriptor]>,
@@ -149,8 +151,14 @@ fn state() -> &'static Mutex<MeshSnapshot> {
     static STATE: OnceLock<Mutex<MeshSnapshot>> = OnceLock::new();
     STATE.get_or_init(|| {
         Mutex::new(MeshSnapshot {
+            #[cfg(not(target_arch = "wasm32"))]
             local_host_id: load_or_create_host_id(),
+            #[cfg(not(target_arch = "wasm32"))]
             local_host_name: default_host_name(),
+#[cfg(target_arch = "wasm32")]
+local_host_id:Uuid::new_v4().to_string(),
+#[cfg(target_arch = "wasm32")]
+local_host_name:"Browser".into(),
             ..MeshSnapshot::default()
         })
     })
@@ -174,6 +182,7 @@ pub fn playback_owned_remotely(item_id: Uuid) -> bool {
         .is_some_and(|owner| owner.participant != mesh.local_participant)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_connection(project_id: Uuid, client: ProjectClient) {
     let mut guard = state().lock().expect("mesh state poisoned");
     guard.project_id = Some(project_id);
@@ -248,6 +257,7 @@ pub fn clear() {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_or_create_host_id() -> String {
     let path = shrimply_path_core::config_directory().join("mesh-host-id");
     if let Ok(existing) = fs::read_to_string(&path) {
@@ -264,6 +274,7 @@ fn load_or_create_host_id() -> String {
     id
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn default_host_name() -> String {
     let Some(host) = machine_name() else {
         return "Local".to_owned();
@@ -278,6 +289,7 @@ fn default_host_name() -> String {
         .map_or_else(|| host.clone(), |user| format!("{}@{host}", user.trim()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn machine_name() -> Option<String> {
     if let Ok(name) = std::env::var("HOSTNAME")
         && !name.trim().is_empty()

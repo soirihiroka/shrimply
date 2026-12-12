@@ -47,6 +47,7 @@ pub(super) fn presentation(
             .immediate_commit("edit-color-grading-lut")
             .target(modifier_id),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         if !value.lut_path.is_empty() {
             if let Err(error) =
                 shrimply_visual_core::raster_modifiers::load_lut_cached(&value.lut_path)
@@ -129,11 +130,14 @@ pub(super) fn presentation(
             );
         }
     }
-    if !value.use_embedded_braw_lut
-        || matches!(
+    #[cfg(target_arch = "wasm32")]
+let has_lut=false;
+    #[cfg(not(target_arch = "wasm32"))]
+let has_lut=matches!(
             shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
             Ok(Some(_))
-        )
+        );
+if !value.use_embedded_braw_lut || has_lut
     {
         section.add(super::modifier_scalar_control(
             format!("{base}/lut_intensity"),
@@ -377,6 +381,7 @@ pub(super) fn set_field(
         ),
         "effect/effect/config/use_embedded_braw_lut" => {
             let next = match text {
+                #[cfg(not(target_arch = "wasm32"))]
                 "true" => item.file.snapshot().and_then(|source| {
                     shrimply_visual_core::raster_modifiers::embedded_braw_lut(source).map(|_| true)
                 }),

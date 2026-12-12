@@ -1,5 +1,7 @@
 use hashbrown::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     NativeFontPreview, native_preview_ready, native_preview_source, prepare_native_preview,
 };
@@ -11,14 +13,18 @@ use std::{fs, io::Write};
 pub use ika_fonts::catalog::FontAxis;
 use ika_fonts::catalog::{self, FontFace};
 use reqwest::Url;
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OptionalExtension, params};
 use shrimply_project_document::project::{
     FontFamily as ProjectFontFamily, Project, VideoItemContent,
 };
 use tempfile::TempDir;
 
+#[cfg(not(target_arch = "wasm32"))]
 const CACHE_DATABASE_NAME: &str = "google-fonts.sqlite3";
+#[cfg(not(target_arch = "wasm32"))]
 const DATABASE_VERSION: i64 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const GOOGLE_FONTS_CSS_ENDPOINT: &str = "https://fonts.googleapis.com/css2";
@@ -68,6 +74,11 @@ struct GoogleFace {
     source_url: Option<Url>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use installed::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod installed {
+use super::*;
 struct DownloadedFace {
     metadata: GoogleFace,
     source_url: String,
@@ -198,42 +209,6 @@ pub fn available_families() -> FontCatalog {
     }
 }
 
-pub fn matching_families(
-    families: &[FontFamily],
-    query: &str,
-    lookup: Option<&GoogleFamily>,
-) -> Vec<FontFamily> {
-    let query = normalized_search(query);
-    let mut visible = families
-        .iter()
-        .filter(|family| query.is_empty() || family.name.to_lowercase().contains(&query))
-        .cloned()
-        .collect::<Vec<_>>();
-    if let Some(lookup) = lookup
-        && !visible.iter().any(|family| {
-            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&lookup.name)
-        })
-    {
-        visible.push(FontFamily {
-            name: lookup.name.clone(),
-            source: FontSource::Google,
-            revision: -1,
-        });
-    }
-    visible
-}
-
-pub fn google_lookup_needed(families: &[FontFamily], query: &str) -> bool {
-    if query.trim().is_empty() {
-        return false;
-    }
-    normalize_google_query(query).map_or(true, |query| {
-        !families.iter().any(|family| {
-            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&query)
-        })
-    })
-}
-
 pub fn activate_selection(
     family: FontFamily,
     lookup: Option<&GoogleFamily>,
@@ -276,17 +251,6 @@ pub fn prepare_cached_preview(family: &FontFamily) -> Result<(), String> {
         return Ok(());
     }
     materialize_cached_preview(&family.name, family.revision).map(drop)
-}
-
-pub fn project_family(family: &FontFamily) -> ProjectFontFamily {
-    match family.source {
-        FontSource::Local => ProjectFontFamily::Local {
-            name: family.name.clone(),
-        },
-        FontSource::Google => ProjectFontFamily::GoogleFonts {
-            name: family.name.clone(),
-        },
-    }
 }
 
 fn project_google_fonts(project: &Project, default_font: &ProjectFontFamily) -> HashSet<String> {
@@ -332,38 +296,6 @@ fn project_google_fonts(project: &Project, default_font: &ProjectFontFamily) -> 
         families.insert(name.clone());
     }
     families
-}
-
-pub fn normalize_google_query(input: &str) -> Result<String, String> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Err("Enter a Google font family name".to_string());
-    }
-    let family = if input.contains("://") {
-        let url = Url::parse(input).map_err(|error| format!("invalid font URL: {error}"))?;
-        if url.scheme() != "https" || url.host_str() != Some("fonts.google.com") {
-            return Err("Only HTTPS fonts.google.com specimen URLs are supported".to_string());
-        }
-        let segments = url
-            .path_segments()
-            .map(|segments| segments.collect::<Vec<_>>())
-            .unwrap_or_default();
-        let Some(specimen) = segments.iter().position(|segment| *segment == "specimen") else {
-            return Err("Google Fonts URL must point to /specimen/FAMILY".to_string());
-        };
-        let Some(family) = segments.get(specimen + 1) else {
-            return Err("Google Fonts URL must include a family after /specimen/".to_string());
-        };
-        family.replace('+', " ")
-    } else {
-        input.replace('+', " ")
-    };
-    let family = family.split_whitespace().collect::<Vec<_>>().join(" ");
-    if family.is_empty() {
-        Err("Enter a Google font family name".to_string())
-    } else {
-        Ok(family)
-    }
 }
 
 pub fn lookup_google_family(input: &str) -> Result<GoogleFamily, String> {
@@ -884,17 +816,11 @@ fn cache_database_path() -> Result<PathBuf, String> {
     Ok(shrimply_path_core::cache_directory()?.join(CACHE_DATABASE_NAME))
 }
 
-pub(super) fn runtime_font_temp_root() -> Result<PathBuf, String> {
+pub(crate) fn runtime_font_temp_root() -> Result<PathBuf, String> {
     let directory = shrimply_path_core::cache_directory()?.join("fonts-runtime");
     fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create font temp directory: {error}"))?;
     Ok(directory)
-}
-
-fn normalized_search(value: &str) -> String {
-    normalize_google_query(value)
-        .unwrap_or_else(|_| value.trim().replace('+', " "))
-        .to_lowercase()
 }
 
 const fn source_order(source: FontSource) -> u8 {
@@ -1028,4 +954,106 @@ fn limited_bytes(response: reqwest::blocking::Response) -> Result<Vec<u8>, Strin
 
 fn database_error(error: rusqlite::Error) -> String {
     format!("Google font cache error: {error}")
+}
+
+}
+pub fn matching_families(
+    families: &[FontFamily],
+    query: &str,
+    lookup: Option<&GoogleFamily>,
+) -> Vec<FontFamily> {
+    let query = normalized_search(query);
+    let mut visible = families
+        .iter()
+        .filter(|family| query.is_empty() || family.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(lookup) = lookup
+        && !visible.iter().any(|family| {
+            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&lookup.name)
+        })
+    {
+        visible.push(FontFamily {
+            name: lookup.name.clone(),
+            source: FontSource::Google,
+            revision: -1,
+        });
+    }
+    visible
+}
+
+pub fn google_lookup_needed(families: &[FontFamily], query: &str) -> bool {
+    if query.trim().is_empty() {
+        return false;
+    }
+    normalize_google_query(query).map_or(true, |query| {
+        !families.iter().any(|family| {
+            family.source == FontSource::Google && family.name.eq_ignore_ascii_case(&query)
+        })
+    })
+}
+
+
+pub fn project_family(family: &FontFamily) -> ProjectFontFamily {
+    match family.source {
+        FontSource::Local => ProjectFontFamily::Local {
+            name: family.name.clone(),
+        },
+        FontSource::Google => ProjectFontFamily::GoogleFonts {
+            name: family.name.clone(),
+        },
+    }
+}
+
+
+pub fn normalize_google_query(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter a Google font family name".to_string());
+    }
+    let family = if input.contains("://") {
+        let url = Url::parse(input).map_err(|error| format!("invalid font URL: {error}"))?;
+        if url.scheme() != "https" || url.host_str() != Some("fonts.google.com") {
+            return Err("Only HTTPS fonts.google.com specimen URLs are supported".to_string());
+        }
+        let segments = url
+            .path_segments()
+            .map(|segments| segments.collect::<Vec<_>>())
+            .unwrap_or_default();
+        let Some(specimen) = segments.iter().position(|segment| *segment == "specimen") else {
+            return Err("Google Fonts URL must point to /specimen/FAMILY".to_string());
+        };
+        let Some(family) = segments.get(specimen + 1) else {
+            return Err("Google Fonts URL must include a family after /specimen/".to_string());
+        };
+        family.replace('+', " ")
+    } else {
+        input.replace('+', " ")
+    };
+    let family = family.split_whitespace().collect::<Vec<_>>().join(" ");
+    if family.is_empty() {
+        Err("Enter a Google font family name".to_string())
+    } else {
+        Ok(family)
+    }
+}
+
+
+fn normalized_search(value: &str) -> String {
+    normalize_google_query(value)
+        .unwrap_or_else(|_| value.trim().replace('+', " "))
+        .to_lowercase()
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+pub use browser::*;
+
+pub fn capabilities(family:&ProjectFontFamily)->FontCapabilities{
+    #[cfg(not(target_arch = "wasm32"))]
+if let ProjectFontFamily::GoogleFonts{name}=family{
+        return cached_capabilities(name).unwrap_or_default()
+    }
+    local_capabilities(family.name())
 }

@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -16,6 +17,7 @@ pub struct Line {
     pub tokens: Vec<Token>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
@@ -25,6 +27,7 @@ enum Event {
     Error { message: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn recognize(
     server_url: &str,
     cancellation: &CancellationToken,

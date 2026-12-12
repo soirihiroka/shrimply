@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-npm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2.workspace = true
+reqwest = { workspace = true, features = ["default", "blocking"] }
+shrimply-resource-pipeline.workspace = true
+tar.workspace = true
+tempfile.workspace = true

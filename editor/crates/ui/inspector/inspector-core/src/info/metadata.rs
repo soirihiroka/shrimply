@@ -33,6 +33,7 @@ impl Thumbnail {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn prepare(bytes: Vec<u8>, in_memory: bool) -> Result<Arc<Self>, String> {
         let source = ika::media::prepare(&bytes)?;
         let thumbnail = source.thumbnail(super::ARTWORK_PREVIEW_HEIGHT)?;
@@ -46,6 +47,7 @@ impl Thumbnail {
         Self::new(width, height, &thumbnail.rgba8()?)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new(width: u32, height: u32, pixels: &[u8]) -> Result<Arc<Self>, String> {
         let encoded = ika::image::encode_png(width, height, pixels)?;
         let directory = shrimply_path_core::cache_directory()?;
@@ -130,6 +132,7 @@ impl Metadata {
         changed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request(
         &mut self,
         media: Option<&InspectorMedia>,

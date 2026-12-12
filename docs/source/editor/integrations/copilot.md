@@ -1,17 +1,23 @@
 # GitHub Copilot
 
-The GTK and macOS AppKit editors can show GitHub Copilot inline
+The desktop editors can show GitHub Copilot inline
 suggestions when editing [property expressions](../../ebi/expressions.md).
 In GTK, the clip inspector's **Code** tab also offers suggestions for
 `.ebi` files imported into or linked from the project.
 
 ## Setup
 
-1. Install the
+1. Open **Settings → Integrations → GitHub Copilot**.
+2. If you see **Install**, choose it to download the standalone
    [GitHub Copilot language server](https://github.com/github/copilot-language-server-release#readme)
-   so `copilot-language-server` is available on Shrimply's `PATH`.
-2. Open **Settings → Integrations → GitHub Copilot** and choose **Log In**.
-3. Enter the device code shown in Shrimply on the GitHub page that opens.
+   from npm. Shrimply verifies the download and installs it for your user
+   account. You can skip this step if Shrimply already finds
+   `copilot-language-server` on your `PATH`.
+3. Choose **Log In** and enter the device code shown in Shrimply on the
+   GitHub page that opens.
+
+The installer supports Linux, macOS and Windows on x64 and ARM64.
+It runs without Node.js, npm or Bun installed.
 
 Shrimply restores a saved login automatically on later launches.
 

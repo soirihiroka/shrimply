@@ -6,6 +6,7 @@ use std::sync::{
 
 use shrimply_audio_engine::waveform;
 use shrimply_editor_state::{player_state, preferences};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
 use shrimply_project_document::project::{
     AudioItem, ItemAddress, ItemRef, Project, Time, history_revision,
@@ -31,17 +32,20 @@ pub enum Preview {
     Failed(String),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Job {
     receiver: mpsc::Receiver<Result<Preview, String>>,
     cancelled: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Job {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct State {
     target: Option<InspectorTarget>,
@@ -50,6 +54,7 @@ pub(crate) struct State {
     preview: Preview,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl State {
     pub(crate) fn poll(&mut self, target: &InspectorTarget) -> bool {
         if *target == InspectorTarget::Project {
@@ -73,6 +78,7 @@ impl State {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl InspectorController {
     pub fn set_preview_visible(&self, target: &InspectorTarget, visible: bool) {
         let mut state = self.preview.borrow_mut();
@@ -139,6 +145,7 @@ pub fn media_kind(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn capture_target(target: &InspectorTarget) -> Option<CaptureTarget> {
     use shrimply_project_document::project::ItemKind;
     if media_kind(target) != Some(ItemKind::Video) {
@@ -203,12 +210,14 @@ fn preview_address(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Source {
     Ready(Preview),
     Visual(Box<Project>, Time, CaptureTarget),
     Audio(Box<AudioItem>, u32, [Time; 2]),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Source {
     fn select(project: &Project, target: &InspectorTarget, position: Time) -> Self {
         let Some(address) = preview_address(project, target, position) else {

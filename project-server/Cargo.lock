@@ -3226,6 +3226,7 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
  "icu_locale",
+ "js-sys",
  "libc",
  "panko",
  "panko-core",
@@ -3258,6 +3259,10 @@ dependencies = [
  "strum",
  "tracing",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "windows",
 ]
 

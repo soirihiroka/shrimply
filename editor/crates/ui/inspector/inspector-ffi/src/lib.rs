@@ -6,7 +6,9 @@ pub mod control;
 mod metadata;
 mod modifiers;
 mod project;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod timeline_service;
 mod track;
 mod video;
@@ -19,6 +21,7 @@ use shrimply_inspector_core::{
 use shrimply_project_document::project::ItemAddress;
 
 pub use shrimply_inspector_core::BasicInspectorAction;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
 pub use video::inspector_item as video_item;
 
@@ -34,9 +37,10 @@ pub trait InspectorHost {
         controller: InspectorController,
         preferences: shrimply_preferences_core::SharedPreferences,
     ) -> InspectorController {
+        let controller=controller.with_preferences(preferences);
+        #[cfg(not(target_arch = "wasm32"))]
+let controller=controller.with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native());
         controller
-            .with_preferences(preferences)
-            .with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native())
     }
 
     fn inspector_document(controller: &InspectorController) -> InspectorDocument {
@@ -234,6 +238,7 @@ impl MediaFileAction {
 
     pub fn for_file(properties: &shrimply_inspector_core::MediaFileProperties) -> Vec<Self> {
         let mut actions = Self::ALL.to_vec();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sync) = &properties.sync {
             actions.extend(sync.actions().into_iter().map(Self::Sync));
         }
@@ -588,6 +593,7 @@ fn document(
     inline_speech: bool,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
+    #[cfg(not(target_arch = "wasm32"))]
     let metadata = inline_properties
         .then(|| media_metadata(controller, &snapshot, format_date))
         .flatten();
@@ -609,10 +615,12 @@ fn document(
                 )
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(section) = metadata {
             category.items.push(InspectorListItem::Flat(section));
         }
-        document.preview = Some(controller.inspector_preview(&document.target));
+        #[cfg(not(target_arch = "wasm32"))]
+        {document.preview = Some(controller.inspector_preview(&document.target));}
     }
     for category in &mut document.categories {
         for item in &mut category.items {
@@ -645,6 +653,7 @@ fn document(
                         }
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if control.kind == ControlKind::VoiceModel {
                     controller.populate_voice_model_control(server_url, control);
                 }
@@ -691,6 +700,7 @@ pub fn properties(
     format_date: fn(i64) -> Option<String>,
 ) -> Vec<InspectorCategory> {
     let snapshot = controller.snapshot_for(target, None);
+    #[cfg(not(target_arch = "wasm32"))]
     let metadata = media_metadata(controller, &snapshot, format_date);
     let mut categories = if let Some(track) = &snapshot.track {
         track::categories(track)
@@ -703,6 +713,7 @@ pub fn properties(
     info.key = "info";
     info.label = "Info";
     info.icon = CategoryIcon::Info;
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(section) = metadata {
         categories.push(InspectorCategory {
             key: "file",
@@ -756,6 +767,7 @@ pub fn property_navigation(model: &[InspectorCategory], target: &InspectorTarget
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn media_metadata(
     controller: &InspectorController,
     snapshot: &InspectorSnapshot,

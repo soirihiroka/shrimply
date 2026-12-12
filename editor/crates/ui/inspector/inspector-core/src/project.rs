@@ -5,11 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_editing_api::imports::{self, ImportPreparation, PreparedEdit};
 
 use shrimply_project_document::project::{
     self, AssetOrigin, CanvasSize, Project, ProjectChanges, Time,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_service::{
     SharedWorkspace, blob_digest,
     file_sync::{Binding, Resolution, Status, Store, same_extension},
@@ -31,6 +33,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
             .action_style(ActionButtonStyle::Flat),
     ];
     let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
+    #[cfg(not(target_arch = "wasm32"))]
     let sync_store = sync_store();
     let mut paths = project
         .asset_files
@@ -83,6 +86,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         let mut control = InspectorControl::new(ControlKind::ReadOnly, path, path)
             .value(if available { "" } else { "Unavailable" })
             .read_only();
+        #[cfg(not(target_arch = "wasm32"))]
         if available
             && asset.is_some()
             && let Some(binding) = sync_store
@@ -92,7 +96,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
             control.value = binding.status.label().into();
         }
         if insertable {
-            control = control.drag_payload(imports::bin_drag_payload(path));
+            control = control.drag_payload(shrimply_editing_api::bin_drag::bin_drag_payload(path));
         }
         control.prefix_icon = icon.into();
         if project.text_files.get(path).is_some() {
@@ -115,9 +119,11 @@ pub struct MediaFileProperties {
     pub fields: Vec<(&'static str, String)>,
     pub rename_token: String,
     pub replacement_files: Option<Vec<String>>,
+#[cfg(not(target_arch = "wasm32"))]
     pub sync: Option<MediaFileSync>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct MediaFileSync {
     project: PathBuf,
@@ -152,6 +158,7 @@ impl MediaSyncAction {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MediaFileSync {
     pub fn actions(&self) -> Vec<MediaSyncAction> {
         use MediaSyncAction::*;
@@ -206,6 +213,7 @@ impl MediaFileSync {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_store() -> Option<(PathBuf, Store)> {
     let path = project::active_project_path();
     let workspace = SharedWorkspace::open(&path).ok()??;
@@ -247,17 +255,22 @@ fn verify_media_file(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BinAction {
     Add,
     Replace,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type BinPreparation = (PreparedEdit, Vec<imports::BinFileStamp>);
+#[cfg(not(target_arch = "wasm32"))]
 type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<BinPreparation, String> + Send>;
+#[cfg(not(target_arch = "wasm32"))]
 type PreparedBinEdit =
     ImportPreparation<(PreparedEdit, ProjectChanges, Vec<imports::BinFileStamp>)>;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct BinImports {
     project_path: Option<PathBuf>,
@@ -265,6 +278,7 @@ pub(crate) struct BinImports {
     active: Option<(BinAction, PreparedBinEdit)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BinImports {
     fn queue(&mut self, action: BinAction, prepare: BinEdit) {
         let path = shrimply_project_document::project::active_project_path();
@@ -334,6 +348,9 @@ impl crate::InspectorController {
         if let AssetOrigin::Internet { url } = source {
             fields.push(("Source URL", url.clone()));
         }
+#[cfg(target_arch = "wasm32")]
+let replacement_files=None;
+        #[cfg(not(target_arch = "wasm32"))]
         let replacement_files = asset
             .filter(|asset| asset.has_bound_reader() || project::session_is_attached())
             .map(|asset| {
@@ -348,7 +365,9 @@ impl crate::InspectorController {
                     .map(|(key, _)| key.clone())
                     .collect()
             });
+        #[cfg(not(target_arch = "wasm32"))]
         let original = project.asset_originals.get(path).or(asset);
+        #[cfg(not(target_arch = "wasm32"))]
         let sync = if let Some(original) =
             original.filter(|asset| blob_digest(asset.path()).is_some())
             && let Some((document, store)) = sync_store()
@@ -386,10 +405,12 @@ impl crate::InspectorController {
             fields,
             rename_token,
             replacement_files,
+            #[cfg(not(target_arch = "wasm32"))]
             sync,
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn rename_media_file(&self, rename_token: &str, new_path: &str) -> Result<(), String> {
         let (path, identity) = media_file_target(rename_token)?;
         if self.control_edit_active() {
@@ -407,6 +428,7 @@ impl crate::InspectorController {
         self.commit_bin_edit(edit, "Rename project file", false)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn replace_media_file_from<S: AsRef<Path> + Send + 'static>(
         &self,
         rename_token: &str,
@@ -425,6 +447,7 @@ impl crate::InspectorController {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn replace_media_file_with_blob(
         &self,
         rename_token: &str,
@@ -438,6 +461,7 @@ impl crate::InspectorController {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn queue_bin_replacement(
         &self,
         rename_token: &str,
@@ -460,6 +484,7 @@ impl crate::InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn add_bin_files<S: AsRef<Path> + Send + 'static>(
         &self,
         files: Vec<S>,
@@ -467,6 +492,7 @@ impl crate::InspectorController {
         self.add_bin_files_from(move || Ok(files))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn add_bin_files_from<S: AsRef<Path> + Send + 'static>(
         &self,
         files: impl FnOnce() -> Result<Vec<S>, String> + Send + 'static,
@@ -484,6 +510,7 @@ impl crate::InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_bin_import(&self) -> Option<Result<(), String>> {
         if self.control_edit_active() {
             return None;
@@ -540,11 +567,13 @@ impl crate::InspectorController {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {
         let prepared = imports::new_bin_ebi(self.project.borrow().clone())?;
         self.commit_bin_edit(prepared, "New Ebi File", false)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn bin_default_duration(&self) -> Time {
         use shrimply_editor_state::preferences;
         self.preferences
@@ -554,6 +583,7 @@ impl crate::InspectorController {
             })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn commit_bin_edit(
         &self,
         edit: shrimply_editing_api::imports::PreparedEdit,
@@ -655,6 +685,9 @@ impl ProjectPresentation {
 
 pub fn presentation(project: &Project) -> ProjectPresentation {
     let path = project::active_project_path();
+#[cfg(target_arch = "wasm32")]
+let location=ProjectLocation::File(path.clone());
+    #[cfg(not(target_arch = "wasm32"))]
     let location = match shrimply_project_service::SharedWorkspace::open(&path) {
         Ok(Some(workspace)) => ProjectLocation::Host(workspace.link().server.clone()),
         _ => ProjectLocation::File(path),

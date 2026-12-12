@@ -81,6 +81,7 @@ pub fn prepare_geometry(
     );
     let mut source_bounds = HashMap::from([(item.id, item_source_bounds(project, item))]);
     update_text_source_bounds(&mut source_bounds, item, &evaluation, expression_cache);
+    #[cfg(not(target_arch = "wasm32"))]
     let tracked_camera = item
         .tracking_camera_source()
         .filter(|source| {
@@ -92,6 +93,8 @@ pub fn prepare_geometry(
                     .any(|track| track.id == source.track_id)
         })
         .and_then(|source| sample_camera(item.id, source, evaluation.local_time()));
+    #[cfg(target_arch = "wasm32")]
+    let tracked_camera = None;
     let context = BuildContext::new(
         &evaluation,
         position,
@@ -332,6 +335,7 @@ impl PreviewBuilder for BuildContext<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_frame_bounds(
     item: &shrimply_project_document::project::VideoItem,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
@@ -344,8 +348,10 @@ pub(crate) fn item_source_bounds(
     project: &Project,
     item: &shrimply_project_document::project::VideoItem,
 ) -> Rect {
+    #[cfg(not(target_arch = "wasm32"))]
     use shrimply_video_recording::live_preview;
 
+    #[cfg(not(target_arch = "wasm32"))]
     if item.is_live() && live_preview::is_enabled() {
         let frame = if item.has_recorded_live_media() {
             live_preview::recording_frame(
@@ -399,6 +405,7 @@ pub fn update_text_source_bounds(
         &mut expressions,
     )
     .max(f32::EPSILON);
+    #[cfg(not(target_arch = "wasm32"))]
     let size = shrimply_visual_core::text_layout::layout(
         text,
         &content,
@@ -409,12 +416,46 @@ pub fn update_text_source_bounds(
         evaluation.local_time(),
     )
     .size;
+    #[cfg(target_arch = "wasm32")]
+    let size = {
+        use ika_fonts::{
+            Font,
+            portable::{self, LayoutOptions},
+        };
+        use parley::{FontWeight, LineHeight, StyleProperty};
+        let families: Vec<_> = text
+            .font_families
+            .iter()
+            .map(|family| family.name().to_owned())
+            .collect();
+        let Ok(layout) = portable::layout(
+            &Font::from(families),
+            &content,
+            LayoutOptions {
+                size: font_size,
+                width: None,
+                overflow_wrap: None,
+                max_bytes: usize::MAX,
+            },
+            |builder| {
+                builder.push_default(StyleProperty::FontWeight(FontWeight::new(font_weight)));
+                builder.push_default(StyleProperty::LetterSpacing(tracking));
+                builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+                    line_height,
+                )));
+            },
+        ) else {
+            return;
+        };
+        Vec2::new(layout.width(), layout.height())
+    };
     source_bounds.insert(
         item.id,
         Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE)),
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sample_camera(
     id: uuid::Uuid,
     source: &shrimply_3dgs_core::TrackingCameraSource,

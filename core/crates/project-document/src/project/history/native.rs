@@ -1,50 +1,20 @@
-mod recovery;
-mod status;
-mod storage;
-mod view;
-
-pub use status::{CommitStatus, connect_commit_status, poll as poll_commit_status};
-pub use storage::{create_new_project_file, create_project_file};
-
 use super::*;
-
-use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use status::request_finish as request_finish_commit_status;
-use status::{SaveStatus, begin as begin_commit_status, finish as finish_commit_status};
 use status::{request_save as request_save_status_update, set_save as set_save_status};
 use view::View;
 
 const RECOVERY_FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 const ATTACHED_SAVE_DEBOUNCE: Duration = Duration::from_millis(20);
 const ATTACHED_SAVE_RETRY: Duration = Duration::from_secs(1);
-const HISTORY_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
+
 const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 static NEXT_HISTORY_STEP: AtomicU64 = AtomicU64::new(0);
-
-thread_local! {
-    static ACTIVE_SESSION: RefCell<Option<ActiveSession>> = const { RefCell::new(None) };
-    static HISTORY_REVISION: Cell<u64> = const { Cell::new(0) };
-    static PROVISIONAL_EDIT: Cell<bool> = const { Cell::new(false) };
-    static PROVISIONAL_GESTURE: RefCell<Weak<ProvisionalGesture>> = const { RefCell::new(Weak::new()) };
-    static REJECTED_REMOTE_EDIT: Cell<bool> = const { Cell::new(false) };
-}
-
-struct ActiveSession {
-    attached: bool,
-    publish_before_commit: bool,
-    document: ProjectSession,
-    sender: HistorySender,
-    fingerprint: Arc<Mutex<Option<String>>>,
-}
 
 #[derive(Default)]
 struct PendingUpdates {
@@ -54,7 +24,7 @@ struct PendingUpdates {
 }
 
 #[derive(Clone)]
-struct HistorySender {
+pub(super) struct HistorySender {
     jobs: Sender<HistoryJob>,
     updates: Arc<Mutex<Option<PendingUpdates>>>,
     awaiting_publish: Arc<AtomicBool>,
@@ -80,14 +50,9 @@ impl HistorySender {
     }
 }
 
-pub enum PublishError {
-    Retry(String),
-    Conflict(String),
-}
-
 type PublishAttached = dyn FnMut(&Project, &Project, bool) -> Result<(), PublishError> + Send;
 
-struct Attachment {
+pub(super) struct Attachment {
     published: Arc<Project>,
     published_at: Instant,
     publish_before_commit: bool,
@@ -95,14 +60,6 @@ struct Attachment {
     conflict: Arc<Mutex<Option<String>>>,
     staged: Option<Arc<Project>>,
     publish: Box<PublishAttached>,
-}
-
-pub fn session_is_attached() -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.attached)
-    })
 }
 
 pub fn restore_editor_view(path: &Path, project: &mut Project) {
@@ -155,70 +112,6 @@ pub fn activate_remote_project(path: &Path, project: &Project) {
     );
 }
 
-/// An editor invalidation token that also changes when a session is replaced.
-pub fn history_revision() -> u64 {
-    HISTORY_REVISION.get()
-}
-
-fn advance_history_revision() {
-    HISTORY_REVISION.set(
-        history_revision()
-            .checked_add(1)
-            .expect("project history revision overflow"),
-    );
-}
-
-pub fn committed_project() -> Option<Arc<Project>> {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|session| session.document.current().clone())
-    })
-}
-
-pub fn history_destination(redo: bool) -> Option<Project> {
-    ACTIVE_SESSION.with(|slot| {
-        let slot = slot.borrow();
-        Some((**slot.as_ref()?.document.history_destination(redo)?).clone())
-    })
-}
-
-fn commit_session(project: Arc<Project>, coalesce_group: Option<&str>) {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .expect("project history is unavailable")
-            .document
-            .commit(project, coalesce_group);
-    });
-    advance_history_revision();
-}
-
-fn change_session_history(project: &mut Project, redo: bool) -> bool {
-    let changed = ACTIVE_SESSION.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .is_some_and(|session| session.document.change_history(project, redo))
-    });
-    if changed {
-        advance_history_revision();
-    }
-    changed
-}
-
-/// Exact bytes last read or durably written for the current document.
-/// The receipt belongs to this history owner and is released with it.
-pub fn saved_project_fingerprint() -> Option<String> {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()?
-            .fingerprint
-            .lock()
-            .expect("project receipt lock poisoned")
-            .clone()
-    })
-}
-
 pub fn checkpoint_fingerprint(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
@@ -226,13 +119,6 @@ pub fn checkpoint_fingerprint(path: &Path) -> Result<String, String> {
     std::io::copy(&mut file, &mut hash)
         .map_err(|error| format!("could not read project: {error}"))?;
     Ok(hash.finish())
-}
-
-pub struct PreparedProject {
-    project: Option<Project>,
-    fingerprint: String,
-    recovered: bool,
-    path: PathBuf,
 }
 
 impl PreparedProject {
@@ -261,11 +147,6 @@ pub fn prepare_project(path: &Path) -> Result<PreparedProject, ProjectLoadError>
             "project is not aligned to the project frame grid".to_string(),
         )),
     }
-}
-
-pub enum ProjectPreparation {
-    Ready(PreparedProject),
-    FrameGridRepair(Project),
 }
 
 /// Read the saved project without acquiring an editor lock or starting autosave.
@@ -376,90 +257,6 @@ pub fn prepare_project_with_frame_grid_repair(
     }))
 }
 
-pub fn activate_project(mut prepared: PreparedProject) -> Project {
-    let project = prepared.project.take().expect("prepared project exists");
-    set_active_project_path(&prepared.path);
-    start_history_worker(
-        Arc::new(project.clone()),
-        prepared.path.clone(),
-        HistoryStorage::Local {
-            fingerprint: Some(prepared.fingerprint.clone()),
-            recovered: prepared.recovered,
-        },
-    );
-    tracing::info!(path = %prepared.path.display(), "Activated project");
-    project
-}
-
-/// Owns an in-progress gesture whose preview has not been committed to history.
-pub struct ProvisionalGesture {
-    path: PathBuf,
-    revision: u64,
-}
-
-impl ProvisionalGesture {
-    pub fn is_current(&self) -> bool {
-        self.revision == history_revision() && self.path == active_project_path()
-    }
-}
-
-pub fn provisional_gesture_active() -> bool {
-    PROVISIONAL_GESTURE.with_borrow(|gesture| {
-        gesture
-            .upgrade()
-            .is_some_and(|gesture| gesture.is_current())
-    })
-}
-
-pub fn begin_provisional_gesture() -> Option<Rc<ProvisionalGesture>> {
-    if provisional_gesture_active() {
-        return None;
-    }
-    let gesture = Rc::new(ProvisionalGesture {
-        path: active_project_path(),
-        revision: history_revision(),
-    });
-    PROVISIONAL_GESTURE.replace(Rc::downgrade(&gesture));
-    Some(gesture)
-}
-
-/// Preview a synchronous inspector mutation without advancing autosave or history.
-/// Saved external/API writes deliberately do not participate in this scope.
-pub fn with_provisional_edit<R>(edit: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PROVISIONAL_EDIT.set(self.0);
-        }
-    }
-    let previous = PROVISIONAL_EDIT.replace(true);
-    let _restore = Restore(previous);
-    edit()
-}
-
-pub fn commit_edit(project: &Project, message: &str) -> bool {
-    commit(project, message, None)
-}
-
-pub fn commit_edit_checked(project: &Project, message: &str) -> Result<(), String> {
-    commit_checked(project, message, false)
-}
-
-/// Apply an interactive edit to local history and publish it through the save worker.
-pub fn commit_optimistic_coalesced_edit(project: &Project, group: &str) -> Result<(), String> {
-    commit_checked(project, group, true)
-}
-
-fn commit_checked(project: &Project, message: &str, optimistic: bool) -> Result<(), String> {
-    project
-        .validate()
-        .map_err(|error| format!("cannot commit invalid project: {error}"))?;
-    if PROVISIONAL_EDIT.get() {
-        return Ok(());
-    }
-    queue_and_commit(project, message, optimistic.then_some(message), optimistic)
-}
-
 /// Persist a prepared API edit before advancing the in-memory undo history.
 pub fn commit_edit_saved(project: &Project, message: &str) -> Result<(), String> {
     project
@@ -471,7 +268,7 @@ pub fn commit_edit_saved(project: &Project, message: &str) -> Result<(), String>
     Ok(())
 }
 
-fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
+pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
     let sender = ACTIVE_SESSION
         .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
         .ok_or("project history is unavailable")?;
@@ -603,53 +400,6 @@ pub fn change_history_saved(project: &mut Project, redo: bool) -> Result<bool, S
     Ok(change_session_history(project, redo))
 }
 
-pub fn commit_coalesced_edit(project: &Project, group: &str) -> bool {
-    commit(project, group, Some(group))
-}
-
-pub fn finish_coalesced_edit() {
-    ACTIVE_SESSION.with(|slot| {
-        if let Some(session) = slot.borrow_mut().as_mut() {
-            session.document.finish_coalesced_edit();
-        }
-    });
-}
-
-pub fn can_undo() -> bool {
-    can_change_history(false)
-}
-
-pub fn can_redo() -> bool {
-    can_change_history(true)
-}
-
-fn can_change_history(redo: bool) -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.document.history_destination(redo).is_some())
-    })
-}
-
-pub fn undo(project: &mut Project) -> bool {
-    queue_history_change(project, false, "undo")
-}
-
-pub fn redo(project: &mut Project) -> bool {
-    queue_history_change(project, true, "redo")
-}
-
-fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool {
-    if requires_publication() {
-        return change_history_saved(project, redo).unwrap_or(false);
-    }
-    if !change_session_history(project, redo) {
-        return false;
-    }
-    queue_project(Arc::new(project.clone()), action);
-    true
-}
-
 pub fn save() -> Result<(), String> {
     save_history(false)
 }
@@ -752,41 +502,7 @@ pub fn save_view_state(project: &Project) {
     }
 }
 
-fn commit(project: &Project, message: &str, coalesce_group: Option<&str>) -> bool {
-    project
-        .validate()
-        .unwrap_or_else(|error| panic!("cannot commit invalid project: {error}"));
-    if PROVISIONAL_EDIT.get() {
-        return true;
-    }
-    queue_and_commit(project, message, coalesce_group, false).is_ok()
-}
-
-fn requires_publication() -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.publish_before_commit)
-    })
-}
-
-fn queue_and_commit(
-    project: &Project,
-    message: &str,
-    coalesce_group: Option<&str>,
-    optimistic: bool,
-) -> Result<(), String> {
-    let project = Arc::new(project.clone());
-    if !optimistic && requires_publication() {
-        save_candidate(project.clone(), message)?;
-    } else if !queue_project(project.clone(), message) {
-        return Err("project history worker rejected the edit".into());
-    }
-    commit_session(project, coalesce_group);
-    Ok(())
-}
-
-fn queue_project(project: Arc<Project>, action: &str) -> bool {
+pub(super) fn queue_project(project: Arc<Project>, action: &str) -> bool {
     let sender = history_worker(|| project.clone());
     let step = NEXT_HISTORY_STEP
         .fetch_add(1, Ordering::AcqRel)
@@ -849,7 +565,7 @@ fn history_worker(project: impl FnOnce() -> Arc<Project>) -> HistorySender {
     })
 }
 
-enum HistoryStorage {
+pub(super) enum HistoryStorage {
     Local {
         fingerprint: Option<String>,
         recovered: bool,
@@ -858,7 +574,7 @@ enum HistoryStorage {
     Attached(Attachment),
 }
 
-fn start_history_worker(
+pub(super) fn start_history_worker(
     mut project: Arc<Project>,
     mut path: PathBuf,
     storage: HistoryStorage,

@@ -21,6 +21,7 @@ try {
                 {offset: size * 5 / 4, stride: width / 2},
             ];
             const split = count ? module._split_open(width, height, count) : 0;
+            if (count && !split) throw Error("Cannot initialize AV1 grain");
             const v = {width, height, padded, size, layout, split, chunks: new Map(), frames: []};
             const wake = () => { v.wake?.(); v.wake = null; };
             const error = e => { v.error = e; wake(); };
@@ -42,6 +43,7 @@ try {
                 const ptr = ff.upload(data);
                 const len = module._split_packet(v.split, index, ptr, data.length);
                 module._free(ptr);
+                if (len < 0) throw Error("Unsupported AV1 grain packet");
                 if (len) {
                     const start = module._split_data(v.split);
                     clean = encode(module.HEAPU8.slice(start, start + len));
@@ -82,6 +84,7 @@ try {
                 new Uint32Array(mapped, 0, 4).set([v.width, v.padded, v.height, 0]);
                 const table = new Uint8Array(mapped, 16 + v.size * 3 / 2);
                 const ptr = module._split_grain(v.split, v.grain);
+                if (!ptr) throw Error("Cannot create AV1 grain table");
                 table.set(module.HEAPU8.subarray(ptr, ptr + table.length));
             }
             const pixels = new Uint8Array(mapped, grain ? 16 : 0, v.size * 3 / 2);

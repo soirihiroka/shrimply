@@ -10,7 +10,6 @@ use ika::{
     draw::{self, FillRule, Path},
     gpu::canvas::{Bitmap, Canvas, ImageSampling},
 };
-#[cfg(not(target_arch = "wasm32"))]
 use ika_fonts::catalog::FontFace;
 use panko::Affine2;
 
@@ -29,172 +28,177 @@ pub const SPECIMEN_SIZE: f32 = 128.0;
 const LABEL_SIZE: f32 = 15.0;
 const SPINNER_SIZE: f32 = 38.0;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use worker::*;
-#[cfg(not(target_arch = "wasm32"))]
-mod worker {
-use super::*;
-struct LoadJob<K> {
-    key: K,
-    generation: u64,
-}
+    struct LoadJob<K> {
+        key: K,
+        generation: u64,
+    }
 
-struct LoadResult<K> {
-    key: K,
-    generation: u64,
-    specimen: Result<FontSpecimen, String>,
-}
+    struct LoadResult<K> {
+        key: K,
+        generation: u64,
+        specimen: Result<FontSpecimen, String>,
+    }
 
-pub struct FontLoader<K> {
-    jobs: async_channel::Sender<LoadJob<K>>,
-    results: async_channel::Receiver<LoadResult<K>>,
-    visible: Arc<Mutex<HashMap<K, u64>>>,
-    current_visible: HashSet<K>,
-    pending: HashMap<K, u64>,
-    queue_full: bool,
-    failed: HashSet<K>,
-    cache: LruCache<K, Arc<FontSpecimen>>,
-    generation: u64,
-}
+    pub struct FontLoader<K> {
+        jobs: async_channel::Sender<LoadJob<K>>,
+        results: async_channel::Receiver<LoadResult<K>>,
+        visible: Arc<Mutex<HashMap<K, u64>>>,
+        current_visible: HashSet<K>,
+        pending: HashMap<K, u64>,
+        queue_full: bool,
+        failed: HashSet<K>,
+        cache: LruCache<K, Arc<FontSpecimen>>,
+        generation: u64,
+    }
 
-impl<K> FontLoader<K>
-where
-    K: Clone + Eq + Hash + Send + 'static,
-{
-    pub fn new(
-        worker_count: usize,
-        cache_entries: usize,
+    impl<K> FontLoader<K>
+    where
+        K: Clone + Eq + Hash + Send + 'static,
+    {
+        pub fn new(
+            worker_count: usize,
+            cache_entries: usize,
+            #[cfg(target_arch = "wasm32")]
+load: impl AsyncFn(K)->Result<FontSpecimen,String>+'static,
+        #[cfg(not(target_arch = "wasm32"))]
         load: impl Fn(&K) -> Result<FontSpecimen, String> + Send + Sync + 'static,
-    ) -> Self {
-        let worker_count = worker_count.max(1);
-        let (jobs, job_receiver) = async_channel::bounded::<LoadJob<K>>(worker_count);
-        let (result_sender, results) = async_channel::unbounded::<LoadResult<K>>();
-        let visible = Arc::new(Mutex::new(HashMap::new()));
-        let load = Arc::new(load);
-        for _ in 0..worker_count {
-            let jobs = job_receiver.clone();
-            let results = result_sender.clone();
-            let visible = visible.clone();
-            let load = load.clone();
-            thread::spawn(move || {
-                while let Ok(job) = jobs.recv_blocking() {
+        ) -> Self {
+            let worker_count = worker_count.max(1);
+            let (jobs, job_receiver) = async_channel::bounded::<LoadJob<K>>(worker_count);
+            let (result_sender, results) = async_channel::unbounded::<LoadResult<K>>();
+            let visible = Arc::new(Mutex::new(HashMap::new()));
+            let load = Arc::new(load);
+            for _ in 0..worker_count {
+                let jobs = job_receiver.clone();
+                let results = result_sender.clone();
+                let visible = visible.clone();
+                let load = load.clone();
+                let worker=async move {
+                while let Ok(job)=jobs.recv().await {
                     let wanted = visible
-                        .lock()
-                        .unwrap_or_else(|_| panic!("visible font lock died"))
-                        .get(&job.key)
-                        .is_some_and(|generation| *generation == job.generation);
-                    let specimen = if wanted {
-                        load(&job.key)
-                    } else {
-                        Err("font left the viewport".to_string())
-                    };
-                    let _ = results.send_blocking(LoadResult {
-                        key: job.key,
-                        generation: job.generation,
-                        specimen,
-                    });
-                }
-            });
-        }
-        Self {
-            jobs,
-            results,
-            visible,
-            current_visible: HashSet::new(),
-            pending: HashMap::new(),
-            queue_full: false,
-            failed: HashSet::new(),
-            cache: LruCache::builder()
-                .max_size(cache_entries.max(1))
-                .build()
-                .expect("valid font cache size"),
-            generation: 0,
-        }
-    }
-
-    pub fn prepare_visible(
-        &mut self,
-        width: f32,
-        scroll: f32,
-        viewport_height: f32,
-        item_count: usize,
-        mut key_at: impl FnMut(usize) -> K,
-    ) -> Range<usize> {
-        self.drain_results();
-        self.queue_full = false;
-        let range = visible_range(width, scroll, viewport_height, item_count);
-        let next = range.clone().map(&mut key_at).collect::<HashSet<_>>();
-        if next != self.current_visible {
-            self.generation = self.generation.wrapping_add(1);
-            self.current_visible = next;
-            self.pending
-                .retain(|key, _| self.current_visible.contains(key));
-            let mut visible = self
-                .visible
-                .lock()
-                .unwrap_or_else(|_| panic!("visible font lock died"));
-            visible.clear();
-            visible.extend(
-                self.current_visible
-                    .iter()
-                    .cloned()
-                    .map(|key| (key, self.generation)),
-            );
-        }
-        range
-    }
-
-    pub fn specimen(&mut self, key: &K) -> Option<Arc<FontSpecimen>> {
-        self.drain_results();
-        if let Some(specimen) = self.cache.cache_get(key).cloned() {
-            return Some(specimen);
-        }
-        if self.current_visible.contains(key)
-            && !self.pending.contains_key(key)
-            && !self.failed.contains(key)
-        {
-            let job = LoadJob {
-                key: key.clone(),
-                generation: self.generation,
-            };
-            if self.jobs.try_send(job).is_ok() {
-                self.pending.insert(key.clone(), self.generation);
-            } else {
-                self.queue_full = true;
+                            .lock()
+                            .unwrap_or_else(|_| panic!("visible font lock died"))
+                            .get(&job.key)
+                            .is_some_and(|generation| *generation == job.generation);
+                        let specimen = if wanted {
+                            #[cfg(target_arch = "wasm32")]
+let result=load(job.key.clone()).await;
+                        #[cfg(not(target_arch = "wasm32"))]
+let result=load(&job.key);
+                        result
+                        } else {
+                            Err("font left the viewport".to_string())
+                        };
+                        let _ = results.try_send(LoadResult {
+                            key: job.key,
+                            generation: job.generation,
+                            specimen,
+                        });
+                    }
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+thread::spawn(move || pollster::block_on(worker));
+                #[cfg(target_arch = "wasm32")]
+wasm_bindgen_futures::spawn_local(worker);
+            }
+            Self {
+                jobs,
+                results,
+                visible,
+                current_visible: HashSet::new(),
+                pending: HashMap::new(),
+                queue_full: false,
+                failed: HashSet::new(),
+                cache: LruCache::builder()
+                    .max_size(cache_entries.max(1))
+                    .build()
+                    .expect("valid font cache size"),
+                generation: 0,
             }
         }
-        None
-    }
 
-    pub fn failed(&self, key: &K) -> bool {
-        self.failed.contains(key)
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.queue_full || !self.pending.is_empty()
-    }
-
-    fn drain_results(&mut self) {
-        while let Ok(result) = self.results.try_recv() {
-            if self.pending.get(&result.key) == Some(&result.generation) {
-                self.pending.remove(&result.key);
+        pub fn prepare_visible(
+            &mut self,
+            width: f32,
+            scroll: f32,
+            viewport_height: f32,
+            item_count: usize,
+            mut key_at: impl FnMut(usize) -> K,
+        ) -> Range<usize> {
+            self.drain_results();
+            self.queue_full = false;
+            let range = visible_range(width, scroll, viewport_height, item_count);
+            let next = range.clone().map(&mut key_at).collect::<HashSet<_>>();
+            if next != self.current_visible {
+                self.generation = self.generation.wrapping_add(1);
+                self.current_visible = next;
+                self.pending
+                    .retain(|key, _| self.current_visible.contains(key));
+                let mut visible = self
+                    .visible
+                    .lock()
+                    .unwrap_or_else(|_| panic!("visible font lock died"));
+                visible.clear();
+                visible.extend(
+                    self.current_visible
+                        .iter()
+                        .cloned()
+                        .map(|key| (key, self.generation)),
+                );
             }
-            if self.generation == result.generation && self.current_visible.contains(&result.key) {
-                match result.specimen {
-                    Ok(specimen) => {
-                        self.cache.cache_set(result.key, Arc::new(specimen));
-                    }
-                    Err(_) => {
-                        self.failed.insert(result.key);
-                    }
+            range
+        }
+
+        pub fn specimen(&mut self, key: &K) -> Option<Arc<FontSpecimen>> {
+            self.drain_results();
+            if let Some(specimen) = self.cache.cache_get(key).cloned() {
+                return Some(specimen);
+            }
+            if self.current_visible.contains(key)
+                && !self.pending.contains_key(key)
+                && !self.failed.contains(key)
+            {
+                let job = LoadJob {
+                    key: key.clone(),
+                    generation: self.generation,
+                };
+                if self.jobs.try_send(job).is_ok() {
+                    self.pending.insert(key.clone(), self.generation);
+                } else {
+                    self.queue_full = true;
                 }
             }
+            None
+        }
+
+        pub fn failed(&self, key: &K) -> bool {
+            self.failed.contains(key)
+        }
+
+        pub fn is_loading(&self) -> bool {
+            self.queue_full || !self.pending.is_empty()
+        }
+
+        fn drain_results(&mut self) {
+            while let Ok(result) = self.results.try_recv() {
+                if self.pending.get(&result.key) == Some(&result.generation) {
+                    self.pending.remove(&result.key);
+                }
+                if self.generation == result.generation
+                    && self.current_visible.contains(&result.key)
+                {
+                    match result.specimen {
+                        Ok(specimen) => {
+                            self.cache.cache_set(result.key, Arc::new(specimen));
+                        }
+                        Err(_) => {
+                            self.failed.insert(result.key);
+                        }
+                    }
+                }
+            }
         }
     }
-}
-
-
-}
 pub struct Specimen<'a> {
     pub label: &'a str,
     pub glyphs: Option<&'a FontSpecimen>,
@@ -270,7 +274,6 @@ pub struct FontSpecimen {
 }
 
 impl FontSpecimen {
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare(face: &FontFace, size: f32, color: Color) -> Result<Self, String> {
         let text = face
             .specimen_text()

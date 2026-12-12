@@ -575,6 +575,7 @@ pub fn audio_modifier_catalog() -> Vec<AudioModifierChoice> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn voice_change_model_catalog(server_url: &str) -> Result<Vec<String>, String> {
     shrimply_audio_engine::pneuma::set_server_url(server_url);
     let mut cache = VOICE_MODELS
@@ -603,6 +604,7 @@ pub fn cached_voice_change_models(server_url: &str, current: &str) -> Option<Vec
         .map(|models| voice_models_with_current(models, current))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn voice_change_models(server_url: &str, current: &str) -> Result<Vec<String>, String> {
     Ok(voice_models_with_current(
         voice_change_model_catalog(server_url)?,

@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ebi-lang.workspace=true
+shrimply-project-service.workspace=true
 shrimply-components-core.workspace = true
 async-channel.workspace = true
 hashbrown.workspace = true
 panko.workspace = true
-reqwest = { workspace = true, features = ["default", "blocking"] }
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shrimply-asset.workspace = true
@@ -50,12 +50,13 @@ shrimply-preview-render-metal.workspace = true
 shrimply-preview-render-vulkan.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { workspace = true, features = ["default", "blocking"] }
+rusqlite.workspace = true
 shrimply-trust-core.workspace = true
 shrimply-manim-bridge = { workspace = true }
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-pdf = { workspace = true }
 shrimply-preview-render-core.workspace = true
-shrimply-project-service.workspace = true
 
 ika = { workspace = true, features = ["media"] }
 ika-fonts = { workspace = true, features = ["catalog"] }
@@ -67,3 +68,10 @@ shrimply-render-3d-core.workspace = true
 ika.workspace = true
 ika-fonts.workspace = true
 shrimply-editing-api.workspace = true
+reqwest.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version="0.3", features=["Window", "Blob","Document","Node"] }
+web-time = "1"
+hound="3"

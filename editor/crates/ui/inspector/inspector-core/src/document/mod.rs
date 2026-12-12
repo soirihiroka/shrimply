@@ -102,6 +102,8 @@ impl crate::InspectorController {
     }
 
     pub fn poll_document_dependencies(&self) -> bool {
+#[cfg(not(target_arch = "wasm32"))]
+{
         let fonts_ready = self
             .project_fonts
             .borrow()
@@ -134,12 +136,17 @@ impl crate::InspectorController {
         changed |= self.poll_audio_caches();
         let loading = self.audio_beat_detection_loading(&self.target());
         self.beat_detection_loading.replace(loading) != loading || changed
+}
+#[cfg(target_arch = "wasm32")]
+{self.poll_tts()}
     }
 
     pub fn document_snapshot(&self, server_url: &str) -> crate::InspectorSnapshot {
+        #[cfg(not(target_arch = "wasm32"))]
         self.retain_analysis_transitions();
         let camera_models = crate::camera_source::cached_tracking_models(server_url);
         let mut snapshot = self.snapshot_with_camera_models(camera_models.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(manim) = snapshot
             .video
             .as_ref()
@@ -157,6 +164,7 @@ impl crate::InspectorController {
                 .expect("default Manim scene selection must succeed");
             snapshot = self.snapshot_with_camera_models(camera_models.as_ref());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(source) = snapshot
             .video
             .as_ref()
@@ -183,6 +191,7 @@ impl crate::InspectorController {
                 crate::video::blender::card(&source.item, &source.asset, &metadata),
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(card) = self
             .video_generation_card(&snapshot.target, server_url)
             .expect("video generation presentation")
@@ -194,6 +203,7 @@ impl crate::InspectorController {
                 .visual
                 .insert(0, card);
         }
+#[cfg(not(target_arch = "wasm32"))]
         if let InspectorTarget::Item(address) = &snapshot.target
             && let Some(item) = self.project.borrow().video_item(address)
             && let Some(video) = snapshot.video.as_mut()
@@ -202,6 +212,7 @@ impl crate::InspectorController {
                 .visual
                 .splice(0..0, self.source_image_cards(item, snapshot.runtime));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if snapshot.video.as_ref().is_some_and(|video| {
             video.visual.iter().any(|card| {
                 card.section
@@ -228,6 +239,7 @@ impl crate::InspectorController {
         self.media_metadata.borrow_mut().poll()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn document_metadata(
         &self,
         media: Option<&crate::InspectorMedia>,
@@ -236,6 +248,7 @@ impl crate::InspectorController {
         self.media_metadata.borrow_mut().request(media, format_date)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn populate_voice_model_control(
         &self,
         server_url: &str,
@@ -334,6 +347,9 @@ impl crate::InspectorController {
                 target: mask,
                 enabled,
             } => self.set_alpha_mask_enabled(target, *mask, *enabled),
+#[cfg(target_arch = "wasm32")]
+BasicInspectorAction::Video(crate::video::VideoCardAction::ReloadAsset{..})=>Err("Reload requires access to the original source".into()),
+            #[cfg(not(target_arch = "wasm32"))]
             BasicInspectorAction::Video(crate::video::VideoCardAction::ReloadAsset {
                 asset,
                 kind,
@@ -604,6 +620,7 @@ impl crate::InspectorController {
                 values[2] as u8,
                 values[3] as u8,
             );
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(result) = self
                 .set_svg_color(target, &control.path, color)
                 .or_else(|| self.set_ebi_color(target, &control.path, color, &control.commit_name))

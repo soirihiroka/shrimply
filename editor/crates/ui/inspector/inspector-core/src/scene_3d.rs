@@ -1185,6 +1185,7 @@ pub fn is_timeline_path(path: &str) -> bool {
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_scene_3d_environment(
         &self,
         target: &InspectorTarget,

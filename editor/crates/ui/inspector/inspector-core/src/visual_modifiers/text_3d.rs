@@ -287,14 +287,7 @@ fn font_axes(value: &Text3dModifier) -> Vec<crate::font_cache::FontAxis> {
     let Some(family) = value.font_families.first() else {
         return Vec::new();
     };
-    let capabilities = match family {
-        shrimply_property_model::FontFamily::GoogleFonts { name } => {
-            crate::font_cache::cached_capabilities(name).unwrap_or_default()
-        }
-        shrimply_property_model::FontFamily::Local { name } => {
-            crate::font_cache::local_capabilities(name)
-        }
-    };
+    let capabilities=crate::font_cache::capabilities(family);
     capabilities
         .axes
         .into_iter()

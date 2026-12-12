@@ -1,4 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use std::io::Write;
@@ -7,7 +6,6 @@ use std::time::Duration;
 use std::{fs::File, io::Read, path::Path};
 
 mod managed;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod ocr;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pneuma;
@@ -16,13 +14,10 @@ pub use managed::{CancellationToken, ManagedJobGuard, queued_status};
 
 pub const MAXIMUM_COMPUTE_EVENT_BYTES: usize = 256 * 1024 * 1024;
 
-#[cfg(not(target_arch = "wasm32"))]
 const MESSAGE_PACK: &str = "application/msgpack";
 #[cfg(not(target_arch = "wasm32"))]
 const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
-#[cfg(not(target_arch = "wasm32"))]
 const PROTOCOL_MAJOR: u32 = 4;
-#[cfg(not(target_arch = "wasm32"))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_ALLOWED_MISSED_KEEPALIVES: u32 = 2;
@@ -130,13 +125,11 @@ struct TranscriptionRequest<'a> {
     audio: &'a AudioUpload,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: ServerError,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ServerError {
     message: String,
@@ -608,13 +601,30 @@ fn decode_server_status(response: reqwest::blocking::Response) -> Result<ServerS
         ));
     }
     let body = response.bytes().map_err(|error| error.to_string())?;
+    status_from_bytes(status_code,&body)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn server_status(server_url:&str)->Result<ServerStatus,String>{
+    let server_url=server_url.trim();
+    if server_url.is_empty(){return Err("Server URL is empty".into());}
+    let response=reqwest::Client::new().get(format!("{}/",server_url.trim_end_matches('/')))
+        .header(ACCEPT,MESSAGE_PACK).timeout(REQUEST_TIMEOUT).send().await.map_err(|e|e.without_url().to_string())?;
+    let status=response.status();
+    let content=response.headers().get(CONTENT_TYPE).and_then(|s|s.to_str().ok()).unwrap_or_default();
+    if !content.starts_with(MESSAGE_PACK){return Err(format!("Server returned {content:?}, expected {MESSAGE_PACK}"));}
+    let body=response.bytes().await.map_err(|e|e.to_string())?;
+    status_from_bytes(status,&body)
+}
+
+fn status_from_bytes(status_code:reqwest::StatusCode,body:&[u8])->Result<ServerStatus,String>{
     if !status_code.is_success() {
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
+        let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
             .map(|error| error.error.message)
             .unwrap_or_else(|_| status_code.to_string());
         return Err(format!("Server returned {status_code}: {message}"));
     }
-    let status: ServerStatus = rmp_serde::from_slice(&body)
+    let status: ServerStatus = rmp_serde::from_slice(body)
         .map_err(|error| format!("Invalid server response: {error}"))?;
     if status.protocol.major != PROTOCOL_MAJOR {
         return Err(format!(

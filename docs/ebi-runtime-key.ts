@@ -36,9 +36,13 @@ export async function ebiRuntimeKey() {
     "editor/crates/ika/crates/ika-video/Cargo.toml",
     "editor/crates/ika/crates/ika-video/Makefile",
     "editor/crates/ika/crates/ika-video/src/browser.rs",
+    "editor/crates/ika/crates/ika-video/src/browser/av1.rs",
     "editor/crates/ika/crates/ika-video/src/lib.rs",
     "editor/crates/ika/crates/ika-video/web/worker.ts",
     "vendor/libcodec/shrimply-video-codec/src/web.c",
+    "vendor/libcodec/shrimply-decode/av1/split.c",
+    "vendor/libcodec/shrimply-decode/av1/grain.c",
+    "vendor/libcodec/shrimply-decode/av1/src/grain.wgsl",
     "docs/ebi-runtime-key.ts",
     "docs/ebi-web.ts",
     ...[

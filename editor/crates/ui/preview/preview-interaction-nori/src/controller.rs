@@ -219,6 +219,7 @@ impl PreparedProvider {
             response.edit.refresh |= self.deferred_refresh;
             self.deferred_refresh = PreviewRefresh::NONE;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if response.edit.changed()
             && let Some(item) = project.video_item(&self.item)
         {
@@ -250,6 +251,7 @@ impl PreparedProvider {
                 context,
             },
         );
+        #[cfg(not(target_arch = "wasm32"))]
         if response.edit.changed()
             && let Some(item) = project.video_item(&self.item)
         {

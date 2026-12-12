@@ -55,7 +55,8 @@ impl Process {
             .prefix("shrimply-copilot-")
             .tempdir()
             .map_err(|error| error.to_string())?;
-        let mut command = Command::new(executable());
+        let mut command =
+            Command::new(executable(config).ok_or("Copilot language server is not installed.")?);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
@@ -156,23 +157,42 @@ impl Process {
     }
 }
 
-fn executable() -> std::ffi::OsString {
-    const NAME: &str = "copilot-language-server";
+const SERVER: &str = if cfg!(windows) {
+    "copilot-language-server.exe"
+} else {
+    "copilot-language-server"
+};
+
+pub fn install_path(config: &Path) -> PathBuf {
+    config
+        .with_file_name("npm")
+        .join(std::env::consts::ARCH)
+        .join(SERVER)
+}
+
+pub fn executable(config: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let directories = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
     #[cfg(target_os = "macos")]
-    {
-        use std::{env, path::PathBuf};
-        let path = env::var_os("PATH").unwrap_or_default();
-        let bun = env::var_os("HOME").map(|home| PathBuf::from(home).join(".bun/bin"));
-        if let Some(executable) = env::split_paths(&path)
-            .chain(bun)
-            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
-            .map(|dir| dir.join(NAME))
-            .find(|path| path.is_file())
-        {
-            return executable.into_os_string();
-        }
-    }
-    NAME.into()
+    let directories = directories
+        .chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".bun/bin")))
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    directories
+        .map(|dir| dir.join(SERVER))
+        .chain([install_path(config)])
+        .find(|path| {
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        })
 }
 
 impl Drop for Process {

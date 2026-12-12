@@ -1,4 +1,4 @@
-use super::desktop::{action_row, poll};
+use super::desktop::{action_row, poll, start};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shrimply_codec_ipc::packages::{self, Codec};
@@ -6,7 +6,7 @@ use shrimply_i18n::text;
 use std::{
     fs,
     io::{self, Cursor, Read},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -193,16 +193,6 @@ impl Settings {
         }
         Ok(())
     }
-}
-
-fn start<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Receiver<Result<T, String>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(work());
-    });
-    receiver
 }
 
 fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {

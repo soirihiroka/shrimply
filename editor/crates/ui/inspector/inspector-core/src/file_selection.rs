@@ -47,13 +47,16 @@ impl InspectorController {
         path: &Path,
     ) -> Result<(), String> {
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
             InspectorControlAction::AddBinFile => self.add_bin_files(vec![path.to_owned()]),
+            #[cfg(not(target_arch = "wasm32"))]
             InspectorControlAction::SelectVideoGenerationMedia { model, input } => {
                 self.add_video_generation_media(target, model, input, path)
             }
             InspectorControlAction::SelectObject3dModel { modifier_id } => {
                 self.set_object_3d_model(target, modifier_id, path)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             InspectorControlAction::SelectScene3dEnvironment => {
                 self.set_scene_3d_environment(target, path)
             }

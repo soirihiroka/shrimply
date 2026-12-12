@@ -11,10 +11,7 @@ mod raster;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 67_108_864;
-pub const RASTER_EXTENSIONS: &[&str] = &[
-    "png", "avif", "bmp", "cur", "dds", "exr", "ff", "gif", "hdr", "heic", "heif", "hif", "ico",
-    "jfif", "jpeg", "jpg", "jxl", "pam", "pbm", "pgm", "pnm", "ppm", "tga", "tif", "tiff", "webp",
-];
+pub use crate::RASTER_EXTENSIONS;
 const COLOR_WORKING_BYTES_PER_PIXEL: usize = 48;
 const MAX_SOURCE_COPIES: usize = 4;
 

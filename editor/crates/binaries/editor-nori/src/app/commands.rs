@@ -1458,7 +1458,7 @@ fn context_supported(action: ContextMenuAction) -> bool {
     )
 }
 
-fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
     system_opener()
         .arg(target)
         .spawn()

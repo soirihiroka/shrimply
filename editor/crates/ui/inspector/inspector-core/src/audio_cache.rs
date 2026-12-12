@@ -61,6 +61,7 @@ pub fn audio_cache_preset(value: &CacheModifier) -> AudioCachePreset {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn audio_cache_status(id: uuid::Uuid) -> CacheStatus {
     match shrimply_audio_engine::modifier_cache::status(id) {
         shrimply_audio_engine::modifier_cache::Status::Missing => CacheStatus::Missing,
@@ -78,6 +79,7 @@ pub struct AudioCachePresentation {
     pub status: CacheStatus,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn audio_cache_presentation(value: &CacheModifier, id: uuid::Uuid) -> AudioCachePresentation {
     let status = audio_cache_status(id);
     let control = audio_cache_control(status.clone());
@@ -182,6 +184,7 @@ pub fn audio_cache_control(status: CacheStatus) -> CacheControlPresentation {
 }
 
 impl crate::InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_audio_caches(&self) -> bool {
         let project = self.project.borrow();
         let mut active = self.audio_cache_transitions.borrow_mut();
@@ -200,6 +203,7 @@ impl crate::InspectorController {
         poll.changed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn cache_status(
         &self,
         target: &crate::InspectorTarget,

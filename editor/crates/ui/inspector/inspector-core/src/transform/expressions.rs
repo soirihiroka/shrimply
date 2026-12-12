@@ -218,10 +218,7 @@ fn transform_expression_output<T: TimelineExpressionValue>(
         return Ok(None);
     }
     let audio =
-        inspector
-            .audio_sampler
-            .borrow_mut()
-            .sample(&project, player.position, player.revision);
+        inspector.sample_audio(&project, player.position, player.revision);
     let outcome = crate::timeline_value::evaluate_visual_expression(
         &project,
         address,

@@ -122,6 +122,7 @@ members = [
     "editor/crates/media/visual/video/video-decoder",
     "editor/crates/media/visual/video/decoder-pool",
     "editor/crates/media/visual/visual-frame",
+    "vendor/npm",
     "vendor/vision",
     "vendor/rubberband",
     "vendor/pocketsphinx",
@@ -356,6 +357,7 @@ objc2-core-media = "0.3"
 objc2-screen-capture-kit = { version = "0.3", default-features = false }
 objc2-vision = "0.3"
 shrimply-aac = { path = "vendor/libcodec/shrimply-aac" }
+shrimply-npm = { path = "vendor/npm" }
 shrimply-vision = { path = "vendor/vision" }
 shrimply-rubberband = { path = "vendor/rubberband" }
 pango = "0.22"

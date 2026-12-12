@@ -17,7 +17,7 @@ pub enum TextSegment {
     Close,
 }
 
-#[cfg(feature = "catalog")]
+#[cfg(any(feature = "catalog", all(target_arch = "wasm32", feature = "portable")))]
 pub mod catalog;
 #[cfg(feature = "native")]
 pub mod native;

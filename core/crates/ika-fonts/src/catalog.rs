@@ -1,5 +1,6 @@
 //! Installed and downloaded faces, preserving the exact face in font collections.
 use crate::{ShapedText, portable};
+#[cfg(not(target_arch = "wasm32"))]
 use cairo::freetype::{Library, ffi};
 use parley::fontique::{Blob, FamilyInfo, FontInfo, SourceCache};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph};
@@ -165,23 +166,30 @@ pub fn sfnt(data: Vec<u8>, max_bytes: usize) -> Result<Vec<u8>, String> {
     if declared_size == 0 || declared_size > max_bytes {
         return Err("decoded web font exceeds the byte limit or has no SFNT stream".into());
     }
-    let library = Library::init().map_err(|error| error.to_string())?;
-    let mut face = library
-        .new_memory_face2(data.as_slice(), 0)
-        .map_err(|error| format!("decode web font: {error}"))?;
-    let mut size = 0;
-    // FreeType uses table zero to expose the complete decoded stream.
-    let result =
-        unsafe { ffi::FT_Load_Sfnt_Table(face.raw_mut(), 0, 0, std::ptr::null_mut(), &mut size) };
-    if result != ffi::FT_Err_Ok || size == 0 || size as usize > max_bytes {
-        return Err("decoded web font exceeds the byte limit or has no SFNT stream".into());
+    #[cfg(target_arch = "wasm32")]
+    return Err("Local font must be an uncompressed SFNT".into());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let library = Library::init().map_err(|error| error.to_string())?;
+        let mut face = library
+            .new_memory_face2(data.as_slice(), 0)
+            .map_err(|error| format!("decode web font: {error}"))?;
+        let mut size = 0;
+        // FreeType uses table zero to expose the complete decoded stream.
+        let result = unsafe {
+            ffi::FT_Load_Sfnt_Table(face.raw_mut(), 0, 0, std::ptr::null_mut(), &mut size)
+        };
+        if result != ffi::FT_Err_Ok || size == 0 || size as usize > max_bytes {
+            return Err("decoded web font exceeds the byte limit or has no SFNT stream".into());
+        }
+        let mut decoded = vec![0; size as usize];
+        // `decoded` is allocated for the exact length reported above by the same face.
+        let result = unsafe {
+            ffi::FT_Load_Sfnt_Table(face.raw_mut(), 0, 0, decoded.as_mut_ptr(), &mut size)
+        };
+        if result != ffi::FT_Err_Ok || size as usize != decoded.len() {
+            return Err("could not read the decoded web font".into());
+        }
+        Ok(decoded)
     }
-    let mut decoded = vec![0; size as usize];
-    // `decoded` is allocated for the exact length reported above by the same face.
-    let result =
-        unsafe { ffi::FT_Load_Sfnt_Table(face.raw_mut(), 0, 0, decoded.as_mut_ptr(), &mut size) };
-    if result != ffi::FT_Err_Ok || size as usize != decoded.len() {
-        return Err("could not read the decoded web font".into());
-    }
-    Ok(decoded)
 }

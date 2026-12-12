@@ -178,6 +178,14 @@ impl Asset {
 
     /// Keep a portable asset reference while binding it to a local/remote resolver.
     /// The resolver must reopen the same immutable content for every reader.
+    #[cfg(target_arch = "wasm32")]
+pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
+        let mut asset=Self::new(path);
+        let data: Arc<[u8]>=bytes.into();
+        asset.bind_reader(data.len() as u64,move||Ok(Box::new(std::io::Cursor::new(data.clone()))));
+        asset
+    }
+
     pub fn bind_reader(
         &mut self,
         length: u64,

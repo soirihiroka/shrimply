@@ -283,6 +283,7 @@ pub fn project_details(project: &ProjectEntry) -> String {
             .as_ref()
             .map_or_else(String::new, |path| path.display().to_string()),
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(access) = project_access_label(project) {
         details.push('\n');
         details.push_str(&access);

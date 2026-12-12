@@ -3,7 +3,7 @@
 mod layout;
 #[cfg(target_arch = "wasm32")]
 pub use layout::configure_web_fonts;
-#[cfg(feature = "catalog")]
+#[cfg(any(feature = "catalog", all(target_arch = "wasm32", feature = "portable")))]
 pub(crate) use layout::font_context;
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
 pub use layout::preload_system_fonts;
@@ -323,7 +323,7 @@ fn append_run<B: Brush>(
     Ok(())
 }
 
-#[cfg(feature = "catalog")]
+#[cfg(any(feature = "catalog", all(target_arch = "wasm32", feature = "portable")))]
 pub(crate) fn exact_outline(
     face: FontRef<'_>,
     text: &str,

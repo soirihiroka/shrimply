@@ -10,6 +10,7 @@ impl VoiceModels {
         self.catalog.poll()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn populate(&mut self, server_url: &str, control: &mut InspectorControl) {
         let state = self.catalog.request(
             server_url,

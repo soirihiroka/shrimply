@@ -12,10 +12,13 @@ use crate::{
     InspectorRuntime, InspectorSection, InspectorTarget, LayeredState, NumberSpec, ScalarGraph,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod blender;
 pub mod ebi_inspection;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pdf;
 pub mod playback;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod source_images;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +80,7 @@ pub enum ReloadKind {
     Manim,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
     let source = shrimply_project_document::project::Asset::from(std::path::Path::new(asset));
     match kind {
@@ -192,6 +196,7 @@ impl InspectorController {
         if reset.paint_palette {
             return self.reset_paint_palette(target);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let [(path, page)] = reset.values.as_slice()
             && path == pdf::PAGE_PATH
         {
@@ -232,6 +237,7 @@ impl InspectorController {
         }
         let live_preview = replacement.is_some();
         if let Some(value) = replacement {
+            #[cfg(not(target_arch = "wasm32"))]
             if reset.cancel_stabilization {
                 shrimply_visual_core::stabilization::cancel(item);
             }
@@ -271,18 +277,22 @@ impl InspectorController {
         if let Some(result) = self.set_live_field(target, path, text) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_video_generation_field(target, path, text) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.relink_executable_source(target, path, text) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_ebi_text(target, path, text, commit_name) {
             return result;
         }
         if let Some(result) = self.set_manim_text_field(target, path, text, commit_name) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if path == pdf::PAGE_PATH {
             let displayed = text
                 .parse::<f64>()
@@ -299,6 +309,7 @@ impl InspectorController {
         if let Some(result) = self.set_camera_source_field(target, path, text) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if path == "/stabilization_method" {
             return self.set_video_stabilization_method(target, text);
         }
@@ -331,6 +342,7 @@ impl InspectorController {
             );
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(changed) = blender::set_field(
             project
                 .video_item_mut(address)
@@ -445,6 +457,7 @@ impl InspectorController {
             crate::paint::bump_serialized_revision(&mut value)?;
         }
         crate::model::replace_target(&mut project, target, value)?;
+        #[cfg(not(target_arch = "wasm32"))]
         if stabilization_setting(path) {
             let InspectorTarget::Item(address) = target else {
                 unreachable!("validated video target must be an item")
@@ -493,9 +506,11 @@ impl InspectorController {
         value: panko_core::Fraction,
         commit_name: &str,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_video_generation_field(target, path, &value.to_string()) {
             return result;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_ebi_fraction(target, path, value, commit_name) {
             return result;
         }
@@ -547,6 +562,7 @@ impl InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn control_analysis_presentation(
         &self,
         target: &InspectorTarget,
@@ -597,6 +613,7 @@ impl InspectorController {
             InspectorControlAction::AddBinFile | InspectorControlAction::CreateEbiBinFile => {
                 return Err("Open the Media Bin to use this action".into());
             }
+            #[cfg(not(target_arch = "wasm32"))]
             action @ (InspectorControlAction::GenerateVideo { .. }
             | InspectorControlAction::CancelVideoGeneration
             | InspectorControlAction::RetryVideoGenerationModels
@@ -605,6 +622,7 @@ impl InspectorController {
             | InspectorControlAction::MoveVideoGenerationMedia { .. }) => {
                 self.video_generation_action(target, action)?
             }
+            #[cfg(not(target_arch = "wasm32"))]
             InspectorControlAction::RebuildVideoStabilization => {
                 let project = self.project.borrow();
                 let item = project
@@ -686,6 +704,7 @@ impl InspectorController {
             } => {
                 self.remove_transparent_fill_point(target, modifier_id, point_id)?;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             InspectorControlAction::ToggleTransparentFillAnalysis { modifier_id } => {
                 self.toggle_transparent_fill_analysis(target, modifier_id)?;
             }
@@ -699,10 +718,13 @@ impl InspectorController {
                 self.activate_live_action(target, action)
                     .expect("live action must be handled")?;
             }
+#[cfg(target_arch = "wasm32")]
+_=>return Err("This operation requires native media processing".into()),
         }
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn video_stabilization_generating(&self, target: &InspectorTarget) -> Option<bool> {
         let InspectorTarget::Item(
             address @ shrimply_project_document::project::ItemAddress::Video { .. },
@@ -756,6 +778,7 @@ pub fn presentation(
         visual_items.push(live_card);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     if matches!(item.content, VideoItemContent::Media) {
         visual_items.push(stabilization_item(item));
     }
@@ -768,6 +791,7 @@ pub fn presentation(
     if let VideoItemContent::Paint(paint) = &item.content {
         visual_items.extend(crate::paint::cards(paint, project.canvas_size, runtime));
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if matches!(item.content, VideoItemContent::Pdf(_)) {
         visual_items.push(pdf::card(item));
     }
@@ -832,6 +856,7 @@ pub fn presentation(
             crate::info::SourceMetadata::None
         },
         blender: match &item.content {
+            #[cfg(not(target_arch = "wasm32"))]
             VideoItemContent::Blender(blender) if shrimply_blender_core::SUPPORTED => {
                 Some(BlenderSourcePresentation {
                     item: (**blender).clone(),
@@ -840,6 +865,9 @@ pub fn presentation(
             }
             _ => None,
         },
+#[cfg(target_arch = "wasm32")]
+manim:None,
+        #[cfg(not(target_arch = "wasm32"))]
         manim: crate::manim_parameters::presentation(item),
         ebi: None,
     }
@@ -950,6 +978,7 @@ fn compositing_item(
     card
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stabilization_item(item: &VideoItem) -> VideoCard {
     let unavailable = item.alpha_mask_video.is_some();
     let method = item.stabilization_method();
@@ -1186,6 +1215,7 @@ fn integer_spec(minimum: f64, maximum: f64) -> NumberSpec {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stabilization_status(item: &VideoItem) -> &'static str {
     if item.alpha_mask_video.is_some() {
         "Unavailable while an alpha-mask stream is selected"

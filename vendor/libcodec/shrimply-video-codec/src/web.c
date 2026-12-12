@@ -6,6 +6,7 @@
 #include <libavutil/common.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 #include <errno.h>
 #include <math.h>

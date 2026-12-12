@@ -100,6 +100,7 @@ impl Default for SceneCache {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
     let VideoItemContent::Manim(manim) = &item.content else {
         return None;
@@ -175,6 +176,7 @@ pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn scenes(source: &Asset, current: &str) -> ManimScenes {
     let snapshot = match source.snapshot() {
         Ok(snapshot) => snapshot,
@@ -267,6 +269,7 @@ pub fn failed_scene_control(error: &str) -> InspectorControl {
     .immediate_commit("manim-scene")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn reload_source(source: &Asset) -> Result<(), String> {
     let invalidate = shrimply_manim_bridge::invalidate_ir_cache(source);
     let dirty = source.mark_dirty();
@@ -486,6 +489,7 @@ fn loading_scene_control(manim: &ManimItem) -> InspectorControl {
     .immediate_commit("manim-scene")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_control(source: &Asset, manim: &ManimItem) -> InspectorControl {
     match scenes(source, &manim.scene) {
         ManimScenes::Loading => loading_scene_control(manim),

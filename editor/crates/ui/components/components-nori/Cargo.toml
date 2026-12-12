@@ -17,4 +17,9 @@ panko.workspace = true
 panko-geometry.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "1"
 ika-fonts = { workspace = true, features = ["catalog"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ika-fonts = {workspace=true, features=["portable"]}
+wasm-bindgen-futures = "0.4"

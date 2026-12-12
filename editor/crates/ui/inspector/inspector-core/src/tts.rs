@@ -14,6 +14,7 @@ use std::{
 };
 
 use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_audio_engine::recording::GeneratedOpus;
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{self, AudioSource, ItemAddress, Time, TrackRef};
@@ -25,7 +26,13 @@ use crate::{InspectorController, InspectorTarget};
 
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
 
+#[cfg(target_arch = "wasm32")]
+struct GeneratedWav{file:project::Asset,duration:Time}
+
 pub struct TtsGeneration {
+    #[cfg(target_arch = "wasm32")]
+audio:GeneratedWav,
+    #[cfg(not(target_arch = "wasm32"))]
     audio: GeneratedOpus,
     speed_factor: Fraction,
 }
@@ -93,6 +100,7 @@ pub enum TtsInputEdit {
     RemoveTableRow(usize),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     let catalogs = MODEL_CATALOGS.get_or_init(Default::default);
     if let Some(models) = catalogs
@@ -103,7 +111,23 @@ pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     {
         return Ok(models);
     }
-    let advertised = shrimply_compute_client::server_status(server_url)?
+    let status=shrimply_compute_client::server_status(server_url)?;
+    let models=advertised_models(status,shrimply_tts::models(server_url)?)?;
+    catalogs
+        .lock()
+        .expect("TTS model catalog cache lock is poisoned")
+        .insert(server_url.to_string(), models.clone());
+    Ok(models)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn available_models(server_url:&str)->Result<Vec<TtsModel>,String>{
+    let status=shrimply_compute_client::server_status(server_url).await?;
+    advertised_models(status,shrimply_tts::models(server_url).await?)
+}
+
+fn advertised_models(status:shrimply_compute_client::ServerStatus,mut models:Vec<TtsModel>)->Result<Vec<TtsModel>,String>{
+    let advertised = status
         .capabilities
         .into_iter()
         .filter_map(|capability| capability.strip_prefix("tts:").map(str::to_string))
@@ -111,12 +135,7 @@ pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     if advertised.is_empty() {
         return Err("Server does not advertise text-to-speech support".to_string());
     }
-    let mut models = shrimply_tts::models(server_url)?;
     models.retain(|model| advertised.contains(&model.id));
-    catalogs
-        .lock()
-        .expect("TTS model catalog cache lock is poisoned")
-        .insert(server_url.to_string(), models.clone());
     Ok(models)
 }
 
@@ -360,6 +379,7 @@ pub fn decimal_places(step: Fraction) -> usize {
     6
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn generate_in(
     directory: &std::path::Path,
     server_url: &str,
@@ -449,7 +469,10 @@ impl InspectorController {
         if settings.model.as_deref() == Some(model.id.as_str()) {
             shrimply_tts::apply_speed_factor(settings, model, generation.speed_factor);
         }
-        item.file = generation.audio.path().to_path_buf().into();
+        #[cfg(not(target_arch = "wasm32"))]
+        {item.file = generation.audio.path().to_path_buf().into();}
+#[cfg(target_arch = "wasm32")]
+{item.file=generation.audio.file;}
         item.track_id = 0;
         item.time_offset = Time::ZERO;
         item.source_duration = generation.audio.duration;
@@ -464,6 +487,7 @@ impl InspectorController {
                 .expect("generated speech still belongs to the edited item") = previous;
             return Err(error);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         generation.audio.keep();
         drop(project);
         player_state::refresh_project(

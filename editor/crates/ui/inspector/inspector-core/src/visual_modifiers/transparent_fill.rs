@@ -1,4 +1,5 @@
 use shrimply_property_model::timeline_value::TimelineValue;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::transparent_fill::analysis::{self as transparent_fill_analysis, Status};
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
@@ -9,9 +10,11 @@ use crate::{
     AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole, InspectorControl,
     InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
     InspectorTarget, NumberSpec,
-    model::{AnalysisTransitionKey, CachedTransparentFillStatus},
+    model::AnalysisTransitionKey,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::model::CachedTransparentFillStatus;
 pub const EDIT_COMMIT: &str = "edit-transparent-fill";
 pub const ANALYZE_TOOLTIP: &str = "Precompute exact one-bit transparency masks for every frame";
 
@@ -19,6 +22,7 @@ pub(super) fn presentation(
     value: &TransparentFillModifier,
     index: usize,
     modifier_id: uuid::Uuid,
+    #[cfg(not(target_arch = "wasm32"))]
     status: Status,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
@@ -92,6 +96,7 @@ pub(super) fn presentation(
         remove.prefix_icon = "user-trash-symbolic".to_string();
         section.add(remove);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     section.add(super::modifier_analysis_control(
         format!("{base}/analyze"),
         analysis_status(status, !value.points.is_empty()),
@@ -101,6 +106,7 @@ pub(super) fn presentation(
     section
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn analysis_status(status: Status, can_analyze: bool) -> AnalysisControlPresentation {
     match status {
         Status::Running { completed, total } => AnalysisControlPresentation {
@@ -187,6 +193,7 @@ pub(super) fn vector2<'a>(
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_transparent_fill_analysis(&self) -> bool {
         self.retain_analysis_transitions();
         let active = self
@@ -217,6 +224,7 @@ impl InspectorController {
         finished
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn retain_analysis_transitions(&self) {
         let project = self.project.borrow();
         self.analysis_transitions
@@ -232,6 +240,7 @@ impl InspectorController {
             });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn observe_analysis_transition(
         &self,
         target: &InspectorTarget,
@@ -276,6 +285,7 @@ impl InspectorController {
         finished
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn transparent_fill_presentation(
         &self,
         target: &InspectorTarget,
@@ -305,6 +315,7 @@ impl InspectorController {
         Ok(presentation(value, index, modifier_id, status, runtime))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn transparent_fill_analysis_control(
         &self,
         target: &InspectorTarget,
@@ -359,6 +370,7 @@ impl InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_transparent_fill_analysis(
         &self,
         target: &InspectorTarget,
@@ -403,6 +415,7 @@ impl InspectorController {
         result
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn transparent_fill_prepared_status(
         &self,
         target: &InspectorTarget,

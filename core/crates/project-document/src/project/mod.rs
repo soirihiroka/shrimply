@@ -35,10 +35,15 @@ pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_exte
 pub use comment::{CommentColor, CommentItem, CommentTrack};
 mod asset_files;
 pub use asset_files::AssetOrigin;
-#[cfg(all(feature = "editor", target_arch = "wasm32"))]
-mod browser;
 mod generated;
-#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
+#[cfg(feature = "editor")]
+mod gesture;
+#[cfg(feature = "editor")]
+pub use gesture::{
+    ProvisionalGesture, begin_provisional_gesture, provisional_gesture_active,
+    with_provisional_edit,
+};
+#[cfg(feature = "editor")]
 mod history;
 mod item_address;
 mod lifecycle;
@@ -49,8 +54,6 @@ mod paint;
 #[cfg(feature = "preview")]
 mod preview;
 mod session;
-#[cfg(all(feature = "editor", target_arch = "wasm32"))]
-pub use browser::*;
 mod tags;
 mod text_files;
 mod timing;
@@ -73,22 +76,8 @@ pub use generated::{
     ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource,
 };
-#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
-pub use history::{
-    CommitStatus, PreparedProject, ProjectPreparation, ProvisionalGesture, PublishError,
-    activate_attached_project, activate_project, activate_remote_project, adopt_attached_snapshot,
-    adopt_project_snapshot, attached_publication_conflict, begin_provisional_gesture, can_redo,
-    can_undo, change_history_saved, changed_checkpoint, checkpoint_fingerprint,
-    clear_remote_save_error, commit_coalesced_edit, commit_edit, commit_edit_checked,
-    commit_edit_saved, commit_optimistic_coalesced_edit, commit_peer_snapshot, committed_project,
-    connect_commit_status, create_new_project_file, create_project_file, finish_coalesced_edit,
-    flush_history, has_unpublished_edits, history_destination, history_revision,
-    load_project_snapshot, load_project_snapshot_with_fingerprint, poll_commit_status,
-    prepare_project, prepare_project_with_frame_grid_repair, provisional_gesture_active,
-    read_project_for_editor, redo, restore_editor_view, save, save_as, save_project_copy,
-    save_view_state, saved_project_fingerprint, session_is_attached, shutdown_history,
-    take_rejected_remote_edit, undo, with_provisional_edit,
-};
+#[cfg(feature = "editor")]
+pub use history::*;
 pub use item_address::{
     ItemAddress, ItemKind, ItemMut, ItemRef, ProjectItem, SequenceScopeId, TrackAddress, TrackMut,
     TrackRef,

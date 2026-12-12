@@ -55,6 +55,8 @@ mod radial_blur;
 mod rasterize;
 mod repeat;
 mod sam2;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sam2::sam2_analysis_control;
 mod sampling;
 mod scanlines_crt;
 mod section;
@@ -75,6 +77,7 @@ mod wave_ripple;
 mod zoom_blur;
 
 pub use crate::alpha_mask::AlphaMaskPresentation as VisualModifierAlphaMaskPresentation;
+#[cfg(not(target_arch = "wasm32"))]
 pub use cache::visual_cache_status;
 pub use kuwahara::{
     VERSION_COMMIT as KUWAHARA_VERSION_COMMIT, version as kuwahara_version,
@@ -93,9 +96,10 @@ pub use repeat::{
     OFFSET_AXIS_COMMIT as REPEAT_OFFSET_AXIS_COMMIT, offset_axis as repeat_offset_axis,
     offset_axis_mut as repeat_offset_axis_mut,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sam2::ActiveAnalyses as ActiveSam2Analyses;
 pub use sam2::{
-    ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT, sam2_analysis_control,
+    ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT,
 };
 pub use sampling::{
     METHOD_COMMIT as SAMPLING_METHOD_COMMIT, method as sampling_method,
@@ -298,6 +302,9 @@ pub fn visual_modifier_presentations(
                             bulge_pinch::presentation(value, index, runtime),
                         ))
                     }
+#[cfg(target_arch = "wasm32")]
+RasterModifierEffect::Cache(_)=>None,
+                    #[cfg(not(target_arch = "wasm32"))]
                     RasterModifierEffect::Cache(value) => {
                         Some(VisualModifierBodyPresentation::Cache(cache::presentation(
                             value,
@@ -514,6 +521,7 @@ pub fn visual_modifier_presentations(
                                 value,
                                 index,
                                 modifier.id,
+                                #[cfg(not(target_arch = "wasm32"))]
                                 shrimply_visual_core::transparent_fill::analysis::status(
                                     project,
                                     address,
@@ -1602,6 +1610,7 @@ impl InspectorController {
                 )
             });
         drop(project);
+        #[cfg(not(target_arch = "wasm32"))]
         if cached {
             shrimply_visual_core::modifier_cache::invalidate(video_address(target)?, id)?;
         }
@@ -1643,10 +1652,7 @@ impl InspectorController {
         let position = crate::model::player_snapshot(&self.player_state).position;
         let revision = crate::model::player_snapshot(&self.player_state).revision;
         let mut project = self.project.borrow_mut();
-        let audio = self
-            .audio_sampler
-            .borrow_mut()
-            .sample(&project, position, revision);
+        let audio=self.sample_audio(&project,position,revision);
         let item = project
             .video_item(address)
             .ok_or_else(|| "video item is no longer available".to_string())?;

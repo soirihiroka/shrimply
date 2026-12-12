@@ -1,6 +1,6 @@
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
-use shrimply_visual_core::ebi::reflection::ebi_lang::{
+use ebi_lang::{
     self, Prepared,
     core::{Element, Geometry, plan},
 };

@@ -10,6 +10,7 @@ use super::{
     InspectorController, InspectorExpressionOutput, TimelineModeChange, deserialize,
     target_runtime, target_value,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::audio_cache::audio_cache_status;
 use crate::audio_modifiers::{
     audio_item_address, audio_modifier_evaluation_time, audio_modifier_key,
@@ -19,6 +20,7 @@ use crate::audio_modifiers::{
 use crate::target::InspectorTarget;
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn audio_beat_detection_loading(&self, target: &InspectorTarget) -> bool {
         let Ok(address) = audio_item_address(target) else {
             return false;
@@ -1204,6 +1206,7 @@ impl InspectorController {
             .iter()
             .position(|modifier| modifier.id == id)
             .ok_or_else(|| "audio modifier is no longer available".to_string())?;
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(item.modifiers[index].effect, AudioModifierEffect::Cache(_)) {
             shrimply_audio_engine::modifier_cache::invalidate(id)?;
         }
@@ -1304,6 +1307,7 @@ impl InspectorController {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_audio_cache(
         &self,
         target: &InspectorTarget,

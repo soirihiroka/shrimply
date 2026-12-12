@@ -18,8 +18,9 @@ pub use av::{remux_to_mp4, video_dimensions};
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
@@ -225,7 +226,6 @@ pub fn request_inspection(
         .1
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn media_extension(path: &Path) -> Option<&str> {
     let extension = path.extension()?.to_str()?;
     if extension.eq_ignore_ascii_case("part") {
@@ -235,7 +235,6 @@ fn media_extension(path: &Path) -> Option<&str> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn file_kind(path: &Path) -> Option<FileKind> {
     use VisualMediaKind::*;
     let extension = media_extension(path)?;
@@ -250,12 +249,13 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         "svg" => FileKind::Visual(Svg),
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
+        #[cfg(not(target_arch = "wasm32"))]
         "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
         "psd" | "kra" => FileKind::Visual(LayeredImage),
         "obj" | "glb" => FileKind::Visual(Obj),
         "ply" => FileKind::Visual(Gaussian),
         "vtt" => FileKind::Vtt,
-        extension if ika::image::codecs::RASTER_EXTENSIONS.contains(&extension) => {
+        extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => {
             FileKind::Visual(Image)
         }
         "aac" | "aiff" | "aif" | "alac" | "flac" | "m4a" | "mp3" | "ogg" | "opus" | "wav" => {
