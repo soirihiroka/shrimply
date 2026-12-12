@@ -1,6 +1,7 @@
 use crate::{
     Component, Frame, Role, Theme,
-    canvas::{Color, Rect, Stroke, StrokeKind, Vec2},
+    canvas::{Rect, Stroke, StrokeKind, Vec2},
+    theme::CheckMotion,
 };
 use std::hash::Hash;
 
@@ -48,62 +49,44 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
         frame.register_control(self.action, self.label, bounds, state, role);
         let timing = frame.theme.button_appearance().timing;
         let (check, press, hover) = frame.control_motion(self.action, self.label, state, timing);
-        let colors = frame.colors();
-        let alpha = if self.disabled { 0.5 } else { 1. };
-        let control = Rect::from_center_size(bounds.center(), Vec2::splat(20.));
-        let r = if self.radio { 10. } else { 6. };
+        let style = frame.theme.check_style(
+            self.radio,
+            state,
+            CheckMotion {
+                selection: check.clamp(0., 1.),
+                press: press.clamp(0., 1.),
+                hover: hover.clamp(0., 1.),
+            },
+        );
+        let control = Rect::from_center_size(bounds.center(), Vec2::splat(style.size));
+        let r = style.radius;
         let painter = &frame.painter;
-        let amount = check.clamp(0., 1.);
-        if self.radio
-            && let Some((off, on)) = frame.theme.radio_ring(state)
-        {
-            // AOSP btn_radio_on_mtrl uses a 9dp radius path with a 2dp
-            // stroke and a separate 5dp radius dot.
-            let ink = off.lerp(on, amount);
-            painter.rect_stroke(control, r, Stroke::new(2., ink), StrokeKind::Inside);
-            if amount > 0. {
-                painter.circle_filled(control.center(), 5. * amount, ink);
-            }
-        } else {
-            // libadwaita widgets/_checks.scss transitions the background and
-            // inset shadow, not the 8px bullet in assets/bullet.svg.
-            let border = colors
-                .foreground
-                .alpha_multiply(alpha * (0.15 + 0.05 * hover) * (1. - amount) * (1. - press));
-            let pressed = colors
-                .foreground
-                .alpha_multiply(alpha * 0.25 * (1. - amount) * press);
-            painter.rect_filled(control, r, pressed);
-            painter.rect_filled(control, r, colors.primary.alpha_multiply(amount * alpha));
-            painter.rect_stroke(control, r, Stroke::new(2., border), StrokeKind::Inside);
-            if self.checked {
-                let mark = colors.on_primary.alpha_multiply(alpha);
-                if state.pressed {
-                    painter.rect_filled(
-                        control,
-                        r,
-                        Color::<f32>::from(Color::from_rgb_u32(0x000006)).alpha_multiply(0.2),
-                    );
-                } else if state.hovered {
-                    painter.rect_filled(control, r, mark.alpha_multiply(0.1));
-                }
-                if self.radio {
-                    painter.circle_filled(control.center(), 4., mark);
-                } else {
-                    crate::icon(
-                        painter,
-                        "object-select-symbolic",
-                        control.outset(Vec2::splat(-3.)),
-                        mark,
-                    );
-                }
+        painter.rect_filled(control, r, style.fill);
+        if !style.border.is_transparent() {
+            painter.rect_stroke(
+                control,
+                r,
+                Stroke::new(style.border_width, style.border),
+                StrokeKind::Inside,
+            );
+        }
+        if style.mark_size > 0. && !style.mark.is_transparent() {
+            if self.radio {
+                painter.circle_filled(control.center(), style.mark_size * 0.5, style.mark);
+            } else {
+                crate::icon(
+                    painter,
+                    "object-select-symbolic",
+                    Rect::from_center_size(control.center(), Vec2::splat(style.mark_size)),
+                    style.mark,
+                );
             }
         }
         if state.focused {
             painter.rect_stroke(
                 control.outset(Vec2::splat(4.)),
                 r + 4.,
-                Stroke::new(2., colors.primary),
+                Stroke::new(2., frame.colors().primary),
                 StrokeKind::Inside,
             );
         }

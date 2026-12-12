@@ -9,7 +9,7 @@ pub struct ResolvedTheme {
     pub radius: f32,
     pub window_radius: f32,
     list_radius: f32,
-    material: Option<panko::perceptual::material::Expressive>,
+    pub(crate) material: Option<panko::perceptual::material::Expressive>,
     pub bordered_surfaces: bool,
     pub tonal_buttons: bool,
     button_appearance: ButtonAppearance,
@@ -287,18 +287,13 @@ impl crate::Theme for ResolvedTheme {
         style
     }
 
-    fn radio_ring(&self, state: crate::ButtonState) -> Option<(Color, Color)> {
-        let roles = self.material?;
-        if state.disabled {
-            let disabled = roles.on_surface.alpha_multiply(0.38);
-            return Some((disabled, disabled));
-        }
-        let off = if state.hovered || state.focused || state.pressed {
-            roles.on_surface
-        } else {
-            roles.on_surface_variant
-        };
-        Some((off, roles.primary))
+    fn check_style(
+        &self,
+        radio: bool,
+        state: crate::ButtonState,
+        motion: crate::CheckMotion,
+    ) -> crate::CheckStyle {
+        crate::CheckStyle::resolve(self, radio, state, motion)
     }
 
     fn switch_style(&self, state: crate::ButtonState) -> crate::SwitchStyle {

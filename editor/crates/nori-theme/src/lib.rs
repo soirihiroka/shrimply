@@ -1,6 +1,8 @@
 //! Renderer-independent themes, role colors, and motion for Nori controls.
 
 mod button;
+mod check;
+pub use check::{CheckMotion, CheckStyle};
 mod colors;
 mod resolved;
 pub use colors::Colors;
@@ -380,9 +382,9 @@ pub trait Theme {
         STYLE.clone()
     }
 
-    /// Ring and dot colors for radios with a hollow selected indicator.
-    fn radio_ring(&self, _state: ButtonState) -> Option<(Color, Color)> {
-        None
+    /// Resolve the indicator separately from its hit area and accessibility role.
+    fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle {
+        CheckStyle::from_palette(self.palette(), radio, state, motion)
     }
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
@@ -459,8 +461,8 @@ impl<T: Theme + ?Sized> Theme for &T {
         (*self).typography()
     }
 
-    fn radio_ring(&self, state: ButtonState) -> Option<(Color, Color)> {
-        (*self).radio_ring(state)
+    fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle {
+        (*self).check_style(radio, state, motion)
     }
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
