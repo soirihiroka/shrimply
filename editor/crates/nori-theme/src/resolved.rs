@@ -167,10 +167,6 @@ impl crate::Theme for ResolvedTheme {
                     entry.placeholder = roles.on_surface_variant;
                 }
             }
-            Style::Fluent => {
-                entry.indicator = crate::FieldIndicator::Underline { width: 2. };
-                entry.focus = self.colors.accent_bg;
-            }
             Style::MaterialExpressive => {
                 if let Some(fill) = entry.filled_row {
                     entry.focus = fill.focused;
@@ -190,15 +186,10 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn glass_style(&self) -> Option<crate::GlassStyle> {
-        let (blur, refraction, opacity) = match self.style {
-            Style::LiquidGlass => (18., 2., 0.62),
-            Style::Fluent => (24., 0., 0.68),
-            _ => return None,
-        };
-        Some(crate::GlassStyle {
-            blur,
-            refraction,
-            tint: self.colors.dialog_bg.alpha_multiply(opacity),
+        (self.style == Style::LiquidGlass).then(|| crate::GlassStyle {
+            blur: 18.,
+            refraction: 2.,
+            tint: self.colors.dialog_bg.alpha_multiply(0.62),
         })
     }
 
@@ -307,12 +298,6 @@ impl crate::Theme for ResolvedTheme {
                 style.motion.duration = std::time::Duration::ZERO;
                 style.exit.duration = std::time::Duration::ZERO;
             }
-            Style::Fluent => {
-                style.radius = 8.0;
-                style.placement = crate::DropdownPlacement::BelowStart;
-                style.minimum_width = 96.0;
-                style.indicator = crate::DropdownIndicator::Leading;
-            }
             Style::MaterialExpressive => {
                 style.trigger_padding = None;
                 if let Some(roles) = self.material {
@@ -409,10 +394,7 @@ impl crate::Theme for ResolvedTheme {
             expansion,
             active,
         );
-        if self.style == Style::Fluent {
-            style.radius = Some(2.0);
-            style.outline = Color::TRANSPARENT;
-        } else if self.style == Style::MaterialExpressive {
+        if self.style == Style::MaterialExpressive {
             style.track = Color::TRANSPARENT;
             let opacity = if active {
                 0.95

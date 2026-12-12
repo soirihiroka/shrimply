@@ -48,19 +48,14 @@ impl WindowButtons {
             trailing: buttons(trailing),
         }
     }
-}
 
-impl WindowButtons {
     pub fn for_header(&self, style: HeaderStyle) -> &WindowButtons {
         use std::sync::LazyLock;
-        static FLUENT: LazyLock<WindowButtons> =
-            LazyLock::new(|| WindowButtons::from_layout(":minimize,maximize,close"));
         static MAC: LazyLock<WindowButtons> =
             LazyLock::new(|| WindowButtons::from_layout("close,minimize,maximize:"));
         match style.caption {
-            CaptionStyle::Windows => &FLUENT,
             CaptionStyle::TrafficLights => &MAC,
-            _ => self,
+            CaptionStyle::Symbolic(_) => self,
         }
     }
 }
@@ -165,61 +160,6 @@ impl<'a> WindowHeader<'a> {
                 };
                 let id = map(action);
                 match self.style.caption {
-                    CaptionStyle::Windows => {
-                        let button = Button::new(label, id)
-                            .style(ButtonStyle::TEXT)
-                            .radius(Radius::Fixed(0.));
-                        let button = if action == Caption::Close {
-                            button.hover_style(ButtonStyle::ERROR)
-                        } else {
-                            button
-                        };
-                        button.draw_with(ui, bounds, |painter, _, color| {
-                            let center = bounds.center();
-                            let pen = Stroke::new(1., color);
-                            let square = |offset, size| {
-                                painter.rect_stroke(
-                                    Rect::from_center_size(center + offset, Vec2::splat(size)),
-                                    0.,
-                                    pen,
-                                    StrokeKind::Inside,
-                                )
-                            };
-                            match action {
-                                Caption::Minimize => painter.line_segment(
-                                    [center + vec2(-5., 0.5), center + vec2(5., 0.5)],
-                                    pen,
-                                ),
-                                Caption::Maximize if maximized => {
-                                    square(vec2(-1., 1.), 8.);
-                                    let p = |x, y| center + vec2(x, y);
-                                    painter.line_segments(
-                                        &[
-                                            p(-2.5, -3.),
-                                            p(-2.5, -5.),
-                                            p(-3., -4.5),
-                                            p(5., -4.5),
-                                            p(4.5, -5.),
-                                            p(4.5, 3.),
-                                            p(3., 2.5),
-                                            p(5., 2.5),
-                                        ],
-                                        pen,
-                                    );
-                                }
-                                Caption::Maximize => square(Vec2::ZERO, 10.),
-                                Caption::Close => painter.line_segments(
-                                    &[
-                                        bounds.center() - Vec2::splat(5.),
-                                        center + Vec2::splat(5.),
-                                        center + vec2(-5., 5.),
-                                        center + vec2(5., -5.),
-                                    ],
-                                    pen,
-                                ),
-                            }
-                        });
-                    }
                     CaptionStyle::TrafficLights => {
                         let show = ui.pointer.position.is_some_and(|p| region.contains(p));
                         traffic_button(ui, label, id, action, bounds, show, maximized);

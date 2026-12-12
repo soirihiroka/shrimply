@@ -191,9 +191,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);
             canvas.outer_shadow(ika_rect(thumb), radius, 1., 0., style.outline);
             painter.rect_filled(thumb, radius, style.thumb);
-            if let ThumbDetail::Dot { diameter } = style.detail {
-                painter.circle_filled(center, diameter * 0.5, style.highlight);
-            }
         }
         if state.focused {
             painter.rect_stroke(

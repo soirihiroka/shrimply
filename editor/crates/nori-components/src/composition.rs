@@ -816,11 +816,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         opacity: f32,
     ) -> (Rect, Color) {
         let action = button.action;
-        let style = if state.hovered || state.pressed {
-            button.hover_style.unwrap_or(button.style)
-        } else {
-            button.style
-        };
         // Dynamic lists may reuse an action slot for different content.
         let progress = button
             .progress
@@ -838,7 +833,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.theme.draw_button(
             &mut chrome,
             ButtonInput {
-                style,
+                style: button.style,
                 state,
                 radius: button.radius,
             },

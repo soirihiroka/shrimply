@@ -349,52 +349,26 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
         style: nori_theme::EntryStyle,
         amount: f32,
     ) {
-        use nori_theme::FieldIndicator;
         let canvas = self.painter.canvas();
         let rect = crate::canvas::ika_rect(bounds);
         let color = style.focus.alpha_multiply(amount);
-        match style.indicator {
-            FieldIndicator::Underline { width } => {
-                let height = width * amount;
-                canvas.save();
-                canvas.clip_rect(rect, bottom);
-                self.painter.rect_filled(
-                    Rect::from_xywh(
-                        bounds.left(),
-                        bounds.bottom() - height,
-                        bounds.width(),
-                        height,
-                    ),
-                    height * 0.5,
-                    color,
-                );
-                canvas.restore();
-            }
-            FieldIndicator::Outline { width } => {
-                let draw = |corners| canvas.border(rect, corners, width * amount, color);
-                if top == bottom {
-                    draw(top);
-                    return;
-                }
-                let middle = bounds.center().y.round();
-                for (y, end, corners) in [
-                    (bounds.top(), middle, top),
-                    (middle, bounds.bottom(), bottom),
-                ] {
-                    canvas.save();
-                    canvas.clip_rect(
-                        crate::canvas::ika_rect(Rect::from_xywh(
-                            bounds.left(),
-                            y,
-                            bounds.width(),
-                            end - y,
-                        )),
-                        ika::draw::Corners::Round(0.),
-                    );
-                    draw(corners);
-                    canvas.restore();
-                }
-            }
+        let draw = |corners| canvas.border(rect, corners, style.focus_width * amount, color);
+        if top == bottom {
+            draw(top);
+            return;
+        }
+        let middle = bounds.center().y.round();
+        for (y, end, corners) in [
+            (bounds.top(), middle, top),
+            (middle, bounds.bottom(), bottom),
+        ] {
+            canvas.save();
+            canvas.clip_rect(
+                crate::canvas::ika_rect(Rect::from_xywh(bounds.left(), y, bounds.width(), end - y)),
+                ika::draw::Corners::Round(0.),
+            );
+            draw(corners);
+            canvas.restore();
         }
     }
 }

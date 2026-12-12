@@ -619,13 +619,7 @@ pub fn run() -> Result<u8, String> {
                 .as_deref()
                 .and_then(Style::from_id)
         })
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "macos") {
-                Style::LiquidGlass
-            } else {
-                Style::default()
-            }
-        });
+        .unwrap_or_default();
     let environment = ThemeColors::environment();
     let saved_color = |key| {
         preferences::nori_appearance(&preferences, key)
@@ -843,8 +837,8 @@ impl App {
         if self.ui.presenter.is_none() {
             self.prepare_inspector();
             let pane = (matches!(self.screen, Screen::Launcher(_))
-                && matches!(self.appearance().style, Style::LiquidGlass | Style::Fluent))
-            .then(|| self.launcher_layout(self.logical_size()).sidebar);
+                && self.appearance().style == Style::LiquidGlass)
+                .then(|| self.launcher_layout(self.logical_size()).sidebar);
             gpu.backdrop.update(
                 self.window_host(),
                 &self.reactive,

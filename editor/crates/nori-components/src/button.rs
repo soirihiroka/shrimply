@@ -14,7 +14,6 @@ pub struct Button<'a, A> {
     pub(crate) label: &'a str,
     pub(crate) action: A,
     pub(crate) style: ButtonStyle,
-    pub(crate) hover_style: Option<ButtonStyle>,
     pub(crate) progress: Option<crate::Progress>,
     pub(crate) tooltip: Option<&'a str>,
     pub(crate) radius: Radius,
@@ -34,7 +33,6 @@ impl<'a, A> Button<'a, A> {
             label,
             action,
             style: ButtonStyle::default(),
-            hover_style: None,
             progress: None,
             tooltip: None,
             radius: Radius::Style,
@@ -64,10 +62,6 @@ impl<'a, A> Button<'a, A> {
 
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
-        self
-    }
-    pub fn hover_style(mut self, style: ButtonStyle) -> Self {
-        self.hover_style = Some(style);
         self
     }
     pub fn radius(mut self, radius: Radius) -> Self {

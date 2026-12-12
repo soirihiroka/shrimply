@@ -23,7 +23,6 @@ pub struct ScaleStyle {
 #[derive(Clone, Copy)]
 pub enum ThumbDetail {
     Plain,
-    Dot { diameter: f32 },
     Gap { spacing: f32, stop: f32 },
     Glass(GlassHandleStyle),
 }
@@ -83,24 +82,6 @@ impl ScaleStyle {
                 style.inset = style.track_inset + style.thickness * 0.5;
                 style.thumb = theme.colors.view_bg.lerp(Color::WHITE, 0.8 + 0.2 * active);
                 style.focus = theme.standalone_accent.alpha_multiply(0.5);
-            }
-            Style::Fluent => {
-                // WinUI CommonStyles/Slider_themeresources.xaml.
-                style.thickness = 4.;
-                style.fine_thickness = 4.;
-                style.track = palette.foreground.alpha_multiply(0.45);
-                style.highlight = palette.primary;
-                style.thumb = if palette.dark {
-                    Color::from(Color::from_rgb_u32(0x454545))
-                } else {
-                    Color::WHITE
-                };
-                style.size = Vec2::splat(18.);
-                style.inset = 9.;
-                let normal = 0.86 + (1.167 - 0.86) * hover;
-                style.detail = ThumbDetail::Dot {
-                    diameter: 12. * (normal + (0.71 - normal) * press),
-                };
             }
             Style::MaterialExpressive => {
                 // AndroidX SliderTokens. The thumb narrows on press.

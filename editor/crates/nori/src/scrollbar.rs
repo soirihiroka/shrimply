@@ -252,15 +252,10 @@ pub fn draw_with_style(
     let Some(metrics) = metrics(scrollbar) else {
         return;
     };
+    let radius = scrollbar_thickness(scrollbar) / 2.0;
     if !style.track.is_transparent() {
-        shape(rounded_rect(
-            metrics.track,
-            style.radius.unwrap_or(scrollbar_thickness(scrollbar) / 2.0),
-            style.track,
-            None,
-        ));
+        shape(rounded_rect(metrics.track, radius, style.track, None));
     }
-    let radius = style.radius.unwrap_or(scrollbar_thickness(scrollbar) / 2.0);
     shape(rounded_rect(metrics.thumb, radius, style.thumb, None));
     shape(rounded_rect(
         metrics.thumb,

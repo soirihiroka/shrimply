@@ -1,12 +1,10 @@
 use super::math::{FAST_EFFECTS, FAST_SPATIAL};
-use super::{ButtonAppearance, PlatformPalette, Timing, Typography};
+use super::{ButtonAppearance, PlatformPalette, Typography};
 use ika_fonts::typography::{FontStack, FontWeight, HeadingLevel, TextStyle};
 use panko::{Color, perceptual::material::Expressive};
-use panko_interpolation::ease_out_cubic;
 use std::{
     cell::Cell,
     sync::{Arc, LazyLock},
-    time::Duration,
 };
 
 pub(super) trait ThemeStyle {
@@ -51,57 +49,6 @@ impl ThemeStyle for Adwaita {
             window_radius: 15.0,
             list_radius: 12.0,
             bordered_surfaces: false,
-            tonal_buttons: false,
-        }
-    }
-}
-
-pub(super) struct Fluent;
-
-impl ThemeStyle for Fluent {
-    fn typography(&self) -> Arc<Typography> {
-        static STYLE: LazyLock<Arc<Typography>> =
-            LazyLock::new(|| Arc::new(Typography::new(interface_font("Segoe UI"))));
-        STYLE.clone()
-    }
-
-    fn palette(&self, dark: bool, _: Option<Color<u8>>) -> Option<PlatformPalette> {
-        let color = |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
-        let foreground = color(0x202020, 0xf5f5f5);
-        Some(PlatformPalette {
-            window_bg: color(0xf3f3f3, 0x202020),
-            window_fg: foreground,
-            view_bg: color(0xffffff, 0x272727),
-            view_fg: foreground,
-            alternate_bg: color(0xf9f9f9, 0x2c2c2c),
-            button_bg: color(0xffffff, 0x333333),
-            button_fg: foreground,
-            border: color(0xd4d4d4, 0x464646),
-            accent_bg: color(0x005fb8, 0x60cdff),
-            accent_fg: color(0xffffff, 0x101010),
-        })
-    }
-
-    fn button(&self) -> ButtonAppearance {
-        let fast = Timing {
-            duration: Duration::from_millis(120),
-            easing: ease_out_cubic,
-        };
-        ButtonAppearance {
-            radius: 4.0,
-            timing: fast,
-            spatial_timing: fast,
-            pressed_scale: 0.96,
-            ..Default::default()
-        }
-    }
-
-    fn shell(&self) -> SurfaceShapes {
-        SurfaceShapes {
-            corner_radius: 8.0,
-            window_radius: 8.0,
-            list_radius: 8.0,
-            bordered_surfaces: true,
             tonal_buttons: false,
         }
     }

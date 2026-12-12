@@ -6,7 +6,6 @@ use panko::{Color, Vec2};
 #[derive(Clone, Copy)]
 pub enum CaptionStyle {
     Symbolic(Radius),
-    Windows,
     TrafficLights,
 }
 
@@ -75,7 +74,6 @@ impl Style {
                 6.,
                 10.,
             ),
-            Self::Fluent => (CaptionStyle::Windows, Vec2::new(46., 48.), 0., 0.),
             Self::LiquidGlass => (CaptionStyle::TrafficLights, Vec2::splat(24.), 0., 12.),
         };
         HeaderStyle {
@@ -91,11 +89,6 @@ impl Style {
     pub fn sheet_style(self) -> SheetStyle {
         let dismiss = match self {
             Self::LiquidGlass => DismissPlacement::Footer,
-            Self::Fluent => DismissPlacement::Header {
-                size: 32.,
-                radius: Radius::Fixed(4.),
-                style: ButtonStyle::TEXT,
-            },
             Self::MaterialExpressive | Self::Adwaita => DismissPlacement::Header {
                 size: self.header_style().button_size.x,
                 radius: Radius::Full,
@@ -107,7 +100,6 @@ impl Style {
                 Style::Adwaita => crate::math::NAVIGATION,
                 Style::LiquidGlass => crate::math::SHEET,
                 Style::MaterialExpressive => crate::math::FAST_SPATIAL,
-                Style::Fluent => crate::ModalStyle::default().motion,
             },
             header_height: if self == Self::MaterialExpressive {
                 48.
@@ -136,7 +128,7 @@ impl Style {
             sidebar_search: match self {
                 Self::LiquidGlass => Some(28.),
                 Self::MaterialExpressive => Some(52.),
-                _ => None,
+                Self::Adwaita => None,
             },
             grouped_sidebar: self == Self::MaterialExpressive,
             detail_opacity: if self == Self::LiquidGlass { 0.90 } else { 0. },
@@ -182,7 +174,6 @@ pub struct AlertStyle {
     pub normal: ButtonStyle,
     pub suggested: ButtonStyle,
     pub surface: Color,
-    pub footer: Option<Color>,
     pub body_color: Color,
 }
 
@@ -214,29 +205,10 @@ impl AlertStyle {
             normal: ButtonStyle::SURFACE,
             suggested: ButtonStyle::PRIMARY,
             surface: palette.dialog,
-            footer: None,
             body_color: palette.on_dialog,
         };
         match style {
             Style::Adwaita => {}
-            Style::Fluent => {
-                // WinUI ContentDialog_themeresources.xaml
-                alert.width = [320., 548.];
-                alert.radius = 8.;
-                alert.centered = false;
-                alert.title_weight = FontWeight::Semibold;
-                alert.title_size = 20.;
-                alert.title_gap = 12.;
-                alert.body_size = 14.;
-                alert.line_height = 20.;
-                alert.top = 24.;
-                alert.response_inset = 48.;
-                alert.response_height = 32.;
-                alert.response_gap = 8.;
-                alert.response_radius = Radius::Fixed(4.);
-                alert.surface = palette.panel;
-                alert.footer = Some(palette.background);
-            }
             Style::MaterialExpressive => {
                 alert.width = [280., 560.];
                 alert.radius = 28.;

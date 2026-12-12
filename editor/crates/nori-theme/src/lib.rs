@@ -21,7 +21,7 @@ mod switch;
 
 use panko::{Color, Vec2};
 use panko_interpolation::cubic_bezier;
-use presets::{Adwaita, Fluent, LiquidGlass, MaterialExpressive, ThemeStyle};
+use presets::{Adwaita, LiquidGlass, MaterialExpressive, ThemeStyle};
 use std::{
     sync::{Arc, LazyLock},
     time::Duration,
@@ -121,7 +121,6 @@ pub struct ScrollbarStyle {
     pub track: Color,
     pub thumb: Color,
     pub outline: Color,
-    pub radius: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -314,7 +313,6 @@ impl ScrollbarStyle {
                 0.20 + 0.20 * expansion
             }),
             outline: outline.alpha_multiply(0.35 + 0.25 * expansion),
-            radius: None,
         }
     }
 }
@@ -349,14 +347,8 @@ pub struct FilledField {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum FieldIndicator {
-    Outline { width: f32 },
-    Underline { width: f32 },
-}
-
-#[derive(Clone, Copy, PartialEq)]
 pub struct EntryStyle {
-    pub indicator: FieldIndicator,
+    pub focus_width: f32,
     pub filled_row: Option<FilledField>,
     pub shape: Shape,
     pub background: Color,
@@ -372,7 +364,7 @@ pub struct EntryStyle {
 impl EntryStyle {
     pub fn from_palette(colors: Palette) -> Self {
         Self {
-            indicator: FieldIndicator::Outline { width: 2. },
+            focus_width: 2.,
             filled_row: None,
             shape: Shape::Rounded(colors.corner_radius),
             background: colors.panel,
@@ -649,24 +641,17 @@ pub struct PlatformPalette {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
     #[default]
-    Fluent,
     Adwaita,
     MaterialExpressive,
     LiquidGlass,
 }
 
 impl Style {
-    pub const ALL: [Self; 4] = [
-        Self::Adwaita,
-        Self::Fluent,
-        Self::MaterialExpressive,
-        Self::LiquidGlass,
-    ];
+    pub const ALL: [Self; 3] = [Self::Adwaita, Self::MaterialExpressive, Self::LiquidGlass];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Adwaita => "adwaita",
-            Self::Fluent => "fluent",
             Self::MaterialExpressive => "material-expressive",
             Self::LiquidGlass => "liquid-glass",
         }
@@ -681,7 +666,6 @@ impl Style {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fluent => "Fluent",
             Self::Adwaita => "Adwaita",
             Self::MaterialExpressive => "Material Expressive",
             Self::LiquidGlass => "LiquidGlass",
@@ -691,7 +675,6 @@ impl Style {
     fn provider(self) -> &'static dyn ThemeStyle {
         match self {
             Self::Adwaita => &Adwaita,
-            Self::Fluent => &Fluent,
             Self::MaterialExpressive => &MaterialExpressive,
             Self::LiquidGlass => &LiquidGlass,
         }
@@ -736,7 +719,6 @@ impl Style {
                 },
                 ..ModalStyle::default()
             },
-            Self::Fluent => ModalStyle::default(),
             Self::LiquidGlass => ModalStyle {
                 transition: ModalTransition::SlideFromTop,
                 motion: math::SHEET,

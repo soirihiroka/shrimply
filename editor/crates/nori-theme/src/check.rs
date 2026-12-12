@@ -118,40 +118,21 @@ impl CheckStyle {
             };
         }
 
-        let fluent = theme.style == Style::Fluent;
-        let size = if fluent { 20. } else { 16. };
+        let size = 16.;
         let alpha = if state.disabled { 0.4 } else { 1. };
         let fg = colors.foreground;
-        let off = if fluent {
-            Color::<f32>::BLACK.alpha_multiply(if colors.dark { 0.1 } else { 0.024 })
-        } else {
-            fg.alpha_multiply(if colors.dark { 0.15 } else { 0.06 })
-        };
+        let off = fg.alpha_multiply(if colors.dark { 0.15 } else { 0.06 });
         let fill = off
             .lerp(colors.primary, selection)
             .lerp(fg, (0.04 * hover + 0.08 * press) * (1. - selection));
-        // WinUI RadioButton_themeresources.xaml animates the 12px glyph
-        // to 14 on hover, 10 on press and 4 during an unchecked press.
-        let dot = if fluent {
-            let checked = 12. + 2. * hover;
-            (4. * press) * (1. - selection) + (checked + (10. - checked) * press) * selection
-        } else {
-            8. * selection
-        };
         Self {
             size,
             radius: if radio { size * 0.5 } else { 4. },
             fill: fill.alpha_multiply(alpha),
-            border: fg
-                .alpha_multiply(alpha * (if fluent { 0.55 } else { 0.18 }) * (1. - selection)),
+            border: fg.alpha_multiply(alpha * 0.18 * (1. - selection)),
             border_width: 1.,
-            mark: if fluent {
-                fg.lerp(colors.on_primary, selection)
-            } else {
-                Color::WHITE
-            }
-            .alpha_multiply(alpha * if radio { 1. } else { selection }),
-            mark_size: if radio { dot } else { size - 4. },
+            mark: Color::<f32>::WHITE.alpha_multiply(alpha * if radio { 1. } else { selection }),
+            mark_size: if radio { 8. * selection } else { size - 4. },
         }
     }
 }

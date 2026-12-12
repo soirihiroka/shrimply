@@ -151,14 +151,6 @@ impl AlertDialog {
         let message = row(y, self.message.extent());
         self.message.draw(&ui.painter, message.min, s.body_color);
         let extra = row(message.bottom() + 18., self.extra);
-        if let Some(color) = s.footer {
-            let top = self.response(panel, self.count - 1).top() - s.inset;
-            ui.painter.rect_filled(
-                Rect::from_min_max(vec2(panel.left(), top), panel.max),
-                0.,
-                color,
-            );
-        }
         (message, extra)
     }
 
