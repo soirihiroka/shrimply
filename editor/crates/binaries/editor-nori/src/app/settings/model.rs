@@ -18,6 +18,7 @@ pub struct Panel {
     pub fields: Vec<crate::app::TextField>,
     pub groups: Vec<Group>,
     pub server_config: bool,
+    pub header_action: Option<usize>,
 }
 
 pub struct Group {
@@ -225,6 +226,10 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
     } else {
         current.label.clone()
     };
+    let current_id = current.id.as_str();
+    let action = &document["header_action"];
+    let show_action =
+        action.is_object() && (!action["category"].is_string() || action["category"] == current_id);
     let mut panel = Panel {
         category,
         pages: if server_config { Vec::new() } else { pages },
@@ -232,6 +237,7 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
         properties: None,
         groups: Vec::new(),
         server_config,
+        header_action: None,
     };
     let mut choices = panel.choices();
     let mut groups = groups
@@ -255,11 +261,8 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
             })
         })
         .collect::<Vec<_>>();
-    if let Some(group) = groups.first_mut()
-        && let action = &document["header_action"]
-        && action.is_object()
-    {
-        group.header = Some((choices.len(), String::new()));
+    if show_action {
+        panel.header_action = Some(choices.len());
         choices.push(
             Choice::new(text(action, "label"), Command::SettingsForm(action.clone()))
                 .enabled(action["enabled"] != false),
@@ -457,12 +460,12 @@ pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Ve
         "editor" if control["color"].is_object() => {
             let color: Color<u8> =
                 serde_json::from_value(control["color"].clone()).expect("shared settings color");
-            let value = shrimply_components_core::color::color_hex(color, true);
+            use shrimply_components_core::color::{color_hex, color_label};
             let choice = setting(
-                &value,
+                &color_label(color, true),
                 Command::SettingsEditor(
                     title.into(),
-                    value.clone(),
+                    color_hex(color, true),
                     control["editor"]["command"].clone(),
                     Input::Color,
                 ),

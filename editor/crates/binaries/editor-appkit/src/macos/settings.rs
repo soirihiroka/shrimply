@@ -925,7 +925,9 @@ impl SettingsWindow {
             return;
         }
         if let Some(reset) = &layout.reset {
-            reset.setEnabled(document["header_action"]["enabled"] == true);
+            let action = &document["header_action"];
+            reset.setHidden(action["category"].is_string() && action["category"] != page["id"]);
+            reset.setEnabled(action["enabled"] == true);
         }
         let discovery = NSString::from_str(&document["project_server_discovery"].to_string());
         unsafe {

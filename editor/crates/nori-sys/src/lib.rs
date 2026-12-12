@@ -47,9 +47,19 @@ pub fn directory(path: &std::path::Path) -> std::io::Result<Vec<PathEntry>> {
         let entry = entry?;
         let kind = entry.file_type()?;
         let path = entry.path();
-        let folder = kind.is_dir() || kind.is_symlink() && path.is_dir();
-        if folder || kind.is_file() || kind.is_symlink() && path.is_file() {
-            entries.push(PathEntry { path, folder });
+        let kind = if kind.is_symlink() {
+            let Ok(target) = path.metadata() else {
+                continue;
+            };
+            target.file_type()
+        } else {
+            kind
+        };
+        if kind.is_dir() || kind.is_file() {
+            entries.push(PathEntry {
+                path,
+                folder: kind.is_dir(),
+            });
         }
     }
     entries.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.path.cmp(&b.path)));

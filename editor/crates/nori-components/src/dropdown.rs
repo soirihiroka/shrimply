@@ -31,10 +31,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 Color::<f32>::BLACK.alpha_multiply(alpha),
             );
         }
+        if native.is_some() && style.glass.is_some() {
+            // The desktop behind a separate swapchain is not our backdrop.
+            self.painter.rect_filled(panel, style.radius, style.surface);
+        }
         if let Some((view, bounds)) = native.and_then(|surface| surface.backdrop) {
             canvas.save();
             canvas.clip_rect(ika_rect(panel), self.painter.corners(panel, style.radius));
-            canvas.image_view_premultiplied(
+            canvas.image_view_clamped(
+                ika_rect(panel),
                 ika_rect(bounds),
                 view,
                 1.,
@@ -42,7 +47,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             );
             canvas.restore();
         }
-        self.overlay_surface(panel, style.radius, style.surface);
+        self.paint_surface(
+            panel,
+            style.radius,
+            style.surface,
+            style.glass,
+            native.is_some(),
+        );
         self.painter.rect_stroke(
             panel,
             style.radius,
@@ -799,15 +810,15 @@ impl<'a> MenuRow<'a> {
         }
         let painter = frame.painter.with_clip_rect(slot);
         painter.system_text_ellipsized(label, item.label, self.font, foreground);
-        if let Some((keys, width)) = self.shortcut {
-            if width < content.width() {
-                painter.system_text_ellipsized(
-                    Rect::from_xywh(content.right() - width, slot.top(), width, slot.height()),
-                    keys,
-                    self.font,
-                    foreground.alpha_multiply(style.shortcut_opacity),
-                );
-            }
+        if let Some((keys, width)) = self.shortcut
+            && width < content.width()
+        {
+            painter.system_text_ellipsized(
+                Rect::from_xywh(content.right() - width, slot.top(), width, slot.height()),
+                keys,
+                self.font,
+                foreground.alpha_multiply(style.shortcut_opacity),
+            );
         }
         let size = style.indicator_size;
         let (symbol, x) = if self.back {

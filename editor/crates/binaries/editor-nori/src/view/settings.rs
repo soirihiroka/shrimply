@@ -141,12 +141,23 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     if !search_in_sidebar && !dialog.search_expanded && search_query.is_empty() {
         *input = None;
     }
-    let sheet = nori_ui::Sheet::show(
+    let response = panel
+        .header_action
+        .map_or(nori_ui::SheetResponse::Close, |index| {
+            let choice = &dialog.choices[index];
+            nori_ui::SheetResponse::Secondary(
+                Button::new(&choice.label, Action::Choice(index))
+                    .style(ButtonStyle::SURFACE)
+                    .disabled(!choice.enabled),
+            )
+        });
+    let sheet = nori_ui::Sheet::with_response(
         ui,
         bounds,
         panes.split.trailing,
         search_in_sidebar,
         Action::Dismiss,
+        response,
     );
     let content = sheet.content;
     let mut nav_title = panes.split.leading;
@@ -1020,38 +1031,50 @@ fn draw_row(
         } => (title, subtitle, controls),
     };
     if let [RowControl::Font { choice, google }] = controls.as_slice() {
-        let action = Action::Choice(*choice);
         let option = &choices[*choice];
-        let content = slot.outset(vec2(-14., 0.));
-        let [label, trigger] = row(
-            content,
-            8.,
-            [
-                Item::stretch(vec2(0., content.height())),
-                Item::fixed(vec2(content.width() * 0.5, 34.)),
-            ],
-        );
-        ui.draw(Label::new(title).subtitle(subtitle), label);
-        ui.with_activation_area(action, slot, |ui| {
-            super::fonts::selector(ui, trigger, action, &option.label, *google, option.enabled);
-        });
-        return;
-    }
-    if let [RowControl::Button { choice, .. }] = controls.as_slice()
-        && choices[*choice].combo()
-    {
-        let option = &choices[*choice];
-        let value = option.setting_value(appearance).0;
+        let row = nori_ui::ValueRow::new(
+            title,
+            &option.label,
+            Action::Choice(*choice),
+            Icon::new("external-link-symbolic"),
+        )
+        .subtitle(subtitle)
+        .disabled(!option.enabled);
         ui.draw(
-            nori_ui::ComboRow::new(title, &value, Action::Choice(*choice))
-                .subtitle(subtitle)
-                .disabled(!option.enabled),
+            if *google {
+                row.prefix(Icon::new("cloud-symbolic").size(14.))
+            } else {
+                row
+            },
             slot,
         );
         return;
     }
+    if let [RowControl::Button { choice, swatch, .. }] = controls.as_slice() {
+        let option = &choices[*choice];
+        let action = Action::Choice(*choice);
+        let (value, dynamic) = option.setting_value(appearance);
+        if let Some(color) = swatch.or(dynamic) {
+            ui.draw(
+                shrimply_components_nori::color_picker::color_row(title, &value, action, color)
+                    .subtitle(subtitle)
+                    .disabled(!option.enabled),
+                slot,
+            );
+            return;
+        }
+        if option.combo() {
+            ui.draw(
+                nori_ui::ComboRow::new(title, &value, action)
+                    .subtitle(subtitle)
+                    .disabled(!option.enabled),
+                slot,
+            );
+            return;
+        }
+    }
     let draw = |ui: &mut Ui<'_>| {
-        draw_controls(ui, choices, controls, slot, title, subtitle, appearance);
+        draw_controls(ui, choices, controls, slot, title, subtitle);
     };
     match controls.as_slice() {
         [RowControl::Button { choice, .. } | RowControl::Toggle { choice, .. }] => {
@@ -1073,7 +1096,6 @@ fn draw_controls(
     slot: Rect,
     title: &str,
     subtitle: &str,
-    appearance: Appearance,
 ) {
     let content = slot.outset(vec2(-13.0, 0.0));
     let font = FontId::body();
@@ -1091,16 +1113,11 @@ fn draw_controls(
                 )));
                 continue;
             }
-            RowControl::Button {
-                choice,
-                icon,
-                swatch,
-            } => {
-                let (label, dynamic_swatch) = choices[*choice].setting_value(appearance);
-                let button = Button::new(&label, Action::Choice(*choice));
+            RowControl::Button { choice, icon, .. } => {
+                let button = Button::new(&choices[*choice].label, Action::Choice(*choice));
                 if matches!(icon.as_str(), "list-add-symbolic" | "list-remove-symbolic") {
                     ICON_TARGET
-                } else if icon.is_empty() && swatch.or(dynamic_swatch).is_none() {
+                } else if icon.is_empty() {
                     button.preferred_width()
                 } else {
                     button.trailing(Icon::new(icon)).preferred_width()
@@ -1128,34 +1145,17 @@ fn draw_controls(
                     target,
                 );
             }
-            RowControl::Button {
-                choice,
-                icon,
-                swatch,
-            } => {
+            RowControl::Button { choice, icon, .. } => {
                 let option = &choices[*choice];
                 let action = Action::Choice(*choice);
-                let (label, dynamic_swatch) = option.setting_value(appearance);
-                let button = Button::new(&label, action)
+                let button = Button::new(&option.label, action)
                     .style(if option.primary {
                         ButtonStyle::PRIMARY
                     } else {
                         ButtonStyle::SURFACE
                     })
                     .disabled(!option.enabled);
-                if let Some(color) = swatch.or(dynamic_swatch) {
-                    ui.draw(
-                        button.leading(|ui: &mut Ui<'_>, swatch: Rect| {
-                            shrimply_components_nori::color_picker::sample(
-                                &ui.painter,
-                                swatch,
-                                color,
-                                swatch.width() * 0.5,
-                            );
-                        }),
-                        target,
-                    );
-                } else if bounds.width() <= ICON_TARGET && !icon.is_empty() {
+                if bounds.width() <= ICON_TARGET && !icon.is_empty() {
                     ui.draw(button.radius(Radius::Full).child(Icon::new(icon)), target);
                 } else if icon.is_empty() {
                     ui.draw(button, target);

@@ -8,7 +8,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         .exit_elapsed(dialog.closed_at.map(|t| t.elapsed()))
         .show(ui, body, pointer, |ui, panel| {
             dialog.modal_bounds = Some(ui.surface_bounds(panel));
-            let browser = dialog.location.as_ref().expect("directory");
+            let browser = dialog.location.as_mut().expect("directory");
             let input = dialog.input.as_mut().expect("location");
             let label = crate::app::settings::model::text(&browser.request, "accept_label");
             let enabled = !input.text().is_empty();
@@ -46,33 +46,37 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 Rect::from_xywh(right - 34., top, 34., 34.),
             );
             viewport.min.y = (top + 44.).min(viewport.bottom());
-            dialog.focus_order.clear();
-            let mut focus = |action, range| {
-                dialog.focus_order.push(FocusTarget {
-                    action,
-                    range,
-                    tab_stop: true,
-                })
-            };
-            focus(Action::Entry, None);
-            focus(Action::Choice(0), None);
-            if parent {
-                focus(Action::Choice(2), None);
-            }
             let height = ui.theme.sheet_style().row_height.min(40.);
             let total = height * browser.entries.len() as f32;
             dialog.settings_scroll_limit = (total - viewport.height()).max(0.);
             let visible = dialog
                 .scroll
                 .visible(browser.entries.len(), height, viewport.height());
-            for i in 0..browser.entries.len() {
-                let y = i as f32 * height;
-                focus(Action::Choice(3 + i), Some(y..y + height));
+            let key = (browser.entries.len(), height, parent, enabled);
+            if browser.focus_key != Some(key) {
+                browser.focus_key = Some(key);
+                dialog.focus_order.clear();
+                let mut focus = |action, range| {
+                    dialog.focus_order.push(FocusTarget {
+                        action,
+                        range,
+                        tab_stop: true,
+                    })
+                };
+                focus(Action::Entry, None);
+                focus(Action::Choice(0), None);
+                if parent {
+                    focus(Action::Choice(2), None);
+                }
+                for i in 0..browser.entries.len() {
+                    let y = i as f32 * height;
+                    focus(Action::Choice(3 + i), Some(y..y + height));
+                }
+                if enabled {
+                    focus(Action::Choice(1), None);
+                }
+                focus(Action::Dismiss, None);
             }
-            if enabled {
-                focus(Action::Choice(1), None);
-            }
-            focus(Action::Dismiss, None);
             ui.with_vertical_scroll(viewport, |ui| {
                 if browser.pending.is_some() {
                     ui.draw(

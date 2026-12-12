@@ -186,10 +186,18 @@ fn deleting_selected_text_during_a_pointer_grab_drops_stale_byte_offsets() {
 #[test]
 fn color_edits_keep_one_undo_step_per_drag_and_preserve_hue_at_black() {
     use nori_ui::text_entry::TextEntry;
+    use shrimply_components_core::color::{PALETTE, color_label};
     use shrimply_components_nori::{
         Color,
         color_picker::{ColorPicker, ColorSelection},
     };
+    for (name, color) in PALETTE {
+        assert_eq!(color_label(color, true), name);
+    }
+    assert_eq!(
+        color_label(Color::from_rgba(0, 0, 0, 204), true),
+        "#000000CC"
+    );
     let mut picker = ColorPicker::new(Color::BLACK, true);
     picker.set_value(ColorSelection::Hue, 180.);
     picker.set_saturation(255.);
@@ -917,37 +925,42 @@ fn progress_and_tooltips_survive_retained_replay() {
     );
 }
 
-#[test]
-fn adwaita_scale_retains_thumb_geometry_and_fractional_scroll() {
+fn scale_tree() -> Tree<u8, Theme, f32> {
     use nori::split::Axis;
-    use nori_ui::scale::{Scale, ScrollGesture};
+    use nori_ui::scale::Scale;
 
     let runtime = Runtime::new(|| {});
-    let mut tree: Tree<u8, Theme> = Tree::new(
+    Tree::new(
         &runtime,
         || {},
         |mount| {
             mount.component(|_| {
-                |ui, bounds, _: &()| {
+                |ui, bounds, fraction: &f32| {
                     ui.draw(
                         Scale {
                             action: 1,
                             label: "Playback",
                             axis: Axis::Horizontal,
-                            fraction: 0.5,
+                            fraction: *fraction,
                         },
                         bounds,
                     );
                 }
             })
         },
-    );
+    )
+}
+
+#[test]
+fn adwaita_scale_retains_thumb_geometry_and_fractional_scroll() {
+    use nori_ui::scale::ScrollGesture;
+    let mut tree = scale_tree();
     let bounds = Rect::from_xywh(0., 0., 320., 48.);
     let theme = activate(Style::Adwaita, false);
     let center = bounds.center();
     let mut gesture = ScrollGesture::new(center);
     for tick in 1..=4 {
-        tree.render(&Canvas::new([320, 48]), bounds, theme, &());
+        tree.render(&Canvas::new([320, 48]), bounds, theme, &0.5);
         let controls = tree.controls();
         let (_, amount) = controls
             .slider_scroll(center, Vec2::new(-1., 0.), false, Some(&mut gesture))
@@ -972,4 +985,37 @@ fn adwaita_scale_retains_thumb_geometry_and_fractional_scroll() {
     assert_eq!(drag.update(grab, true), 0.5);
     assert!(drag.fine());
     assert_eq!(drag.update(grab + Vec2::new(146., 0.), true), 0.625);
+}
+
+#[test]
+fn glass_scale_tracks_the_pointer_through_both_thumb_stops() {
+    let mut tree = scale_tree();
+    let bounds = Rect::from_xywh(0., 0., 320., 48.);
+    let theme = activate(Style::LiquidGlass, false);
+    let render = |tree: &mut Tree<u8, Theme, f32>, fraction| {
+        tree.render(&Canvas::new([320, 48]), bounds, theme, &fraction);
+        tree.controls()
+            .targets()
+            .iter()
+            .next()
+            .unwrap()
+            .slider
+            .unwrap()
+    };
+    let start = render(&mut tree, 0.);
+    let end = render(&mut tree, 1.);
+    let mut page = start.begin(bounds.center(), true, 0.1);
+    assert_eq!(page.update(bounds.center(), true), 0.1);
+    assert_eq!(page.live_fraction, Some(0.1));
+    let mut drag = start.begin(Vec2::new(0., 24.), false, 0.1);
+    for x in [0., 3., 7., 11., 160., 309., 313., 317., 320.] {
+        let fraction = drag.update(Vec2::new(x, 24.), false);
+        assert_eq!(fraction, ((x - start.start) / start.travel).clamp(0., 1.));
+        assert_eq!(drag.live_fraction, Some(fraction));
+        let scale = render(&mut tree, fraction);
+        assert_eq!(
+            scale.thumb.center().x,
+            x.clamp(start.thumb.center().x, end.thumb.center().x)
+        );
+    }
 }

@@ -981,14 +981,7 @@ fn draw_value(
                     Button::new(&hex, action)
                         .style(ButtonStyle::SURFACE)
                         .disabled(!editable)
-                        .leading(move |ui: &mut Ui<'_>, rect: Rect| {
-                            shrimply_components_nori::color_picker::sample(
-                                &ui.painter,
-                                rect,
-                                color,
-                                rect.width() / 2.,
-                            )
-                        }),
+                        .leading(shrimply_components_nori::color_picker::Swatch(color)),
                     field,
                 );
             }

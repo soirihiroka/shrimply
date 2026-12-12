@@ -42,8 +42,17 @@ pub(super) fn register(document: &mut Value, query: &str, placeholder: &str) {
     let mut results = Vec::new();
     let searching = !query.is_empty();
     let action = &document["header_action"];
-    if searching && action.is_object() && matches(query, &[], action) {
-        let page = &document["controls"][0];
+    if searching
+        && action.is_object()
+        && matches(
+            query,
+            &[action["title"].as_str().unwrap_or_default()],
+            action,
+        )
+        && let Some(page) = items(&document["controls"])
+            .iter()
+            .find(|page| !action["category"].is_string() || action["category"] == page["id"])
+    {
         results.push(json!({"category":page["id"],"label":label(action),"icon":page["icon"]}));
     }
     for page in document["controls"]

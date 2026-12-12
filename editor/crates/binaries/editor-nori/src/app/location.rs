@@ -7,6 +7,7 @@ pub(crate) struct Browser {
     pub directory: PathBuf,
     pub entries: Vec<PathEntry>,
     pub pending: Option<nori_signals::Task<std::io::Result<Vec<PathEntry>>>>,
+    pub focus_key: Option<(usize, f32, bool, bool)>,
     selected: Option<PathBuf>,
 }
 
@@ -56,6 +57,7 @@ impl App {
             directory,
             entries: Vec::new(),
             pending: None,
+            focus_key: None,
             selected: None,
         }));
         self.ui.dialog = Some(dialog);
@@ -93,7 +95,8 @@ impl App {
                     return Ok(());
                 }
                 let path = browser.path(field);
-                let command = browser.request["complete"].clone();
+                let mut command = browser.request["complete"].clone();
+                command["retry_on_error"] = true.into();
                 return self.apply_settings_path(command, Some(&path));
             }
             2 => (

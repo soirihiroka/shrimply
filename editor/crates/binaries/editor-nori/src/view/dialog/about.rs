@@ -3,6 +3,22 @@ use crate::app::{About, FocusTarget};
 use nori_ui::{ButtonColor, RowGroup, button::Radius};
 use shrimply_components_core::about;
 
+const TOP: f32 = 12.;
+const GROUP_SPACING: f32 = 18.;
+const ICON_AREA: f32 = 134.;
+const NAME_HEIGHT: f32 = 32.;
+const DEVELOPER_HEIGHT: f32 = 20.;
+const LABEL_GAP: f32 = 6.;
+const VERSION_AREA: f32 = 57.;
+
+fn section(choice: &crate::app::Choice) -> u8 {
+    match choice.about_target() {
+        About::Details => 0,
+        About::Link(_) => 1,
+        _ => 2,
+    }
+}
+
 // AdwAboutDialog's main page uses a 128px application icon, a copyable
 // version pill and three groups. Subpages share the same scroll viewport.
 pub(super) fn draw(
@@ -17,7 +33,26 @@ pub(super) fn draw(
         nori_ui::theme::DismissPlacement::Footer => style.footer.height,
         _ => style.header_height,
     };
-    let height = chrome + 12. + 134. + 64. + 57. + style.row_height * 4. + 3. * 18.;
+    // Keep the same shell through navigation. Count the actual separators
+    // with the same row metrics that position the actions.
+    let overview = if page == About::Overview {
+        &*dialog
+    } else {
+        dialog.previous_page.as_deref().expect("About overview")
+    };
+    let group = RowGroup::new(&ui.theme);
+    let actions = overview.choices[1..]
+        .chunk_by(|a, b| section(a) == section(b))
+        .map(|rows| group.extent(rows.len(), style.row_height) + GROUP_SPACING)
+        .sum::<f32>();
+    let height = chrome
+        + TOP
+        + ICON_AREA
+        + NAME_HEIGHT
+        + DEVELOPER_HEIGHT
+        + 2. * LABEL_GAP
+        + VERSION_AREA
+        + actions;
     Modal::new(vec2(360., height))
         .background(ui.colors().background)
         .opening_elapsed(dialog.opened_at.elapsed())
@@ -78,7 +113,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let width = panel.width() - 24.;
     let left = panel.left() + 12.;
     let origin = viewport.top() - dialog.scroll.offset;
-    let mut y = origin + if main { 12. } else { 18. };
+    let mut y = origin + if main { TOP } else { GROUP_SPACING };
     let group = RowGroup::new(&ui.theme);
     let row_height = ui.theme.about_style().row_height;
     ui.with_clip(viewport, |ui| {
@@ -88,10 +123,14 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                 ui,
                 Rect::from_center_size(vec2(center, y + 64.), Vec2::splat(128.)),
             );
-            y += 134.;
+            y += ICON_AREA;
             for (label, font, h) in [
-                (about::NAME, FontId::proportional(26.).semibold(), 32.),
-                (about::DEVELOPER, FontId::body(), 20.),
+                (
+                    about::NAME,
+                    FontId::proportional(26.).semibold(),
+                    NAME_HEIGHT,
+                ),
+                (about::DEVELOPER, FontId::body(), DEVELOPER_HEIGHT),
             ] {
                 ui.painter.text(
                     vec2(center, y + h * 0.5),
@@ -100,7 +139,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                     font,
                     fg,
                 );
-                y += h + 6.;
+                y += h + LABEL_GAP;
             }
             let version = &dialog.choices[0].label;
             let version_top = y + 3. - origin;
@@ -118,13 +157,13 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                     ),
                 ),
             );
-            y += 57.;
+            y += VERSION_AREA;
         } else if page != About::Credits {
             let text = nori_ui::Paragraph::new(&dialog.message, FontId::body(), width, 20., false);
             text.draw(&ui.painter, vec2(left, y), fg);
             y += text.extent();
             if !dialog.message.is_empty() {
-                y += 18.;
+                y += GROUP_SPACING;
             }
         }
         if page == About::Credits {
@@ -147,19 +186,16 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                     );
                     y += 22.;
                 }
-                y += 18.;
+                y += GROUP_SPACING;
             }
         }
         let mut indices = ui.scratch.vec();
         for i in 1..dialog.choices.len() {
             indices.push(i);
         }
-        let section = |i: usize| match dialog.choices[i].about_target() {
-            About::Details => 0,
-            About::Link(_) => 1,
-            _ => 2,
-        };
-        for rows in indices.chunk_by(|&a, &b| section(a) == section(b)) {
+        for rows in
+            indices.chunk_by(|&a, &b| section(&dialog.choices[a]) == section(&dialog.choices[b]))
+        {
             let mut height = 0.;
             for (&i, range) in group.layout(rows, |_| row_height) {
                 height = range.end;
@@ -206,7 +242,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                         });
                 },
             );
-            y += height + 18.;
+            y += height + GROUP_SPACING;
         }
     });
     let height = y - origin;

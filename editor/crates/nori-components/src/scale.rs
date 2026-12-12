@@ -132,11 +132,27 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
             return;
         }
         let inset = style.inset.min(length * 0.5);
-        let fraction = self.fraction.clamp(0., 1.);
+        // The transport rounds seeks to whole frames. While captured keep
+        // the exact pointer fraction so the lens and fill glide continuously.
+        let drag = frame
+            .controls
+            .slider
+            .filter(|_| frame.controls.captured() == Some(self.action));
+        let fraction = drag
+            .and_then(|s| s.live_fraction)
+            .unwrap_or(self.fraction)
+            .clamp(0., 1.);
         let at = |distance| bounds.center() + orient(distance - length * 0.5, 0.);
-        let extent = inset + ((length - inset * 2.) * fraction).floor();
-        let center = at(extent);
-        let fine = state.pressed && frame.controls.slider.is_some_and(|s| s.fine());
+        let value = (length - 2. * inset) * fraction;
+        let (extent, center) = if let ThumbDetail::Glass(glass) = style.detail {
+            let split = inset + value;
+            let limit = (glass.expanded.x * 0.5).min(length * 0.5);
+            (split, at(split.clamp(limit, length - limit)))
+        } else {
+            let extent = inset + value.floor();
+            (extent, at(extent))
+        };
+        let fine = state.pressed && drag.is_some_and(|s| s.fine());
         let thickness = if fine {
             style.fine_thickness
         } else {
@@ -162,13 +178,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
             }
         } else {
             bar(style.track_inset, length - style.track_inset, style.track);
-            // The visible split bisects the lens except at the two stops.
-            let fill = match style.detail {
-                ThumbDetail::Glass(_) if fraction == 0. => style.track_inset,
-                ThumbDetail::Glass(_) if fraction == 1. => length - style.track_inset,
-                _ => extent,
-            };
-            bar(style.track_inset, fill, style.highlight);
+            bar(style.track_inset, extent, style.highlight);
         }
         let size = orient(style.size.x, style.size.y).min(bounds.size());
         let thumb = Rect::from_center_size(center, size);
@@ -205,6 +215,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
                 start: axis.coordinate(surface.min) + inset * scale,
                 travel: ((length - 2. * inset) * scale).max(1.),
                 vertical,
+                follow_pointer: matches!(style.detail, ThumbDetail::Glass(_)),
             });
         }
     }

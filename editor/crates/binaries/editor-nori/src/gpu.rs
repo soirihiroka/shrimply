@@ -199,7 +199,7 @@ impl Gpu {
         layout: PopupLayout,
         shrink: f32,
         surface_color: Color,
-        parent: Option<(Rect, f32)>,
+        parent: Option<([u32; 2], f32)>,
     ) -> Result<nori_ui::dropdown::DropdownSurface<'_>, String> {
         let request = (layout, space.scale, space.available.min);
         if self.popup.as_ref().is_none_or(|p| p.request != request) {
@@ -257,10 +257,14 @@ impl Gpu {
             -placement.offset,
         ));
         let panel = popup.window.panel;
-        let backdrop = parent.and_then(|(content, inset)| {
+        let backdrop = parent.and_then(|([width, height], inset)| {
+            // Clip in physical pixels. Round-tripping a fractional scale
+            // through logical window size can add a pixel to a ceil().
             let scale = space.scale;
-            let start = ((panel.min.max(content.min) + Vec2::splat(inset)) * scale).floor();
-            let end = ((panel.max.min(content.max) + Vec2::splat(inset)) * scale).ceil();
+            let origin = Vec2::splat(inset * scale);
+            let limit = Vec2::new(width as f32, height as f32) - origin;
+            let start = (panel.min * scale + origin).max(origin).floor();
+            let end = (panel.max * scale + origin).min(limit).ceil();
             if (end - start).min_element() <= 0. {
                 return None;
             }
@@ -307,6 +311,9 @@ impl Gpu {
                 .present_with(&mut self.renderer, canvas, clear, before_present)?;
         if let Some(popup) = &mut self.popup {
             if let Some(frame) = popup.frame.take() {
+                if !main && popup.backdrop.is_some() {
+                    return Ok(false);
+                }
                 let shown = popup.presenter.present_with(
                     &mut self.renderer,
                     &frame,

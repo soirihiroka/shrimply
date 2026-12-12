@@ -16,6 +16,7 @@ struct Layout<A, K> {
     continuous: bool,
     entries: [nori_theme::EntryStyle; 2],
     group: nori_theme::RowGroupStyle,
+    row_radii: [f32; 2],
     foreground: Option<Color>,
     activation_area: Option<(A, Rect)>,
     bounds: Rect,
@@ -33,7 +34,7 @@ struct Layout<A, K> {
 struct Interaction<A> {
     active_modal: bool,
     hover: Option<(usize, bool)>,
-    press: Option<(A, bool)>,
+    press: Option<(A, bool, Option<f32>)>,
     focus: Option<A>,
     keyboard_focus: bool,
     cursor: Option<(bool, crate::text_entry::CursorBlink)>,
@@ -91,7 +92,19 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
             press: controls
                 .captured()
                 .filter(|action| frame.pointer.pressed && contains(action))
-                .map(|action| (action, controls.slider.is_some_and(|s| s.fine()))),
+                .map(|action| {
+                    (
+                        action,
+                        controls.slider.is_some_and(|s| s.fine()),
+                        controls.slider.and_then(|s| s.live_fraction).or_else(|| {
+                            controls
+                                .switch
+                                .as_ref()
+                                .and(frame.pointer.position)
+                                .map(|p| p.x)
+                        }),
+                    )
+                }),
             focus,
             cursor: focus.map(|_| (controls.window_active, controls.cursor_blink)),
             keyboard_focus: controls.keyboard_focus && focus.is_some(),
@@ -131,6 +144,7 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
             continuous: frame.theme.continuous_corners(),
             entries: [false, true].map(|search| frame.theme.entry_style(search)),
             group: frame.theme.row_group_style(),
+            row_radii: frame.controls.row_radii,
             foreground: frame.controls.foreground,
             activation_area: frame.controls.activation_area,
             bounds,

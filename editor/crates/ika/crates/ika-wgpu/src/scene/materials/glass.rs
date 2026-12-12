@@ -21,6 +21,14 @@ impl Glass {
         material
     }
 
+    /// Keep a window-backed lens opaque even where the Gaussian kernel
+    /// samples the transparent padding of the surrounding swapchain.
+    pub fn opaque(self) -> Material<'static> {
+        let mut material = self.material();
+        material.inputs[2][1] = 1.;
+        material
+    }
+
     pub fn material(self) -> Material<'static> {
         let (radius, continuous) = match self.corners {
             Corners::Round(radius) => (radius, 0.),

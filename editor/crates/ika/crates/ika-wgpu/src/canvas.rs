@@ -229,6 +229,10 @@ impl Item {
     fn bounds(&self) -> Rect {
         match self {
             Self::Layer(_, _, region, _) => region_rect(*region),
+            // Clamped image UVs may be a subset of the actual quad.
+            Self::Texture(g, ..) => {
+                device_bounds(mesh_bounds(&g.mesh), g.transform).inflate(1., 1.)
+            }
             _ => {
                 let geometry = self.geometry().expect("canvas item geometry");
                 device_bounds(geometry.bounds, geometry.transform).inflate(1., 1.)
@@ -1220,7 +1224,25 @@ impl Canvas {
         opacity: f32,
         sampling: ImageSampling,
     ) {
-        self.image_quad(bounds, opacity, |geometry| {
+        self.image_view_clamped(bounds, bounds, view, opacity, sampling);
+    }
+
+    /// Draw a premultiplied texture in its original coordinates, extending
+    /// its nearest edge texels over any uncovered part of the destination.
+    pub fn image_view_clamped(
+        &self,
+        destination: Rect,
+        image: Rect,
+        view: &wgpu::TextureView,
+        opacity: f32,
+        sampling: ImageSampling,
+    ) {
+        if image.is_empty() {
+            return;
+        }
+        self.image_quad(destination, opacity, |mut geometry| {
+            // Mesh vertices define coverage. The bounds define texture UVs.
+            geometry.bounds = image;
             Item::Texture(geometry, Box::new(view.clone()), sampling, true)
         });
     }

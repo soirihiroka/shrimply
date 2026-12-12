@@ -104,19 +104,24 @@ impl Choice {
                 .into(),
                 None,
             ),
-            ChoiceAction::Run(Command::ThemeColor(Accent::MaterialSeed))
-                if appearance.colors.material_seed.is_none()
-                    && appearance.system_accent.is_some() =>
-            {
-                ("System".into(), appearance.system_accent)
+            ChoiceAction::Run(Command::ThemeColor(accent)) => {
+                let (color, fallback) = match accent {
+                    Accent::Primary => (appearance.colors.primary, "Default"),
+                    Accent::MaterialSeed => (
+                        appearance.colors.material_seed,
+                        if appearance.system_accent.is_some() {
+                            "System"
+                        } else {
+                            "Default"
+                        },
+                    ),
+                };
+                let label = color.map_or_else(
+                    || fallback.into(),
+                    |color| shrimply_components_core::color::color_label(color, false),
+                );
+                (label, Some(accent.effective_color(appearance)))
             }
-            ChoiceAction::Run(Command::ThemeColor(accent)) => (
-                format_color(appearance.colors, accent).into(),
-                match accent {
-                    Accent::Primary => appearance.colors.primary,
-                    Accent::MaterialSeed => appearance.colors.material_seed,
-                },
-            ),
             _ => (self.label.as_str().into(), None),
         }
     }
@@ -170,6 +175,19 @@ pub enum Accent {
 }
 
 impl Accent {
+    fn effective_color(self, appearance: Appearance) -> Color<u8> {
+        match self {
+            Accent::Primary => appearance.colors.primary.unwrap_or_else(|| {
+                Color::from_srgba(appearance.theme().colors.accent_bg.to_array())
+            }),
+            Accent::MaterialSeed => appearance
+                .colors
+                .material_seed
+                .or(appearance.system_accent)
+                .unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED),
+        }
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Primary => "primary-color",
@@ -793,16 +811,7 @@ impl App {
     ) -> Result<(), String> {
         let Some(input) = input.map(str::trim) else {
             let appearance = self.appearance();
-            let initial = match accent {
-                Accent::Primary => appearance.colors.primary.unwrap_or_else(|| {
-                    Color::from_srgba(appearance.theme().colors.accent_bg.to_array())
-                }),
-                Accent::MaterialSeed => appearance
-                    .colors
-                    .material_seed
-                    .or(appearance.system_accent)
-                    .unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED),
-            };
+            let initial = accent.effective_color(appearance);
             self.ui.dialog = Some(
                 Dialog::new(
                     accent.label(),
@@ -840,15 +849,4 @@ impl App {
         });
         Ok(())
     }
-}
-
-fn format_color(colors: ThemeColors, accent: Accent) -> String {
-    let color = match accent {
-        Accent::Primary => colors.primary,
-        Accent::MaterialSeed => colors.material_seed,
-    };
-    color.map_or_else(
-        || "Default".into(),
-        |color| shrimply_components_core::color::color_hex(color, false),
-    )
 }

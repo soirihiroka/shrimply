@@ -456,7 +456,7 @@ pub fn draw(
                                 layout,
                                 shrink,
                                 style.surface,
-                                theme.glass_style().map(|_| (content_bounds, inset)),
+                                style.glass.map(|_| (physical_size, inset)),
                             )
                             .map(Some)
                         },

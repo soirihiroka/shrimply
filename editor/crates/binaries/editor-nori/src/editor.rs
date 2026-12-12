@@ -31,10 +31,7 @@ use shrimply_preview_interaction_nori::{
     surface::{self, Clock, Configuration, Surface},
 };
 use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
-use shrimply_timeline_nori::{
-    self as timeline,
-    scene::{self, Scene},
-};
+use shrimply_timeline_nori::{self as timeline, scene::Scene};
 use std::sync::Arc;
 
 pub struct Editor {
@@ -142,9 +139,6 @@ impl Editor {
             session.property_clipboard.clone(),
             session.playback_performance.clone(),
         );
-        timeline = timeline.with_options(scene::Options {
-            ruler_backdrop: scene::RulerBackdrop::ScrollShadow,
-        });
         timeline.set_wake(wake.clone());
         timeline.set_recording_available(true, false);
         let inspector = NoriInspector::configure_inspector(

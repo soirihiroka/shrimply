@@ -414,6 +414,16 @@ fn show_category_settings(
     let update_search = shell.search_update();
     let action = document["header_action"].as_object().map(|_| {
         let button = render::action_button(&document["header_action"], &bridge);
+        if let Some(category) = document["header_action"]["category"].as_str() {
+            let category = category.to_owned();
+            let action = button.clone();
+            let update = move |pages: &gtk::Stack| {
+                action
+                    .set_visible(pages.visible_child_name().as_deref() == Some(category.as_str()));
+            };
+            update(&pages);
+            pages.connect_visible_child_name_notify(update);
+        }
         shell.header.pack_end(&button);
         button
     });

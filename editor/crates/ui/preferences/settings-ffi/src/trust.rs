@@ -40,6 +40,11 @@ impl Sources {
                     return Err("The source picker changed".into());
                 }
                 let kind = *kind;
+                // Native pickers close on completion. An embedded browser can
+                // correct an invalid path without requesting a new picker.
+                if request["retry_on_error"] != true {
+                    self.pending = None;
+                }
                 if request["action"] == "trust_add" {
                     let path = path.ok_or_else(||text("Open the source project before trusting files in its managed copy.").into_owned())?;
                     let metadata = path.metadata().map_err(|err| err.to_string())?;

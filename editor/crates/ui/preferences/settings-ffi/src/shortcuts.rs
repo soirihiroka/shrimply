@@ -82,7 +82,7 @@ impl ShortcutSettings {
             json!({"widget":"group","label":text(scope.label()),"controls":controls})
         });
         let reset = json!({
-            "widget":"button","label":text("Reset All Shortcuts"),
+            "widget":"button","label":text("Reset"),"category":"shortcuts:all",
             "enabled":Command::ALL.iter().copied().any(|command| keymap.customized(command)),
             "choices":[{"label":text("Reset All"),"command":{"action":"shortcut_reset_all"}}],
             "title":text("Reset All Shortcuts"),

@@ -8,7 +8,7 @@ use ika::{draw::Corners, gpu::scene::Brush};
 use nori_ui::{Frame, Icon, Label, Role, Theme};
 pub use shrimply_components_core::math::ColorSelection;
 use shrimply_components_core::{
-    color::{Hsva, PALETTE, color_hex, picker::*},
+    color::{Hsva, PALETTE, color_hex, color_label, picker::*},
     math::{color_selection, color_selection_key},
 };
 use std::hash::Hash;
@@ -346,7 +346,7 @@ impl ColorPicker {
                 swatch(
                     ui,
                     action(PickerAction::Recent(i)),
-                    &color_hex(color, true),
+                    &color_label(color, true),
                     color,
                     rect,
                     9.5,
@@ -431,9 +431,27 @@ fn checker(p: &TimelinePainter<'_>, r: Rect, radius: f32) {
     }
     canvas.restore();
 }
-pub fn sample(p: &TimelinePainter<'_>, rect: Rect, color: Color<u8>, radius: f32) {
+fn sample(p: &TimelinePainter<'_>, rect: Rect, color: Color<u8>, radius: f32) {
     if color.a < 255 {
         checker(p, rect, radius);
     }
     p.rect_filled(rect, radius, Color::from(color));
+}
+
+/// A circular sample that preserves the picker's alpha checkerboard.
+pub struct Swatch(pub Color<u8>);
+
+impl<A, T: Theme> nori_ui::Component<A, T> for Swatch {
+    fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
+        sample(&ui.painter, bounds, self.0, bounds.width() * 0.5);
+    }
+}
+
+pub fn color_row<'a, A>(
+    title: &'a str,
+    value: &'a str,
+    action: A,
+    color: Color<u8>,
+) -> nori_ui::ValueRow<'a, A, Swatch> {
+    nori_ui::ValueRow::new(title, value, action, Swatch(color))
 }

@@ -175,7 +175,7 @@ impl<'a> TextField<'a> {
                 }
             });
         } else if focus > 0. {
-            frame.row_outline(bounds, 2., entry.focus.alpha_multiply(focus));
+            frame.row_focus(bounds, entry, focus);
         }
         let mut title = Self::content_bounds(area);
         let center = title.center().y;
@@ -326,6 +326,72 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
     }
 }
 
+impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
+    pub(crate) fn row_focus(&self, bounds: Rect, style: nori_theme::EntryStyle, amount: f32) {
+        let ends = self
+            .controls
+            .row_radii
+            .map(|radius| self.painter.corners(bounds, radius));
+        self.field_focus(bounds, ends, style, amount);
+    }
+
+    fn field_focus(
+        &self,
+        bounds: Rect,
+        [top, bottom]: [ika::draw::Corners; 2],
+        style: nori_theme::EntryStyle,
+        amount: f32,
+    ) {
+        use nori_theme::FieldIndicator;
+        let canvas = self.painter.canvas();
+        let rect = crate::canvas::ika_rect(bounds);
+        let color = style.focus.alpha_multiply(amount);
+        match style.indicator {
+            FieldIndicator::Underline { width } => {
+                let height = width * amount;
+                canvas.save();
+                canvas.clip_rect(rect, bottom);
+                self.painter.rect_filled(
+                    Rect::from_xywh(
+                        bounds.left(),
+                        bounds.bottom() - height,
+                        bounds.width(),
+                        height,
+                    ),
+                    height * 0.5,
+                    color,
+                );
+                canvas.restore();
+            }
+            FieldIndicator::Outline { width } => {
+                let draw = |corners| canvas.border(rect, corners, width * amount, color);
+                if top == bottom {
+                    draw(top);
+                    return;
+                }
+                let middle = bounds.center().y.round();
+                for (y, end, corners) in [
+                    (bounds.top(), middle, top),
+                    (middle, bounds.bottom(), bottom),
+                ] {
+                    canvas.save();
+                    canvas.clip_rect(
+                        crate::canvas::ika_rect(Rect::from_xywh(
+                            bounds.left(),
+                            y,
+                            bounds.width(),
+                            end - y,
+                        )),
+                        ika::draw::Corners::Round(0.),
+                    );
+                    draw(corners);
+                    canvas.restore();
+                }
+            }
+        }
+    }
+}
+
 fn paint_entry<A: Copy + Eq + std::hash::Hash, T: Theme>(
     frame: &Frame<'_, A, T>,
     bounds: Rect,
@@ -346,12 +412,7 @@ fn paint_entry<A: Copy + Eq + std::hash::Hash, T: Theme>(
     let rect = crate::canvas::ika_rect(bounds);
     canvas.rect(rect, corners, background.alpha_multiply(amount));
     if focused {
-        canvas.border(
-            rect,
-            corners,
-            2. * amount,
-            style.focus.alpha_multiply(amount),
-        );
+        frame.field_focus(bounds, [corners; 2], style, amount);
     } else if !style.border.is_transparent() {
         canvas.border(rect, corners, 1., style.border.alpha_multiply(amount));
     }

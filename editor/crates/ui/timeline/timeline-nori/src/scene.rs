@@ -201,6 +201,10 @@ pub struct TrackRecordingRequest {
 }
 
 impl Scene {
+    pub fn set_ruler_backdrop(&mut self, backdrop: RulerBackdrop) {
+        self.options.ruler_backdrop = backdrop;
+    }
+
     pub fn with_options(mut self, options: Options) -> Self {
         self.options = options;
         self

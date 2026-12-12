@@ -84,6 +84,18 @@ pub const PALETTE: [(&str, Color<u8>); 45] = [
     ("Black", Color::from_rgb(0x00, 0x00, 0x00)),
 ];
 
+/// Display the exact picker name, including opacity in the comparison.
+/// Keep editable and serialized values in hex.
+pub fn color_label(color: Color<u8>, with_alpha: bool) -> std::borrow::Cow<'static, str> {
+    PALETTE
+        .iter()
+        .find(|(_, sample)| *sample == color)
+        .map_or_else(
+            || color_hex(color, with_alpha).into(),
+            |&(name, _)| name.into(),
+        )
+}
+
 pub fn color_hex(color: Color<u8>, with_alpha: bool) -> String {
     if with_alpha {
         format!(

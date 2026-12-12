@@ -199,6 +199,7 @@ impl Default for ModalStyle {
 
 #[derive(Clone, Copy)]
 pub struct DropdownStyle {
+    pub glass: Option<GlassStyle>,
     pub surface: Color,
     pub foreground: Color,
     pub border: Color,
@@ -262,6 +263,7 @@ impl DropdownStyle {
     pub fn from_palette(colors: Palette) -> Self {
         let timing = ModalStyle::default();
         Self {
+            glass: None,
             surface: colors.dialog,
             foreground: colors.foreground,
             border: colors.border,
@@ -348,7 +350,14 @@ pub struct FilledField {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub enum FieldIndicator {
+    Outline { width: f32 },
+    Underline { width: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct EntryStyle {
+    pub indicator: FieldIndicator,
     pub filled_row: Option<FilledField>,
     pub shape: Shape,
     pub background: Color,
@@ -363,6 +372,7 @@ pub struct EntryStyle {
 impl EntryStyle {
     pub fn from_palette(colors: Palette) -> Self {
         Self {
+            indicator: FieldIndicator::Outline { width: 2. },
             filled_row: None,
             shape: Shape::Rounded(colors.corner_radius),
             background: colors.panel,

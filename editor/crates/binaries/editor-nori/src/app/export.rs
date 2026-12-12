@@ -79,6 +79,7 @@ impl Dialog {
             fields: Vec::new(),
             groups,
             server_config: false,
+            header_action: None,
         });
     }
 }

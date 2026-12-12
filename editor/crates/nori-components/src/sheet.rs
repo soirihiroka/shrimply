@@ -11,6 +11,8 @@ pub enum SheetResponse<'a, A> {
     Close,
     Done,
     About,
+    /// Place a secondary action beside the theme's normal dismissal control.
+    Secondary(Button<'a, A>),
     Confirm(Button<'a, A>),
 }
 
@@ -98,7 +100,7 @@ impl Sheet {
                 radius,
                 style,
             } => {
-                let clearance = if matches!(response, SheetResponse::Done) {
+                let mut clearance = if matches!(response, SheetResponse::Done) {
                     let button = Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY);
                     let width = button.preferred_width().min(detail.width());
                     let inset = (h - 34.).max(0.) / 2.;
@@ -126,6 +128,21 @@ impl Sheet {
                     );
                     h
                 };
+                if let SheetResponse::Secondary(button) = response {
+                    let width = button
+                        .preferred_width()
+                        .min((header.width() - clearance).max(0.));
+                    ui.draw(
+                        button,
+                        Rect::from_xywh(
+                            header.right() - clearance - width,
+                            header.center().y - 17.,
+                            width,
+                            34.,
+                        ),
+                    );
+                    clearance += width;
+                }
                 if ui.theme.sheet_style().grouped_sidebar {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
@@ -152,9 +169,12 @@ impl Sheet {
                     ui.colors().foreground.alpha_multiply(0.07),
                 );
                 let available = (footer.width() - 2. * inset).max(0.);
-                let confirm = matches!(response, SheetResponse::Confirm(_));
+                let paired = matches!(
+                    response,
+                    SheetResponse::Confirm(_) | SheetResponse::Secondary(_)
+                );
                 let gap = 8_f32.min(available);
-                let max_width = if confirm {
+                let max_width = if paired {
                     (available - gap) / 2.
                 } else {
                     available
@@ -174,6 +194,9 @@ impl Sheet {
                     place(Button::new("Cancel", dismiss).style(crate::ButtonStyle::SURFACE));
                 } else {
                     place(Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY));
+                    if let SheetResponse::Secondary(button) = response {
+                        place(button);
+                    }
                 }
             }
         }

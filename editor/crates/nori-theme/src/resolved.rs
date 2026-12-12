@@ -164,7 +164,15 @@ impl crate::Theme for ResolvedTheme {
                     entry.placeholder = roles.on_surface_variant;
                 }
             }
-            _ => {}
+            Style::Fluent => {
+                entry.indicator = crate::FieldIndicator::Underline { width: 2. };
+                entry.focus = self.colors.accent_bg;
+            }
+            Style::MaterialExpressive => {
+                if let Some(fill) = entry.filled_row {
+                    entry.focus = fill.focused;
+                }
+            }
         }
         entry
     }
@@ -270,6 +278,7 @@ impl crate::Theme for ResolvedTheme {
 
     fn dropdown_style(&self) -> crate::DropdownStyle {
         let mut style = crate::DropdownStyle::from_palette(self.palette());
+        style.glass = self.glass_style();
         style.surface = self.colors.popover_bg;
         style.foreground = self.colors.popover_fg;
         match self.style {
@@ -336,6 +345,11 @@ impl crate::Theme for ResolvedTheme {
                 style.row_radius = 8.0;
                 style.padding = 6.0;
                 style.surface = self.colors.view_bg;
+                style.glass = Some(crate::GlassStyle {
+                    blur: 10.,
+                    refraction: 3.,
+                    tint: style.surface.alpha_multiply(0.42),
+                });
                 style.border = self.colors.window_fg.alpha_multiply(0.15);
                 style.row_height = 24.0;
                 style.placement = crate::DropdownPlacement::OverSelected;

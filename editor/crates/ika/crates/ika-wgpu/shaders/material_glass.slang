@@ -44,11 +44,13 @@ float4 material(SurfaceInput input) {
     let pixels_inside = -edge / magnitude;
     let bend = lens_bend(-edge, half_extent, capsule);
     let refracted = input.pixel - normal * (refraction * bend);
-    let background = frosted_backdrop(refracted);
+    let sample_color = frosted_backdrop(refracted);
+    let background = param(2u).y > 0.5
+        ? float4(sample_color.rgb / max(sample_color.a, 1e-5), 1.0) : sample_color;
     float4 result = float4(tint.rgb * tint.a, tint.a) + background * (1.0 - tint.a);
 
     let optics = min(max(blur, refraction), 1.0);
-    let facing_light = dot(normal, float2(-0.5, -0.866));
+    let facing_light = -normal.y;
     let luminance = dot(result.rgb, float3(0.2126, 0.7152, 0.0722)) / max(result.a, 1e-5);
     let bright = smoothstep(0.25, 0.8, luminance);
     // A rounded cap also reflects the light field across its face, even
@@ -58,13 +60,14 @@ float4 material(SurfaceInput input) {
         let z = sqrt(1.0 - slope * slope);
         let reflection = 2.0 * z * slope * facing_light;
         let rim = smoothstep(0.45, 0.8, slope);
-        let shade = optics * (0.06 * max(-reflection, 0.) + 0.14 * rim) * bright;
+        let shade = optics * (0.018 * max(-reflection, 0.) + 0.028 * rim) * bright;
         let highlight = optics * (0.22 * smoothstep(0.65, 1., reflection) + 0.13 * rim);
         result = float4(result.rgb * (1.0 - shade), result.a);
         result = float4(float3(highlight), highlight) + result * (1.0 - highlight);
     }
     let bevel = 1.0 - smoothstep(0.35, 3.5, pixels_inside);
-    let shade = optics * bevel * max(0.0, -facing_light) * lerp(0.06, 0.19, bright);
+    let edge_shade = capsule ? 0.09 * (1.0 - smoothstep(0.0, 1.25, pixels_inside)) * bright : 0.;
+    let shade = optics * (edge_shade + bevel * max(0.0, -facing_light) * lerp(0.06, capsule ? 0.04 : 0.19, bright));
     result = float4(result.rgb * (1.0 - shade), result.a);
     let glint = 1.0 - smoothstep(0.15, 1.85, pixels_inside);
     let glow = 1.0 - smoothstep(0.1, 6.0, pixels_inside);

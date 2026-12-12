@@ -16,6 +16,8 @@ pub struct Slider {
     pub start: f32,
     pub travel: f32,
     pub vertical: bool,
+    /// Track the pointer directly, even if the thumb has stopped at an edge.
+    pub follow_pointer: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +28,7 @@ pub struct SliderDrag {
     travel: f32,
     fine: bool,
     page: bool,
+    pub live_fraction: Option<f32>,
 }
 
 impl Slider {
@@ -33,22 +36,28 @@ impl Slider {
         let axis = usize::from(self.vertical);
         let travel = self.travel;
         let origin = position[axis];
-        let distance = origin - self.start - self.fraction * travel;
         let on_thumb = self.thumb.contains(position);
-        let start = if on_thumb {
-            self.fraction
+        // Absolute drags use the actual track origin, even when the initial
+        // press is in the margin just beyond one end of the painted rail.
+        let (origin, start) = if on_thumb && (!self.follow_pointer || shift) {
+            (origin, self.fraction)
         } else if shift {
-            self.fraction + page * distance.signum()
+            let distance = origin - self.start - self.fraction * travel;
+            (
+                origin,
+                (self.fraction + page * distance.signum()).clamp(0., 1.),
+            )
         } else {
-            self.fraction + distance / travel
+            (self.start, 0.)
         };
         SliderDrag {
             axis,
             origin,
-            start: start.clamp(0., 1.),
+            start,
             travel,
             fine: shift && on_thumb,
             page: shift && !on_thumb,
+            live_fraction: self.follow_pointer.then_some(start),
         }
     }
 }
@@ -65,6 +74,9 @@ impl SliderDrag {
         let delta = (position[self.axis] - self.origin) / self.travel;
         // GtkRange keeps the grab offset and uses quarter speed for scales.
         let value = (self.start + if self.fine { delta * 0.25 } else { delta }).clamp(0., 1.);
+        if let Some(fraction) = &mut self.live_fraction {
+            *fraction = value;
+        }
         if shift != self.fine {
             self.origin = position[self.axis];
             self.start = value;

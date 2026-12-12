@@ -152,6 +152,7 @@ impl Dialog {
             fields: Vec::new(),
             groups: Vec::new(),
             server_config: false,
+            header_action: None,
         });
         dialog.property_page(key);
         dialog

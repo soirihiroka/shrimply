@@ -161,6 +161,14 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             editor.layers.tracks.draw(ui, tracks, skin, |ui, bounds| {
                 let canvas = ui.painter.canvas();
                 canvas.translate(bounds.min);
+                use shrimply_timeline_nori::scene::RulerBackdrop;
+                timeline.set_ruler_backdrop(
+                    if ui.theme.style == shrimply_components_nori::theme::Style::LiquidGlass {
+                        RulerBackdrop::GaussianBlur
+                    } else {
+                        RulerBackdrop::ScrollShadow
+                    },
+                );
                 nori_signals::untrack(|| timeline.draw_tracks(canvas, bounds.size()));
             });
             canvas.save();
@@ -271,24 +279,32 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Ski
                     square(title.left() - BUTTON),
                 );
             }
-            for (x, action, name, label) in [
+            for (x, action, name, label, style) in [
                 (
                     title.right(),
                     Action::ProjectSettings,
                     "sliders-symbolic",
                     "Project Settings",
+                    ButtonStyle::TEXT,
                 ),
-                (end - 74.0, Action::Export, "share-symbolic", "Export"),
+                (
+                    end - 74.0,
+                    Action::Export,
+                    "share-symbolic",
+                    "Export",
+                    ButtonStyle::ACTION,
+                ),
                 (
                     end - BUTTON,
                     Action::ProjectMenu,
                     project_menu::ICON,
                     project_menu::LABEL,
+                    ButtonStyle::ACTION,
                 ),
             ] {
                 ui.draw(
                     Button::new(&shrimply_i18n::text(label), action)
-                        .style(ButtonStyle::ACTION)
+                        .style(style)
                         .child(Icon::new(name)),
                     square(x),
                 );

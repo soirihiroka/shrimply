@@ -78,6 +78,19 @@ impl RowGroup {
                 if slot.bottom() + self.style.gap <= content.top() {
                     continue;
                 }
+                // Assign the two ends from the logical group, independently of
+                // nested viewport and item clips. This also covers partial rows.
+                let edge = |outer| {
+                    if outer {
+                        self.style.outer
+                    } else {
+                        self.style.inner
+                    }
+                };
+                let previous = std::mem::replace(
+                    &mut ui.controls.row_radii,
+                    [edge(i == 0), edge(i + 1 == rows.len())],
+                );
                 if let Some(separator) = self.style.separator {
                     draw(ui, entry, slot);
                     if i + 1 < rows.len() {
@@ -93,6 +106,7 @@ impl RowGroup {
                         .rect_filled(slot, self.style.inner, self.style.fill);
                     ui.with_rounded_clip(slot, self.style.inner, |ui| draw(ui, entry, slot));
                 }
+                ui.controls.row_radii = previous;
             }
         });
     }

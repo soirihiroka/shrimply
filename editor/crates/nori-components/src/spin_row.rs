@@ -31,7 +31,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
             ],
         );
         if self.draft.is_some() {
-            ui.row_outline(bounds, 2., ui.theme.entry_style(false).focus);
+            ui.row_focus(bounds, ui.theme.entry_style(false), 1.);
         } else {
             ui.row_feedback(self.edit, self.title, bounds, self.disabled);
         }

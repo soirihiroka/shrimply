@@ -11,7 +11,7 @@ pub struct ScaleStyle {
     pub fine_thickness: f32,
     pub thumb: Color,
     pub size: Vec2,
-    /// Distance from the widget edge to the thumb center at the endpoints.
+    /// Distance from the widget edge to the start of the value range.
     pub inset: f32,
     pub track_inset: f32,
     pub outline: Color,
@@ -124,8 +124,8 @@ impl ScaleStyle {
                 let glass = GlassHandleStyle::LIQUID;
                 style.size = glass.size(press);
                 // Reserve the expanded thumb once. Pressing must never move its center.
-                style.inset = glass.expanded.x / 2.;
                 style.track_inset = (glass.expanded.x - glass.resting.x) / 2.;
+                style.inset = style.track_inset;
                 style.detail = ThumbDetail::Glass(glass);
             }
         }
