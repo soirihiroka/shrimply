@@ -1,18 +1,13 @@
 use super::*;
-use shrimply_export_core::{
-    job::{Outcome, Update},
-    output,
-    video::settings::parse_configuration,
-};
+use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::{InspectorTarget, MediaSyncAction};
-use shrimply_project_document::project;
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuRequest, TrackAddMenuEntry, TrackAddOutcome,
 };
 use std::path::Path;
 
-const EXPORT_PROGRESS_TITLE: &str = "Exporting video";
+pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
 
 impl About {
     fn dialog(self) -> Dialog {
@@ -84,7 +79,12 @@ impl App {
     ) -> Result<(), String> {
         match action {
             Action::Window(command) => {
-                if self.window_host().apply(command) == window::Outcome::CloseRequested {
+                if self.window_host().apply(match command {
+                    window::Command::Close => nori_winit::Command::Close,
+                    window::Command::Minimize => nori_winit::Command::Minimize,
+                    window::Command::Maximize => nori_winit::Command::Maximize,
+                }) == window::Outcome::CloseRequested
+                {
                     self.close(event_loop)?;
                 }
             }
@@ -154,7 +154,7 @@ impl App {
                     .join("\n");
                 self.ui.dialog = Some(Dialog::new(&path, choices).message(details));
             }
-            Action::Export => self.open_path(PathAction::Export),
+            Action::Export => self.open_export(false)?,
             Action::Dismiss => self.dismiss(event_loop),
             Action::SettingsSearchResult(index) => self.select_settings_search_result(index),
             Action::DropdownOption(index) => match self.choose_dropdown(index) {
@@ -163,7 +163,7 @@ impl App {
                     if let Some(dialog) = &self.ui.dialog
                         && dialog.properties().is_none()
                     {
-                        self.settings.offset = dialog.settings_scroll;
+                        self.settings.offset = dialog.scroll.offset;
                     }
                     self.command(command, None, event_loop)?;
                 }
@@ -214,34 +214,12 @@ impl App {
             Action::Settings => self.show_settings(settings::Page::Category(
                 preferences::PreferencePage::Appearance,
             )),
-            Action::ProjectMenu => {
-                let choices = project_menu::Action::ALL
-                    .iter()
-                    .copied()
-                    .filter(|candidate| {
-                        !matches!(
-                            candidate,
-                            project_menu::Action::Import | project_menu::Action::RestartService
-                        ) && (*candidate != project_menu::Action::Close || self.export.is_none())
-                    })
-                    .map(|candidate| {
-                        Choice::new(
-                            shrimply_i18n::text(candidate.label()),
-                            Command::Project(candidate),
-                        )
-                        .selector(candidate.id())
-                    })
-                    .collect();
-                self.present_dropdown(action, choices);
-            }
+            Action::ProjectMenu => self.project_menu(action),
             Action::BinMenu => {
                 self.present_dropdown(
                     action,
                     vec![
-                        Choice::new(
-                            shrimply_i18n::text("Import File…"),
-                            Command::Path(PathAction::ImportBin),
-                        ),
+                        Choice::new(shrimply_i18n::text("Import File…"), Command::ImportBin),
                         Choice::new(shrimply_i18n::text("New Ebi File"), Command::CreateEbi),
                     ],
                 );
@@ -330,6 +308,21 @@ impl App {
                     self.ui.dialog = Some(dialog);
                     return Ok(());
                 }
+                if dialog.export_page.is_some() {
+                    match &choice.action {
+                        ChoiceAction::Run(Command::ChooseExport) => {
+                            self.ui.dialog = Some(dialog);
+                            return self.choose_export();
+                        }
+                        ChoiceAction::Run(Command::SettingsApply(request)) => {
+                            let request = request.clone();
+                            dialog.update_export(&request);
+                            self.ui.dialog = Some(dialog);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 if let ChoiceAction::Run(Command::Settings(page)) = choice.action
                     && (page.is_dropdown()
                         || matches!(page, settings::Page::Search | settings::Page::Properties(_)))
@@ -343,9 +336,9 @@ impl App {
                     && let ChoiceAction::Run(Command::SettingsForm(model)) = &choice.action
                 {
                     let next = settings::shortcut_prompt(page, model);
-                    self.settings.offset = dialog.settings_scroll;
-                    self.ui.modal_parents.push(dialog);
-                    self.ui.dialog = Some(next);
+                    self.settings.offset = dialog.scroll.offset;
+                    self.ui.dialog = Some(dialog);
+                    self.ui.push_modal(next);
                     return Ok(());
                 }
                 if let ChoiceAction::Run(Command::History(revision)) = choice.action {
@@ -366,9 +359,16 @@ impl App {
                             .map(drop)
                             .map_err(|e| e.to_string()),
                         page => {
-                            let opened = dialog.opened_at;
-                            dialog = page.dialog();
-                            dialog.opened_at = opened;
+                            let mut next = if page == About::Overview {
+                                *dialog.previous_page.take().expect("About overview")
+                            } else {
+                                page.dialog()
+                            };
+                            next.opened_at = dialog.opened_at;
+                            next.slide = std::mem::take(&mut dialog.slide);
+                            dialog.previous_page = None;
+                            next.previous_page = Some(Box::new(dialog));
+                            dialog = next;
                             Ok(())
                         }
                     };
@@ -405,7 +405,7 @@ impl App {
                     return Ok(());
                 }
                 if dialog.panel.is_some() && dialog.properties().is_none() {
-                    self.settings.offset = dialog.settings_scroll;
+                    self.settings.offset = dialog.scroll.offset;
                 }
                 let command = match &choice.action {
                     ChoiceAction::Run(command) => command.clone(),
@@ -457,6 +457,12 @@ impl App {
                     } else {
                         return Err(error);
                     }
+                } else if self.ui.file_picker.is_some()
+                    && self.ui.dialog.is_none()
+                    && dialog.panel.is_some()
+                {
+                    dialog.input = input;
+                    self.ui.dialog = Some(dialog);
                 } else if let Some(next) = &mut self.ui.dialog {
                     if next.title == dialog.title
                         || (next.panel.is_some() && dialog.panel.is_some())
@@ -648,11 +654,19 @@ impl App {
     }
 
     pub(super) fn dismiss(&mut self, event_loop: &ActiveEventLoop) {
-        if self.ui.presenter.is_some() {
-            self.ui.dialog = None;
+        if self.close_dropdown() {
             return;
         }
-        if self.close_dropdown() {
+        if !self.ui.modal_parents.is_empty()
+            && self.ui.dialog.as_ref().is_some_and(|d| {
+                d.settings_return.is_none() && !d.panel.as_ref().is_some_and(|p| p.server_config)
+            })
+        {
+            self.pop_modal();
+            return;
+        }
+        if self.ui.presenter.is_some() {
+            self.ui.dialog = None;
             return;
         }
         match self.dismiss_settings() {
@@ -679,6 +693,12 @@ impl App {
         }
     }
 
+    pub(super) fn pop_modal(&mut self) {
+        let closing = self.ui.dialog.take();
+        self.ui.dialog = self.ui.modal_parents.pop();
+        self.animate_closed_dialog(closing);
+    }
+
     pub(super) fn animate_closed_dialog(&mut self, mut closing: Option<Dialog>) {
         if let Some(dialog) = &mut closing {
             if let Some(view) = &dialog.expression
@@ -693,33 +713,121 @@ impl App {
     }
 
     pub(super) fn open_path(&mut self, action: PathAction) {
-        let current = project::active_project_path();
         let suggested = match action {
             PathAction::New => std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("Untitled.shrimp"),
             PathAction::SaveAs => shrimply_cross_ui_core::editor::suggested_save_as_path(),
-            PathAction::Export => current.with_extension("mp4"),
             _ => PathBuf::new(),
         };
-        let (title, label) = match action {
-            PathAction::New => ("New project location", "Create"),
-            PathAction::Open => ("Open project file", "Open"),
-            PathAction::SaveAs => ("Save project copy", "Save"),
-            PathAction::ImportBin | PathAction::ImportTrack => ("Import media file", "Import"),
-            PathAction::Export => ("Export MP4", "Export"),
+        let title = match action {
+            PathAction::New => "New project location",
+            PathAction::Open => "Open project file",
+            PathAction::SaveAs => "Save project copy",
+            PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
-        self.ui.dialog = Some(
-            Dialog::new(
-                title,
-                vec![Choice {
-                    primary: true,
-                    ..Choice::new(label, Command::Path(action))
-                }],
-            )
-            .input(suggested.display().to_string()),
+        let mut dialog = nori_sys::FileDialog::new().set_title(title);
+        let save = matches!(action, PathAction::New | PathAction::SaveAs);
+        if save || matches!(action, PathAction::Open) {
+            dialog = dialog.add_filter("Shrimply", &["shrimp"]);
+            if !save {
+                dialog = dialog.add_filter("All files", &["*"]);
+            }
+        }
+        let mode = if save {
+            nori_sys::Selection::Save
+        } else {
+            nori_sys::Selection::Open
+        };
+        self.choose_file(action, dialog, mode, save.then_some(suggested.as_path()));
+    }
+
+    pub(super) fn choose_file(
+        &mut self,
+        action: PathAction,
+        mut dialog: nori_sys::FileDialog,
+        mode: nori_sys::Selection,
+        suggested: Option<&Path>,
+    ) {
+        if self.ui.file_picker.is_some() {
+            return;
+        }
+        if let Some(path) = suggested {
+            if let Some(dir) = path.parent() {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(name) = path.file_name() {
+                dialog = dialog.set_file_name(name.to_string_lossy());
+            }
+        }
+        self.ui.file_picker = Some(action);
+        let proxy = self.proxy.clone();
+        let id = self.window().id();
+        nori_sys::choose_file(
+            dialog,
+            self.window_host().surface_handle(),
+            mode,
+            move |path| {
+                let _ = proxy.send_event(Event::FileChosen(id, path));
+            },
         );
+    }
+
+    pub(super) fn file_chosen(&mut self, path: Option<PathBuf>, event_loop: &ActiveEventLoop) {
+        let Some(action) = self.ui.file_picker.take() else {
+            return;
+        };
+        if let Err(error) = self.complete_picker(action, path, event_loop) {
+            self.report(error);
+        }
+        self.window().request_redraw();
+    }
+
+    fn complete_picker(
+        &mut self,
+        action: PathAction,
+        path: Option<PathBuf>,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
+        if let PathAction::Settings(mut picker) = action {
+            let key = if path.is_some() { "complete" } else { "cancel" };
+            return self.apply_settings_path(picker[key].take(), path.as_deref());
+        }
+        let Some(path) = path else {
+            if let PathAction::ImportProject = action
+                && let Screen::Loading(loading) = &mut self.screen
+            {
+                let event = loading.loader.choose_destination(None);
+                self.load_event(event, event_loop);
+            }
+            return Ok(());
+        };
+        // A native overwrite prompt covers only the exact path it returned.
+        let destination = match action {
+            PathAction::SaveAs | PathAction::ImportProject => {
+                shrimply_project_document::project::with_project_extension(path.clone())
+            }
+            PathAction::Export(extension) => {
+                shrimply_export_core::output::ensure_extension(path.clone(), extension)
+            }
+            _ => return self.path_action(action, path, event_loop),
+        };
+        if destination != path && destination.try_exists().map_err(|e| e.to_string())? {
+            let message = destination.display().to_string();
+            self.ui.push_modal(
+                Dialog::new(
+                    "Replace existing file?",
+                    vec![Choice::new(
+                        "Replace",
+                        Command::ReplaceFile(action, destination),
+                    )],
+                )
+                .message(message),
+            );
+            return Ok(());
+        }
+        self.path_action(action, destination, event_loop)
     }
 
     pub(super) fn project_action(
@@ -738,6 +846,18 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         use project_menu::Action as Project;
+        match action {
+            Project::Shortcuts => {
+                self.ui
+                    .push_modal(settings::shortcuts_dialog(&self.settings_store(), "all"));
+                return Ok(());
+            }
+            Project::About => {
+                self.ui.push_modal(About::Overview.dialog());
+                return Ok(());
+            }
+            _ => {}
+        }
         let Some(action) = self
             .active_editor()?
             .session
@@ -749,8 +869,15 @@ impl App {
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
-            Project::Shortcuts => self.show_settings(settings::Page::Shortcuts("all")),
-            Project::About => self.ui.dialog = Some(About::Overview.dialog()),
+            Project::RestartService => {
+                let path = shrimply_project_document::project::active_project_path();
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = launcher::restart_local_service(&path) {
+                        let _ = proxy.send_event(Event::ReportError(error));
+                    }
+                });
+            }
             Project::Close => self.close(event_loop)?,
             _ => return Err(format!("{} is unavailable in this window", action.label())),
         }
@@ -763,7 +890,11 @@ impl App {
         input: Option<&str>,
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
-        if let Screen::Loading(loader) = &mut self.screen {
+        if let Command::ReplaceFile(action, path) = command {
+            return self.path_action(action, path, event_loop);
+        }
+        if let Screen::Loading(loading) = &mut self.screen {
+            let loader = &mut loading.loader;
             let event = match command {
                 Command::Trust(kind) => loader.confirm_trust(Some(kind)),
                 Command::VersionForce => loader.confirm_version(VersionChoice::Force),
@@ -774,9 +905,6 @@ impl App {
                 }
                 Command::Repair => loader.confirm_frame_grid_repair(true),
                 Command::ImportWarnings => loader.acknowledge_warnings(),
-                Command::Path(PathAction::ImportProject) => {
-                    loader.choose_destination(Some(required_path(input)?))
-                }
                 _ => return Err("Wait for the project to load".into()),
             };
             self.load_event(event, event_loop);
@@ -840,7 +968,22 @@ impl App {
                     inspector.commit_basic_control(&property.target, &property.control)?;
                 }
             }
-            Command::Path(action) => self.path_action(action, input)?,
+
+            Command::ImportBin => self.open_path(PathAction::ImportBin),
+            Command::CopyLog(path) => {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::window::clipboard::copy(&text)?;
+            }
+            Command::ShowDump(path) => self.show_media_folder(&path),
+            Command::Speed => {
+                let percentage = input
+                    .unwrap_or_default()
+                    .parse()
+                    .map_err(|_| "Enter a percentage")?;
+                let timeline = &mut self.active_editor()?.timeline;
+                timeline.apply_clip_speed(&timeline.clip_speed_adjustment()?, percentage)?;
+            }
             Command::MediaFileSync(sync, action) => match action {
                 MediaSyncAction::Enable
                 | MediaSyncAction::ChangeLocation
@@ -851,15 +994,16 @@ impl App {
                             .map_err(|error| error.to_string())?
                             .join(&sync.name),
                     };
-                    self.ui.dialog = Some(
-                        Dialog::new(
-                            shrimply_i18n::text(action.label()),
-                            vec![Choice::new(
-                                "Choose Location",
-                                Command::MediaSyncLocation(sync),
-                            )],
-                        )
-                        .input(suggested.display().to_string()),
+                    let mode = if matches!(action, MediaSyncAction::Locate) {
+                        nori_sys::Selection::Open
+                    } else {
+                        nori_sys::Selection::Save
+                    };
+                    self.choose_file(
+                        PathAction::MediaSync(sync),
+                        nori_sys::FileDialog::new().set_title(shrimply_i18n::text(action.label())),
+                        mode,
+                        Some(&suggested),
                     );
                 }
                 MediaSyncAction::Show => {
@@ -869,7 +1013,6 @@ impl App {
                 }
                 _ => sync.update(action)?,
             },
-            Command::MediaSyncLocation(sync) => sync.select_location(&required_path(input)?)?,
             Command::Settings(page) => self.show_settings(page),
             Command::ThemeColor(accent) => self.change_theme_color(accent, input)?,
             Command::SelectSource(index) => {
@@ -912,6 +1055,7 @@ impl App {
             Command::SettingsChoices(title, values) => {
                 self.open_settings_choices(title, values);
             }
+            Command::Timeline(ContextMenuAction::ExportAudio) => self.open_export(true)?,
             Command::Timeline(action) => {
                 let editor = self.active_editor()?;
                 let result = editor.timeline.activate_context_menu_action(action);
@@ -965,24 +1109,21 @@ impl App {
         Ok(())
     }
 
-    fn path_action(&mut self, action: PathAction, input: Option<&str>) -> Result<(), String> {
+    fn path_action(
+        &mut self,
+        action: PathAction,
+        path: PathBuf,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
         match action {
-            PathAction::New => {
-                if input.is_none() {
-                    self.open_path(action);
-                    return Ok(());
-                }
-                self.create_launcher_project(required_path(input)?)?;
-            }
-            PathAction::Open => self.watch_child(launcher::launch_editor(&required_path(input)?)?),
+            PathAction::New => self.create_launcher_project(path)?,
+            PathAction::Open => self.watch_child(launcher::launch_editor(&path)?),
             PathAction::SaveAs => {
-                self.active_editor()?
-                    .session
-                    .save_as(required_path(input)?)?;
+                self.active_editor()?.session.save_as(path)?;
             }
             PathAction::ImportBin => {
                 let editor = self.active_editor()?;
-                editor.add_bin_files(vec![required_path(input)?])?;
+                editor.add_bin_files(vec![path])?;
             }
             PathAction::ImportTrack => {
                 let request = self
@@ -991,24 +1132,33 @@ impl App {
                     .ok_or("The import destination expired")?;
                 let targets = request.import_targets.clone();
                 let position = request.position;
-                self.active_editor()?.timeline.import_track_file_at(
-                    required_path(input)?,
-                    &targets,
-                    position,
-                )?;
+                self.active_editor()?
+                    .timeline
+                    .import_track_file_at(path, &targets, position)?;
                 self.pending_add = None;
             }
-            PathAction::Export => self.begin_export(required_path(input)?)?,
-            PathAction::Speed => {
-                let percentage = input
-                    .unwrap_or_default()
-                    .parse()
-                    .map_err(|_| "Enter a percentage")?;
-                let timeline = &mut self.active_editor()?.timeline;
-                timeline.apply_clip_speed(&timeline.clip_speed_adjustment()?, percentage)?;
+            PathAction::Export(_) => {
+                if self
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.export_page.is_some())
+                {
+                    let page = self.ui.dialog.take().unwrap();
+                    self.ui.modal_parents.push(page);
+                }
+                self.begin_export(path)?;
             }
             PathAction::ImportProject => {
-                return Err("The timeline import is no longer waiting for a path".into());
+                let Screen::Loading(loading) = &mut self.screen else {
+                    return Err("Import has closed".into());
+                };
+                let event = loading.loader.choose_destination(Some(path));
+                self.load_event(event, event_loop);
+            }
+            PathAction::MediaSync(sync) => sync.select_location(&path)?,
+            PathAction::Settings(_) => {
+                unreachable!("handled on completion")
             }
         }
         Ok(())
@@ -1064,7 +1214,7 @@ impl App {
                         self.ui.dialog = Some(
                             Dialog::new(
                                 "Clip speed (%)",
-                                vec![Choice::new("Apply", Command::Path(PathAction::Speed))],
+                                vec![Choice::new("Apply", Command::Speed)],
                             )
                             .input(adjustment.percentage.to_string()),
                         )
@@ -1143,64 +1293,6 @@ impl App {
         self.ui.dialog.is_some()
     }
 
-    fn begin_export(&mut self, destination: PathBuf) -> Result<(), String> {
-        if self.export.is_some() {
-            return Err("An export is already running".into());
-        }
-        let editor = self.active_editor()?;
-        let project = editor.session.project.borrow().clone();
-        let preferences = shrimply_editor_state::preferences::snapshot(&editor.session.preferences);
-        let path = output::ensure_extension(destination, "mp4");
-        let proxy = self.proxy.clone();
-        self.export = Some(Job::spawn(
-            move |cancelled, progress| {
-                #[cfg(not(target_os = "macos"))]
-                use shrimply_export_core::vulkan as backend;
-                #[cfg(target_os = "macos")]
-                use shrimply_export_metal as backend;
-                let configuration = parse_configuration(
-                    &project,
-                    path.clone(),
-                    &serde_json::json!({
-                        "kind": "video", "container": "mp4"
-                    }),
-                    backend::settings_backend(),
-                )?;
-                #[cfg(target_os = "macos")]
-                backend::export_configured(
-                    project,
-                    configuration,
-                    preferences.temporal_decoder_pool_size as usize,
-                    cancelled,
-                    progress,
-                )?;
-                #[cfg(not(target_os = "macos"))]
-                backend::export_project(
-                    project,
-                    backend::configure(
-                        configuration,
-                        backend::RenderResourceConfig {
-                            maximum_temporal_decoders: preferences.temporal_decoder_pool_size
-                                as usize,
-                            gpu_host_memory_gib: preferences.gpu_host_memory_gib,
-                        },
-                    ),
-                    cancelled,
-                    progress,
-                )?;
-                Ok(path)
-            },
-            move || {
-                let _ = proxy.send_event(Event::Wake);
-            },
-        )?);
-        self.ui.dialog = Some(Dialog::new(
-            EXPORT_PROGRESS_TITLE,
-            vec![Choice::new("Cancel export", Command::CancelExport)],
-        ));
-        Ok(())
-    }
-
     pub(super) fn poll_export(&mut self) -> bool {
         let Some(update) = self.export.as_mut().and_then(Job::poll) else {
             return false;
@@ -1230,8 +1322,14 @@ impl App {
                 self.export = None;
                 self.status.clear();
                 let result = match outcome {
-                    Outcome::Complete(path) => Dialog::new("Export complete", Vec::new())
-                        .message(path.display().to_string()),
+                    Outcome::Complete(done) => Dialog::new(
+                        done.title,
+                        vec![Choice::new(
+                            "Show in Folder",
+                            Command::ShowFolder(done.path.clone()),
+                        )],
+                    )
+                    .message(done.path.display().to_string()),
                     Outcome::Cancelled => Dialog::new("Export cancelled", Vec::new()),
                     Outcome::Failed(error) => {
                         Dialog::new("Export failed", Vec::new()).message(error)
@@ -1262,22 +1360,12 @@ fn context_supported(action: ContextMenuAction) -> bool {
         action,
         ContextMenuAction::CopyFrame
             | ContextMenuAction::SaveFrame
-            | ContextMenuAction::ExportAudio
             | ContextMenuAction::Transcribe
             | ContextMenuAction::RemoveSilences
             | ContextMenuAction::GenerateSpeech
             | ContextMenuAction::RecordVideo
             | ContextMenuAction::SelectRecordingSource(_)
     )
-}
-
-fn required_path(input: Option<&str>) -> Result<PathBuf, String> {
-    input
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(Path::new)
-        .map(Path::to_path_buf)
-        .ok_or("Enter a file path".into())
 }
 
 fn system_opener() -> std::process::Command {

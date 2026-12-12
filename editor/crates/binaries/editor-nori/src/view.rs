@@ -4,6 +4,8 @@ pub(crate) mod editor;
 mod fonts;
 mod form;
 mod launcher;
+mod loading;
+pub use loading::LoadingImage;
 pub(crate) mod settings;
 
 use controls::icon;
@@ -13,7 +15,6 @@ pub use launcher::{Layout as LauncherLayout, PROJECT_ROW, SOURCE_ROW};
 use crate::{
     app::{Action, App, Screen},
     gpu::Gpu,
-    window::Header,
 };
 use ika::gpu::canvas::Canvas;
 use nori::split::Axis;
@@ -21,7 +22,7 @@ use nori_ui::{Button, ButtonStyle, Frame, Icon, frame::FrameScratch};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::{
     Rect,
-    canvas::{Align2, FontId, Stroke, TimelinePainter as Painter, ika_rect},
+    canvas::{Align2, FontId, TimelinePainter as Painter, ika_rect},
     theme::Theme,
 };
 use shrimply_editor_state::player_state;
@@ -29,16 +30,15 @@ use shrimply_inspector_core::ControlKind;
 use shrimply_inspector_ffi::InspectorListItem;
 use shrimply_project_document::time_format;
 
-pub use crate::window::HEADER;
+use nori_ui::Theme as _;
 pub const MARGIN: f32 = 12.0;
-const CONTROL_HEIGHT: f32 = 32.0;
 const ICON_SIZE: f32 = 16.0;
 
 pub(crate) type Ui<'a> = Frame<'a, Action, Theme>;
 type Nodes = Vec<(&'static str, &'static str, Rect)>;
 
-pub fn body(size: Vec2) -> Rect {
-    Rect::from_xywh(0.0, HEADER, size.x, (size.y - HEADER).max(0.0))
+pub fn body(size: Vec2, height: f32) -> Rect {
+    Rect::from_xywh(0.0, height, size.x, (size.y - height).max(0.0))
 }
 
 pub fn draw(
@@ -104,8 +104,14 @@ pub fn draw(
         .window_preferences
         .as_ref()
         .expect("active Nori preferences")
-        .buttons(theme.style);
-    let header_controls = Header::new(size, buttons, theme.style, window.native_caption_inset());
+        .buttons
+        .for_header(theme.header_style());
+    let header_controls = nori_ui::WindowHeader::new(
+        size,
+        buttons,
+        theme.header_style(),
+        window.native_caption_inset(),
+    );
     let (leading, trailing) = header_controls.insets();
     let mut ui = Frame {
         painter,
@@ -123,13 +129,13 @@ pub fn draw(
         ui.pointer = app.ui.pointer;
         ui.painter
             .rect_filled(content_bounds, 0., theme.colors.window_bg);
-        let header = Rect::from_xywh(0., 0., size.x, HEADER);
+        let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
         if let Screen::Revision(revision) = &mut app.screen {
-            let mut preview = body(size);
+            let mut preview = body(size, theme.header_style().height);
             {
                 ui.window_handle(header);
                 app.ui.nodes.push(("window.title", "drag-region", header));
-                header_controls.draw(&mut ui, maximized);
+                header_controls.draw(&mut ui, maximized, Action::Window);
                 let title = header_controls.title_bounds(0., 0., 0.);
                 let mut label = nori_ui::Label::new(&revision.title);
                 let read_only = shrimply_i18n::text("Read Only");
@@ -213,28 +219,7 @@ pub fn draw(
             leading_reserved,
             trailing_reserved,
         );
-        if matches!(app.screen, Screen::Loading(_)) {
-            let header = Rect::from_xywh(0.0, 0.0, size.x, HEADER);
-            ui.painter
-                .rect_filled(header, 0.0, theme.colors.headerbar_bg);
-            ui.painter.line_segment(
-                [vec2(0.0, HEADER), vec2(size.x, HEADER)],
-                Stroke::new(1.0, ui.colors().border),
-            );
-            let title = "Shrimply";
-            ui.label(
-                Rect::from_xywh(
-                    title_bounds.left() + MARGIN,
-                    0.0,
-                    (title_bounds.width() - MARGIN * 2.0).max(0.0),
-                    HEADER,
-                ),
-                title,
-                15.0,
-            );
-        }
-
-        let body = body(size);
+        let body = body(size, theme.header_style().height);
         match &mut app.screen {
             Screen::Launcher(model) => {
                 let launcher_layout = launcher_layout.expect("launcher has layout");
@@ -250,16 +235,10 @@ pub fn draw(
                     .nodes
                     .push(("projects", "list", launcher_layout.projects));
             }
-            Screen::Loading(_) => {
-                let bounds =
-                    Rect::from_xywh(body.left(), body.center().y - 24.0, body.width(), 48.0);
-                ui.painter.text(
-                    bounds.center(),
-                    Align2::CENTER_CENTER,
-                    &app.status,
-                    FontId::proportional(16.0),
-                    theme.colors.window_fg,
-                );
+            Screen::Loading(loading) => {
+                loading
+                    .image
+                    .draw(&mut ui, body, &app.status, &loading.filename);
             }
             Screen::Revision(_) => unreachable!("Revisions have an independent presenter"),
             Screen::Editor(editor) => editor::draw(
@@ -286,10 +265,10 @@ pub fn draw(
         }
 
         if !matches!(&app.screen,Screen::Editor(editor) if editor.fullscreen) {
-            let header = Rect::from_xywh(0., 0., size.x, HEADER);
+            let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
             ui.window_handle(header);
             app.ui.nodes.push(("window.title", "drag-region", header));
-            header_controls.draw(&mut ui, maximized);
+            header_controls.draw(&mut ui, maximized, Action::Window);
         }
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()
             && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
@@ -366,7 +345,7 @@ pub fn draw(
                     let size = &model.size;
                     let panel = nori_ui::scale::vertical_popover(anchor, content_bounds);
                     ui.controls.modal();
-                    ui.popover_surface(panel, false, false);
+                    ui.popover_surface(panel, false);
                     popup.state.bounds = Some(panel);
                     ui.draw(
                         nori_ui::scale::Scale {

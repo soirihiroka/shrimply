@@ -1,6 +1,8 @@
 //! Renderer-independent themes, role colors, and motion for Nori controls.
 
 mod button;
+mod chrome;
+pub use chrome::{AlertStyle, CaptionStyle, DismissPlacement, HeaderStyle, Responses, SheetStyle};
 mod check;
 pub use check::{CheckMotion, CheckStyle};
 mod colors;
@@ -8,6 +10,7 @@ mod resolved;
 pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
+pub use math::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
 mod presets;
 mod scroll_effect;
 mod switch;
@@ -197,6 +200,8 @@ pub struct DropdownStyle {
     pub border: Color,
     pub radius: f32,
     pub row_radius: f32,
+    pub separator_height: f32,
+    pub shadows: &'static [(f32, f32, f32, f32)],
     pub padding: f32,
     pub gap: f32,
     pub row_height: f32,
@@ -243,6 +248,8 @@ impl DropdownStyle {
             border: colors.border,
             radius: 4.0,
             row_radius: 4.0,
+            separator_height: 9.,
+            shadows: &[(0., 2., 5., 0.24)],
             padding: 4.0,
             gap: 4.0,
             row_height: 32.0,
@@ -383,6 +390,9 @@ pub trait Theme {
     }
 
     /// Resolve the indicator separately from its hit area and accessibility role.
+    fn check_timing(&self, _radio: bool, _selected: bool) -> Timing {
+        self.button_appearance().timing
+    }
     fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle {
         CheckStyle::from_palette(self.palette(), radio, state, motion)
     }
@@ -398,6 +408,20 @@ pub trait Theme {
     fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
         let colors = self.palette();
         ScrollbarStyle::overlay(colors.foreground, colors.panel, expansion, active)
+    }
+
+    fn header_style(&self) -> crate::HeaderStyle {
+        Style::Adwaita.header_style()
+    }
+    fn sheet_style(&self) -> crate::SheetStyle {
+        Style::Adwaita.sheet_style()
+    }
+    fn alert_style(&self, short: bool) -> crate::AlertStyle {
+        AlertStyle::new(Style::Adwaita, self.palette(), short)
+    }
+
+    fn alert_motion(&self) -> ModalStyle {
+        self.modal_style()
     }
 
     fn modal_style(&self) -> ModalStyle {
@@ -461,6 +485,9 @@ impl<T: Theme + ?Sized> Theme for &T {
         (*self).typography()
     }
 
+    fn check_timing(&self, radio: bool, selected: bool) -> Timing {
+        (*self).check_timing(radio, selected)
+    }
     fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle {
         (*self).check_style(radio, state, motion)
     }
@@ -475,6 +502,20 @@ impl<T: Theme + ?Sized> Theme for &T {
 
     fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
         (*self).scrollbar_style(expansion, active)
+    }
+
+    fn header_style(&self) -> crate::HeaderStyle {
+        (*self).header_style()
+    }
+    fn sheet_style(&self) -> crate::SheetStyle {
+        (*self).sheet_style()
+    }
+    fn alert_style(&self, short: bool) -> crate::AlertStyle {
+        (*self).alert_style(short)
+    }
+
+    fn alert_motion(&self) -> ModalStyle {
+        (*self).alert_motion()
     }
 
     fn modal_style(&self) -> ModalStyle {
@@ -648,6 +689,13 @@ impl Style {
                 refresh_threshold: 80.0,
                 pull_multiplier: 0.5,
                 displace_content: false,
+                ..ScrollBehavior::default()
+            }
+        } else if self == Self::Adwaita {
+            ScrollBehavior {
+                overshoot_limit: Some(OVERSHOOT_MAX_DISTANCE as f32),
+                displace_content: false,
+                rebound: math::REBOUND,
                 ..ScrollBehavior::default()
             }
         } else {

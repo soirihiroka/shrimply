@@ -240,8 +240,9 @@ impl App {
         self.ui.controls.focus(Some(Action::Font(next)));
         if let Some(bar) = dialog.settings_bar {
             let cell = font_grid::cell_bounds(bar.bounds.width(), 0., next);
-            dialog.settings_scroll = dialog
-                .settings_scroll
+            dialog.scroll.offset = dialog
+                .scroll
+                .offset
                 .clamp(
                     (cell.bottom() - bar.bounds.height()).min(cell.top()),
                     cell.top(),

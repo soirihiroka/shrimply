@@ -52,15 +52,10 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         .show(ui, body, pointer, |ui, bounds| {
             let fonts = dialog.fonts.as_mut().expect("font browser");
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
-            let header = Rect::from_min_size(bounds.min, vec2(bounds.width(), 46.));
-            ui.window_handle(header);
+            let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
             let search = Rect::from_center_size(
-                header.center(),
-                vec2((header.width() - 92.).clamp(0., 400.), 34.),
-            );
-            let close = Rect::from_center_size(
-                vec2(header.right() - 23., header.center().y),
-                vec2(24., 24.),
+                sheet.header.center(),
+                vec2(sheet.header.width().min(400.), 34.),
             );
             TextField::new(dialog.input.as_mut().expect("font search"))
                 .placeholder("Search fonts or paste a Google Fonts specimen URL")
@@ -72,15 +67,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     Action::ClearSearch,
                     "Search fonts",
                 );
-            ui.draw(
-                Button::new("Close Fonts", Action::Dismiss)
-                    .style(nori_ui::ButtonStyle::SURFACE)
-                    .radius(Radius::Full)
-                    .child(Icon::new("window-close-symbolic")),
-                close,
-            );
-            let mut area = bounds;
-            area.min.y = header.bottom();
+            let mut area = sheet.content;
             let status = fonts.browser.status();
             if !status.is_empty() || fonts.browser.busy() {
                 let label =
@@ -98,10 +85,8 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             fonts.columns = font_grid::columns(area.width());
             let height = font_grid::content_height(area.width(), families.len());
             dialog.settings_scroll_limit = (height - area.height()).max(0.);
-            let scroll = dialog
-                .settings_scroll
-                .clamp(0., dialog.settings_scroll_limit);
-            dialog.settings_scroll = scroll;
+            let scroll = dialog.scroll.offset.clamp(0., dialog.settings_scroll_limit);
+            dialog.scroll.offset = scroll;
             let dark = ui.theme.colors.dark;
             let key = |i: usize| {
                 let font = &families[i];
@@ -152,7 +137,12 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             });
             ui.controls.animating |= fonts.loader.is_loading();
             dialog.settings_bar_transform = ui.surface_transform();
-            dialog.settings_bar =
-                settings::scroll_bar(ui, area, height, scroll, &mut dialog.settings_slider);
+            dialog.settings_bar = settings::scroll_bar(
+                ui,
+                area,
+                height,
+                &mut dialog.scroll,
+                &mut dialog.settings_slider,
+            );
         });
 }

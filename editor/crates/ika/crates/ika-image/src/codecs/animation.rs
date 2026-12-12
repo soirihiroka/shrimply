@@ -59,6 +59,10 @@ impl Animation {
         }
     }
 
+    pub fn frame_starts(&self) -> &[Time] {
+        &self.starts
+    }
+
     pub fn average_frame_rate(&self) -> Fraction {
         Fraction::from(self.starts.len() as u64) / self.duration.seconds
     }

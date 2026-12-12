@@ -73,7 +73,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
     let skin = (ctx.appearance, ui.theme.colors.headerbar_bg);
     let canvas = ui.painter.canvas();
     ui.controls.animating |= editor.panels.advance(editor.view, editor.scopes_visible);
-    let layout = editor.layout(ctx.size);
+    let layout = editor.layout(ctx.size, ui.theme.header_style().height);
     if !editor.fullscreen {
         header(editor, ui, &mut ctx, skin);
     }
@@ -117,8 +117,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             *ctx.status = error;
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
-        ctx.nodes
-            .push(("scopes-divider", "separator", split.hit_bounds()));
     }
     let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, &layout, skin);
     if layout.overlay && layout.inspector.is_some() {
@@ -133,15 +131,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         ui.with_clip(bounds, |ui| {
             inspector::draw(editor, ui, &mut ctx, bounds, skin)
         });
-        if let Some(handle) = panes.handle() {
-            ctx.nodes
-                .push(("inspector-divider", "separator", handle.hit_bounds()));
-        }
+
         ctx.nodes.push(("inspector", "panel", panes.split.leading));
     }
-    if let Some(split) = &layout.timeline {
-        ctx.nodes
-            .push(("timeline-divider", "separator", split.hit_bounds()));
+    if layout.timeline.is_some() {
         if let Some(bounds) = layout.track_toolbar {
             editor.layers.tools.draw(ui, bounds, &skin);
         }
@@ -174,11 +167,24 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             canvas.restore();
         }
     }
+    use crate::editor::Panel;
+    for (panel, id) in [
+        (Panel::Inspector, "inspector-divider"),
+        (Panel::Scopes, "scopes-divider"),
+        (Panel::Timeline, "timeline-divider"),
+    ] {
+        if let Some(split) = layout.handle(panel)
+            && !(layout.overlay && panel == Panel::Scopes)
+        {
+            ctx.nodes
+                .push((id, "separator", ui.resize_handle(split, false)));
+        }
+    }
 }
 
 fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Skin) {
     let (leading, trailing) = ctx.chrome;
-    let bounds = Rect::from_xywh(0.0, 0.0, ctx.size.x, HEADER);
+    let bounds = Rect::from_xywh(0.0, 0.0, ctx.size.x, ui.theme.header_style().height);
     let toggles = [
         editor.view.inspector_visible,
         editor.view.timeline_visible,
@@ -210,10 +216,10 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Ski
                 (right - title_width / 2.0).max(left + title_width / 2.0),
             );
             let title =
-                Rect::from_center_size(vec2(center, HEADER * 0.5), vec2(title_width, BUTTON));
+                Rect::from_center_size(vec2(center, bounds.center().y), vec2(title_width, BUTTON));
             ui.painter
                 .rect_filled(bounds, 0.0, ui.theme.colors.window_bg);
-            let square = |x| Rect::from_xywh(x, 7.0, BUTTON, BUTTON);
+            let square = |x| Rect::from_xywh(x, bounds.center().y - BUTTON * 0.5, BUTTON, BUTTON);
             for (i, (action, name, label)) in [
                 (
                     Action::Inspector,

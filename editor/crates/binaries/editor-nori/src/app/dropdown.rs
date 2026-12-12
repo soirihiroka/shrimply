@@ -13,13 +13,76 @@ pub(crate) struct Popup {
     pub(crate) point: Option<Vec2>,
     pub(super) scale_scroll: f32,
     pub(crate) choices: Vec<Choice>,
+    parents: Vec<(Vec<Choice>, nori_ui::DropdownState)>,
     pub(crate) selected: Option<usize>,
     pub(crate) state: nori_ui::DropdownState,
     pub(crate) opened: Instant,
     pub(crate) closed: Option<Instant>,
 }
 
+impl Popup {
+    fn mark_submenus(&mut self) {
+        for (i, choice) in self.choices.iter().enumerate() {
+            if matches!(choice.action, ChoiceAction::Run(Command::Submenu(_))) {
+                self.state.submenu(i);
+            }
+        }
+    }
+    pub(super) fn back(&mut self) -> bool {
+        if let Some((choices, state)) = self.parents.pop() {
+            self.choices = choices;
+            self.state = state;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn menu_entry(entry: project_menu::Entry, undo: bool, redo: bool) -> Choice {
+    let label = shrimply_i18n::text(entry.label());
+    match entry {
+        project_menu::Entry::Action(action) => Choice::new(label, Command::Project(action))
+            .selector(action.id())
+            .enabled(action.enabled(undo, redo)),
+        project_menu::Entry::Submenu(_, items) => {
+            let mut children = vec![Choice::new(label.clone(), Command::MenuBack).selector("back")];
+            children.extend(items.into_iter().map(|e| menu_entry(e, undo, redo)));
+            Choice::new(label, Command::Submenu(children))
+        }
+    }
+}
+
 impl App {
+    pub(super) fn project_menu(&mut self, anchor: Action) {
+        use project_menu::Action as Item;
+        use shrimply_project_document::project;
+        let sections = project_menu::sections(|item| {
+            item != Item::Import && (item != Item::Close || self.export.is_none())
+        });
+        let (undo, redo) = (project::can_undo(), project::can_redo());
+        let mut state = nori_ui::DropdownState::default();
+        let mut choices = Vec::new();
+        for section in sections {
+            state.section_before(choices.len());
+            choices.extend(section.into_iter().map(|item| menu_entry(item, undo, redo)));
+        }
+        use shrimply_editor_state::preferences::shortcuts;
+        let keymap = shortcuts::keymap(&self.settings_store());
+        for (index, item) in choices.iter().enumerate() {
+            if let ChoiceAction::Run(Command::Project(action)) = item.action
+                && let Some(command) = shortcuts::Command::from_id(action.id())
+                && let Some(chord) = keymap.bindings(command, settings::PLATFORM).next()
+            {
+                state.accelerator(index, chord.label(settings::PLATFORM));
+            }
+        }
+        self.present_dropdown(anchor, choices);
+        let popup = self.ui.dropdown.as_mut().expect("project options");
+        popup.state = state;
+        popup.mark_submenus();
+    }
+
     pub(super) fn present_scale(&mut self, anchor: Action) {
         self.open_dropdown(anchor, Vec::new(), None);
     }
@@ -42,6 +105,7 @@ impl App {
             point: None,
             scale_scroll: 0.,
             choices,
+            parents: Vec::new(),
             selected,
             state: nori_ui::DropdownState::default(),
             opened: Instant::now(),
@@ -83,6 +147,25 @@ impl App {
             .filter(|choice| choice.enabled)?
             .action
             .clone();
-        self.close_dropdown().then_some(action)
+        let popup = self.ui.dropdown.as_mut()?;
+        match action {
+            ChoiceAction::Run(Command::Submenu(children)) => {
+                popup.state.highlight(index);
+                popup.parents.push((
+                    std::mem::replace(&mut popup.choices, children),
+                    std::mem::take(&mut popup.state),
+                ));
+                popup.state.back_row();
+                popup.state.section_before(1);
+                popup.state.highlight(1);
+                popup.mark_submenus();
+                None
+            }
+            ChoiceAction::Run(Command::MenuBack) => {
+                popup.back();
+                None
+            }
+            other => self.close_dropdown().then_some(other),
+        }
     }
 }

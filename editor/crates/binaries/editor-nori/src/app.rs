@@ -3,6 +3,7 @@ pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action
 mod code;
 mod drag;
 mod dropdown;
+mod export;
 pub(crate) mod fonts;
 mod graph;
 pub(crate) mod property;
@@ -134,9 +135,15 @@ pub enum Pane {
     Timeline,
 }
 
+pub struct Loading {
+    loader: ProjectLoader,
+    pub filename: String,
+    pub image: crate::view::LoadingImage,
+}
+
 pub enum Screen {
     Launcher(Box<LauncherScreen>),
-    Loading(Box<ProjectLoader>),
+    Loading(Box<Loading>),
     Editor(Box<Editor>),
     Revision(Box<crate::editor::inspect::RevisionWindow>),
 }
@@ -148,6 +155,7 @@ pub enum Event {
     ReportError(String),
     Catalog(u64, Result<launcher::ProjectCatalog, String>),
     EditorClosed(Result<launcher::EditorExit, String>),
+    FileChosen(WindowId, Option<PathBuf>),
     Inspect(inspect::Request),
     #[cfg(target_os = "linux")]
     WindowPreferences,
@@ -157,6 +165,9 @@ pub enum Event {
 enum Command {
     About(About),
     Project(project_menu::Action),
+    Submenu(Vec<Choice>),
+    MenuBack,
+    ReplaceFile(PathAction, PathBuf),
     CreateEbi,
     RecoverScript(PathBuf, bool),
     Scope(shrimply_preview_render_core::scopes::Mode),
@@ -177,12 +188,14 @@ enum Command {
     ImportOtio,
     Repair,
     ImportWarnings,
-    Path(PathAction),
+    ImportBin,
+    Speed,
+    CopyLog(PathBuf),
+    ShowDump(PathBuf),
     MediaFileSync(
         Rc<shrimply_inspector_core::MediaFileSync>,
         shrimply_inspector_core::MediaSyncAction,
     ),
-    MediaSyncLocation(Rc<shrimply_inspector_core::MediaFileSync>),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
     History(Option<u64>),
@@ -193,12 +206,13 @@ enum Command {
     ShowFolder(PathBuf),
     DeleteTracks,
     DeleteFoldedTrack,
+    ChooseExport,
     CancelExport,
     DeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
     ConfirmDeleteProject(shrimply_cross_ui_core::launcher::ProjectEntry),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PathAction {
     New,
     Open,
@@ -206,10 +220,12 @@ enum PathAction {
     ImportProject,
     ImportBin,
     ImportTrack,
-    Export,
-    Speed,
+    Export(&'static str),
+    MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
+    Settings(serde_json::Value),
 }
 
+#[derive(Clone)]
 pub struct Choice {
     pub label: String,
     pub primary: bool,
@@ -277,6 +293,18 @@ impl Choice {
         }
     }
 
+    pub(crate) fn destructive(&self) -> bool {
+        matches!(
+            self.action,
+            ChoiceAction::Run(
+                Command::ConfirmDeleteProject(_)
+                    | Command::ReplaceFile(..)
+                    | Command::DeleteTracks
+                    | Command::DeleteFoldedTrack
+            )
+        )
+    }
+
     fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -322,17 +350,16 @@ pub(crate) enum About {
 
 pub struct Dialog {
     pub(crate) about: Option<About>,
+    pub(crate) previous_page: Option<Box<Dialog>>,
+    pub(crate) slide: nori_ui::NavigationSlide,
+    export_page: Option<Box<export::Page>>,
     pub title: String,
     pub message: String,
     pub input: Option<TextField>,
     pub(crate) picker: Option<picker::Session>,
     pub choices: Vec<Choice>,
-    pub offset: usize,
-    pub choice_limit: usize,
-    pub message_offset: usize,
-    pub hidden_message_lines: usize,
     pub(crate) panel: Option<settings::Panel>,
-    pub(crate) settings_scroll: f32,
+    pub(crate) scroll: nori::virtual_list::VirtualList,
     pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_scroll_limit: f32,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
@@ -352,7 +379,6 @@ pub struct Dialog {
     pub(crate) search_results: Vec<settings::SettingsSearchResult>,
     pub(crate) search_query: String,
     pub(crate) search_scroll: nori::virtual_list::VirtualList,
-    scroll_remainder: f32,
     pub(crate) search_region: Option<(nori_ui::canvas::Rect, f32)>,
     settings_return: Option<settings::Page>,
     cancel: bool,
@@ -363,16 +389,15 @@ impl Dialog {
         Self {
             title: title.into(),
             about: None,
+            previous_page: None,
+            slide: Default::default(),
+            export_page: None,
             message: String::new(),
             input: None,
             picker: None,
             choices,
-            offset: 0,
-            choice_limit: 0,
-            message_offset: 0,
-            hidden_message_lines: 0,
             panel: None,
-            settings_scroll: 0.0,
+            scroll: Default::default(),
             focus_order: Vec::new(),
             settings_scroll_limit: 0.0,
             settings_section: None,
@@ -392,7 +417,6 @@ impl Dialog {
             search_results: Vec::new(),
             search_query: String::new(),
             search_scroll: Default::default(),
-            scroll_remainder: 0.,
             search_region: None,
             settings_return: None,
             cancel: false,
@@ -416,13 +440,11 @@ impl Dialog {
     }
 
     pub fn dismiss_label(&self) -> &'static str {
-        if self.cancel { "Cancel" } else { "Close" }
-    }
-
-    pub fn height(&self, max: f32, lines: usize) -> f32 {
-        let message = lines as f32 * 22.0;
-        let input = if self.input.is_some() { 44.0 } else { 0.0 };
-        (108.0 + message + input + self.choices.len() as f32 * 36.0).min(max)
+        if self.cancel || self.choices.iter().any(Choice::destructive) {
+            "Cancel"
+        } else {
+            "Close"
+        }
     }
 }
 
@@ -479,6 +501,7 @@ pub struct Property {
 /// window. Documents, signals and the GPU device belong to the application.
 #[derive(Default)]
 pub(crate) struct WindowState {
+    file_picker: Option<PathAction>,
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
     seeking: Option<Player>,
@@ -515,6 +538,16 @@ pub(crate) struct WindowState {
     entry_press: Option<(Instant, Vec2, u8)>,
 }
 
+impl WindowState {
+    fn push_modal(&mut self, dialog: Dialog) {
+        self.dropdown = None;
+        self.restore_dropdown_focus = None;
+        if let Some(parent) = self.dialog.replace(dialog) {
+            self.modal_parents.push(parent);
+        }
+    }
+}
+
 pub struct App {
     pub(crate) ui: Box<WindowState>,
     children: Vec<windows::Child>,
@@ -523,7 +556,7 @@ pub struct App {
     pub(crate) overlays: Option<nori_signals::Resource<()>>,
     pub(crate) settings_text: Option<nori_signals::Resource<()>>,
     pub screen: Screen,
-    launcher_layout: Cell<Option<(Vec2, bool, view::LauncherLayout)>>,
+    launcher_layout: Cell<Option<(Vec2, bool, f32, view::LauncherLayout)>>,
     pub status: String,
     pub inspector_tab: usize,
     pub pane_focus: Option<Pane>,
@@ -541,7 +574,7 @@ pub struct App {
     pub inspector_limit: f32,
     pending_add: Option<TrackAddMenuRequest>,
     pending_delete: Option<shrimply_timeline_nori::scene::TrackDeletion>,
-    export: Option<Job<PathBuf>>,
+    export: Option<Job<shrimply_export_core::media::Completion>>,
     error: Option<String>,
     exit_status: u8,
     inspector_backend: bool,
@@ -624,9 +657,16 @@ pub fn run() -> Result<u8, String> {
         ui: Box::default(),
         children: Vec::new(),
         screen: if editing {
-            Screen::Loading(Box::new(ProjectLoader::new(
-                path.clone().expect("editor project"),
-            )))
+            let project = path.as_ref().expect("editor project");
+            Screen::Loading(Box::new(Loading {
+                loader: ProjectLoader::new(project.clone()),
+                filename: project
+                    .file_name()
+                    .unwrap_or(project.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                image: Default::default(),
+            }))
         } else {
             let wake = proxy.clone();
             Screen::Launcher(Box::new(LauncherScreen::new(&reactive, move || {
@@ -703,7 +743,8 @@ impl App {
         self.window_preferences
             .as_ref()
             .expect("active Nori preferences")
-            .buttons(self.appearance().style)
+            .buttons
+            .for_header(self.appearance().style.header_style())
     }
 
     fn system_dark(&self) -> Option<bool> {
@@ -726,14 +767,18 @@ impl App {
     pub(crate) fn launcher_layout(&self, size: Vec2) -> view::LauncherLayout {
         let leading = self.window_host().native_caption_inset().is_some()
             || !self.window_buttons().leading.is_empty();
-        if let Some((cached_size, cached_leading, layout)) = self.launcher_layout.get()
+        let height = self.appearance().style.header_style().height;
+        if let Some((cached_size, cached_leading, cached_height, layout)) =
+            self.launcher_layout.get()
             && size == cached_size
             && leading == cached_leading
+            && height == cached_height
         {
             return layout;
         }
-        let layout = view::LauncherLayout::new(size, leading);
-        self.launcher_layout.set(Some((size, leading, layout)));
+        let layout = view::LauncherLayout::new(size, leading, height);
+        self.launcher_layout
+            .set(Some((size, leading, height, layout)));
         layout
     }
 
@@ -744,7 +789,10 @@ impl App {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(editor.layout(self.logical_size()))
+        Some(editor.layout(
+            self.logical_size(),
+            self.appearance().style.header_style().height,
+        ))
     }
 
     fn report(&mut self, error: impl Into<String>) {
@@ -753,7 +801,8 @@ impl App {
         if self.pending_trust.is_some() {
             self.status = error;
         } else {
-            self.ui.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(error));
+            self.ui
+                .push_modal(Dialog::new("Shrimply", Vec::new()).message(error));
         }
     }
 
@@ -934,8 +983,8 @@ impl App {
             self.cancel_pressed_project();
             redraw = true;
         }
-        if let Screen::Loading(loader) = &mut self.screen
-            && let Some(event) = loader.poll()
+        if let Screen::Loading(loading) = &mut self.screen
+            && let Some(event) = loading.loader.poll()
         {
             self.load_event(event, event_loop);
             redraw = true;
@@ -1117,8 +1166,8 @@ impl ApplicationHandler<Event> for App {
             nori_ui::canvas::PreparedText::install,
         ));
         match &mut self.screen {
-            Screen::Loading(loader) => {
-                let event = loader.begin();
+            Screen::Loading(loading) => {
+                let event = loading.loader.begin();
                 self.load_event(event, event_loop);
             }
             Screen::Launcher(launcher) => {
@@ -1184,18 +1233,32 @@ impl ApplicationHandler<Event> for App {
             Event::EditorClosed(result) => {
                 match result {
                     Ok(launcher::EditorExit::Stopped { message, dump }) => {
-                        let message = dump.map_or(message.clone(), |path| {
-                            format!("{message}\n{}", path.display())
-                        });
-                        self.ui.dialog = Some(
-                            Dialog::new(launcher::EDITOR_STOPPED_HEADING, Vec::new())
-                                .message(message),
+                        let mut choices = Vec::new();
+                        let mut message = message;
+                        if let Some(path) = dump {
+                            message.push_str(&format!("\n\n{}", path.display()));
+                            choices.push(Choice::new(
+                                launcher::SHOW_DUMP_LABEL,
+                                Command::ShowDump(path.clone()),
+                            ));
+                            choices.push(Choice::new("Copy Log", Command::CopyLog(path)));
+                        }
+                        self.ui.push_modal(
+                            Dialog::new(launcher::EDITOR_STOPPED_HEADING, choices).message(message),
                         );
                     }
                     Err(error) => self.report(error),
                     Ok(_) => {}
                 }
                 self.refresh_catalog();
+            }
+            Event::FileChosen(id, path) => {
+                if let Some(index) = self.child_index(id) {
+                    self.in_child(index, |app| app.file_chosen(path, event_loop));
+                } else if id == self.window().id() {
+                    self.file_chosen(path, event_loop);
+                }
+                return;
             }
             Event::Inspect(request) => {
                 if let Some(index) = self.children.len().checked_sub(1) {
@@ -1282,6 +1345,19 @@ impl ApplicationHandler<Event> for App {
 
 impl App {
     fn dispatch_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        if self.ui.file_picker.is_some()
+            && matches!(
+                event,
+                WindowEvent::MouseInput { .. }
+                    | WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::Touch(_)
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::DroppedFile(_)
+            )
+        {
+            return;
+        }
         self.window_host().process_event(&event);
         if let (Some(adapter), Some(window)) = (&mut self.ui.access_adapter, &self.ui.window) {
             adapter.process_event(window.native(), &event);
@@ -1374,7 +1450,12 @@ impl App {
                     choices.push(choice("Open Anyway", Command::VersionForce));
                 }
                 if let Some(action) = &prompt.action {
-                    choices.push(choice(action.label(), Command::VersionMatch));
+                    let mut response = choice(action.label(), Command::VersionMatch);
+                    response.primary = matches!(
+                        action,
+                        shrimply_cross_ui_core::editor::MatchVersion::RestartService(_)
+                    );
+                    choices.push(response);
                 }
                 Dialog::new("Service Version Mismatch", choices).message(prompt.to_string())
             }
@@ -1399,11 +1480,16 @@ impl App {
                     .as_deref()
                     .unwrap_or(std::path::Path::new("."))
                     .with_file_name(suggested_name);
-                Dialog::new(
-                    title,
-                    vec![choice("Save", Command::Path(PathAction::ImportProject))],
-                )
-                .input(path.display().to_string())
+                self.ui.dialog = None;
+                self.choose_file(
+                    PathAction::ImportProject,
+                    nori_sys::FileDialog::new()
+                        .set_title(title)
+                        .add_filter("Shrimply", &["shrimp"]),
+                    nori_sys::Selection::Save,
+                    Some(&path),
+                );
+                return;
             }
             LoadEvent::ImportWarnings(warnings) => Dialog::new(
                 "Import warnings",

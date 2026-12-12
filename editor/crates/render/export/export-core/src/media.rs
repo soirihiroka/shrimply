@@ -109,6 +109,7 @@ impl Request {
         project: Project,
         selected_audio: Option<Project>,
         path: PathBuf,
+        wake: impl Fn() + Send + Sync + 'static,
         video: impl FnOnce(
             Project,
             Configuration,
@@ -146,7 +147,7 @@ impl Request {
                 };
                 Ok(Completion { path, title })
             },
-            || {},
+            wake,
         )
     }
 

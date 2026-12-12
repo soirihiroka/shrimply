@@ -145,12 +145,12 @@ pub fn transport_bounds(viewer: Rect) -> Rect {
 }
 
 impl Editor {
-    pub fn layout(&self, size: Vec2) -> Layout {
+    pub fn layout(&self, size: Vec2, header_height: f32) -> Layout {
         let view = self.view;
         let body = if self.fullscreen {
             Rect::from_min_size(Vec2::ZERO, size)
         } else {
-            crate::view::body(size)
+            crate::view::body(size, header_height)
         };
         let panels = &self.panels;
         let timeline = (!self.fullscreen && panels.timeline.value() > 0.0).then(|| {
@@ -169,7 +169,10 @@ impl Editor {
         });
         let viewer = inspector.as_ref().map_or(top, |panes| panes.split.trailing);
         let overlay = inspector.as_ref().is_some_and(|panes| panes.overlay);
-        let transport = transport_bounds(viewer);
+        let mut transport = transport_bounds(viewer);
+        if self.fullscreen {
+            transport.min.y = (transport.min.y - 8.).max(viewer.top());
+        }
         let host = if self.fullscreen {
             viewer
         } else {

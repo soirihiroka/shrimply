@@ -10,7 +10,7 @@ use nori_ui::{
     button::Radius,
     layout::{Item, column, row, stack},
 };
-use panko::{Color, Vec2};
+use panko::Vec2;
 use shrimply_components_nori::theme::Style;
 
 const SIDE_WIDTH: f32 = 210.0;
@@ -32,15 +32,38 @@ pub(crate) fn draw(
     pointer: Pointer,
     appearance: Appearance,
 ) {
-    let liquid_glass = ui.theme.style == Style::LiquidGlass;
     dialog.focus_order.clear();
-    Modal::new(vec2(880.0, 620.0))
-        .margin(if liquid_glass { 32. } else { 18. })
+    let standalone = dialog
+        .panel
+        .as_ref()
+        .is_some_and(|panel| panel.pages.is_empty());
+    let config = dialog.panel.as_ref().is_some_and(|p| p.server_config);
+    let size = if config {
+        vec2(540., 550.)
+    } else if standalone {
+        vec2(640., 620.)
+    } else {
+        vec2(880., 620.)
+    };
+    Modal::new(size)
+        .margin(ui.theme.sheet_style().margin)
         .background(ui.colors().background)
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
         .show(ui, parent, pointer, |ui, bounds| {
-            if let Some(content) = navigation(dialog, ui, bounds) {
+            if standalone {
+                dialog.modal_bounds = Some(ui.surface_bounds(bounds));
+                let sheet = nori_ui::Sheet::with_response(
+                    ui,
+                    bounds,
+                    bounds,
+                    false,
+                    Action::Dismiss,
+                    config.then_some("Done"),
+                );
+                nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
+                draw_page(dialog, ui, sheet.content, appearance);
+            } else if let Some(content) = navigation(dialog, ui, bounds) {
                 draw_page(dialog, ui, content, appearance);
             }
         });
@@ -89,54 +112,31 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
         },
     );
     let page_bg = if liquid_glass {
-        ui.painter.rect_filled(
-            panes.split.trailing,
-            0.0,
-            theme.colors.view_bg.alpha_multiply(0.90),
-        );
         theme.colors.view_bg
     } else {
         theme.colors.window_bg
     };
-    let search_in_sidebar = liquid_glass && !panes.compact;
+    let sheet_style = theme.sheet_style();
+    let search_in_sidebar = sheet_style.sidebar_search && !panes.compact;
     if !search_in_sidebar && !dialog.search_expanded && search_query.is_empty() {
         *input = None;
     }
-    let header = |section: Rect| {
-        column(
-            section,
-            0.0,
-            [
-                Item::fixed(vec2(
-                    section.width(),
-                    if search_in_sidebar { 0. } else { 46.0 },
-                )),
-                Item::stretch(vec2(section.width(), 0.0)),
-            ],
-        )
-    };
-    let [nav_title, navigation] = header(panes.split.leading);
-    let [page_title, mut content] = header(panes.split.trailing);
-    ui.window_handle(Rect::from_min_size(bounds.min, vec2(bounds.width(), 46.)));
-    if liquid_glass {
-        let footer = Rect::from_min_max(vec2(content.left(), content.bottom() - 64.), content.max);
-        content.max.y = footer.top();
-        ui.painter.rect_filled(
-            Rect::from_min_size(footer.min, vec2(footer.width(), 1.)),
-            0.,
-            theme.colors.window_fg.alpha_multiply(0.07),
-        );
-        ui.draw(
-            Button::new("Done", Action::Dismiss)
-                .style(ButtonStyle::PRIMARY)
-                .radius(Radius::Fixed(6.)),
-            Rect::from_center_size(
-                vec2(footer.right() - 52., footer.center().y),
-                vec2(64., 24.),
-            ),
-        );
-    }
-    let clearance = 46_f32.min(nav_title.width() * if panes.compact { 1.0 } else { 0.5 });
+    let sheet = nori_ui::Sheet::show(
+        ui,
+        bounds,
+        panes.split.trailing,
+        search_in_sidebar,
+        Action::Dismiss,
+    );
+    let content = sheet.content;
+    let mut nav_title = panes.split.leading;
+    nav_title.max.y = content.top();
+    let mut navigation = panes.split.leading;
+    navigation.min.y = content.top();
+    let gutter = (nav_title.height() - sheet_style.search_button_size) * 0.5;
+    let clearance = sheet_style
+        .header_height
+        .min(nav_title.width() * if panes.compact { 1.0 } else { 0.5 });
     let [search, settings_title, _] = row(
         nav_title,
         0.0,
@@ -154,43 +154,22 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
         ui.draw(
             Button::new(search_label, search_action)
                 .selected(input.is_some())
-                .radius(Radius::Fixed(9.))
+                .radius(sheet_style.search_radius)
                 .child(Icon::new("system-search-symbolic")),
-            Rect::from_center_size(search.center(), Vec2::splat(34.)),
+            Rect::from_center_size(search.center(), Vec2::splat(sheet_style.search_button_size)),
         );
     }
-    if !panes.compact && !liquid_glass {
-        centered(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
+    if !panes.compact {
+        nori_ui::Sheet::title(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
     }
-    if liquid_glass && panes.compact {
-        centered(ui, page_title, title_for_page, page_bg);
-    } else if !liquid_glass {
-        let [_, title, close] = row(
-            page_title,
-            0.0,
-            [
-                Item::fixed(vec2(46.0, page_title.height())),
-                Item::stretch(vec2(0.0, page_title.height())),
-                Item::fixed(vec2(46.0, page_title.height())),
-            ],
-        );
-        centered(ui, title, title_for_page, page_bg);
-        let close = Rect::from_center_size(close.center(), Vec2::splat(24.0));
-        ui.draw(
-            Button::new("Close", Action::Dismiss)
-                .style(ButtonStyle::SURFACE)
-                .radius(Radius::Full)
-                .child(Icon::new("window-close-symbolic")),
-            close,
-        );
-    }
+    nori_ui::Sheet::title(ui, sheet.header, title_for_page, page_bg);
     let mut nav = if search_in_sidebar {
         Rect::from_min_max(
             navigation.min + vec2(10., 12.),
             navigation.max - vec2(10., 4.),
         )
     } else {
-        navigation.outset(vec2(-6.0, 0.0))
+        navigation.outset(vec2(-gutter, 0.0))
     };
     *search_region = None;
     let mut show_categories = true;
@@ -221,8 +200,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
         show_field(ui, entry, field);
         rest
     } else {
-        search_reveal.show(ui, area, 34., input.is_some(), |ui, slot| {
-            let field = slot;
+        search_reveal.show(ui, area, 34., input.is_some(), |ui, field| {
             if let Some(entry) = input {
                 show_field(ui, entry, field);
             } else {
@@ -238,7 +216,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     };
     let mut rest = rest;
     if !search_in_sidebar {
-        rest.min.y += 6. + (rest.min.y - area.min.y) * (6. / 34.);
+        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / 34.);
     }
     if !panes.compact {
         nav = rest;
@@ -374,7 +352,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let choices = &dialog.choices;
     let elapsed = dialog.opened_at.elapsed();
     let number_edit = &mut dialog.number_edit;
-    let scroll = &mut dialog.settings_scroll;
+    let scroll = &mut dialog.scroll.offset;
     let focus_order = &mut dialog.focus_order;
     let scroll_limit = &mut dialog.settings_scroll_limit;
     let reveal = dialog.settings_section.take();
@@ -389,23 +367,26 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         SettingRow::Selector { .. } | SettingRow::Footer(_) => 34.,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Setting { subtitle, .. } if liquid_glass && subtitle.is_empty() => 38.,
+        SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
+            theme.sheet_style().row_height
+        }
         _ => ROW,
     };
     let adwaita = theme.style == Style::Adwaita;
-    let viewport = content.outset(vec2(
+    let view = nori_ui::ScrollView::new(content).padding(vec2(
         if properties {
-            -16.
+            16.
         } else if adwaita {
             let width = nori::adaptive::clamp_size(content.width(), 400., 600.);
-            (width - content.width()) * 0.5 - 12.
+            (content.width() - width) * 0.5 + 12.
         } else if liquid_glass {
-            -16.
+            16.
         } else {
-            -PAGE_SIDE_PADDING
+            PAGE_SIDE_PADDING
         },
         0.0,
     ));
+    let viewport = view.content;
     let heading = FontId::body().semibold();
     let title_height = |group: &crate::app::settings::model::Group| {
         if group.title.is_empty() && group.header.is_none() {
@@ -594,7 +575,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         viewport.min + vec2(0.0, page_padding - *scroll),
         vec2(viewport.width(), height - page_padding - bottom_padding),
     );
-    ui.with_clip(content, |ui| {
+    view.show(ui, |ui, _| {
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
@@ -644,7 +625,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                     let [text, action] = row(
                         title,
                         6.,
-                        [Item::stretch(title.size()), Item::fixed(vec2(width, 34.))],
+                        [Item::stretch(vec2(0.,title.height())), Item::fixed(vec2(width, 34.))],
                     );
                     if icon.is_empty() {
                         ui.draw(button, action);
@@ -660,9 +641,14 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 }
                 match group.rows.as_slice() {
                     [SettingRow::Footer(index)] => {
-                        let button=Button::new(&choices[*index].label,Action::Choice(*index));
-                        let width=button.preferred_width().min(card.width());
-                        ui.draw(button,Rect::from_center_size(card.center(),vec2(width,card.height())));
+                        let choice = &choices[*index];
+                        let button = Button::new(&choice.label,Action::Choice(*index)).disabled(!choice.enabled);
+                        if choice.primary {
+                            ui.draw(button.style(ButtonStyle::PRIMARY), card);
+                        } else {
+                            let width = button.preferred_width().min(card.width());
+                            ui.draw(button,Rect::from_center_size(card.center(),vec2(width,card.height())));
+                        }
                         return;
                     }
                     [SettingRow::Selector { title, choice }] => {
@@ -758,29 +744,14 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             }
         }
     });
-    if theme.style == Style::Adwaita && *scroll > 0. {
+    if theme.sheet_style().undershoot && *scroll > 0. {
         ui.draw(
             nori_ui::scroll_effect::Undershoot(theme.colors.shade),
             content,
         );
     }
     *bar_transform = ui.surface_transform();
-    *bar = scroll_bar(ui, content, height, *scroll, slider);
-}
-
-fn centered(ui: &Ui<'_>, bounds: Rect, title: &str, background: Color) {
-    let painter = if ui.theme.glass_style().is_some() {
-        ui.painter.clone()
-    } else {
-        ui.painter.on_text_background(background)
-    };
-    painter.with_clip_rect(bounds).text(
-        bounds.center(),
-        super::Align2::CENTER_CENTER,
-        title,
-        FontId::heading(HeadingLevel::H6),
-        ui.theme.colors.window_fg,
-    );
+    *bar = scroll_bar(ui, content, height, &mut dialog.scroll, slider);
 }
 
 fn draw_row(
@@ -893,20 +864,14 @@ fn draw_row(
             menu,
         } => {
             let mut area = slot.outset(vec2(-12., 0.));
+            let mut overflow = None;
             if let Some(i) = menu {
                 let [body, more] = row(
                     area,
                     6.,
                     [Item::stretch(vec2(0., area.height())), Item::square(34.)],
                 );
-                ui.draw(
-                    Button::new(&choices[*i].label, Action::Choice(*i))
-                        .tooltip(&choices[*i].label)
-                        .disabled(!choices[*i].enabled)
-                        .style(ButtonStyle::TEXT)
-                        .child(Icon::new("view-more-symbolic")),
-                    more,
-                );
+                overflow = Some((*i, more));
                 area = body;
             }
             if !suffix.is_empty() {
@@ -921,14 +886,13 @@ fn draw_row(
             if let Some((i, radio)) = selection {
                 let action = Action::Choice(*i);
                 let option = &choices[*i];
-                let hit = Rect::from_min_max(slot.min, vec2(area.right(), slot.bottom()));
                 let [check, body] = row(
                     area,
                     12.,
                     [Item::square(26.), Item::stretch(vec2(0., area.height()))],
                 );
-                ui.row_feedback(action, title, hit, !option.enabled);
-                ui.with_activation_area(action, hit, |ui| {
+                ui.row_feedback(action, title, slot, !option.enabled);
+                ui.with_activation_area(action, slot, |ui| {
                     ui.draw(
                         nori_ui::CheckButton::new(title, action)
                             .radio(*radio)
@@ -949,6 +913,17 @@ fn draw_row(
                 area = body;
             }
             ui.draw(Label::new(title).subtitle(subtitle), area);
+            // Register the nested action last so it wins hit testing inside the row.
+            if let Some((i, more)) = overflow {
+                ui.draw(
+                    Button::new(&choices[i].label, Action::Choice(i))
+                        .tooltip(&choices[i].label)
+                        .disabled(!choices[i].enabled)
+                        .style(ButtonStyle::TEXT)
+                        .child(Icon::new("view-more-symbolic")),
+                    more,
+                );
+            }
             return;
         }
         SettingRow::Spin {
@@ -1151,17 +1126,28 @@ pub(super) fn scroll_bar(
     ui: &mut Ui<'_>,
     content: Rect,
     height: f32,
-    scroll: f32,
+    scroll: &mut nori::virtual_list::VirtualList,
     slider: &mut nori::slider::Lifecycle,
 ) -> Option<nori::scrollbar::Scrollbar> {
     let theme = ui.theme;
+    ui.controls.animating |= scroll.advance_overscroll();
+    if scroll.overscroll() != 0. && height > content.height() {
+        ui.draw(
+            nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
+                overscroll: scroll.overscroll(),
+                pull_progress: 0.,
+                refreshing: false,
+            }),
+            content,
+        );
+    }
     let bar = (height > content.height()).then(|| nori::scrollbar::Scrollbar {
         axis: nori::scrollbar::Axis::Vertical,
         layout: theme.scrollbar_layout(),
         bounds: content,
         content_length: f64::from(height),
         viewport_length: f64::from(content.height()),
-        value: f64::from(scroll),
+        value: f64::from(scroll.offset()),
         color: theme.colors.view_fg,
         outline_color: theme.colors.scrollbar_outline,
         state: nori::slider::idle_state(),

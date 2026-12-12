@@ -71,6 +71,7 @@ impl CanvasView {
             project,
             selected_audio,
             destination,
+            || {},
             move |project, configuration, cancelled, progress| {
                 let _scopes = (source_scopes, destination_scope);
                 metal::export_configured(project, configuration, limit, cancelled, progress)

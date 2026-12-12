@@ -78,7 +78,6 @@ impl CheckStyle {
             hover,
         } = motion;
         if let Some(roles) = theme.material {
-            // AOSP btn_radio_on_mtrl.xml. The ring stays hollow while the dot grows.
             let disabled = roles.on_surface.alpha_multiply(0.38);
             let off = if state.disabled {
                 disabled
@@ -95,22 +94,27 @@ impl CheckStyle {
                 colors.primary
             };
             let ink = off.lerp(on, selection);
+            if radio {
+                let (size, border_width, mark_size) =
+                    crate::math::radio_geometry(state.selected, selection);
+                return Self {
+                    size,
+                    radius: size * 0.5,
+                    border_width,
+                    mark_size,
+                    fill: Color::TRANSPARENT,
+                    border: ink,
+                    mark: ink,
+                };
+            }
             return Self {
-                size: if radio { 20. } else { 18. },
-                radius: if radio { 10. } else { 2. },
-                fill: if radio {
-                    Color::TRANSPARENT
-                } else {
-                    on.alpha_multiply(selection)
-                },
+                size: 18.,
+                radius: 2.,
+                fill: on.alpha_multiply(selection),
                 border: ink,
                 border_width: 2.,
-                mark: if radio {
-                    ink
-                } else {
-                    colors.on_primary.alpha_multiply(selection)
-                },
-                mark_size: if radio { 10. * selection } else { 14. },
+                mark: colors.on_primary.alpha_multiply(selection),
+                mark_size: 14.,
             };
         }
 

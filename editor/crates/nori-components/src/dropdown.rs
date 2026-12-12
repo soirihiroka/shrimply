@@ -10,16 +10,19 @@ use panko::{Affine2, Color};
 use std::{hash::Hash, time::Duration};
 
 impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
-    pub fn popover_surface(&self, panel: Rect, elevated: bool, native: bool) {
+    pub fn popover_surface(&self, panel: Rect, native: bool) {
         let style = self.theme.dropdown_style();
         let canvas = self.painter.canvas();
-        canvas.outer_shadow(
-            ika_rect(panel),
-            style.radius,
-            if elevated { 6. } else { 2. },
-            if elevated { 12. } else { 5. },
-            Color::<f32>::BLACK.alpha_multiply(0.24),
-        );
+        for &(y, spread, blur, alpha) in style.shadows {
+            canvas.offset_shadow(
+                ika_rect(panel),
+                style.radius,
+                vec2(0., y),
+                spread,
+                blur,
+                Color::<f32>::BLACK.alpha_multiply(alpha),
+            );
+        }
         if native {
             // A separate swapchain has no parent pixels to sample.
             self.painter.rect_filled(panel, style.radius, style.surface);
@@ -52,9 +55,52 @@ pub struct DropdownState {
     offset: f32,
     row_height: f32,
     rows: usize,
+    viewport: f32,
+    separator_height: f32,
+    sections: Vec<usize>,
+    submenus: Vec<usize>,
+    accelerators: std::collections::BTreeMap<usize, String>,
+    back: bool,
 }
 
 impl DropdownState {
+    /// Start a group before this item. Separators occupy space without
+    /// consuming an option index or becoming a focus or click target.
+    pub fn section_before(&mut self, index: usize) {
+        if index > 0
+            && let Err(at) = self.sections.binary_search(&index)
+        {
+            self.sections.insert(at, index);
+        }
+    }
+
+    /// A trailing accelerator is presentation only. Key dispatch belongs to
+    /// the command's keymap, and the accessible menu label stays unchanged.
+    pub fn accelerator(&mut self, index: usize, label: String) {
+        self.accelerators.insert(index, label);
+    }
+
+    pub fn submenu(&mut self, index: usize) {
+        self.submenus.push(index);
+    }
+
+    pub fn back_row(&mut self) {
+        self.back = true;
+    }
+
+    fn top(&self, index: usize) -> f32 {
+        self.row_height * index as f32
+            + self.separator_height * self.sections.partition_point(|&start| start <= index) as f32
+    }
+
+    fn extent(&self, count: usize) -> f32 {
+        if count == 0 {
+            0.
+        } else {
+            self.top(count - 1) + self.row_height
+        }
+    }
+
     pub fn reset_results(&mut self) {
         self.offset = 0.;
         self.highlighted = None;
@@ -65,17 +111,20 @@ impl DropdownState {
         if self.rows == 0 {
             return;
         }
-        let bottom = (index + 1).saturating_sub(self.rows) as f32 * self.row_height;
-        self.offset = self.offset.clamp(bottom, index as f32 * self.row_height);
+        let top = self.top(index);
+        self.offset = self.offset.clamp(
+            (top + self.row_height - self.viewport).max(0.).min(top),
+            top,
+        );
     }
 
     pub fn can_scroll(&self, count: usize) -> bool {
-        self.rows > 0 && count > self.rows
+        self.viewport > 0. && self.extent(count) > self.viewport
     }
 
     pub fn scroll(&mut self, pixels: f32, count: usize) {
-        self.offset = (self.offset + pixels)
-            .clamp(0., count.saturating_sub(self.rows) as f32 * self.row_height);
+        self.offset =
+            (self.offset + pixels).clamp(0., (self.extent(count) - self.viewport).max(0.));
     }
 }
 
@@ -235,21 +284,31 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             above
         }
         .min(cap);
-        let previous_rows = state.rows;
+        let previous_viewport = state.viewport;
         state.rows = (((room - header - style.padding * 2.0) / style.row_height).floor() as usize)
             .max(1)
             .min(self.count);
         state.row_height = style.row_height;
+        state.separator_height = style.separator_height;
+        state.viewport = state
+            .extent(self.count)
+            .min((room - header - style.padding * 2.).max(style.row_height));
         state.scroll(0., self.count);
         if self.count > 0
-            && previous_rows != state.rows
+            && previous_viewport != state.viewport
             && let Some(index) = state.highlighted.or(self.selected)
         {
             state.highlight(index.min(self.count - 1));
         }
-        let first = (state.offset / style.row_height).floor() as usize;
-        let partial = state.offset - first as f32 * style.row_height;
-        let visible = first..(first + state.rows + usize::from(partial > 0.)).min(self.count);
+        let mut first = (state.offset / style.row_height).floor() as usize;
+        while first > 0 && state.top(first) > state.offset {
+            first -= 1
+        }
+        let mut end = first;
+        while end < self.count && state.top(end) < state.offset + state.viewport {
+            end += 1
+        }
+        let visible = first..end;
         if (self.search.is_none() || state.highlighted.is_some())
             && state
                 .highlighted
@@ -263,7 +322,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let start = visible.start.saturating_sub(state.rows);
         let end = (visible.end + state.rows).min(self.count);
         state.label_width = (start..end)
-            .map(|index| font.width(option(index).label))
+            .map(|index| {
+                font.width(option(index).label)
+                    + state
+                        .accelerators
+                        .get(&index)
+                        .map_or(0., |key| font.width(key))
+            })
             .fold(state.label_width, f32::max)
             .ceil();
         let natural_width = state.label_width
@@ -277,7 +342,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         .max(style.minimum_width)
         .min(available.width());
-        let mut list_height = style.row_height * state.rows as f32;
+        let mut list_height = state.viewport;
         if self.search.is_some() {
             list_height = list_height.max(240_f32.min(room - header - style.padding * 2.));
         }
@@ -365,12 +430,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             }
             frame.with_modal_transform(transform, |frame| {
                 state.bounds = Some(frame.surface_bounds(panel));
-                frame.popover_surface(panel, selected.is_some(), native.is_some());
+                frame.popover_surface(panel, native.is_some());
                 if let Some(arrow) = arrow(panel) {
                     let (base, tip) = if opens_below {
-                        (arrow.bottom() + 1., arrow.top())
+                        (arrow.bottom() + 2., arrow.top())
                     } else {
-                        (arrow.top() - 1., arrow.bottom())
+                        (arrow.top() - 2., arrow.bottom())
                     };
                     frame.painter.convex_polygon(
                         &[
@@ -398,14 +463,24 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     viewport.min.y = (viewport.top() + header).min(viewport.bottom());
                 }
                 frame.with_clip(viewport, |frame| {
-                    for (index, row_index) in visible.enumerate() {
+                    for row_index in visible {
                         let item = option(row_index);
                         let slot = Rect::from_xywh(
                             viewport.left(),
-                            viewport.top() + index as f32 * style.row_height - partial,
+                            viewport.top() + state.top(row_index) - state.offset,
                             viewport.width(),
                             style.row_height,
                         );
+                        if state.sections.binary_search(&row_index).is_ok() {
+                            let y = slot.top() - (style.separator_height + 1.) * 0.5;
+                            frame.painter.rect_filled(
+                                Rect::from_xywh(slot.left(), y, slot.width(), 1.),
+                                0.,
+                                frame.colors().border,
+                            );
+                        }
+                        let submenu = state.submenus.contains(&row_index);
+                        let back = state.back && row_index == 0;
                         Button::new(item.label, item.action)
                             .role(crate::Role::ListBoxOption)
                             .selected(
@@ -418,7 +493,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                             .draw_with(frame, slot, |painter, bounds, _| {
                                 let mark = Item::square(SYMBOL);
                                 let label = Item::stretch(vec2(0., bounds.height()));
-                                let (label, check) = match style.indicator {
+                                let indicator = if back {
+                                    DropdownIndicator::Leading
+                                } else if submenu {
+                                    DropdownIndicator::Trailing
+                                } else {
+                                    style.indicator
+                                };
+                                let (label, check) = match indicator {
                                     DropdownIndicator::Leading => {
                                         let [check, label] = row(bounds, LABEL_GAP, [mark, label]);
                                         (label, check)
@@ -443,9 +525,35 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                                 let foreground = style
                                     .foreground
                                     .alpha_multiply(if item.disabled { 0.5 } else { 1.0 });
+                                let mut label = label;
+                                if let Some(shortcut) = state.accelerators.get(&row_index) {
+                                    let width = font.width(shortcut).ceil();
+                                    let x = bounds.right() - width;
+                                    if x > label.left() + LABEL_GAP + SYMBOL {
+                                        label.max.x = x - LABEL_GAP;
+                                        painter.system_text_ellipsized(
+                                            Rect::from_xywh(
+                                                x,
+                                                bounds.top(),
+                                                width,
+                                                bounds.height(),
+                                            ),
+                                            shortcut,
+                                            font,
+                                            foreground.alpha_multiply(0.55),
+                                        );
+                                    }
+                                }
                                 painter.system_text_ellipsized(label, item.label, font, foreground);
-                                if item.selected {
-                                    icon(painter, "object-select-symbolic", check, foreground);
+                                let symbol = if back {
+                                    Some("go-previous-symbolic")
+                                } else if submenu {
+                                    Some("go-next-symbolic")
+                                } else {
+                                    item.selected.then_some("object-select-symbolic")
+                                };
+                                if let Some(symbol) = symbol {
+                                    icon(painter, symbol, check, foreground);
                                 }
                             });
                     }

@@ -14,6 +14,13 @@ pub(super) const PLATFORM: Platform = if cfg!(target_os = "macos") {
 };
 const SHORTCUTS: ShortcutSettings = ShortcutSettings::new(PLATFORM);
 
+pub(super) fn shortcuts_dialog(
+    store: &preferences::SharedPreferences,
+    key: &'static str,
+) -> Dialog {
+    model::panel_dialog(Page::Shortcuts(key), &SHORTCUTS.snapshot(store))
+}
+
 pub(super) fn shortcut_prompt(page: Page, model: &Value) -> Dialog {
     let mut dialog = if model["shortcut"] == true {
         let mut apply = Choice::new(
@@ -118,6 +125,7 @@ impl Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Category(PreferencePage),
+    Export,
     Shortcuts(&'static str),
     Properties(&'static str),
     Theme,
@@ -141,6 +149,7 @@ impl Page {
             Self::Theme => "window-style",
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
+            Self::Export => "export",
         }
     }
 }
@@ -180,7 +189,6 @@ impl Accent {
 pub enum Input {
     Color,
     Number(shrimply_components_core::number::NumberConfig),
-    Path,
 }
 
 #[derive(Default)]
@@ -188,7 +196,6 @@ pub(super) struct Settings {
     bridge: shrimply_settings_ffi::Preferences,
     page: Option<PreferencePage>,
     pub(super) offset: f32,
-    cancel_path: Option<Value>,
 }
 
 impl Dialog {
@@ -215,7 +222,7 @@ impl Dialog {
 }
 
 impl App {
-    fn settings_store(&self) -> preferences::SharedPreferences {
+    pub(super) fn settings_store(&self) -> preferences::SharedPreferences {
         match &self.screen {
             Screen::Editor(editor) => editor.session.preferences.clone(),
             _ => self.preferences.clone(),
@@ -225,9 +232,9 @@ impl App {
     pub(super) fn show_settings(&mut self, page: Page) {
         let store = self.settings_store();
         let mut dialog = match page {
-            Page::Shortcuts(_) => {
+            Page::Shortcuts(key) => {
                 self.settings.offset = 0.;
-                model::panel_dialog(page, &SHORTCUTS.snapshot(&store))
+                shortcuts_dialog(&store, key)
             }
             Page::Properties(key) => {
                 if let Some(dialog) = &mut self.ui.dialog {
@@ -286,6 +293,7 @@ impl App {
                 self.open_settings_dropdown(page, choices);
                 return;
             }
+            Page::Export => unreachable!("export has no sidebar"),
             Page::Search => {
                 self.toggle_settings_search();
                 return;
@@ -328,7 +336,7 @@ impl App {
             else {
                 return false;
             };
-            Some(target.bounds)
+            Some(target.hover_bounds)
         } else {
             None
         };
@@ -388,6 +396,10 @@ impl App {
         }
         let mut request = request.clone();
         request["values"] = json!([value.to_string()]);
+        if dialog.export_page.is_some() {
+            dialog.update_export(&request);
+            return;
+        }
         let Page::Category(category) = dialog.panel.as_ref().expect("numeric preference").category
         else {
             unreachable!("numeric preference outside settings")
@@ -405,12 +417,12 @@ impl App {
     }
 
     pub(super) fn toggle_settings_search(&mut self) {
-        if let Some(dialog) = self
-            .ui
-            .dialog
-            .as_mut()
-            .filter(|dialog| dialog.panel.is_some())
-        {
+        if let Some(dialog) = self.ui.dialog.as_mut().filter(|dialog| {
+            dialog
+                .panel
+                .as_ref()
+                .is_some_and(|panel| !panel.pages.is_empty())
+        }) {
             if dialog.input.take().is_none() {
                 dialog.input = Some(TextField::new(String::new()));
             }
@@ -422,12 +434,12 @@ impl App {
     }
 
     pub(super) fn update_settings_search(&mut self) {
-        let Some(dialog) = self
-            .ui
-            .dialog
-            .as_ref()
-            .filter(|dialog| dialog.panel.is_some())
-        else {
+        let Some(dialog) = self.ui.dialog.as_ref().filter(|dialog| {
+            dialog
+                .panel
+                .as_ref()
+                .is_some_and(|panel| !panel.pages.is_empty())
+        }) else {
             return;
         };
         let Some(query) = dialog.input.as_ref().map(TextField::text) else {
@@ -516,6 +528,18 @@ impl App {
     }
 
     pub(super) fn settings_apply(&mut self, request: Value) -> Result<(), String> {
+        self.apply_settings_path(request, None)
+    }
+
+    pub(super) fn apply_settings_path(
+        &mut self,
+        request: Value,
+        path: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.export_page.is_some()) {
+            dialog.update_export(&request);
+            return Ok(());
+        }
         let store = self.settings_store();
         if let Some(page @ Page::Shortcuts(_)) = self
             .ui
@@ -530,7 +554,10 @@ impl App {
             self.ui.dialog = Some(dialog);
             return Ok(());
         }
-        let document = self.settings.bridge.apply(&store, &request)?;
+        let document = self
+            .settings
+            .bridge
+            .apply_with_path(&store, &request, path)?;
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
                 self.ui.dialog = Some(model::dialog(page, &document));
@@ -538,18 +565,32 @@ impl App {
             return Ok(());
         }
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
+        if document["server_config"].is_object()
+            && self
+                .ui
+                .dialog
+                .as_ref()
+                .and_then(|d| d.panel.as_ref())
+                .is_some_and(|p| !p.server_config)
+        {
+            self.ui.push_modal(model::dialog(category, &document));
+            return Ok(());
+        }
         let picker = &document["source_picker"];
         if picker.is_object() {
-            self.settings.cancel_path = Some(picker["cancel"].clone());
-            self.open_settings_editor(
-                model::text(picker, "title").into(),
-                String::new(),
-                picker["complete"].clone(),
-                Input::Path,
+            let mode = if picker["folder"] == true {
+                nori_sys::Selection::Folder
+            } else {
+                nori_sys::Selection::Open
+            };
+            self.choose_file(
+                PathAction::Settings(picker.clone()),
+                nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
+                mode,
+                None,
             );
             return Ok(());
         }
-        self.settings.cancel_path = None;
         let mut dialog = model::dialog(category, &document);
         self.restore_settings_panel(&mut dialog);
         self.ui.dialog = Some(dialog);
@@ -557,10 +598,18 @@ impl App {
     }
 
     fn restore_settings_panel(&mut self, dialog: &mut Dialog) {
-        dialog.settings_scroll = self.settings.offset;
-        if let Some(root) = self.ui.modal_parents.first() {
-            dialog.opened_at = root.opened_at;
-            self.ui.modal_parents.clear();
+        dialog.scroll.offset = self.settings.offset;
+        if let Some(index) = self.ui.modal_parents.iter().rposition(|parent| {
+            parent.panel.as_ref().is_some_and(|p| {
+                dialog.panel.as_ref().is_some_and(|next| {
+                    p.category == next.category && p.server_config == next.server_config
+                })
+            })
+        }) {
+            let parent = &self.ui.modal_parents[index];
+            dialog.opened_at = parent.opened_at;
+            dialog.scroll.offset = parent.scroll.offset;
+            self.ui.modal_parents.truncate(index);
         }
     }
 
@@ -583,7 +632,7 @@ impl App {
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
         if previous.number_edit.is_some()
             || previous.input.is_some()
-                && (self.appearance().style != Style::LiquidGlass
+                && (!self.appearance().style.sheet_style().sidebar_search
                     || !previous.search_query.is_empty()
                     || self.accepts_text())
         {
@@ -596,7 +645,7 @@ impl App {
         }
         let document = self.settings.bridge.snapshot(&store);
         let mut dialog = model::dialog(page, &document);
-        dialog.settings_scroll = previous.settings_scroll;
+        dialog.scroll.offset = previous.scroll.offset;
         dialog.opened_at = previous.opened_at;
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
         self.ui.dialog = Some(dialog);
@@ -621,12 +670,6 @@ impl App {
                 ]);
             }
             Input::Number(_) => unreachable!("spin rows commit inline"),
-            Input::Path => {
-                if input.is_empty() {
-                    return Err("Enter a local path".into());
-                }
-                request["path"] = json!(input);
-            }
         }
         self.settings_apply(request)
     }
@@ -670,9 +713,6 @@ impl App {
     }
 
     pub(super) fn dismiss_settings(&mut self) -> Result<bool, String> {
-        if self.pop_project_confirmation() {
-            return Ok(true);
-        }
         if self
             .ui
             .dialog
@@ -689,20 +729,14 @@ impl App {
         if dialog.form.as_ref().is_some_and(|f| f.pending) {
             return Ok(true);
         }
-        if let Some(cancel) = self.settings.cancel_path.take() {
-            self.settings_apply(cancel)?;
-            return Ok(true);
-        }
         if let Some(category) = dialog.settings_return {
-            let closing = self.ui.dialog.take();
-            if self.ui.modal_parents.last().is_some_and(|parent| {
-                parent.panel.is_none() || matches!(category, Page::Shortcuts(_))
-            }) {
-                self.ui.dialog = self.ui.modal_parents.pop();
-            } else {
+            if self.ui.modal_parents.is_empty() {
+                let closing = self.ui.dialog.take();
                 self.show_settings(category);
+                self.animate_closed_dialog(closing);
+            } else {
+                self.pop_modal();
             }
-            self.animate_closed_dialog(closing);
             return Ok(true);
         }
         if dialog
@@ -716,7 +750,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|panel| panel.server_config)
             {
-                self.settings_apply(json!({"action":"server_config_close"}))?;
+                self.settings
+                    .bridge
+                    .apply(&store, &json!({"action":"server_config_close"}))?;
+                self.pop_modal();
                 return Ok(true);
             }
             self.settings
@@ -724,7 +761,6 @@ impl App {
                 .apply(&store, &json!({"action":"preferences_close"}))?;
             self.settings.page = None;
             self.settings.offset = 0.0;
-            self.ui.modal_parents.clear();
         }
         Ok(false)
     }

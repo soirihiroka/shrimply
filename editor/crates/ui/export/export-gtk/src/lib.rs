@@ -264,6 +264,7 @@ pub fn open_export_page(
                         project_snapshot,
                         selected_audio,
                         path,
+                        || {},
                         move |project, configuration, cancelled, progress| {
                             video::export_project(
                                 project,

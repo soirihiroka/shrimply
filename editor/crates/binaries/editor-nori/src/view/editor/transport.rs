@@ -311,11 +311,22 @@ fn rail(
 
 type Transport = (Skin, player_state::Snapshot, Option<bool>);
 fn playback(ui: &mut Ui<'_>, bounds: Rect, &(_, player, fullscreen): &Transport) {
+    let original = ui.theme;
     if fullscreen == Some(true) {
-        ui.painter
-            .rect_filled(bounds, 0.0, ui.theme.colors.window_bg.alpha_multiply(0.96));
+        // preview-gtk/fullscreen.rs wraps the playbar in an .osd with
+        // 8px outer margins, 4px/8px padding and circular buttons.
+        let mut overlay = Theme::new(original.style, true);
+        overlay.colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
+        overlay.colors.accent_bg = original.colors.accent_bg;
+        ui.theme = overlay;
+        ui.painter.rect_filled(
+            bounds.outset(Vec2::splat(-GAP)),
+            22.,
+            Color::<f32>::BLACK.alpha_multiply(0.7),
+        );
     }
     controls(ui, bounds, player, Player::Main, None, fullscreen);
+    ui.theme = original;
 }
 
 pub(super) fn controls(
@@ -328,7 +339,17 @@ pub(super) fn controls(
 ) {
     let inspect = source == Player::Inspect;
     let stacked = inspect || transport_stacked(bounds.width());
-    let row = bounds.outset(Vec2::splat(-GAP));
+    let overlay = fullscreen == Some(true);
+    let row = bounds.outset(if overlay {
+        vec2(-GAP - 8., -GAP - 4.)
+    } else {
+        Vec2::splat(-GAP)
+    });
+    let radius = if overlay {
+        nori_ui::button::Radius::Full
+    } else {
+        nori_ui::button::Radius::Style
+    };
     let y = row.bottom() - BUTTON;
     let square = |x, y| Rect::from_xywh(x, y, BUTTON, BUTTON);
     let play = if player.playing {
@@ -354,6 +375,7 @@ pub(super) fn controls(
     {
         ui.draw(
             Button::new(&shrimply_i18n::text(label), action)
+                .radius(radius)
                 .style(ButtonStyle::TEXT)
                 .child(Icon::new(name)),
             square(row.left() + i as f32 * (BUTTON + GAP), y),
@@ -419,6 +441,7 @@ pub(super) fn controls(
             .child(Icon::new("info-outline-symbolic"))
     } else {
         Button::new("Fullscreen preview", Action::Fullscreen)
+            .radius(radius)
             .style(ButtonStyle::TEXT)
             .child(Icon::new(if fullscreen {
                 toolbar::RESTORE_ICON

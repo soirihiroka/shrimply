@@ -5,6 +5,7 @@ use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
     pub focused: Option<Action>,
     pub graphs: graph::Graphs,
@@ -95,6 +96,7 @@ impl Editor {
 pub(super) struct Scrub {
     property: Property,
     axis: usize,
+    index: usize,
     origin: f32,
     drag: number::NumberDrag,
     last: panko_core::Fraction,
@@ -133,6 +135,7 @@ impl Scrub {
                 control: control.clone(),
             },
             axis,
+            index,
             origin,
             drag: number::NumberDrag::begin(last),
             last,
@@ -143,7 +146,7 @@ impl Scrub {
         self.drag.moved()
     }
 
-    fn update(&mut self, editor: &Editor, x: f32, relative: bool) -> Result<bool, String> {
+    fn update(&mut self, editor: &mut Editor, x: f32, relative: bool) -> Result<bool, String> {
         let moved = if relative {
             self.drag.update_relative(f64::from(x))
         } else {
@@ -155,12 +158,14 @@ impl Scrub {
         let control = &self.property.control;
         let next = self.drag.value(&config(control));
         if next != self.last {
-            self.property.set_number(
+            let values = self.property.set_number(
                 &editor.inspector,
                 self.axis,
                 editor.inspector_state.locked(control),
                 next,
             )?;
+            editor.inspector_state.scrubbing = Some((self.index, values));
+            editor.layers.inspector.invalidate();
             self.last = next;
         }
         Ok(true)
@@ -242,12 +247,9 @@ impl Property {
         } else {
             self.restore(&editor.inspector)?;
         }
-        // Tab and adjacent pointer presses can start the next axis edit before
-        // another frame. Read the normalized vector back from the controller.
-        if self.control.kind.is_vector() {
-            editor.reload_document();
-            editor.layers.inspector.invalidate();
-        }
+        // Read normalized values back once after the whole interaction.
+        editor.reload_document();
+        editor.layers.inspector.invalidate();
         Ok(())
     }
 
@@ -272,24 +274,23 @@ impl Property {
         axis: usize,
         locked: bool,
         next: panko_core::Fraction,
-    ) -> Result<(), String> {
+    ) -> Result<[panko_core::Fraction; 3], String> {
         let control = &self.control;
         let target = &self.target;
         let spec = config(control);
         if control.kind == ControlKind::Fraction {
-            inspector.set_basic_control_fraction(
-                target,
-                control,
-                number::clamped_value(next, spec.minimum, spec.maximum),
-            )?;
+            let value = number::clamped_value(next, spec.minimum, spec.maximum);
+            inspector.set_basic_control_fraction(target, control, value)?;
+            Ok([value; 3])
         } else {
             let next = number::accepted_value(&spec, next);
             if !control.kind.is_vector() {
-                return inspector.set_basic_control_value(
+                inspector.set_basic_control_value(
                     target,
                     control,
                     &number::format_value(&spec, next),
-                );
+                )?;
+                return Ok([next; 3]);
             }
             let mut components = self.vector();
             if locked {
@@ -324,8 +325,12 @@ impl Property {
             } else {
                 inspector.set_basic_control_components(target, control, &components)?;
             }
+            let mut result = [next; 3];
+            for (slot, value) in result.iter_mut().zip(components) {
+                *slot = number::from_f64(value);
+            }
+            Ok(result)
         }
-        Ok(())
     }
 
     pub(super) fn set_value(
@@ -394,10 +399,11 @@ impl App {
     }
 
     pub(super) fn scrub_property(&mut self, x: f32) -> bool {
-        let (Some(scrub), Screen::Editor(editor)) = (&mut self.ui.scrub, &self.screen) else {
+        let (Some(scrub), Screen::Editor(editor)) = (&mut self.ui.scrub, &mut self.screen) else {
             return false;
         };
         if editor.document.target != scrub.property.target {
+            editor.inspector_state.scrubbing = None;
             self.ui.scrub = None;
             self.ui.pointer_lock = None;
             self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
@@ -424,9 +430,11 @@ impl App {
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
         if scrub.drag.moved()
             && let Screen::Editor(editor) = &mut self.screen
-            && let Err(error) = scrub.property.finish_number(editor, commit)
         {
-            self.report(error);
+            editor.inspector_state.scrubbing = None;
+            if let Err(error) = scrub.property.finish_number(editor, commit) {
+                self.report(error);
+            }
         }
         true
     }

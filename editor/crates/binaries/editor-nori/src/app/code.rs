@@ -58,7 +58,11 @@ impl App {
         }
         if target_changed {
             self.inspector_scroll.reset();
+            if self.ui.scrub.take().is_some() {
+                self.ui.pointer_lock = None;
+            }
             let state = &mut editor.inspector_state;
+            state.scrubbing = None;
             state.tree.clear();
             state.transitions.clear();
             state.graphs.settle();

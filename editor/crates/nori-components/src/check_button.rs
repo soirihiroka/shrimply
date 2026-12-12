@@ -48,7 +48,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
         };
         frame.register_control(self.action, self.label, bounds, state, role);
         let timing = frame.theme.button_appearance().timing;
-        let (check, press, hover) = frame.control_motion(self.action, self.label, state, timing);
+        let (check, press, hover) = frame.control_transitions(
+            self.action,
+            self.label,
+            state,
+            [
+                frame.theme.check_timing(self.radio, self.checked),
+                timing,
+                timing,
+            ],
+        );
         let style = frame.theme.check_style(
             self.radio,
             state,

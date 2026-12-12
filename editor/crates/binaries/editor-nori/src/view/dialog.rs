@@ -21,21 +21,9 @@ pub(super) fn draw(
                 .exit_elapsed(dialog.closed_at.map(|c| c.elapsed()))
                 .show(ui, body, pointer, |ui, panel| {
                     dialog.modal_bounds = Some(ui.surface_bounds(panel));
-                    let header = Rect::from_xywh(panel.left(), panel.top(), panel.width(), 46.);
-                    ui.window_handle(header);
-                    ui.painter.text(
-                        header.center(),
-                        Align2::CENTER_CENTER,
-                        "Expression",
-                        FontId::body().semibold(),
-                        ui.theme.colors.window_fg,
-                    );
-                    ui.draw(
-                        Button::new("Close", Action::Dismiss)
-                            .child(Icon::new("window-close-symbolic")),
-                        Rect::from_xywh(header.right() - 40., header.top() + 6., 34., 34.),
-                    );
-                    let rect = Rect::from_min_max(vec2(panel.left(), header.bottom()), panel.max);
+                    let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
+                    nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
+                    let rect = sheet.content;
                     let id = Action::Code(crate::editor::code::CodeId::Expression(index));
                     if dialog.closed_at.is_some() {
                         view.layer.paint_last(ui, rect.min);
@@ -62,173 +50,139 @@ pub(super) fn draw(
         super::settings::draw(dialog, ui, body, pointer, appearance);
         return;
     }
-    if dialog.form.is_some() {
-        super::form::draw(dialog, ui, body, pointer);
-        return;
-    }
     if dialog.fonts.is_some() {
         super::fonts::draw(dialog, ui, body, pointer);
         return;
     }
-    let width = (body.width() - 2.0 * MARGIN).min(620.0);
-    let message = ui.scratch.text(&dialog.message);
-    let lines = wrap(ui.scratch, message, width - 40.0, 13.0);
-    let height = dialog.height(body.height() - 2.0 * MARGIN, lines.len());
-    Modal::new(vec2(width, height))
-        .margin(MARGIN)
+    let pending = dialog.form.as_ref().is_some_and(|f| f.pending);
+    let dismiss = dialog.form.as_ref().map_or(dialog.dismiss_label(), |f| {
+        ui.scratch
+            .text(crate::app::settings::model::text(&f.model, "cancel_label"))
+    });
+    let submit = dialog.form.as_ref().map(|f| {
+        ui.scratch
+            .text(crate::app::settings::model::text(&f.model, "confirm_label"))
+    });
+    let responses = std::iter::once(dismiss)
+        .chain(dialog.choices.iter().map(|c| c.label.as_str()))
+        .chain(submit);
+    let alert =
+        nori_ui::AlertDialog::new(&ui.theme, body, &dialog.title, &dialog.message, responses);
+    let form_layout = dialog
+        .form
+        .as_deref()
+        .map(|f| super::form::Layout::new(f, ui, alert.size.x - alert.style.inset * 2.));
+    let alert = alert.extra(
+        form_layout
+            .as_ref()
+            .map_or(if dialog.input.is_some() { 36. } else { 0. }, |layout| {
+                layout.height
+            }),
+    );
+    let style = alert.style;
+    alert
+        .modal()
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
-        .show(ui, body, pointer, |ui, panel| {
-            dialog.modal_bounds = Some(ui.surface_bounds(panel));
-            let first_node = nodes.len();
-            draw_content(dialog, ui, panel, nodes, appearance, lines);
-            for (_, _, bounds) in &mut nodes[first_node..] {
-                *bounds = ui.surface_bounds(*bounds);
-            }
-        });
-}
-
-fn draw_content(
-    dialog: &mut Dialog,
-    ui: &mut Ui<'_>,
-    panel: Rect,
-    nodes: &mut Nodes,
-    appearance: Appearance,
-    lines: &[&str],
-) {
-    let theme = ui.theme;
-    let x = panel.left() + 20.0;
-    let inner = panel.width() - 40.0;
-    let mut y = panel.top() + 12.0;
-    let header = Rect::from_xywh(x, y, inner, 32.0);
-    ui.window_handle(Rect::from_min_size(panel.min, vec2(panel.width(), 48.)));
-    ui.label(header, &dialog.title, 19.0);
-    y += 36.0;
-    if !lines.is_empty() {
-        let reserved = 58.0
-            + if dialog.input.is_some() { 44.0 } else { 0.0 }
-            + 36.0 * dialog.choices.len().min(3) as f32;
-        let capacity = (((panel.bottom() - y - reserved) / 22.0).floor() as usize)
-            .max(1)
-            .min(lines.len());
-        dialog.hidden_message_lines = lines.len() - capacity;
-        dialog.message_offset = dialog.message_offset.min(dialog.hidden_message_lines);
-        let message = Rect::from_xywh(x, y, inner, capacity as f32 * 22.0);
-        nodes.push(("dialog.message", "document", message));
-        for (index, line) in lines
-            .iter()
-            .skip(dialog.message_offset)
-            .take(capacity)
-            .enumerate()
-        {
-            let row = Rect::from_xywh(x, y + index as f32 * 22.0, inner, 22.0);
-            ui.label(row, line, 13.0);
-        }
-        y += message.height() + 4.0;
-        if dialog.hidden_message_lines > 0 {
-            let rail = Rect::from_xywh(message.right() - 2.0, message.top(), 2.0, message.height());
-            let fraction = capacity as f32 / lines.len() as f32;
-            let grip = rail.height() * fraction;
-            let offset = (rail.height() - grip) * dialog.message_offset as f32
-                / dialog.hidden_message_lines as f32;
-            ui.painter.rect_filled(
-                Rect::from_xywh(rail.left(), rail.top() + offset, rail.width(), grip),
-                1.0,
-                theme.colors.accent_bg,
-            );
-        }
-    }
-    if let Some(input) = &mut dialog.input {
-        let bounds = Rect::from_xywh(x, y, inner, 38.0);
-        TextField::new(input).autofocus().show(
-            ui,
-            bounds,
-            Action::Entry,
-            &dialog.title,
-            nori_ui::Role::TextInput,
-        );
-        y += 44.0;
-    }
-    let footer = panel.bottom() - 48.0;
-    let capacity = ((footer - y).max(0.0) / 36.0) as usize;
-    dialog.choice_limit = dialog.choices.len().saturating_sub(capacity);
-    dialog.offset = dialog.offset.min(dialog.choice_limit);
-    let offset = dialog.offset;
-    for (row, choice) in dialog
-        .choices
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(capacity)
-    {
-        let selected = choice.is_selected(appearance);
-        let mut control = Button::new(&choice.label, Action::Choice(row))
-            .style(if choice.primary {
-                ButtonStyle::PRIMARY
-            } else {
-                ButtonStyle::SURFACE
-            })
-            .disabled(!choice.enabled);
-        if let Some(callback) = choice.callback() {
-            control = control.on_click(move || callback());
-        }
-        let bounds = Rect::from_xywh(x, y, inner, CONTROL_HEIGHT);
-        if selected {
-            ui.draw(
-                control
-                    .selected(true)
-                    .leading(Icon::new("object-select-symbolic")),
-                bounds,
-            );
-        } else {
-            ui.draw(control, bounds);
-        }
-        y += 36.0;
-    }
-    ui.draw(
-        Button::new(dialog.dismiss_label(), Action::Dismiss).style(ButtonStyle::TEXT),
-        Rect::from_xywh(panel.right() - 114., footer, 94., CONTROL_HEIGHT),
-    );
-}
-
-fn wrap<'a>(scratch: FrameScratch<'a>, text: &'a str, width: f32, font: f32) -> &'a [&'a str] {
-    let font = FontId::proportional(font);
-    let mut lines = scratch.vec();
-    for paragraph in text.lines() {
-        let mut start = 0;
-        let mut end = 0;
-        let mut length = 0.0;
-        for word in paragraph.split_inclusive(char::is_whitespace) {
-            let word_start = end;
-            end += word.len();
-            let word_width = font.width(word);
-            if start < word_start && length + word_width > width {
-                lines.push(&paragraph[start..word_start]);
-                start = word_start;
-                length = 0.0;
-            }
-            if word_width > width {
-                let mut previous = word_start;
-                for boundary in word
-                    .char_indices()
-                    .skip(1)
-                    .map(|(offset, _)| word_start + offset)
-                    .chain([end])
-                {
-                    if previous > start && font.width(&paragraph[start..boundary]) > width {
-                        lines.push(&paragraph[start..previous]);
-                        start = previous;
-                    }
-                    previous = boundary;
+        .show(ui, body, pointer, |ui, viewport| {
+            dialog.modal_bounds = Some(ui.surface_bounds(viewport));
+            dialog.settings_scroll_limit = (alert.size.y - viewport.height()).max(0.);
+            dialog.scroll.offset = dialog.scroll.offset.min(dialog.settings_scroll_limit);
+            let panel =
+                Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
+            dialog.focus_order.clear();
+            ui.with_vertical_scroll(viewport, |ui| {
+                let (message, extra) = alert.draw(ui, panel, |ui, rect| launcher::logo(ui, rect));
+                if message.height() > 0. {
+                    nodes.push((
+                        "dialog.message",
+                        "document",
+                        ui.surface_bounds(ui.hit_bounds(message)),
+                    ));
                 }
-                length = font.width(&paragraph[start..end]);
-            } else {
-                length += word_width;
-            }
-        }
-        lines.push(&paragraph[start..]);
-    }
-    lines.into_bump_slice()
+                let mut focus = |action, bounds: Rect| {
+                    dialog.focus_order.push(crate::app::FocusTarget {
+                        action,
+                        range: Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
+                        tab_stop: true,
+                    })
+                };
+                if let (Some(form), Some(layout)) =
+                    (dialog.form.as_deref_mut(), form_layout.as_ref())
+                {
+                    layout.draw(form, ui, extra, &dialog.title, &mut focus);
+                    let bounds = alert.response(panel, 1);
+                    if form.can_submit() {
+                        focus(Action::SubmitForm, bounds);
+                    }
+                    ui.draw(
+                        Button::new(submit.expect("form response"), Action::SubmitForm)
+                            .style(style.suggested)
+                            .radius(style.response_radius)
+                            .disabled(!form.can_submit()),
+                        bounds,
+                    );
+                } else if let Some(input) = &mut dialog.input {
+                    focus(Action::Entry, extra);
+                    TextField::new(input).autofocus().show(
+                        ui,
+                        extra,
+                        Action::Entry,
+                        &dialog.title,
+                        nori_ui::Role::TextInput,
+                    );
+                }
+                for (row, choice) in dialog.choices.iter().enumerate() {
+                    let action = Action::Choice(row);
+                    let bounds = alert.response(panel, row + 1);
+                    if choice.enabled {
+                        focus(action, bounds);
+                    }
+                    let mut control = Button::new(&choice.label, action)
+                        .style(if choice.destructive() {
+                            ButtonStyle::ERROR
+                        } else if choice.primary {
+                            style.suggested
+                        } else {
+                            style.normal
+                        })
+                        .radius(style.response_radius)
+                        .disabled(!choice.enabled);
+                    if let Some(callback) = choice.callback() {
+                        control = control.on_click(move || callback());
+                    }
+                    if choice.is_selected(appearance) {
+                        ui.draw(
+                            control
+                                .selected(true)
+                                .leading(Icon::new("object-select-symbolic")),
+                            bounds,
+                        );
+                    } else {
+                        ui.draw(control, bounds);
+                    }
+                }
+                let close = alert.response(panel, 0);
+                if !pending {
+                    focus(Action::Dismiss, close);
+                }
+                ui.draw(
+                    Button::new(dismiss, Action::Dismiss)
+                        .disabled(pending)
+                        .style(style.normal)
+                        .radius(style.response_radius),
+                    close,
+                );
+            });
+            dialog.settings_bar_transform = ui.surface_transform();
+            dialog.settings_bar = super::settings::scroll_bar(
+                ui,
+                viewport,
+                alert.size.y,
+                &mut dialog.scroll,
+                &mut dialog.settings_slider,
+            );
+        });
 }
 
 pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
@@ -292,11 +246,9 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         left
     };
     dialog.settings_scroll_limit = (height - viewport.height()).max(0.);
-    dialog.settings_scroll = dialog
-        .settings_scroll
-        .clamp(0., dialog.settings_scroll_limit);
+    dialog.scroll.offset = dialog.scroll.offset.clamp(0., dialog.settings_scroll_limit);
     let area = Rect::from_min_size(
-        viewport.min - vec2(0., dialog.settings_scroll),
+        viewport.min - vec2(0., dialog.scroll.offset),
         vec2(viewport.width(), height),
     );
     ui.with_clip(viewport, |ui| {
@@ -318,7 +270,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
             vec2(panel.right(), viewport.bottom()),
         ),
         height,
-        dialog.settings_scroll,
+        &mut dialog.scroll,
         &mut dialog.settings_slider,
     );
     let bottom = panel.bottom() - if inline { 35. } else { 28. };

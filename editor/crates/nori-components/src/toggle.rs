@@ -79,8 +79,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
             self.action,
             self.label,
             state,
-            style.motion,
-            style.press_motion.unwrap_or(style.motion),
+            [
+                style.motion,
+                style.press_motion.unwrap_or(style.motion),
+                style.motion,
+            ],
         );
         let position = position.clamp(0., 1.);
         let press = press.clamp(0., 1.);

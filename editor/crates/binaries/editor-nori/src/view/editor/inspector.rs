@@ -215,22 +215,25 @@ pub(super) fn draw(
                         };
                         content.min.y = clip.draw(ui, full);
                     }
-                    if editor.inspection.is_none() {
-                        content.min.y += 4.;
-                    }
+
                     let focus = shrimply_editor_state::preview_focus::snapshot(
                         &editor.session.preview_focus,
                     );
-                    ui.with_vertical_scroll(content, |ui| {
-                        document(
-                            ui,
-                            ctx,
-                            doc,
-                            category,
-                            content,
-                            focus.as_ref().map(|f| f.card_key.as_str()),
-                        )
-                    });
+                    let viewport =
+                        Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
+                    let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
+                    nori_ui::ScrollView::new(viewport)
+                        .padding(padding)
+                        .show(ui, |ui, content| {
+                            document(
+                                ui,
+                                ctx,
+                                doc,
+                                category,
+                                content,
+                                focus.as_ref().map(|f| f.card_key.as_str()),
+                            )
+                        });
                 }
             }
         },
@@ -988,13 +991,18 @@ fn draw_value(
                 };
                 if control.lock {
                     let locked = !ctx.state.unlocked.contains(&control.path);
-                    let lock = Rect::from_xywh(field.left(), field.top(), BUTTON, BUTTON);
+                    let side = field.height().min(BUTTON);
+                    let lock = Rect::from_center_size(
+                        vec2(field.left() + side / 2., field.center().y),
+                        Vec2::splat(side),
+                    );
                     ui.draw(
                         Button::new("Lock proportions", Action::LockComponents(i))
                             .role(nori_ui::Role::CheckBox)
                             .selected(locked)
+                            .tooltip("Lock ratio")
                             .disabled(!editable)
-                            .style(ButtonStyle::SURFACE)
+                            .style(ButtonStyle::TEXT)
                             .child(Icon::new(if locked {
                                 "changes-prevent-symbolic"
                             } else {
@@ -1002,18 +1010,25 @@ fn draw_value(
                             })),
                         lock,
                     );
-                    field.min.x += BUTTON + 6.;
+                    field.min.x = lock.right() + 6.;
                 }
-                let width = field.width() / count as f32;
+                let width =
+                    ((field.width() - 6. * count.saturating_sub(1) as f32) / count as f32).max(0.);
                 for axis in 0..count {
                     let action = Action::Property(i, axis);
-                    let value = property::value(control, axis);
                     let prefix = control.prefixes.get(axis).map_or("", String::as_str);
                     use shrimply_components_core::number::{format_value, parse_fraction};
-                    let text = format_value(
-                        &property::config(control),
-                        parse_fraction(&value).expect("numeric presentation"),
-                    );
+                    let value = ctx
+                        .state
+                        .scrubbing
+                        .as_ref()
+                        .filter(|(index, _)| *index == i)
+                        .map(|(_, values)| values[axis])
+                        .unwrap_or_else(|| {
+                            parse_fraction(&property::value(control, axis))
+                                .expect("numeric presentation")
+                        });
+                    let text = format_value(&property::config(control), value);
                     let name = if kind.is_vector() {
                         format!(
                             "{} {}",
@@ -1032,7 +1047,7 @@ fn draw_value(
                         .filter(|edit| edit.action == action)
                         .map(|edit| &mut edit.field);
                     let slot = Rect::from_xywh(
-                        field.left() + width * axis as f32,
+                        field.left() + (width + 6.) * axis as f32,
                         field.top(),
                         width,
                         field.height(),
@@ -1042,7 +1057,7 @@ fn draw_value(
                         .disabled(!editable)
                         .draft(draft, action, &name);
                     let input = input.numeric(prefix, control.number.unit);
-                    ui.draw(input, slot.outset(vec2(-3., 0.)));
+                    ui.draw(input, slot);
                 }
             }
             _ => {

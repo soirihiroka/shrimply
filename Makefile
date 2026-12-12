@@ -244,11 +244,33 @@ endif
 nori-build nori-release: $(NORI_DEPS)
 	@$(NORI_ENV) $(CARGO) build --locked -p $(NORI_PACKAGE) $(if $(filter nori-release,$@),--release)
 
+ifeq ($(HOST_OS),Linux)
+# Match GNOME Shell's app id without replacing the installed editor or
+# registering the build tree as a handler for project documents.
+.PHONY: nori-dev-entry
+nori-dev-entry:
+	@dir="$(or $(XDG_DATA_HOME),$(HOME)/.local/share)/applications"; \
+	entry="$$dir/dev.shrimply.Shrimply.Nori.Devel.desktop"; \
+	mkdir -p "$$dir" && sed \
+		-e 's|^Name=.*|Name=Shrimply Nori (Development)|' \
+		-e 's|^Exec=.*|Exec=/usr/bin/env "LD_LIBRARY_PATH=$(FFMPEG_PREFIX)/lib" "$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)" %f|' \
+		-e 's|^TryExec=.*|TryExec=$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)|' \
+		-e 's|^Icon=.*|Icon=$(abspath $(APP_ICON))|' \
+		-e 's|^MimeType=.*|NoDisplay=true|' assets/dev.shrimply.Shrimply.Nori.desktop > "$$entry"
+dev-nori: nori-dev-entry
+endif
+
 dev-nori: nori-build
 	@echo Launching Shrimply Nori
 	@$(HOST_MEDIA_ENV) RUST_LOG="$(RUST_LOG)" "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)$(if $(filter Windows_NT,$(HOST_OS)),.exe)" $(ARGS)
 
 nori-dev: dev-nori
+
+# make nori-slice ARGS="search adwaita dark focus 232x34 target/search.png"
+SLICE ?= slice
+.PHONY: nori-slice
+nori-slice: prepare-winit
+	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
 
 nori-check: $(NORI_DEPS)
 	$(NORI_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --bins -- -D warnings

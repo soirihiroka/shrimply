@@ -32,16 +32,20 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
         );
         if self.draft.is_some() {
             ui.row_outline(bounds, 2., ui.theme.entry_style(false).focus);
+        } else {
+            ui.row_feedback(self.edit, self.title, bounds, self.disabled);
         }
         ui.draw(Label::new(self.title).subtitle(self.subtitle), label);
-        ui.draw(
-            EditableLabel::new(self.value, self.edit)
-                .input_label(self.title)
-                .disabled(self.disabled)
-                .draft(self.draft, self.edit, self.title)
-                .inline_end(),
-            value,
-        );
+        ui.with_activation_area(self.edit, bounds, |ui| {
+            ui.draw(
+                EditableLabel::new(self.value, self.edit)
+                    .input_label(self.title)
+                    .disabled(self.disabled)
+                    .draft(self.draft, self.edit, self.title)
+                    .inline_end(),
+                value,
+            )
+        });
         for ((action, label, enabled), (slot, icon)) in self
             .steps
             .into_iter()

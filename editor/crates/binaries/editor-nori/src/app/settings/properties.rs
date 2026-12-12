@@ -215,7 +215,7 @@ impl Dialog {
         self.search_results.clear();
         self.input = None;
         self.search_expanded = false;
-        self.settings_scroll = 0.;
+        self.scroll.offset = 0.;
         self.mount_properties();
     }
 
@@ -509,9 +509,7 @@ impl App {
                 self.ui.controls.focus(Some(Action::Field(0)));
             }
             Review => {
-                let parent = self.ui.dialog.take().expect("open project settings");
-                self.ui.modal_parents.push(parent);
-                self.ui.dialog = Some(
+                self.ui.push_modal(
                     Dialog::new(
                         shrimply_i18n::text(project_model::SETTINGS_TITLE),
                         vec![
@@ -532,27 +530,11 @@ impl App {
                 self.active_editor()?
                     .inspector
                     .apply_staged_project_settings()?;
-                self.pop_project_confirmation();
+                self.pop_modal();
             }
         }
         self.refresh_project_settings();
         Ok(())
-    }
-
-    pub(super) fn pop_project_confirmation(&mut self) -> bool {
-        if !self
-            .ui
-            .modal_parents
-            .last()
-            .and_then(Dialog::properties)
-            .is_some_and(Properties::is_project)
-        {
-            return false;
-        }
-        let closing = self.ui.dialog.take();
-        self.ui.dialog = self.ui.modal_parents.pop();
-        self.animate_closed_dialog(closing);
-        true
     }
 }
 

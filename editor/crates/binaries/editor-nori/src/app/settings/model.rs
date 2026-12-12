@@ -14,7 +14,7 @@ pub struct Category {
 pub struct Panel {
     pub category: Page,
     pub pages: Vec<Category>,
-    pub(super) properties: Option<Box<super::properties::Properties>>,
+    pub(in crate::app) properties: Option<Box<super::properties::Properties>>,
     pub fields: Vec<crate::app::TextField>,
     pub groups: Vec<Group>,
     pub server_config: bool,
@@ -30,6 +30,9 @@ pub struct Group {
 
 impl Panel {
     pub fn choices(&self) -> Vec<Choice> {
+        if self.pages.is_empty() {
+            return Vec::new();
+        }
         let mut choices = self
             .pages
             .iter()
@@ -228,7 +231,7 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
     };
     let mut panel = Panel {
         category,
-        pages,
+        pages: if server_config { Vec::new() } else { pages },
         fields: Vec::new(),
         properties: None,
         groups: Vec::new(),
@@ -300,7 +303,7 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
     dialog
 }
 
-fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Vec<Row> {
+pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Vec<Row> {
     let title = text(control, "label");
     let subtitle = text(control, "subtitle");
     let enabled = control["enabled"] != false;

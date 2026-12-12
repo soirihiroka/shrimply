@@ -1,5 +1,4 @@
 use super::MARGIN;
-use crate::window::HEADER;
 use ika::layout::flow::Justify;
 use nori_ui::layout::{Direction, Item, Stack, aligned_row, column, row};
 use panko::{Vec2, vec2};
@@ -30,7 +29,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(size: Vec2, leading_caption: bool) -> Self {
+    pub fn new(size: Vec2, leading_caption: bool, header_height: f32) -> Self {
         let split = SIDEBAR.resolve(Rect::from_min_size(Vec2::ZERO, size));
         let inset = (split.split.trailing.width() * 0.068).clamp(20.0, 38.0);
         let width = (split.split.trailing.width() - inset * 2.0).clamp(0.0, 600.0);
@@ -39,7 +38,7 @@ impl Layout {
             content,
             0.0,
             [
-                Item::fixed(vec2(width, HEADER)),
+                Item::fixed(vec2(width, header_height)),
                 Item::fixed(vec2(width, ACTION_SIZE)),
                 Item::fixed(vec2(width, MARGIN)),
                 Item::stretch(vec2(width, 0.0)),
@@ -60,7 +59,7 @@ impl Layout {
             [
                 Item::fixed(vec2(
                     split.split.leading.width(),
-                    if leading_caption { HEADER } else { 0.0 },
+                    if leading_caption { header_height } else { 0.0 },
                 )),
                 Item::stretch(vec2(split.split.leading.width(), 0.0)),
             ],

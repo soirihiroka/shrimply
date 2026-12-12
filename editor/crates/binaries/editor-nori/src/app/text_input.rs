@@ -252,7 +252,7 @@ impl App {
                 form.changed();
             } else if let Some(fonts) = &mut dialog.fonts {
                 fonts.search(dialog.input.as_ref().expect("font search").text());
-                dialog.settings_scroll = 0.;
+                dialog.scroll.offset = 0.;
                 self.ui.controls.focus(Some(Action::Entry));
             } else if dialog.picker.is_some() {
                 dialog.edit_color();

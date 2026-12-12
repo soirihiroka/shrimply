@@ -1,5 +1,8 @@
 //! Composable controls and layout for native Nori surfaces.
 
+mod alert;
+pub use alert::AlertDialog;
+pub use canvas::Paragraph;
 pub mod button;
 pub mod canvas;
 mod check_button;
@@ -22,6 +25,8 @@ pub use property_row::{PropertyLayout, PropertyRow};
 mod row_group;
 pub use row_group::RowGroup;
 pub mod scale;
+mod sheet;
+pub use sheet::{NavigationSlide, Sheet};
 mod spin_row;
 pub mod spinner;
 pub use spin_row::SpinRow;
@@ -36,11 +41,14 @@ pub mod toggle;
 mod toggle_group;
 pub use toggle_group::ToggleGroup;
 pub mod tree;
+mod window_header;
 pub use tree::Tree;
+pub use window_header::{Caption, WindowButtons, WindowHeader};
 
 pub use button::{Button, ButtonChild, ButtonColor, ButtonStyle, ButtonVariant};
 pub use composition::{
-    Component, Controls, Frame, Layer, LayerStats, Mount, Palette, Surface, Theme, View, icon,
+    Component, Controls, Frame, Layer, LayerStats, Mount, Palette, ScrollView, Surface, Theme,
+    View, icon,
 };
 pub use dropdown::{Dropdown, DropdownOption, DropdownState};
 pub use label::Label;

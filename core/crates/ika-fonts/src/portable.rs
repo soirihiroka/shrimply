@@ -22,6 +22,18 @@ pub fn ui_paragraph(
     style: &crate::typography::TextStyle,
     width: Option<f32>,
 ) -> Result<Paragraph, String> {
+    ui_text_block(text, style, width, None, false)
+}
+
+/// Shape one complete text block, keeping line breaks, direction and the
+/// optional fixed line spacing in the same layout used for painting.
+pub fn ui_text_block(
+    text: &str,
+    style: &crate::typography::TextStyle,
+    width: Option<f32>,
+    line_height: Option<f32>,
+    centered: bool,
+) -> Result<Paragraph, String> {
     use crate::typography::{FontStyle, FontWeight};
     use parley::StyleProperty;
     let font = crate::Font::from(&style.families);
@@ -41,7 +53,7 @@ pub fn ui_paragraph(
         FontStyle::Italic => parley::FontStyle::Italic,
         FontStyle::Oblique => parley::FontStyle::Oblique(None),
     };
-    layout(
+    let mut paragraph = layout(
         &font,
         text,
         LayoutOptions {
@@ -54,8 +66,18 @@ pub fn ui_paragraph(
             builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
             builder.push_default(StyleProperty::FontStyle(slant));
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
+            if let Some(height) = line_height {
+                builder.push_default(StyleProperty::LineHeight(parley::LineHeight::Absolute(
+                    height,
+                )));
+            }
         },
-    )
+    )?;
+    if centered {
+        paragraph.set_alignment(parley::Alignment::Center, Default::default());
+        paragraph.break_all_lines(width);
+    }
+    Ok(paragraph)
 }
 
 use crate::{ShapedText, TextSegment};

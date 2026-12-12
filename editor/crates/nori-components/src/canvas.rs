@@ -191,6 +191,41 @@ pub(crate) struct CachedText {
     ink: Rect,
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum TextFlow {
+    Ellipsize,
+    Wrap,
+    Block { line_height: u32, centered: bool },
+}
+
+/// A shaped block shared between measurement and paint. Lines retain the
+/// original paragraph's shaping and direction, including at soft breaks.
+pub struct Paragraph(Rc<CachedText>);
+
+impl Paragraph {
+    pub fn new(text: &str, font: FontId, width: f32, line_height: f32, centered: bool) -> Self {
+        Self(cached_layout(
+            text,
+            &font.resolve(),
+            Some(width.max(1.)),
+            TextFlow::Block {
+                line_height: line_height.to_bits(),
+                centered,
+            },
+        ))
+    }
+    pub fn extent(&self) -> f32 {
+        if self.0.paragraph.is_empty() || self.0.paragraph.text_len() == 0 {
+            0.
+        } else {
+            self.0.size.y
+        }
+    }
+    pub fn draw(&self, painter: &TimelinePainter<'_>, origin: Vec2, color: Color) {
+        painter.draw_text(origin, &self.0, color);
+    }
+}
+
 type TextKey = (
     String,
     u32,
@@ -198,7 +233,7 @@ type TextKey = (
     FontStyle,
     u32,
     Option<u32>,
-    bool,
+    TextFlow,
     Arc<str>,
 );
 type TextCache = LruCache<TextKey, Rc<CachedText>>;
@@ -309,6 +344,24 @@ pub(crate) fn text_layout_with_style(
     width: Option<f32>,
     wrap: bool,
 ) -> Rc<CachedText> {
+    cached_layout(
+        text,
+        font,
+        width,
+        if wrap {
+            TextFlow::Wrap
+        } else {
+            TextFlow::Ellipsize
+        },
+    )
+}
+
+fn cached_layout(
+    text: &str,
+    font: &TextStyle,
+    width: Option<f32>,
+    flow: TextFlow,
+) -> Rc<CachedText> {
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
     TEXT.with_borrow_mut(|(cached_epoch, cache, scratch)| {
@@ -327,24 +380,39 @@ pub(crate) fn text_layout_with_style(
             font.style,
             font.tracking.to_bits(),
             width.map(f32::to_bits),
-            wrap,
+            flow,
             font.families.native_names().clone(),
         );
         if let Some(layout) = cache.cache_get(&key) {
             *scratch = key.0;
             return layout.clone();
         }
-        let layout = Rc::new(prepare_text(text, font, width, wrap));
+        let layout = Rc::new(prepare_text(text, font, width, flow));
         cache.cache_set(key, layout.clone());
         layout
     })
 }
 
-fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, wrap: bool) -> CachedText {
+fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow) -> CachedText {
     let shape = |text: &str| portable::ui_layout(text, font).expect("shape Nori UI text");
-    let mut paragraph =
-        portable::ui_paragraph(text, font, width.filter(|_| wrap)).expect("shape Nori UI text");
-    if let Some(width) = width.filter(|width| !wrap && paragraph.full_width() > *width) {
+    let mut paragraph = match flow {
+        TextFlow::Block {
+            line_height,
+            centered,
+        } => portable::ui_text_block(
+            text,
+            font,
+            width,
+            Some(f32::from_bits(line_height)),
+            centered,
+        ),
+        TextFlow::Wrap => portable::ui_paragraph(text, font, width),
+        TextFlow::Ellipsize => portable::ui_layout(text, font),
+    }
+    .expect("shape Nori UI text");
+    if let Some(width) =
+        width.filter(|width| flow == TextFlow::Ellipsize && paragraph.full_width() > *width)
+    {
         let ellipsis = "…";
         let ellipsis_width = shape(ellipsis).full_width();
         let fit = (width - ellipsis_width).max(0.0);

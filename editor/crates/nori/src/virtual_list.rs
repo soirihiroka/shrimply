@@ -9,10 +9,11 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub struct VirtualList {
-    offset: f32,
+    pub offset: f32,
     pull: f32,
     behavior: ScrollBehavior,
     rebound: Transition,
+    release: Option<Instant>,
 }
 
 impl VirtualList {
@@ -41,20 +42,40 @@ impl VirtualList {
     }
 
     pub fn advance_overscroll(&mut self) -> bool {
-        self.rebound
-            .advance(Instant::now(), 0.0, self.behavior.rebound)
+        let now = Instant::now();
+        if let Some(release) = self.release {
+            if now < release {
+                return true;
+            }
+            self.end_gesture(true);
+        }
+        self.rebound.advance(now, 0.0, self.behavior.rebound)
+    }
+
+    /// GTK waits 50ms after the last detent before releasing the edge.
+    pub fn wheel(&mut self, delta: f32, max_offset: f32) {
+        let edge = self.behavior.overshoot_limit.is_some() && max_offset > 0.;
+        self.scroll(delta, max_offset, edge);
+        if self.pull != 0. {
+            self.release = Some(Instant::now() + std::time::Duration::from_millis(50));
+        }
     }
 
     pub fn scroll(&mut self, delta: f32, max_offset: f32, gesture: bool) {
         if !delta.is_finite() || !max_offset.is_finite() {
             return;
         }
+        self.release = None;
         let remaining = self.offset.clamp(0.0, max_offset.max(0.0)) + delta + self.pull;
         self.offset = remaining.clamp(0.0, max_offset.max(0.0));
         self.rebound = Transition::default();
         self.pull = if gesture {
-            let limit =
-                self.behavior.refresh_threshold.max(1.0) / self.behavior.pull_multiplier.max(0.01);
+            let limit = self
+                .behavior
+                .overshoot_limit
+                .unwrap_or(self.behavior.refresh_threshold)
+                .max(1.0)
+                / self.behavior.pull_multiplier.max(0.01);
             (remaining - self.offset).clamp(-limit, limit)
         } else {
             0.0
@@ -62,6 +83,7 @@ impl VirtualList {
     }
 
     pub fn end_gesture(&mut self, cancelled: bool) -> bool {
+        self.release = None;
         if self.pull == 0.0 {
             return false;
         }

@@ -165,6 +165,36 @@ impl crate::Theme for ResolvedTheme {
         })
     }
 
+    fn header_style(&self) -> crate::HeaderStyle {
+        self.style.header_style()
+    }
+    fn sheet_style(&self) -> crate::SheetStyle {
+        self.style.sheet_style()
+    }
+    fn alert_style(&self, short: bool) -> crate::AlertStyle {
+        crate::AlertStyle::new(self.style, self.palette(), short)
+    }
+
+    fn alert_motion(&self) -> crate::ModalStyle {
+        let mut style = self.modal_style();
+        if self.style == Style::LiquidGlass {
+            style.transition = crate::ModalTransition::ZoomIn(0.9);
+            style.motion = crate::math::SHEET;
+            style.exit = crate::ModalStyle::default().exit;
+        }
+        style
+    }
+
+    fn draw_button(&self, painter: &mut dyn crate::ButtonPainter, mut input: crate::ButtonInput) {
+        if self.style == Style::LiquidGlass
+            && input.radius == crate::Radius::Style
+            && input.style.variant != crate::ButtonVariant::Text
+        {
+            input.radius = crate::Radius::Full;
+        }
+        crate::button::themed_button(painter, input, self.palette(), self.button_appearance());
+    }
+
     fn modal_style(&self) -> crate::ModalStyle {
         self.style.modal_style()
     }
@@ -177,13 +207,15 @@ impl crate::Theme for ResolvedTheme {
             Style::Adwaita => {
                 // libadwaita's menu and popover stylesheet metrics.
                 style.radius = 15.0;
+                // widgets/_popovers.scss: y-offset, spread, blur, alpha.
+                style.shadows = &[(1., 1., 5., 0.09), (2., 3., 14., 0.05)];
                 style.row_radius = 9.0;
                 style.padding = 6.0;
                 style.border = Color::<f32>::BLACK.alpha_multiply(0.05);
                 style.row_height = 34.0;
                 style.gap = 12.0;
                 style.minimum_width = 120.0;
-                style.max_content_height = 400.0;
+                style.separator_height = 13.; // _menus.scss: 6px margin either side
                 style.placement = crate::DropdownPlacement::BelowCenter;
                 style.indicator = crate::DropdownIndicator::AfterLabel;
                 style.arrow_width = 24.0;
@@ -214,19 +246,20 @@ impl crate::Theme for ResolvedTheme {
                 style.exit = self.button_appearance.timing;
             }
             Style::LiquidGlass => {
-                style.radius = 12.;
+                style.radius = 14.;
+                style.shadows = &[(5., 0., 28., 0.18), (1., 0., 4., 0.08)];
                 style.motion.duration = std::time::Duration::ZERO;
                 style.opening_scale = 1.;
                 style.exit.duration = std::time::Duration::from_millis(95);
                 style.framed_trigger = false;
-                style.row_radius = 5.0;
+                style.row_radius = 8.0;
                 style.padding = 6.0;
                 style.surface = self.colors.view_bg;
                 style.border = self.colors.window_fg.alpha_multiply(0.15);
                 style.row_height = 24.0;
                 style.placement = crate::DropdownPlacement::OverSelected;
                 style.indicator = crate::DropdownIndicator::Leading;
-                style.minimum_width = 96.0;
+                style.minimum_width = 126.0;
             }
         }
         style
@@ -285,6 +318,14 @@ impl crate::Theme for ResolvedTheme {
             style.outline = Color::TRANSPARENT;
         }
         style
+    }
+
+    fn check_timing(&self, radio: bool, selected: bool) -> crate::Timing {
+        if radio && self.material.is_some() {
+            crate::math::radio_timing(selected)
+        } else {
+            self.button_appearance.timing
+        }
     }
 
     fn check_style(

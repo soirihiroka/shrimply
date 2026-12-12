@@ -29,8 +29,9 @@ impl Dialog {
             && let Some(bar) = self.settings_bar
         {
             let first = (range.end - bar.bounds.height() + 4.).min(range.start);
-            self.settings_scroll = self
-                .settings_scroll
+            self.scroll.offset = self
+                .scroll
+                .offset
                 .clamp(first, (range.start - 4.).max(first))
                 .clamp(0., self.settings_scroll_limit);
         }
@@ -235,7 +236,7 @@ impl App {
             dialog
                 .settings_slider
                 .drag_by(f64::from(position.y - origin), |value| {
-                    dialog.settings_scroll = value as f32
+                    dialog.scroll.offset = value as f32
                 });
             return;
         }
@@ -644,7 +645,7 @@ impl App {
                 && let Some(bar) = dialog.settings_bar
                 && dialog
                     .settings_slider
-                    .begin(bar, position, |value| dialog.settings_scroll = value as f32)
+                    .begin(bar, position, |value| dialog.scroll.offset = value as f32)
                     == nori::slider::Begin::Drag
             {
                 dialog.settings_drag_origin = Some(position.y);
@@ -810,7 +811,7 @@ impl App {
         if let Some(dialog) = &self.ui.dialog {
             if primary
                 && press
-                && self.appearance().style == Style::Adwaita
+                && self.appearance().style.sheet_style().drag_backdrop
                 && dialog
                     .modal_bounds
                     .is_some_and(|surface| !surface.contains(position))
@@ -990,15 +991,9 @@ impl App {
                             .inverse()
                             .transform_point2(position),
                     )
-                }) || dialog.choice_limit > 0
-                    && dialog.modal_bounds.is_some_and(|b| b.contains(position))
-                    || dialog
-                        .search_region
-                        .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position))
-                    || dialog.hidden_message_lines > 0
-                        && self.ui.nodes.iter().any(|(id, _, bounds)| {
-                            *id == "dialog.message" && bounds.contains(position)
-                        }),
+                }) || dialog
+                    .search_region
+                    .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position)),
             );
         }
         if let Screen::Launcher(launcher) = &self.screen {
@@ -1125,43 +1120,34 @@ impl App {
             }
             return;
         }
-        if let Some(dialog) = &mut self.ui.dialog {
+        if self.ui.dialog.is_some() {
+            let style = self.appearance().style;
+            let pulling =
+                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad_origin.is_some();
+            let dialog = self.ui.dialog.as_mut().unwrap();
             if let Some((bounds, maximum)) = dialog.search_region
                 && bounds.contains(position)
             {
                 dialog.search_scroll.scroll(-delta.y, maximum, false);
                 return;
             }
-            if dialog.panel.is_some()
-                || dialog.picker.is_some()
-                || dialog.fonts.is_some()
-                || dialog.about.is_some()
+            let inverse = dialog.settings_bar_transform.inverse();
+            if dialog
+                .settings_bar
+                .is_some_and(|bar| bar.bounds.contains(inverse.transform_point2(position)))
             {
-                let inverse = dialog.settings_bar_transform.inverse();
-                if dialog
-                    .settings_bar
-                    .is_some_and(|bar| bar.bounds.contains(inverse.transform_point2(position)))
-                {
-                    dialog.settings_scroll =
-                        (dialog.settings_scroll - delta.y).clamp(0.0, dialog.settings_scroll_limit);
+                let behavior = style.scroll_behavior();
+                dialog.scroll.set_scroll_behavior(behavior);
+                let limit = dialog.settings_scroll_limit;
+                if self.ui.auto_scroll.is_some() || limit <= 0. {
+                    dialog.scroll.scroll(-delta.y, limit, false);
+                } else if pulling {
+                    dialog
+                        .scroll
+                        .scroll(-delta.y, limit, behavior.overshoot_limit.is_some());
+                } else {
+                    dialog.scroll.wheel(-delta.y, limit);
                 }
-                return;
-            }
-            dialog.scroll_remainder -= delta.y;
-            let rows = (dialog.scroll_remainder / SCROLL_LINE).trunc() as isize;
-            dialog.scroll_remainder -= rows as f32 * SCROLL_LINE;
-            let scroll_rows = |offset: &mut usize, max: usize| {
-                *offset = offset.saturating_add_signed(rows).min(max)
-            };
-            let message = self
-                .ui
-                .nodes
-                .iter()
-                .any(|(id, _, bounds)| *id == "dialog.message" && bounds.contains(position));
-            if message || dialog.choices.is_empty() {
-                scroll_rows(&mut dialog.message_offset, dialog.hidden_message_lines);
-            } else {
-                scroll_rows(&mut dialog.offset, dialog.choice_limit);
             }
             return;
         }
@@ -1465,13 +1451,20 @@ impl App {
                 viewport,
             );
             launcher.projects.set_scroll_behavior(behavior);
-            launcher
-                .projects
-                .scroll(delta, max, gesture && !launcher.refreshing);
+            if !gesture && self.ui.auto_scroll.is_none() {
+                launcher.projects.wheel(delta, max);
+            } else {
+                launcher
+                    .projects
+                    .scroll(delta, max, gesture && !launcher.refreshing);
+            }
         }
     }
 
     fn end_pull(&mut self, cancelled: bool) {
+        if let Some(dialog) = self.ui.dialog.as_mut() {
+            dialog.scroll.end_gesture(true);
+        }
         if let Screen::Launcher(launcher) = &mut self.screen
             && launcher.projects.end_gesture(cancelled)
         {
@@ -1722,7 +1715,8 @@ impl App {
                 return;
             }
             let searching = dialog.input.is_some();
-            let find = self.primary()
+            let find = !panel.pages.is_empty()
+                && self.primary()
                 && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"));
             if find && searching {
                 self.ui.controls.focus(Some(Action::Entry));
@@ -1734,7 +1728,7 @@ impl App {
             if find
                 || searching
                     && key == Key::Named(NamedKey::Escape)
-                    && (self.appearance().style != Style::LiquidGlass
+                    && (!self.appearance().style.sheet_style().sidebar_search
                         || self.accepts_text()
                         || self
                             .ui
@@ -1829,6 +1823,22 @@ impl App {
             return;
         }
         if self.ui.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
+            if let Some(chord) = shortcut(&key, self.ui.modifiers, self.primary())
+                && let Some(command @ (Command::Shortcuts | Command::Preferences)) =
+                    shortcuts::resolve_in_focus(
+                        &self.preferences,
+                        Focus::Editor,
+                        settings::PLATFORM,
+                        chord,
+                    )
+            {
+                if matches!(command, Command::Shortcuts) {
+                    self.project_action(project_menu::Action::Shortcuts, event_loop);
+                } else {
+                    self.activate(Action::Settings, event_loop);
+                }
+                return;
+            }
             if key == Key::Named(NamedKey::F5) {
                 self.refresh_catalog();
                 return;
@@ -1892,8 +1902,7 @@ impl App {
             } else {
                 -1.
             };
-            dialog.settings_scroll = (dialog.settings_scroll
-                + bar.bounds.height() * direction * 0.9)
+            dialog.scroll.offset = (dialog.scroll.offset + bar.bounds.height() * direction * 0.9)
                 .clamp(0., dialog.settings_scroll_limit);
             return;
         }
@@ -1984,11 +1993,23 @@ impl App {
                 .focused()
                 .filter(|a| *a != Action::Entry)
                 .or_else(|| {
-                    self.ui
-                        .dialog
-                        .as_ref()
-                        .filter(|dialog| dialog.input.is_some() && !dialog.choices.is_empty())
-                        .map(|_| Action::Choice(0))
+                    self.ui.dialog.as_ref().and_then(|dialog| {
+                        if dialog.input.is_some() && !dialog.choices.is_empty() {
+                            Some(Action::Choice(0))
+                        } else if matches!(self.screen, Screen::Loading(_))
+                            && key == Key::Named(NamedKey::Enter)
+                        {
+                            Some(
+                                dialog
+                                    .choices
+                                    .iter()
+                                    .position(|choice| choice.primary && choice.enabled)
+                                    .map_or(Action::Dismiss, Action::Choice),
+                            )
+                        } else {
+                            None
+                        }
+                    })
                 })
         {
             self.activate_control(action, event_loop);
@@ -2139,6 +2160,10 @@ impl App {
         }
     }
     pub(super) fn reveal_control(&mut self, action: Action) {
+        if let Some(dialog) = &mut self.ui.dialog {
+            dialog.reveal_focus(Some(action));
+            return;
+        }
         let Some(target) = self
             .ui
             .controls
@@ -2221,6 +2246,11 @@ impl App {
     }
 
     fn dropdown_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        if matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::Escape))
+            && self.ui.dropdown.as_mut().is_some_and(dropdown::Popup::back)
+        {
+            return;
+        }
         if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Tab)) {
             self.close_dropdown();
             return;
@@ -2254,6 +2284,15 @@ impl App {
         }
         let count = popup.choices.len();
         let current = popup.state.highlighted.unwrap_or(0);
+        if *key == Key::Named(NamedKey::ArrowRight)
+            && matches!(
+                popup.choices[current].action,
+                ChoiceAction::Run(super::Command::Submenu(_))
+            )
+        {
+            self.activate(Action::DropdownOption(current), event_loop);
+            return;
+        }
         let enabled = |index: &usize| popup.choices[*index].enabled;
         let next = match key {
             Key::Named(NamedKey::ArrowDown) => {

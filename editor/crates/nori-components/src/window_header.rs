@@ -1,36 +1,90 @@
-use super::{Command, WindowButtons};
 use crate::{
-    app::Action,
-    view::{HEADER, Ui},
+    Button, ButtonStyle, Frame, Icon, Theme,
+    button::Radius,
+    canvas::{Rect, Stroke, StrokeKind},
 };
 use ika::layout::flow::Justify;
 use nori::adaptive::{Item, aligned_row, row};
-use nori_ui::canvas::{Stroke, StrokeKind};
-use nori_ui::{Button, ButtonStyle, Icon, button::Radius};
+use nori_theme::{CaptionStyle, HeaderStyle};
 use panko::{Color, Vec2, vec2};
-use shrimply_components_nori::{Rect, theme::Style};
+use std::hash::Hash;
 
-pub struct Header<'a> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Caption {
+    Close,
+    Minimize,
+    Maximize,
+}
+
+#[derive(Default)]
+pub struct WindowButtons {
+    pub leading: Vec<Caption>,
+    pub trailing: Vec<Caption>,
+}
+
+impl WindowButtons {
+    pub fn from_layout(layout: &str) -> Self {
+        let (leading, trailing) = layout.split_once(':').unwrap_or((layout, ""));
+        let mut seen = Vec::new();
+        let mut buttons = |list: &str| {
+            list.split(',')
+                .filter_map(|token| match token.trim() {
+                    "close" => Some(Caption::Close),
+                    "minimize" => Some(Caption::Minimize),
+                    "maximize" => Some(Caption::Maximize),
+                    _ => None,
+                })
+                .filter(|action| {
+                    if seen.contains(action) {
+                        return false;
+                    }
+                    seen.push(*action);
+                    true
+                })
+                .collect()
+        };
+        Self {
+            leading: buttons(leading),
+            trailing: buttons(trailing),
+        }
+    }
+}
+
+impl WindowButtons {
+    pub fn for_header(&self, style: HeaderStyle) -> &WindowButtons {
+        use std::sync::LazyLock;
+        static FLUENT: LazyLock<WindowButtons> =
+            LazyLock::new(|| WindowButtons::from_layout(":minimize,maximize,close"));
+        static MAC: LazyLock<WindowButtons> =
+            LazyLock::new(|| WindowButtons::from_layout("close,minimize,maximize:"));
+        match style.caption {
+            CaptionStyle::Windows => &FLUENT,
+            CaptionStyle::TrafficLights => &MAC,
+            _ => self,
+        }
+    }
+}
+pub struct WindowHeader<'a> {
     size: Vec2,
     buttons: Option<&'a WindowButtons>,
-    style: Style,
+    style: HeaderStyle,
     regions: [Rect; 3],
 }
 
-impl<'a> Header<'a> {
+impl<'a> WindowHeader<'a> {
     pub fn new(
         size: Vec2,
         buttons: &'a WindowButtons,
-        style: Style,
+        style: HeaderStyle,
         native_inset: Option<f32>,
     ) -> Self {
-        let (width, gap, inset) = Self::metrics(style);
-        let bounds = Rect::from_min_size(Vec2::ZERO, Vec2::new(size.x, HEADER))
+        let (width, gap, inset) = (style.button_size.x, style.gap, style.inset);
+        let bounds = Rect::from_min_size(Vec2::ZERO, Vec2::new(size.x, style.height))
             .outset(Vec2::new(-inset, 0.0));
         let group = |count: usize| {
             Item::fixed(Vec2::new(
                 count as f32 * width + count.saturating_sub(1) as f32 * gap,
-                HEADER,
+                style.height,
             ))
         };
         let regions = row(
@@ -39,9 +93,9 @@ impl<'a> Header<'a> {
             [
                 native_inset.map_or_else(
                     || group(buttons.leading.len()),
-                    |width| Item::fixed(Vec2::new((width - inset).max(0.0), HEADER)),
+                    |width| Item::fixed(Vec2::new((width - inset).max(0.0), style.height)),
                 ),
-                Item::stretch(Vec2::new(0.0, HEADER)),
+                Item::stretch(Vec2::new(0.0, style.height)),
                 group(if native_inset.is_some() {
                     0
                 } else {
@@ -87,43 +141,35 @@ impl<'a> Header<'a> {
         )[1]
     }
 
-    fn metrics(style: Style) -> (f32, f32, f32) {
-        match style {
-            Style::Adwaita => (24.0, 3.0, 10.0),
-            Style::Fluent => (46.0, 0.0, 0.0),
-            Style::MaterialExpressive => (30.0, 6.0, 10.0),
-            Style::LiquidGlass => (24.0, 0.0, 12.0),
-        }
-    }
-
-    pub fn draw(&self, ui: &mut Ui<'_>, maximized: bool) {
+    pub fn draw<A: Copy + Eq + Hash, T: Theme>(
+        &self,
+        ui: &mut Frame<'_, A, T>,
+        maximized: bool,
+        map: impl Fn(Caption) -> A,
+    ) {
         let Some(buttons) = self.buttons else {
             return;
         };
-        let (button_width, gap, _) = Self::metrics(self.style);
-        let height = if self.style == Style::Fluent {
-            HEADER
-        } else {
-            button_width
-        };
         let [left, _, right] = self.regions;
         for (actions, region) in [(&buttons.leading, left), (&buttons.trailing, right)] {
-            let item = Item::fixed(Vec2::new(button_width, height));
+            let item = Item::fixed(self.style.button_size);
             let mut items = ui.scratch.vec();
             items.resize(actions.len(), item);
-            let slots = aligned_row(region, gap, Justify::Start, &items);
+            let slots = aligned_row(region, self.style.gap, Justify::Start, &items);
             for (&action, bounds) in actions.iter().zip(slots) {
                 let (label, name) = match action {
-                    Command::Minimize => ("Minimize", "window-minimize-symbolic"),
-                    Command::Maximize if maximized => ("Restore", "window-restore-symbolic"),
-                    Command::Maximize => ("Maximize", "window-maximize-symbolic"),
-                    Command::Close => ("Close", "window-close-symbolic"),
+                    Caption::Minimize => ("Minimize", "window-minimize-symbolic"),
+                    Caption::Maximize if maximized => ("Restore", "window-restore-symbolic"),
+                    Caption::Maximize => ("Maximize", "window-maximize-symbolic"),
+                    Caption::Close => ("Close", "window-close-symbolic"),
                 };
-                let button = Button::new(label, Action::Window(action));
-                match self.style {
-                    Style::Fluent => {
-                        let button = button.style(ButtonStyle::TEXT).radius(Radius::Fixed(0.));
-                        let button = if action == Command::Close {
+                let id = map(action);
+                match self.style.caption {
+                    CaptionStyle::Windows => {
+                        let button = Button::new(label, id)
+                            .style(ButtonStyle::TEXT)
+                            .radius(Radius::Fixed(0.));
+                        let button = if action == Caption::Close {
                             button.hover_style(ButtonStyle::ERROR)
                         } else {
                             button
@@ -140,11 +186,11 @@ impl<'a> Header<'a> {
                                 )
                             };
                             match action {
-                                Command::Minimize => painter.line_segment(
+                                Caption::Minimize => painter.line_segment(
                                     [center + vec2(-5., 0.5), center + vec2(5., 0.5)],
                                     pen,
                                 ),
-                                Command::Maximize if maximized => {
+                                Caption::Maximize if maximized => {
                                     square(vec2(-1., 1.), 8.);
                                     let p = |x, y| center + vec2(x, y);
                                     painter.line_segments(
@@ -161,8 +207,8 @@ impl<'a> Header<'a> {
                                         pen,
                                     );
                                 }
-                                Command::Maximize => square(Vec2::ZERO, 10.),
-                                Command::Close => painter.line_segments(
+                                Caption::Maximize => square(Vec2::ZERO, 10.),
+                                Caption::Close => painter.line_segments(
                                     &[
                                         bounds.center() - Vec2::splat(5.),
                                         center + Vec2::splat(5.),
@@ -174,17 +220,14 @@ impl<'a> Header<'a> {
                             }
                         });
                     }
-                    Style::LiquidGlass => {
+                    CaptionStyle::TrafficLights => {
                         let show = ui.pointer.position.is_some_and(|p| region.contains(p));
-                        traffic_button(ui, label, Action::Window(action), action, bounds, show);
+                        traffic_button(ui, label, id, action, bounds, show);
                     }
-                    Style::Adwaita | Style::MaterialExpressive => {
-                        let button = button.style(ButtonStyle::SURFACE);
-                        let button = if self.style == Style::Adwaita {
-                            button.radius(Radius::Full)
-                        } else {
-                            button
-                        };
+                    CaptionStyle::Symbolic(radius) => {
+                        let button = Button::new(label, id)
+                            .style(ButtonStyle::SURFACE)
+                            .radius(radius);
                         ui.draw(button.child(Icon::new(name)), bounds);
                     }
                 }
@@ -193,29 +236,29 @@ impl<'a> Header<'a> {
     }
 }
 
-fn traffic_button(
-    ui: &mut Ui<'_>,
+fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
+    ui: &mut Frame<'_, A, T>,
     label: &str,
-    id: Action,
-    action: Command,
+    id: A,
+    action: Caption,
     bounds: Rect,
     show: bool,
 ) {
     let active = ui.controls.window_active || show;
     let state = ui.control_state(id, bounds, false, false);
-    ui.register_control(id, label, bounds, state, nori_ui::Role::Button);
+    ui.register_control(id, label, bounds, state, crate::Role::Button);
     let (_, press, hover) = ui.control_motion(
         id,
         label,
         state,
-        nori_ui::Theme::button_appearance(&ui.theme).spatial_timing,
+        ui.theme.button_appearance().spatial_timing,
     );
     let scale = 1. + 0.20 * hover - 0.10 * press;
     let painter = &ui.painter;
     let rgb = match action {
-        Command::Close => 0xff5f57,
-        Command::Minimize => 0xfebc2e,
-        Command::Maximize => 0x28c840,
+        Caption::Close => 0xff5f57,
+        Caption::Minimize => 0xfebc2e,
+        Caption::Maximize => 0x28c840,
     };
     let color = if active {
         Color::from(Color::from_rgb_u32(rgb))
@@ -228,12 +271,12 @@ fn traffic_button(
         let p = |x, y| center + vec2(x, y) * scale;
         let pen = Stroke::new(1.4, Color::<f32>::BLACK.alpha_multiply(0.65));
         match action {
-            Command::Close => painter.line_segments(
+            Caption::Close => painter.line_segments(
                 &[p(-2.6, -2.6), p(2.6, 2.6), p(-2.6, 2.6), p(2.6, -2.6)],
                 pen,
             ),
-            Command::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),
-            Command::Maximize => {
+            Caption::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),
+            Caption::Maximize => {
                 for sign in [-1., 1.] {
                     let edge = 3. * sign;
                     painter.convex_polygon(

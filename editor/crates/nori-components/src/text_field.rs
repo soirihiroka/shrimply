@@ -16,6 +16,7 @@ pub struct TextField<'a> {
     font: FontId,
     alignment: f32,
     trailing: f32,
+    leading: f32,
     inline: bool,
     background: Option<Color>,
     foreground: Option<Color>,
@@ -36,6 +37,7 @@ impl<'a> TextField<'a> {
             font: FontId::body(),
             alignment: 0.,
             trailing: 0.,
+            leading: 0.,
         }
     }
 
@@ -116,6 +118,73 @@ impl<'a> TextField<'a> {
         }
     }
 
+    /// Preference entry row. Keep the floating label and focus border out
+    /// of the editable text and expose the entire row as one input.
+    pub fn show_row<A: Copy + Eq + std::hash::Hash, T: Theme>(
+        mut self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        action: A,
+        label: &'a str,
+        disabled: bool,
+    ) {
+        let focused = !disabled
+            && (frame.controls.focused() == Some(action)
+                || (self.autofocus && self.entry.geometry.is_none()));
+        let role = if self.entry.is_password() {
+            crate::Role::PasswordInput
+        } else {
+            crate::Role::TextInput
+        };
+        self.inline = true;
+        let mut area = bounds.outset(vec2(-4., 0.));
+        // AdwEntryRow interpolates the empty state over 150 ms.
+        let (raised, focus, _) = frame.control_motion(
+            action,
+            label,
+            nori_theme::ButtonState {
+                selected: focused || !self.entry.text().is_empty(),
+                pressed: focused,
+                ..Default::default()
+            },
+            nori_theme::Timing {
+                duration: std::time::Duration::from_millis(150),
+                easing: nori::animation::ease_out_cubic,
+            },
+        );
+        let mut title = Self::content_bounds(area);
+        let center = title.center().y;
+        let y = center + (title.top() + 13.5 - center) * raised;
+        title.min.y = y - 10.;
+        title.max.y = y + 10.;
+        let normal = self.font.resolve().size;
+        let size = normal + (FontId::supporting().resolve().size - normal) * raised;
+        let color = if focused {
+            frame.colors().primary
+        } else {
+            frame.colors().foreground.alpha_multiply(0.65)
+        };
+        frame
+            .painter
+            .system_text_ellipsized(title, label, FontId::proportional(size), color);
+        area.min.y += 22. * raised;
+        area.max.y -= 5. * raised;
+        if focus > 0. {
+            frame.row_outline(
+                bounds,
+                2.,
+                frame.theme.entry_style(false).focus.alpha_multiply(focus),
+            );
+        }
+        if disabled {
+            frame.draw(self, area);
+        } else {
+            frame.with_activation_area(action, bounds, |ui| {
+                self.show(ui, area, action, label, role)
+            });
+        }
+    }
+
     /// Register one target for keyboard, pointer, IME and accessibility.
     pub fn show<A: Copy + Eq + std::hash::Hash, T: Theme>(
         mut self,
@@ -171,6 +240,7 @@ impl<'a> TextField<'a> {
         if self.entry.is_multiline() {
             content = content.outset(vec2(0., -8_f32.min(bounds.height() * 0.5)));
         }
+        content.min.x += self.leading;
         content.max.x = (content.max.x - self.trailing).max(content.min.x);
         let Some(_) = self.start_icon else {
             return [Rect::default(), content];
@@ -194,22 +264,14 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
             (bounds, 0.)
         } else {
             if !self.inline {
-                use ika::draw::Corners;
-                use nori_theme::Shape;
-                let short = bounds.size().min_element();
-                let corners = match style.shape {
-                    Shape::Rounded(radius) => Corners::Round(radius.min(short * 0.5)),
-                    Shape::Continuous(radius) => Corners::smooth(radius, short),
-                    Shape::Capsule => Corners::Round(short * 0.5),
-                };
-                let canvas = frame.painter.canvas();
-                let rect = crate::canvas::ika_rect(bounds);
-                canvas.rect(rect, corners, self.background.unwrap_or(style.background));
-                if self.focused {
-                    canvas.border(rect, corners, 2., style.focus);
-                } else if !style.border.is_transparent() {
-                    canvas.border(rect, corners, 1., style.border);
-                }
+                paint_entry(
+                    frame,
+                    bounds,
+                    style,
+                    self.background.unwrap_or(style.background),
+                    self.focused,
+                    1.,
+                );
             }
             let [symbol, text] = self.slots(bounds, style.icon_gap);
             if let Some(icon) = self.start_icon {
@@ -239,6 +301,37 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
                 selection_fg: palette.on_primary,
             },
         );
+    }
+}
+
+fn paint_entry<A: Copy + Eq + std::hash::Hash, T: Theme>(
+    frame: &Frame<'_, A, T>,
+    bounds: Rect,
+    style: nori_theme::EntryStyle,
+    background: Color,
+    focused: bool,
+    amount: f32,
+) {
+    use ika::draw::Corners;
+    use nori_theme::Shape;
+    let short = bounds.size().min_element();
+    let corners = match style.shape {
+        Shape::Rounded(radius) => Corners::Round(radius.min(short * 0.5)),
+        Shape::Continuous(radius) => Corners::smooth(radius, short),
+        Shape::Capsule => Corners::Round(short * 0.5),
+    };
+    let canvas = frame.painter.canvas();
+    let rect = crate::canvas::ika_rect(bounds);
+    canvas.rect(rect, corners, background.alpha_multiply(amount));
+    if focused {
+        canvas.border(
+            rect,
+            corners,
+            2. * amount,
+            style.focus.alpha_multiply(amount),
+        );
+    } else if !style.border.is_transparent() {
+        canvas.border(rect, corners, 1., style.border.alpha_multiply(amount));
     }
 }
 
@@ -284,6 +377,7 @@ impl<'a, A> EditableLabel<'a, A> {
     /// Keep units outside the editable string and the IME composition range.
     pub fn numeric(mut self, prefix: &'a str, unit: &'a str) -> Self {
         self.number = Some((prefix, unit));
+        self.alignment = 1.;
         self.font = FontId::body().semibold();
         self
     }
@@ -307,58 +401,108 @@ impl<'a, A> EditableLabel<'a, A> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        let mut text = TextField::content_bounds(bounds);
+        let mut leading = 0.;
+        let mut trailing = 0.;
+        if !self.inline {
+            let edit = self
+                .draft
+                .as_ref()
+                .filter(|_| !self.disabled)
+                .map(|(_, action, _)| *action);
+            let amount = frame.edit_transition(self.action, edit);
+            if amount > 0. {
+                let style = frame.theme.entry_style(false);
+                let focused = self.draft.as_ref().is_none_or(|(draft, action, _)| {
+                    draft.geometry.is_none() || frame.controls.focused() == Some(*action)
+                });
+                paint_entry(frame, bounds, style, style.background, focused, amount);
+            }
+        }
+        if let Some((prefix, unit)) = self.number {
+            // Reserve affixes independently of the value. Only the digits can
+            // scroll, participate in selection or move the IME candidate box.
+            let min_digits = self.font.width("0").ceil() + 1.;
+            let suffix = self.font.width(unit).ceil() + 4.;
+            if !unit.is_empty() && suffix + min_digits <= text.width() {
+                trailing = suffix;
+                text.max.x -= suffix;
+            }
+            let start = self.font.width(prefix).ceil() + 4.;
+            if !prefix.is_empty() && start + min_digits <= text.width() {
+                leading = start;
+                text.min.x += start;
+            }
+        }
         if let Some((draft, action, label)) = self.draft
             && !self.disabled
         {
             let mut field = TextField::new(draft).autofocus().font(self.font);
-            field.inline = self.inline;
+            field.inline = true;
+            field.leading = leading;
+            field.trailing = trailing;
             field.alignment = self.alignment;
             field.show(frame, bounds, action, label, crate::Role::TextInput);
         } else {
-            crate::Button::new(self.input_label.unwrap_or(self.value), self.action)
-                .role(if self.input_label.is_some() {
-                    crate::Role::TextInput
-                } else {
-                    crate::Role::Button
-                })
-                .disabled(self.disabled)
-                .style(if self.number.is_some() {
-                    crate::ButtonStyle::SURFACE
-                } else {
-                    crate::ButtonStyle::TEXT
-                })
-                .draw_with(frame, bounds, |painter, _, color| {
-                    let mut text = TextField::content_bounds(bounds);
-                    if let Some((prefix, unit)) = self.number {
-                        let dim = color.alpha_multiply(0.55);
-                        let space = (text.width() - self.font.width(self.value)).max(0.);
-                        let suffix = self.font.width(unit).ceil() + 4.;
-                        if !unit.is_empty() && suffix <= space {
-                            let x = text.right() - suffix;
-                            painter.system_text_ellipsized(
-                                Rect::from_xywh(x + 4., text.top(), suffix - 4., text.height()),
-                                unit,
-                                self.font,
-                                dim,
-                            );
-                            text.max.x = x;
-                        }
-                        let x =
-                            (text.right() - self.font.width(self.value).ceil()).max(text.left());
-                        if !prefix.is_empty() && self.font.width(prefix) + 4. <= x - text.left() {
-                            painter.system_text_ellipsized(text, prefix, self.font, dim);
-                        }
-                        text.min.x = x;
-                    } else if self.alignment > 0. {
-                        text.min.x += (text.width() - self.font.width(self.value) - 1.).max(0.)
-                            * self.alignment;
-                    }
-                    painter.system_text_ellipsized(text, self.value, self.font, color);
-                });
+            let label = self.input_label.unwrap_or(self.value);
+            let role = if self.input_label.is_some() {
+                crate::Role::TextInput
+            } else {
+                crate::Role::Button
+            };
+            if self.alignment > 0. {
+                text.min.x +=
+                    (text.width() - self.font.width(self.value) - 1.).max(0.) * self.alignment;
+            }
+            if self.inline {
+                let state = frame.control_state(self.action, bounds, false, self.disabled);
+                frame.register_control(self.action, label, bounds, state, role);
+                let color =
+                    frame
+                        .colors()
+                        .foreground
+                        .alpha_multiply(if self.disabled { 0.5 } else { 1. });
+                frame
+                    .painter
+                    .system_text_ellipsized(text, self.value, self.font, color);
+            } else {
+                crate::Button::new(label, self.action)
+                    .role(role)
+                    .disabled(self.disabled)
+                    .style(if self.number.is_some() {
+                        crate::ButtonStyle::SURFACE
+                    } else {
+                        crate::ButtonStyle::TEXT
+                    })
+                    .draw_with(frame, bounds, |painter, _, color| {
+                        painter.system_text_ellipsized(text, self.value, self.font, color);
+                    });
+            }
             if self.input_label.is_some()
                 && let Some(target) = frame.last_target(self.action)
             {
                 target.value = Some(self.value.into());
+            }
+        }
+        if let Some((prefix, unit)) = self.number {
+            let dim =
+                frame
+                    .colors()
+                    .foreground
+                    .alpha_multiply(if self.disabled { 0.275 } else { 0.55 });
+            let area = TextField::content_bounds(bounds);
+            for (label, left, space) in [
+                (prefix, area.left(), leading),
+                (unit, area.right() - trailing + 4., trailing),
+            ] {
+                if space > 4. {
+                    frame.painter.system_text_ellipsized(
+                        Rect::from_xywh(left, area.top(), space - 4., area.height()),
+                        label,
+                        self.font,
+                        dim,
+                    );
+                }
             }
         }
     }

@@ -25,6 +25,39 @@ use std::{
     rc::{Rc, Weak},
 };
 
+/// The viewport clips ink and input. Padding belongs to the moving
+/// content, so shadows can occupy the gutters and focus can reveal a row
+/// all the way to the viewport edge.
+#[derive(Clone, Copy)]
+pub struct ScrollView {
+    viewport: Rect,
+    pub content: Rect,
+}
+
+impl ScrollView {
+    pub fn new(viewport: Rect) -> Self {
+        Self {
+            viewport,
+            content: viewport,
+        }
+    }
+
+    pub fn padding(mut self, inset: Vec2) -> Self {
+        self.content = self
+            .viewport
+            .outset(-inset.clamp(Vec2::ZERO, self.viewport.size().max(Vec2::ZERO) * 0.5));
+        self
+    }
+
+    pub fn show<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) {
+        ui.with_vertical_scroll(self.viewport, |ui| draw(ui, self.content));
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct LayerStats {
     pub recorded: usize,
@@ -61,6 +94,7 @@ impl ButtonAnimation {
 pub struct Controls<A> {
     mount: Option<Mount>,
     buttons: HashMap<(usize, A), ButtonAnimation>,
+    edits: HashMap<(usize, A), (A, Transition)>,
     motions: HashMap<(usize, A), (String, [Transition; 3])>,
     hit_targets: Targets<A>,
     window_handle: Option<Rect>,
@@ -92,6 +126,7 @@ impl<A> Default for Controls<A> {
         Self {
             mount: None,
             buttons: HashMap::new(),
+            edits: HashMap::new(),
             motions: HashMap::new(),
             hit_targets: Targets::default(),
             window_handle: None,
@@ -266,6 +301,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         };
         self.buttons.retain(|key, _| mounted(key));
         self.motions.retain(|key, _| mounted(key));
+        self.edits
+            .retain(|&(depth, _), (owner, _)| mounted(&(depth, *owner)));
     }
 
     pub fn hit(&self, position: Vec2) -> Option<A> {
@@ -665,6 +702,32 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
     }
 
+    /// Edit and display can use different input targets, but keep one
+    /// transition under the stable identity of the display component.
+    pub(crate) fn edit_transition(&mut self, action: A, field: Option<A>) -> f32 {
+        let key = (self.controls.depth, action);
+        let edits = &mut self.controls.edits;
+        let (owner, transition) = if let Some(field) = field {
+            edits.entry(key).or_insert((field, Transition::default()))
+        } else if let Some(edit) = edits.get_mut(&key) {
+            edit
+        } else {
+            return 0.;
+        };
+        *owner = field.unwrap_or(action);
+        let running = transition.advance(
+            Instant::now(),
+            f64::from(field.is_some()),
+            self.theme.button_appearance().timing,
+        );
+        self.controls.animating |= running;
+        let amount = transition.value().clamp(0., 1.) as f32;
+        if !running && field.is_none() {
+            edits.remove(&key);
+        }
+        amount
+    }
+
     /// Retarget selection, press and hover amounts without changing hit geometry.
     pub fn control_motion(
         &mut self,
@@ -673,7 +736,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         state: ButtonState,
         motion: Timing,
     ) -> (f32, f32, f32) {
-        self.control_transitions(action, label, state, motion, motion)
+        self.control_transitions(action, label, state, [motion; 3])
     }
 
     pub(crate) fn control_transitions(
@@ -681,8 +744,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         action: A,
         label: &str,
         state: ButtonState,
-        motion: Timing,
-        press_motion: Timing,
+        [motion, press_motion, hover_motion]: [Timing; 3],
     ) -> (f32, f32, f32) {
         let value = f64::from(u8::from(state.selected));
         let initial = || {
@@ -706,7 +768,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.controls.animating |= position.advance(now, value, motion);
         self.controls.animating |=
             press.advance(now, f64::from(u8::from(state.pressed)), press_motion);
-        self.controls.animating |= hover.advance(now, f64::from(u8::from(state.hovered)), motion);
+        self.controls.animating |=
+            hover.advance(now, f64::from(u8::from(state.hovered)), hover_motion);
         (
             position.value() as f32,
             press.value() as f32,
@@ -849,6 +912,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         } else {
             self.painter.rect_filled(bounds, radius, fill);
         }
+    }
+
+    /// A GtkPaned separator overlays the trailing pane. Keep its one-pixel
+    /// stroke independent of the expanded drag target and fixed navigation.
+    pub fn resize_handle(&self, split: &nori::split::Split, active: bool) -> Rect {
+        let mut bounds = split.divider;
+        match split.axis {
+            nori::split::Axis::Horizontal => bounds.max.x += 1.,
+            nori::split::Axis::Vertical => bounds.max.y += 1.,
+        }
+        self.divider(bounds, active);
+        split.hit_bounds()
     }
 
     pub fn divider(&self, bounds: Rect, active: bool) {

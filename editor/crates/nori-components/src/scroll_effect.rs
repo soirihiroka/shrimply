@@ -8,6 +8,57 @@ use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect, ScrollEffectPaint
 use panko::{Affine2, Color, Vec2};
 use std::sync::LazyLock;
 
+pub use nori_theme::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
+
+#[derive(Clone, Copy)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// GTK snapshots each overshoot node in a strip the size of the
+/// unclamped adjustment. Both Adwaita gradients fit inside that strip.
+pub fn draw_overshoot(
+    canvas: &ika::gpu::canvas::Canvas,
+    viewport: Rect,
+    edge: Edge,
+    distance: f64,
+    color: Color,
+) {
+    let distance = distance.min(OVERSHOOT_MAX_DISTANCE).trunc() as f32;
+    if viewport.width() <= 0. || viewport.height() <= 0. || distance < 1. {
+        return;
+    }
+    let size = viewport.size();
+    let (normal, tangent) = match edge {
+        Edge::Left => (Vec2::X, Vec2::Y),
+        Edge::Right => (-Vec2::X, Vec2::Y),
+        Edge::Top => (Vec2::Y, Vec2::X),
+        Edge::Bottom => (-Vec2::Y, Vec2::X),
+    };
+    let center = viewport.center() - normal * size * 0.5;
+    let depth = distance * 0.5;
+    let radius = tangent * size * 0.5 + normal.abs() * depth;
+    let extent = tangent * size + normal.abs() * depth;
+    let strip = Rect::from_center_size(center + normal * depth * 0.5, extent);
+    canvas.material(
+        ika_rect(strip),
+        ika::draw::Corners::Round(0.),
+        ika::gpu::scene::Material {
+            wgsl: include_str!("overshoot.wgsl"),
+            inputs: [
+                [center.x, center.y, radius.x, radius.y],
+                color.to_array(),
+                [tangent.x, tangent.y, normal.x, normal.y],
+                [0.; 4],
+            ],
+            backdrop: None,
+        },
+    );
+}
+
 #[must_use]
 pub struct ScrollViewEffects(ScrollEffect);
 
@@ -35,40 +86,18 @@ struct IkaEffects<'a, 'b> {
 
 impl ScrollEffectPainter for IkaEffects<'_, '_> {
     fn edge(&mut self, distance: f32, color: Color) {
-        // The libadwaita overshoot layers use narrow and wide radial gradients.
-        use ika::draw::{self, Corners, FillRule};
-        use ika::gpu::scene::{Brush, Spread};
-        let top = distance > 0.0;
-        let edge = if top {
-            self.bounds.top()
+        let edge = if distance > 0. {
+            Edge::Top
         } else {
-            self.bounds.bottom()
+            Edge::Bottom
         };
-        let center = vec2(self.bounds.center().x, edge);
-        let strength = (distance.abs() / 64.0).clamp(0.0, 1.0);
-        for (fraction, opacity, stop) in [(0.03, 0.12, 0.85), (0.50, 0.05, 0.0)] {
-            let height = self.bounds.height() * fraction;
-            let radius = vec2(self.bounds.width() * 0.5, height);
-            if radius.min_element() <= 0.0 {
-                continue;
-            }
-            let y = if top { edge } else { edge - height };
-            let bounds = Rect::from_xywh(self.bounds.left(), y, self.bounds.width(), height);
-            let [r, g, b, a] = color.alpha_multiply(opacity * strength.sqrt()).to_array();
-            let inverse = Affine2::from_scale(radius.recip()) * Affine2::from_translation(-center);
-            let brush = Brush::radial(
-                vec![[r, g, b, a, stop], [r, g, b, 0.0, 1.0]],
-                inverse,
-                Vec2::ZERO,
-                Spread::Pad,
-            );
-            self.painter.canvas().fill_brush(
-                &draw::box_path(ika_rect(bounds), Corners::Round(0.0)),
-                brush,
-                FillRule::NonZero,
-                None,
-            );
-        }
+        draw_overshoot(
+            self.painter.canvas(),
+            self.bounds,
+            edge,
+            f64::from(distance.abs()),
+            color,
+        );
     }
 
     fn indicator(&mut self, visual: RefreshIndicator) {

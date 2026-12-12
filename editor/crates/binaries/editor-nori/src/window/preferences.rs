@@ -1,48 +1,13 @@
-use super::Command;
 use crate::app::Event;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use ika::fonts::typography::SubpixelOrder;
+use nori_ui::WindowButtons;
 use panko::Color;
-use shrimply_components_nori::theme::Style;
 use winit::event_loop::EventLoopProxy;
 
-#[derive(Default)]
-pub struct WindowButtons {
-    pub leading: Vec<Command>,
-    pub trailing: Vec<Command>,
-}
-
-impl WindowButtons {
-    pub fn from_layout(layout: &str) -> Self {
-        let (leading, trailing) = layout.split_once(':').unwrap_or((layout, ""));
-        let mut seen = Vec::new();
-        let mut buttons = |list: &str| {
-            list.split(',')
-                .filter_map(|token| match token.trim() {
-                    "close" => Some(Command::Close),
-                    "minimize" => Some(Command::Minimize),
-                    "maximize" => Some(Command::Maximize),
-                    _ => None,
-                })
-                .filter(|action| {
-                    if seen.contains(action) {
-                        return false;
-                    }
-                    seen.push(*action);
-                    true
-                })
-                .collect()
-        };
-        Self {
-            leading: buttons(leading),
-            trailing: buttons(trailing),
-        }
-    }
-}
-
 pub struct Preferences {
-    buttons: WindowButtons,
+    pub buttons: WindowButtons,
     pub wallpaper: Option<super::wallpaper::Source>,
     pub cursor_size: f32,
     pub blink: nori_ui::text_entry::CursorBlink,
@@ -198,19 +163,6 @@ impl Preferences {
         } else {
             None
         };
-    }
-
-    pub fn buttons(&self, style: Style) -> &WindowButtons {
-        use std::sync::LazyLock;
-        static FLUENT: LazyLock<WindowButtons> =
-            LazyLock::new(|| WindowButtons::from_layout(":minimize,maximize,close"));
-        static MAC: LazyLock<WindowButtons> =
-            LazyLock::new(|| WindowButtons::from_layout("close,minimize,maximize:"));
-        match style {
-            Style::Fluent => &FLUENT,
-            Style::LiquidGlass => &MAC,
-            _ => &self.buttons,
-        }
     }
 
     pub fn prefer_dark(&self) -> Option<bool> {

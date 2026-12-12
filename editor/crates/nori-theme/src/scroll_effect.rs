@@ -4,6 +4,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub struct ScrollBehavior {
+    pub overshoot_limit: Option<f32>,
     pub refresh_threshold: f32,
     pub pull_multiplier: f32,
     pub displace_content: bool,
@@ -13,6 +14,7 @@ pub struct ScrollBehavior {
 impl Default for ScrollBehavior {
     fn default() -> Self {
         Self {
+            overshoot_limit: None,
             refresh_threshold: 64.0,
             pull_multiplier: 1.0,
             displace_content: true,

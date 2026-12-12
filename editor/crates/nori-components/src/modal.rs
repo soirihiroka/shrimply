@@ -12,6 +12,7 @@ use std::time::Duration;
 pub struct Modal {
     size: Vec2,
     margin: f32,
+    alert_radius: Option<f32>,
     dim: Option<f32>,
     background: Option<Color>,
     elapsed: Option<Duration>,
@@ -23,11 +24,19 @@ impl Modal {
         Self {
             size,
             margin: 0.0,
+            alert_radius: None,
             dim: None,
             background: None,
             elapsed: None,
             exit_elapsed: None,
         }
+    }
+
+    /// Alerts stay floating even when a navigation sheet would fill the window.
+    pub fn alert(mut self, style: nori_theme::AlertStyle) -> Self {
+        self.alert_radius = Some(style.radius);
+        self.background = Some(style.surface);
+        self
     }
 
     pub fn margin(mut self, margin: f32) -> Self {
@@ -63,9 +72,14 @@ impl Modal {
         pointer: Pointer,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let style = frame.theme.modal_style();
+        let style = if self.alert_radius.is_some() {
+            frame.theme.alert_motion()
+        } else {
+            frame.theme.modal_style()
+        };
         let parent_size = parent.size();
-        let compact = parent_size.x <= style.compact_at.x || parent_size.y <= style.compact_at.y;
+        let compact = self.alert_radius.is_none()
+            && (parent_size.x <= style.compact_at.x || parent_size.y <= style.compact_at.y);
         let surface = if compact {
             let height = self.size.y.min(parent_size.y);
             Rect::from_min_size(
@@ -73,7 +87,11 @@ impl Modal {
                 Vec2::new(parent_size.x, height),
             )
         } else {
-            let padding = (style.outer_padding)(parent_size).max(Vec2::splat(self.margin));
+            let padding = if self.alert_radius.is_some() {
+                Vec2::splat(self.margin)
+            } else {
+                (style.outer_padding)(parent_size).max(Vec2::splat(self.margin))
+            };
             let available = (parent_size - padding * 2.0).max(Vec2::ZERO);
             Rect::from_center_size(parent.center(), self.size.min(available))
         };
@@ -99,6 +117,7 @@ impl Modal {
             Color::<f32>::BLACK.alpha_multiply(self.dim.unwrap_or(style.scrim_opacity) * opacity),
         );
         let palette = frame.theme.palette();
+        let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
         let canvas = frame.painter.canvas();
         canvas.save();
         canvas.clip_rect(ika_rect(parent), Corners::Round(0.0));
@@ -124,10 +143,7 @@ impl Modal {
         );
         frame.with_modal_transform(transform, |frame| {
             let shell = if compact {
-                Rect::from_min_max(
-                    surface.min,
-                    surface.max + Vec2::new(0.0, palette.dialog_radius),
-                )
+                Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
             } else {
                 surface
             };
@@ -136,7 +152,7 @@ impl Modal {
                 for (sigma, opacity) in [(style.shadow, 0.03), (style.shadow * (5. / 14.), 0.10)] {
                     canvas.outer_shadow(
                         ika_rect(shell),
-                        palette.dialog_radius,
+                        radius,
                         2.,
                         sigma * 2.,
                         shadow.alpha_multiply(opacity * style.shadow_strength),
@@ -144,25 +160,18 @@ impl Modal {
                 }
                 canvas.outer_shadow(
                     ika_rect(shell),
-                    palette.dialog_radius,
+                    radius,
                     1.,
                     0.,
                     shadow.alpha_multiply(0.05 * style.shadow_strength),
                 );
             }
-            frame.overlay_surface(
-                shell,
-                palette.dialog_radius,
-                self.background.unwrap_or(palette.dialog),
-            );
-            canvas.clip_rect(
-                ika_rect(shell),
-                frame.painter.corners(shell, palette.dialog_radius),
-            );
+            frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
+            canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
             draw(frame, surface);
             frame.painter.rect_stroke(
                 shell.outset(Vec2::splat(-0.5)),
-                palette.dialog_radius,
+                radius,
                 crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
                 crate::canvas::StrokeKind::Inside,
             );

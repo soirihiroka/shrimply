@@ -17,6 +17,7 @@ members = [
     "editor/crates/nori-frame",
     "editor/crates/nori-input",
     "editor/crates/nori-signals",
+    "editor/crates/nori-sys",
     "editor/crates/nori-theme",
     "editor/crates/nori-ui",
     "editor/crates/dependency-queue",
@@ -148,6 +149,7 @@ nori-winit = { path = "vendor/nori-winit" }
 nori-frame = { path = "editor/crates/nori-frame" }
 nori-input = { path = "editor/crates/nori-input" }
 nori-signals = { path = "editor/crates/nori-signals" }
+nori-sys = { path = "editor/crates/nori-sys" }
 nori-theme = { path = "editor/crates/nori-theme" }
 nori-ui = { path = "editor/crates/nori-ui" }
 shrimply-dependency-queue = { path = "editor/crates/dependency-queue" }
