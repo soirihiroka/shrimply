@@ -10,7 +10,7 @@ use std::hash::Hash;
 pub struct Expander {
     suffix: f32,
     wrap: bool,
-    selected: bool,
+    dimmed: bool,
 }
 
 impl Expander {
@@ -24,13 +24,13 @@ impl Expander {
         let available = (width - Self::PAD * 2.).max(0.);
         Self {
             suffix: suffix.min(available),
-            selected: false,
+            dimmed: false,
             wrap: suffix > 0. && available - suffix < 3. * Self::BUTTON,
         }
     }
 
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
         self
     }
 
@@ -56,7 +56,7 @@ impl Expander {
         suffix: impl FnOnce(&mut Frame<'_, A, T>, Rect),
         body: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let group = RowGroup::new(&ui.theme).selected(self.selected);
+        let group = RowGroup::new(&ui.theme);
         group.card(ui, bounds, true, |ui, _| {
             let area = bounds;
             let x = area.left() + Self::PAD;
@@ -104,6 +104,11 @@ impl Expander {
                         ui.without_input(|ui| body(ui, rect))
                     }
                 });
+            }
+            if self.dimmed {
+                // Reuse the card clip without compositing an offscreen layer per section.
+                ui.painter
+                    .rect_filled(area, 0., ui.theme.inactive_card_overlay());
             }
         });
     }

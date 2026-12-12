@@ -246,6 +246,19 @@ impl App {
                     editor.save_view()?;
                 }
             }
+            Action::CopyPerformance => {
+                crate::window::clipboard::copy(
+                    &shrimply_components_core::performance::report_json(),
+                )?;
+            }
+            Action::ClearPerformance => {
+                let editor = self.active_editor()?;
+                if let Some(live) = &mut editor.inspector_state.performance {
+                    live.clear();
+                    editor.layers.inspector.invalidate();
+                    self.inspector_scroll.reset();
+                }
+            }
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;

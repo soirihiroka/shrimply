@@ -58,7 +58,15 @@ impl App {
                             _ => continue,
                         };
                         let mut node = Node::new(Role::Pane);
-                        node.set_label(label);
+                        if id == "inspector"
+                            && let Screen::Editor(editor) = &self.screen
+                            && let Some(live) = &editor.inspector_state.performance
+                        {
+                            node.set_label(shrimply_i18n::text("Performance").as_ref());
+                            node.set_description(live.description());
+                        } else {
+                            node.set_label(label);
+                        }
                         update.push(Key::Pane(id), node, bounds, false);
                     }
                 }

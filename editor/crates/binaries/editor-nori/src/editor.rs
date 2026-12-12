@@ -263,6 +263,11 @@ impl Editor {
             .as_mut()
             .and_then(|i| i.video.as_mut())
             .is_some_and(|video| video.poll())
+            || self
+                .inspector_state
+                .performance
+                .as_mut()
+                .is_some_and(|live| live.poll(now))
         {
             self.layers.inspector.invalidate();
             redraw = true;

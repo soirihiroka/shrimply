@@ -42,6 +42,19 @@ impl<'a> Label<'a> {
         self
     }
 
+    /// Shape once at the available width so measurement and paint use identical line breaks.
+    pub fn wrapped(self, width: f32) -> WrappedLabel {
+        let layout = |text, font: FontId| {
+            crate::canvas::text_layout_with_style(text, &font.resolve(), Some(width.max(1.)), true)
+        };
+        WrappedLabel {
+            title: layout(self.text, self.font),
+            subtitle: (!self.subtitle.is_empty())
+                .then(|| layout(self.subtitle, FontId::supporting())),
+            color: self.color,
+        }
+    }
+
     pub fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
         let color = self.color.unwrap_or(fallback);
         if self.subtitle.is_empty() {
@@ -71,5 +84,31 @@ impl<'a> Label<'a> {
 impl<A, T: Theme> Component<A, T> for Label<'_> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         self.paint(&frame.painter, bounds, frame.foreground());
+    }
+}
+
+pub struct WrappedLabel {
+    title: std::rc::Rc<crate::canvas::CachedText>,
+    subtitle: Option<std::rc::Rc<crate::canvas::CachedText>>,
+    color: Option<Color>,
+}
+
+impl WrappedLabel {
+    pub fn height(&self) -> f32 {
+        self.title.size.y + self.subtitle.as_ref().map_or(0., |s| s.size.y)
+    }
+}
+
+impl<A, T: Theme> Component<A, T> for &WrappedLabel {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        let color = self.color.unwrap_or_else(|| frame.foreground());
+        let mut origin = vec2(bounds.left(), bounds.center().y - self.height() * 0.5);
+        frame.painter.draw_text(origin, &self.title, color);
+        if let Some(subtitle) = &self.subtitle {
+            origin.y += self.title.size.y;
+            frame
+                .painter
+                .draw_text(origin, subtitle, color.alpha_multiply(0.62));
+        }
     }
 }

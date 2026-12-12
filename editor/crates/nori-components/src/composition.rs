@@ -781,30 +781,36 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// Paint hover and press feedback for a composite control using its
     /// existing action, capture and animation owner, without another target.
     pub fn row_feedback(&mut self, action: A, label: &str, bounds: Rect, disabled: bool) {
-        let state = self.control_state(action, bounds, false, disabled);
-        let draw = self
-            .controls
-            .button_animation(action, label)
-            .animation
-            .draw(
-                Config::new(bounds, self.theme.palette().foreground)
-                    .appearance(self.theme.button_appearance())
-                    .style(Style::Flat)
-                    .radius(Radius::Fixed(0.))
-                    .interaction(state.hovered, state.pressed),
-            );
-        self.controls.animating |= draw.animating;
-        draw.paint(self.painter.canvas());
+        self.row_surface(action, label, bounds, disabled, 1.);
     }
 
-    pub(crate) fn paint_button(&mut self, button: Button<'_, A>, bounds: Rect) -> (Rect, Color) {
+    pub(crate) fn row_surface(
+        &mut self,
+        action: A,
+        label: &str,
+        bounds: Rect,
+        disabled: bool,
+        opacity: f32,
+    ) {
+        let button = Button::new(label, action)
+            .style(crate::ButtonStyle::TEXT)
+            .radius(Radius::Fixed(0.))
+            .disabled(disabled);
+        let mut state = self.control_state(action, bounds, false, disabled);
+        // The child control owns keyboard focus.
+        state.focused = false;
+        self.button_surface(&button, bounds, state, opacity);
+    }
+
+    /// Paint a button surface without mounting a second input target during an edit.
+    pub(crate) fn button_surface(
+        &mut self,
+        button: &Button<'_, A>,
+        bounds: Rect,
+        state: ButtonState,
+        opacity: f32,
+    ) -> (Rect, Color) {
         let action = button.action;
-        let state = self.control_state(
-            action,
-            bounds,
-            button.selected && button.role != crate::Role::DisclosureTriangle,
-            button.disabled,
-        );
         let style = if state.hovered || state.pressed {
             button.hover_style.unwrap_or(button.style)
         } else {
@@ -816,6 +822,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             .filter(|_| self.hit_bounds(bounds).height() > 0.);
         let stateful = self.controls.button_animation(action, button.label);
         let mut chrome = IkaButtonPainter {
+            opacity,
             continuous: self.theme.continuous_corners(),
             canvas: self.painter.canvas(),
             animation: &mut stateful.animation,
@@ -852,6 +859,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 canvas.restore();
             }
         }
+        (draw.content_bounds, foreground)
+    }
+
+    pub(crate) fn paint_button(&mut self, button: Button<'_, A>, bounds: Rect) -> (Rect, Color) {
+        let action = button.action;
+        let state = self.control_state(
+            action,
+            bounds,
+            button.selected && button.role != crate::Role::DisclosureTriangle,
+            button.disabled,
+        );
+        let (content, foreground) = self.button_surface(&button, bounds, state, 1.);
         self.register_control(action, button.label, bounds, state, button.role);
         if let Some(target) = self.last_target(action) {
             target.on_middle = button.on_middle;
@@ -861,7 +880,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             target.tooltip = button.tooltip.map(Rc::from);
             target.selected = button.selected;
         }
-        (draw.content_bounds, foreground)
+        (content, foreground)
     }
 
     pub(crate) fn draw_child(
@@ -968,6 +987,7 @@ pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
 }
 
 struct IkaButtonPainter<'a> {
+    opacity: f32,
     continuous: bool,
     canvas: &'a ika::gpu::canvas::Canvas,
     animation: &'a mut Animation,
@@ -1016,8 +1036,11 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn fill(&mut self, color: Color) {
-        self.canvas
-            .rect(self.draw().background.bounds, self.corners(), color);
+        self.canvas.rect(
+            self.draw().background.bounds,
+            self.corners(),
+            color.alpha_multiply(self.opacity),
+        );
     }
 
     fn lens(&mut self, tint: Color, refraction: f32) {
@@ -1026,7 +1049,12 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn state_layer(&mut self) {
-        self.draw().paint_with(self.canvas, self.corners());
+        let mut draw = self.draw();
+        draw.background.color = draw.background.color.alpha_multiply(self.opacity);
+        if let Some(ripple) = &mut draw.ripple {
+            ripple.color = ripple.color.alpha_multiply(self.opacity);
+        }
+        draw.paint_with(self.canvas, self.corners());
     }
 
     fn outline(&mut self, color: Color, width: f32) {
@@ -1035,7 +1063,7 @@ impl ButtonPainter for IkaButtonPainter<'_> {
             shape.bounds.inflate(width * 0.5, width * 0.5),
             self.corners().with_radius(shape.radius + width * 0.5),
             width,
-            color,
+            color.alpha_multiply(self.opacity),
         );
     }
 }

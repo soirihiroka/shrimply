@@ -6,6 +6,7 @@ use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController
 #[derive(Default)]
 pub(crate) struct State {
     pub scroll_top: f32,
+    pub performance: Option<shrimply_components_nori::live_performance::LivePerformance>,
     pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
     pub focused: Option<Action>,

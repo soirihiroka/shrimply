@@ -3,7 +3,7 @@ use crate::{
     Button, Component, Frame, Icon, Label, Theme,
     button::Radius,
     canvas::{FontId, Rect, vec2},
-    layout::{Item, row},
+    layout::{Item, VALUE_GAP, row, row_content, value_row},
 };
 use std::hash::Hash;
 
@@ -49,28 +49,24 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
             target.value = Some(self.value.into());
         }
         let font = FontId::body();
-        let content = slot.outset(vec2(-13., 0.));
-        const GAP: f32 = 10.;
+
         let prefix_width = if self.prefix.is_some() {
             Icon::SIZE + 6.
         } else {
             0.
         };
-        // Use natural widths while both texts fit. Under pressure, let the
-        // longer side use the space the other side does not need.
-        let available = (content.width() - Icon::SIZE - 2. * GAP).max(0.);
-        let title_width = font
-            .width(title)
-            .ceil()
-            .max(FontId::supporting().width(self.subtitle).ceil());
-        let width = (font.width(self.value).ceil() + prefix_width)
-            .min(available - title_width.min(available * 0.5));
-        let [label, mut value, trailing] = row(
-            content,
-            GAP,
+        let [label, field] = value_row(
+            row_content(slot),
+            title,
+            self.subtitle,
+            font.width(self.value).ceil() + prefix_width,
+            Icon::SIZE + VALUE_GAP,
+        );
+        let [mut value, trailing] = row(
+            field,
+            VALUE_GAP,
             [
-                Item::stretch(vec2(0., content.height())),
-                Item::fixed(vec2(width, content.height())),
+                Item::stretch(vec2(0., field.height())),
                 Item::square(Icon::SIZE),
             ],
         );

@@ -489,13 +489,31 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
         let mut text = area;
         let mut leading = 0.;
         let mut trailing = 0.;
+        let label = self.input_label.unwrap_or(self.value);
+        let edit = self
+            .draft
+            .as_ref()
+            .filter(|_| !self.disabled)
+            .map(|(_, action, _)| *action);
+        let mut color =
+            frame
+                .colors()
+                .foreground
+                .alpha_multiply(if self.disabled { 0.5 } else { 1. });
+        let state = frame.control_state(self.action, bounds, false, self.disabled);
         if !self.inline {
-            let edit = self
-                .draft
-                .as_ref()
-                .filter(|_| !self.disabled)
-                .map(|(_, action, _)| *action);
             let amount = frame.edit_transition(self.action, edit);
+            let button = crate::Button::new(label, self.action)
+                .disabled(self.disabled)
+                .style(if self.number.is_some() {
+                    crate::ButtonStyle::SURFACE
+                } else {
+                    crate::ButtonStyle::TEXT
+                });
+            // Only the surfaces crossfade. The glyphs are always painted once at full opacity.
+            if amount < 1. {
+                color = frame.button_surface(&button, bounds, state, 1. - amount).1;
+            }
             if amount > 0. {
                 let style = frame.theme.entry_style(false);
                 let focused = self.draft.as_ref().is_none_or(|(draft, action, _)| {
@@ -544,7 +562,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
             field.alignment = self.alignment;
             field.show(frame, bounds, action, label, crate::Role::TextInput);
         } else {
-            let label = self.input_label.unwrap_or(self.value);
             let role = if self.input_label.is_some() {
                 crate::Role::TextInput
             } else {
@@ -554,30 +571,11 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 text.min.x +=
                     (text.width() - self.font.width(self.value) - 1.).max(0.) * self.alignment;
             }
-            if self.inline {
-                let state = frame.control_state(self.action, bounds, false, self.disabled);
-                frame.register_control(self.action, label, bounds, state, role);
-                let color =
-                    frame
-                        .colors()
-                        .foreground
-                        .alpha_multiply(if self.disabled { 0.5 } else { 1. });
-                frame
-                    .painter
-                    .system_text_ellipsized(text, self.value, self.font, color);
-            } else {
-                crate::Button::new(label, self.action)
-                    .role(role)
-                    .disabled(self.disabled)
-                    .style(if self.number.is_some() {
-                        crate::ButtonStyle::SURFACE
-                    } else {
-                        crate::ButtonStyle::TEXT
-                    })
-                    .draw_with(frame, bounds, |painter, _, color| {
-                        painter.system_text_ellipsized(text, self.value, self.font, color);
-                    });
-            }
+            frame.register_control(self.action, label, bounds, state, role);
+            frame
+                .painter
+                .with_clip_rect(bounds)
+                .system_text_ellipsized(text, self.value, self.font, color);
             if self.input_label.is_some()
                 && let Some(target) = frame.last_target(self.action)
             {

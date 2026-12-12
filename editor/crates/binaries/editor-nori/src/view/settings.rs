@@ -8,7 +8,7 @@ use ika::layout::flow::Justify;
 use nori_ui::{
     Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Modal, Pointer, Theme,
     button::Radius,
-    layout::{Item, column, row, stack},
+    layout::{Item, column, row, row_content, stack},
 };
 use panko::Vec2;
 use shrimply_components_nori::theme::Style;
@@ -23,7 +23,35 @@ const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
 const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
+const GROUP_TITLE_HEIGHT: f32 = 34.;
 const ICON_TARGET: f32 = 30.0;
+
+fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow) -> f32 {
+    match row {
+        SettingRow::Tags { height, .. } => *height,
+        SettingRow::Detail { layout, .. } => layout.height,
+        SettingRow::Artwork(_) => shrimply_inspector_core::info::ARTWORK_PREVIEW_HEIGHT as f32,
+        SettingRow::Footer(_) => 34.,
+        SettingRow::Add(_) => 40.,
+        SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
+        SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
+            theme.sheet_style().row_height
+        }
+        _ => ROW,
+    }
+}
+
+fn group_heading(group: &crate::app::settings::model::Group, full_height: bool) -> (f32, f32) {
+    if group.title.is_empty() && group.header.is_none() {
+        return (0., 0.);
+    }
+    let height = if full_height || group.header.is_some() {
+        GROUP_TITLE_HEIGHT
+    } else {
+        FontId::body().semibold().line_height()
+    };
+    (height, GROUP_TITLE_GAP)
+}
 
 pub(crate) fn draw(
     dialog: &mut Dialog,
@@ -38,15 +66,49 @@ pub(crate) fn draw(
         .as_ref()
         .is_some_and(|panel| panel.pages.is_empty());
     let config = dialog.panel.as_ref().is_some_and(|p| p.server_config);
-    let size = if config {
+    let style = ui.theme.sheet_style();
+    let export = dialog
+        .panel
+        .as_ref()
+        .filter(|p| p.category == crate::app::settings::Page::Export);
+    let size = if let Some(panel) = export {
+        // AdwPreferencesPage propagates natural height. The modal constrains
+        // that request to the space available inside the window margins.
+        let group = nori_ui::RowGroup::new(&ui.theme);
+        let rows = panel
+            .groups
+            .iter()
+            .map(|g| {
+                let (title, gap) = group_heading(g, ui.theme.style == Style::Adwaita);
+                let extent = group
+                    .layout(&g.rows, |row| row_height(ui.theme, row))
+                    .last()
+                    .map_or(0., |(_, range)| range.end);
+                title + gap + extent
+            })
+            .sum::<f32>();
+        let footer = if style.actions_in_header {
+            0.
+        } else {
+            style.footer.height
+        };
+        let height = style.header_height
+            + footer
+            + 2. * PAGE_VERTICAL_PADDING
+            + rows
+            + GROUP_SPACING * panel.groups.len().saturating_sub(1) as f32;
+        let height = height.min(style.form_max_height.unwrap_or(parent.height()));
+        vec2(640., height)
+    } else if config {
         vec2(540., 550.)
     } else if standalone {
         vec2(640., 620.)
     } else {
         vec2(880., 620.)
     };
+    let export = export.is_some();
     Modal::new(size)
-        .margin(ui.theme.sheet_style().margin)
+        .margin(style.margin)
         .background(ui.colors().background)
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
@@ -54,29 +116,19 @@ pub(crate) fn draw(
             if standalone {
                 dialog.modal_bounds = Some(ui.surface_bounds(bounds));
                 use nori_ui::SheetResponse;
-                let response = if dialog
-                    .panel
-                    .as_ref()
-                    .is_some_and(|p| matches!(p.category, crate::app::settings::Page::Export))
-                {
+                let response = if export {
                     let index = dialog.choices.len() - 1;
                     let submit = &dialog.choices[index];
-                    SheetResponse::Confirm(
+                    SheetResponse::confirm(
                         Button::new(&submit.label, Action::Choice(index)).disabled(!submit.enabled),
+                        Action::Dismiss,
                     )
                 } else if config {
-                    SheetResponse::Done
+                    SheetResponse::Done(Action::Dismiss)
                 } else {
-                    SheetResponse::Close
+                    SheetResponse::Close(Action::Dismiss)
                 };
-                let sheet = nori_ui::Sheet::with_response(
-                    ui,
-                    bounds,
-                    bounds,
-                    false,
-                    Action::Dismiss,
-                    response,
-                );
+                let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
                 draw_page(dialog, ui, sheet.content, appearance);
             } else if let Some(content) = navigation(dialog, ui, bounds) {
@@ -141,22 +193,22 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     if !search_in_sidebar && !dialog.search_expanded && search_query.is_empty() {
         *input = None;
     }
-    let response = panel
-        .header_action
-        .map_or(nori_ui::SheetResponse::Close, |index| {
-            let choice = &dialog.choices[index];
-            nori_ui::SheetResponse::Secondary(
-                Button::new(&choice.label, Action::Choice(index))
-                    .style(ButtonStyle::SURFACE)
-                    .disabled(!choice.enabled),
-            )
-        });
+    let response =
+        panel
+            .header_action
+            .map_or(nori_ui::SheetResponse::Close(Action::Dismiss), |index| {
+                let choice = &dialog.choices[index];
+                nori_ui::SheetResponse::Secondary {
+                    dismiss: Action::Dismiss,
+                    action: Button::new(&choice.label, Action::Choice(index))
+                        .disabled(!choice.enabled),
+                }
+            });
     let sheet = nori_ui::Sheet::with_response(
         ui,
         bounds,
         panes.split.trailing,
         search_in_sidebar,
-        Action::Dismiss,
         response,
     );
     let content = sheet.content;
@@ -439,18 +491,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let scroll_limit = &mut dialog.settings_scroll_limit;
     let reveal = dialog.settings_section.take();
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
-    let row_height = |row: &SettingRow| match row {
-        SettingRow::Tags { height, .. } => *height,
-        SettingRow::Detail { layout, .. } => layout.height,
-        SettingRow::Artwork(_) => shrimply_inspector_core::info::ARTWORK_PREVIEW_HEIGHT as f32,
-        SettingRow::Footer(_) => 34.,
-        SettingRow::Add(_) => 40.,
-        SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
-            theme.sheet_style().row_height
-        }
-        _ => ROW,
-    };
+    let row_height = |row: &SettingRow| row_height(theme, row);
     let adwaita = theme.style == Style::Adwaita;
     let view = nori_ui::ScrollView::new(content).padding(vec2(
         if properties {
@@ -467,23 +508,13 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     ));
     let viewport = view.content;
     let heading = FontId::body().semibold();
-    let title_height = |group: &crate::app::settings::model::Group| {
-        if group.title.is_empty() && group.header.is_none() {
-            0.
-        } else if properties || adwaita || group.header.is_some() {
-            34.
-        } else {
-            heading.line_height()
-        }
-    };
-    let heading_gap = |height: f32| if height == 0. { 0. } else { GROUP_TITLE_GAP };
     let row_group = nori_ui::RowGroup::new(&theme);
     let remeasure = panel.layout_changed(viewport.width());
     let fields = &mut panel.fields;
     if remeasure {
         for entry in panel.groups.iter_mut().flat_map(|g| &mut g.rows) {
             if let SettingRow::Tags { pills, height, .. } = entry {
-                let max = (viewport.width() - 28.).max(0.);
+                let max = row_content(viewport).width();
                 *height = 52.;
                 let mut x = 0.;
                 let mut y = 52.;
@@ -506,7 +537,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 layout,
             } = entry
             {
-                let width = viewport.width() - 28. - if folder.is_some() { 42. } else { 0. };
+                let width = row_content(viewport).width() - if folder.is_some() { 42. } else { 0. };
                 *layout = nori_ui::PropertyLayout::measure(
                     label,
                     fields[*field].text(),
@@ -541,8 +572,8 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         if reveal.is_some_and(|(section, _)| section == index) {
             *scroll = height - page_padding;
         }
-        let heading_height = title_height(group);
-        let heading_height = heading_height + heading_gap(heading_height);
+        let (title, gap) = group_heading(group, properties || adwaita);
+        let heading_height = title + gap;
         let top = height - page_padding;
         if let Some((i, _)) = group.header
             && choices[i].enabled
@@ -662,7 +693,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 group.layer = None;
                 continue;
             }
-            let heading_height = title_height(group);
+            let (heading_height, heading_gap) = group_heading(group, properties || adwaita);
             let draft = number_edit.as_ref().and_then(|(index, entry)| {
                 group
                     .rows
@@ -683,7 +714,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             let mut paint = |ui: &mut Ui<'_>| {
                 let [title, card] = column(
                     bounds,
-                    heading_gap(heading_height),
+                    heading_gap,
                     [
                         Item::fixed(vec2(bounds.width(), heading_height)),
                         Item::stretch(vec2(bounds.width(), 0.0)),
@@ -736,7 +767,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 }
                 row_group.show(ui, card, &group.rows, row_height, |ui, entry, slot| {
                     if let SettingRow::Tags{field,title,add,pills,..}=entry{
-                        let area=slot.outset(vec2(-14.,0.));
+                        let area=row_content(slot);
                         let [label,input]=nori_ui::layout::form_row(Rect::from_xywh(area.left(),area.top()+9.,area.width(),34.),title);
                         ui.draw(Label::new(title),label);
                         nori_ui::TextField::new(&mut fields[*field]).placeholder(add).show(ui,input,Action::Field(*field),add,nori_ui::Role::TextInput);
@@ -759,7 +790,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                         layout,
                     } = entry
                     {
-                        let mut area = slot.outset(vec2(-14., 0.));
+                        let mut area = row_content(slot);
                         if let Some(i) = folder {
                             let action = Action::Choice(*i);
                             let button = Rect::from_center_size(
@@ -833,7 +864,7 @@ fn draw_row(
 ) {
     let (title, subtitle, controls) = match entry {
         SettingRow::Dimensions { title, lock, edits } => {
-            let area = slot.outset(vec2(-12., 0.));
+            let area = row_content(slot);
             let locked = choices[*lock].selected;
             let [label, toggle, w, h] = row(
                 area,
@@ -890,7 +921,7 @@ fn draw_row(
                     .radius(Radius::Fixed(0.))
                     .child(|ui: &mut Ui<'_>, bounds: Rect| {
                         let [body, suffix] = row(
-                            bounds.outset(vec2(-12., 0.)),
+                            row_content(bounds),
                             8.,
                             [Item::stretch(bounds.size()), Item::square(16.)],
                         );
@@ -903,7 +934,7 @@ fn draw_row(
         }
         SettingRow::Loading(title) => {
             let [label, indicator] = row(
-                slot.outset(vec2(-14., 0.)),
+                row_content(slot),
                 8.,
                 [Item::stretch(slot.size()), Item::square(20.)],
             );
@@ -919,7 +950,7 @@ fn draw_row(
             selection,
             menu,
         } => {
-            let mut area = slot.outset(vec2(-12., 0.));
+            let mut area = row_content(slot);
             let mut overflow = None;
             if let Some(i) = menu {
                 let [body, more] = row(
@@ -1097,7 +1128,7 @@ fn draw_controls(
     title: &str,
     subtitle: &str,
 ) {
-    let content = slot.outset(vec2(-13.0, 0.0));
+    let content = row_content(slot);
     let font = FontId::body();
     let mut items = ui.scratch.vec();
     items.push(Item::stretch(vec2(0.0, content.height())));

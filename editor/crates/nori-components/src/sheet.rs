@@ -7,13 +7,28 @@ use ika_fonts::typography::HeadingLevel;
 use nori_theme::DismissPlacement;
 use std::hash::Hash;
 
+/// Describe what each action does. The active theme owns position, order and style.
 pub enum SheetResponse<'a, A> {
-    Close,
-    Done,
-    About,
-    /// Place a secondary action beside the theme's normal dismissal control.
-    Secondary(Button<'a, A>),
-    Confirm(Button<'a, A>),
+    Close(A),
+    Done(A),
+    About(A),
+    Secondary {
+        dismiss: A,
+        action: Button<'a, A>,
+    },
+    Actions {
+        primary: Button<'a, A>,
+        secondary: Button<'a, A>,
+    },
+}
+
+impl<'a, A> SheetResponse<'a, A> {
+    pub fn confirm(primary: Button<'a, A>, cancel: A) -> Self {
+        Self::Actions {
+            primary,
+            secondary: Button::new("Cancel", cancel),
+        }
+    }
 }
 
 pub struct Sheet {
@@ -37,8 +52,7 @@ impl Sheet {
             bounds,
             detail,
             hide_title,
-            dismiss,
-            SheetResponse::Close,
+            SheetResponse::Close(dismiss),
         )
     }
 
@@ -47,11 +61,10 @@ impl Sheet {
         bounds: Rect,
         detail: Rect,
         hide_title: bool,
-        dismiss: A,
         response: SheetResponse<'_, A>,
     ) -> Self {
         let style = match response {
-            SheetResponse::About => ui.theme.about_style(),
+            SheetResponse::About(_) => ui.theme.about_style(),
             _ => ui.theme.sheet_style(),
         };
         if style.detail_opacity > 0. {
@@ -66,7 +79,23 @@ impl Sheet {
         let mut header = Rect::from_min_size(detail.min, vec2(detail.width(), h));
         let mut content = detail;
         let mut leading = Rect::from_min_size(header.min, Vec2::splat(h));
-        let placement = if matches!(response, SheetResponse::Confirm(_)) {
+        let done = matches!(response, SheetResponse::Done(_));
+        let (dismiss, primary, secondary) = match response {
+            SheetResponse::Actions { primary, secondary } => (
+                secondary.action,
+                Some(primary.style(crate::ButtonStyle::PRIMARY)),
+                Some(secondary.style(crate::ButtonStyle::SURFACE)),
+            ),
+            SheetResponse::Secondary { dismiss, action } => (
+                dismiss,
+                None,
+                Some(action.style(crate::ButtonStyle::SURFACE)),
+            ),
+            SheetResponse::Close(dismiss)
+            | SheetResponse::About(dismiss)
+            | SheetResponse::Done(dismiss) => (dismiss, None, None),
+        };
+        let placement = if primary.is_some() && !style.actions_in_header {
             DismissPlacement::Footer
         } else {
             style.dismiss
@@ -100,20 +129,35 @@ impl Sheet {
                 radius,
                 style,
             } => {
-                let mut clearance = if matches!(response, SheetResponse::Done) {
-                    let button = Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY);
-                    let width = button.preferred_width().min(detail.width());
-                    let inset = (h - 34.).max(0.) / 2.;
-                    ui.draw(
-                        button,
-                        Rect::from_xywh(
-                            header.right() - width - inset,
-                            header.top() + inset,
-                            width,
-                            34.,
-                        ),
-                    );
-                    width + 2. * inset
+                let inset = ((h - 34.) * 0.5).max(0.);
+                let place =
+                    |ui: &mut Frame<'_, A, T>, button: Button<'_, A>, left: bool, offset: f32| {
+                        let width = button
+                            .preferred_width()
+                            .min((header.width() * 0.5 - offset - inset).max(0.));
+                        let x = if left {
+                            header.left() + offset
+                        } else {
+                            header.right() - offset - width
+                        };
+                        ui.draw(
+                            button,
+                            Rect::from_xywh(x, header.top() + inset, width, h - 2. * inset),
+                        );
+                        width + offset + inset
+                    };
+                let clearance = if let Some(primary) = primary {
+                    let secondary = secondary.expect("paired sheet actions");
+                    let start = place(ui, secondary, true, inset);
+                    let end = place(ui, primary, false, inset);
+                    start.max(end)
+                } else if done {
+                    place(
+                        ui,
+                        Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY),
+                        false,
+                        inset,
+                    )
                 } else {
                     let close = Rect::from_center_size(
                         vec2(header.right() - h / 2., header.center().y),
@@ -126,23 +170,8 @@ impl Sheet {
                             .child(Icon::new("window-close-symbolic")),
                         close,
                     );
-                    h
+                    secondary.map_or(h, |button| place(ui, button, false, h))
                 };
-                if let SheetResponse::Secondary(button) = response {
-                    let width = button
-                        .preferred_width()
-                        .min((header.width() - clearance).max(0.));
-                    ui.draw(
-                        button,
-                        Rect::from_xywh(
-                            header.right() - clearance - width,
-                            header.center().y - 17.,
-                            width,
-                            34.,
-                        ),
-                    );
-                    clearance += width;
-                }
                 if ui.theme.sheet_style().grouped_sidebar {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
@@ -169,12 +198,8 @@ impl Sheet {
                     ui.colors().foreground.alpha_multiply(0.07),
                 );
                 let available = (footer.width() - 2. * inset).max(0.);
-                let paired = matches!(
-                    response,
-                    SheetResponse::Confirm(_) | SheetResponse::Secondary(_)
-                );
                 let gap = 8_f32.min(available);
-                let max_width = if paired {
+                let max_width = if secondary.is_some() {
                     (available - gap) / 2.
                 } else {
                     available
@@ -189,14 +214,11 @@ impl Sheet {
                     );
                     right -= gap;
                 };
-                if let SheetResponse::Confirm(primary) = response {
-                    place(primary.style(crate::ButtonStyle::PRIMARY));
-                    place(Button::new("Cancel", dismiss).style(crate::ButtonStyle::SURFACE));
-                } else {
-                    place(Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY));
-                    if let SheetResponse::Secondary(button) = response {
-                        place(button);
-                    }
+                place(primary.unwrap_or_else(|| {
+                    Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY)
+                }));
+                if let Some(button) = secondary {
+                    place(button);
                 }
             }
         }

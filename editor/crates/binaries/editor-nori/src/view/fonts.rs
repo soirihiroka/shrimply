@@ -24,12 +24,12 @@ pub(super) fn selector(
             let width = area.width();
             let cloud = google && width >= 40.;
             let external = width >= if google { 64. } else { 44. };
-            let [label, source, link] = row(
+            let [source, label, link] = row(
                 area,
                 if width >= 64. { 4. } else { 1. },
                 [
-                    Item::stretch(area.size()),
                     Item::square(if cloud { 14. } else { 0. }),
+                    Item::stretch(vec2(0., area.height())),
                     Item::square(if external { 16. } else { 0. }),
                 ],
             );

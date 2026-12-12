@@ -1004,6 +1004,20 @@ fn glass_scale_tracks_the_pointer_through_both_thumb_stops() {
     };
     let start = render(&mut tree, 0.);
     let end = render(&mut tree, 1.);
+    for stop in [start, end] {
+        let mut grab = stop.begin(stop.thumb.center(), false, 0.1);
+        assert_eq!(grab.update(stop.thumb.center(), false), stop.fraction);
+        let outward = Vec2::new(if stop.fraction == 0. { -1. } else { 1. }, 0.);
+        assert_eq!(
+            grab.update(stop.thumb.center() + outward, false),
+            stop.fraction
+        );
+        assert_eq!(grab.update(bounds.center(), false), 0.5);
+    }
+    let near_stop = render(&mut tree, 0.01);
+    let mut grab = near_stop.begin(near_stop.thumb.center(), false, 0.1);
+    assert_eq!(grab.update(Vec2::new(14., 24.), false), 0.01);
+    assert_eq!(grab.update(Vec2::new(3., 24.), false), 0.);
     let mut page = start.begin(bounds.center(), true, 0.1);
     assert_eq!(page.update(bounds.center(), true), 0.1);
     assert_eq!(page.live_fraction, Some(0.1));

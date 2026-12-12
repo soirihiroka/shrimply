@@ -613,7 +613,11 @@ impl App {
         }
         let picker = &document["source_picker"];
         if picker.is_object() {
-            let mode = if picker["mixed"] == true {
+            // The XDG portal needs the directory mode before opening.
+            let mixed = picker["mixed"] == true;
+            let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
+                nori_sys::Selection::Folder
+            } else if mixed {
                 #[cfg(target_os = "macos")]
                 {
                     nori_sys::Selection::FileOrFolder
@@ -622,8 +626,6 @@ impl App {
                 {
                     return self.browse_location(picker.clone(), category);
                 }
-            } else if picker["folder"] == true {
-                nori_sys::Selection::Folder
             } else {
                 nori_sys::Selection::Open
             };

@@ -297,8 +297,7 @@ impl crate::Theme for ResolvedTheme {
                 style.placement = crate::DropdownPlacement::BelowCenter;
                 style.indicator = crate::DropdownIndicator::AfterLabel;
                 style.arrow_width = 24.0;
-                style.framed_trigger = false;
-                style.trigger_padding = 0.;
+                style.trigger_padding = None;
                 style.opening_scale = 1.0;
                 style.motion.duration = std::time::Duration::ZERO;
                 style.exit.duration = std::time::Duration::ZERO;
@@ -310,7 +309,7 @@ impl crate::Theme for ResolvedTheme {
                 style.indicator = crate::DropdownIndicator::Leading;
             }
             Style::MaterialExpressive => {
-                style.framed_trigger = false;
+                style.trigger_padding = None;
                 if let Some(roles) = self.material {
                     style.surface = roles.surface_container_low;
                     style.foreground = roles.on_surface;
@@ -340,8 +339,7 @@ impl crate::Theme for ResolvedTheme {
                 style.motion.duration = std::time::Duration::ZERO;
                 style.opening_scale = 1.;
                 style.exit.duration = std::time::Duration::from_millis(95);
-                style.framed_trigger = false;
-                style.trigger_padding = 0.;
+                style.trigger_padding = None;
                 style.row_radius = 8.0;
                 style.padding = 6.0;
                 style.surface = self.colors.view_bg;

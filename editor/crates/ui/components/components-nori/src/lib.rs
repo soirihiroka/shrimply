@@ -11,6 +11,7 @@ pub mod color_picker;
 pub use nori_ui::canvas;
 pub mod cursor;
 pub mod font_grid;
+pub mod live_performance;
 pub use nori_ui::spinner;
 pub mod tree;
 

@@ -85,8 +85,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         panel,
         panel,
         page == About::Overview,
-        Action::Dismiss,
-        nori_ui::SheetResponse::About,
+        nori_ui::SheetResponse::About(Action::Dismiss),
     );
     let mut header = sheet.header;
     let fg = ui.theme.colors.window_fg;

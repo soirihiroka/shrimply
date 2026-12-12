@@ -109,6 +109,8 @@ pub enum Action {
     PaintSize,
     TextSelection,
     Performance,
+    ClearPerformance,
+    CopyPerformance,
     Seek(Player),
     FileProperties(usize),
     ProjectSettings,

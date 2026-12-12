@@ -19,7 +19,7 @@ pub struct SpinRow<'a, A> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
-        let content = bounds.outset(vec2(-14., 0.));
+        let content = crate::layout::row_content(bounds);
         let [label, value, minus, plus] = row(
             content,
             10.,
@@ -30,10 +30,12 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
                 Item::square(30.),
             ],
         );
-        if self.draft.is_some() {
-            ui.row_focus(bounds, ui.theme.entry_style(false), 1.);
-        } else {
-            ui.row_feedback(self.edit, self.title, bounds, self.disabled);
+        let amount = ui.edit_transition(self.edit, self.draft.as_ref().map(|_| self.edit));
+        if amount < 1. {
+            ui.row_surface(self.edit, self.title, bounds, self.disabled, 1. - amount);
+        }
+        if amount > 0. {
+            ui.row_focus(bounds, ui.theme.entry_style(false), amount);
         }
         ui.draw(Label::new(self.title).subtitle(self.subtitle), label);
         ui.with_activation_area(self.edit, bounds, |ui| {

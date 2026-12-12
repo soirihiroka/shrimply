@@ -2,6 +2,38 @@
 pub use nori::adaptive::{Item, aligned_row, column, row, stack};
 use panko_geometry::Rect;
 
+/// Shared content edge for boxed rows. The hit target still spans the whole row.
+pub fn row_content(slot: Rect) -> Rect {
+    slot.outset(crate::canvas::vec2(-12_f32.min(slot.width() * 0.5), 0.))
+}
+
+pub(crate) const VALUE_GAP: f32 = 10.;
+
+/// Reserve the natural width of the shorter text before truncating the longer one.
+pub(crate) fn value_row(
+    content: Rect,
+    title: &str,
+    subtitle: &str,
+    value_width: f32,
+    suffix: f32,
+) -> [Rect; 2] {
+    use crate::canvas::{FontId, vec2};
+    let available = (content.width() - suffix - VALUE_GAP).max(0.);
+    let title_width = FontId::body()
+        .width(title)
+        .ceil()
+        .max(FontId::supporting().width(subtitle).ceil());
+    let width = value_width.min(available - title_width.min(available * 0.5));
+    row(
+        content,
+        VALUE_GAP,
+        [
+            Item::stretch(vec2(0., content.height())),
+            Item::fixed(vec2(width + suffix, 30.)),
+        ],
+    )
+}
+
 /// Keep a consistent label column across a form. On a narrow row, reserve
 /// room for the editor before spending any extra space on a long label.
 pub fn form_row(bounds: Rect, title: &str) -> [Rect; 2] {

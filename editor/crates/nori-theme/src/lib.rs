@@ -233,8 +233,8 @@ pub struct DropdownStyle {
     pub search_height: f32,
     pub arrow_width: f32,
     pub match_trigger_width: bool,
-    pub framed_trigger: bool,
-    pub trigger_padding: f32,
+    /// Internal inset of a framed selector. Unframed values share the row edge.
+    pub trigger_padding: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -298,8 +298,7 @@ impl DropdownStyle {
             search_height: 34.,
             arrow_width: 0.0,
             match_trigger_width: false,
-            framed_trigger: true,
-            trigger_padding: 8.,
+            trigger_padding: Some(8.),
         }
     }
 }
@@ -416,6 +415,11 @@ impl RowGroupStyle {
 }
 
 pub trait Theme {
+    /// Applied to sibling cards only while a section has the editor's attention.
+    fn inactive_card_overlay(&self) -> Color {
+        self.palette().background.alpha_multiply(0.18)
+    }
+
     fn row_group_style(&self) -> RowGroupStyle {
         RowGroupStyle::from_palette(self.palette())
     }
@@ -526,6 +530,10 @@ pub trait Theme {
 }
 
 impl<T: Theme + ?Sized> Theme for &T {
+    fn inactive_card_overlay(&self) -> Color {
+        (**self).inactive_card_overlay()
+    }
+
     fn row_group_style(&self) -> RowGroupStyle {
         (**self).row_group_style()
     }

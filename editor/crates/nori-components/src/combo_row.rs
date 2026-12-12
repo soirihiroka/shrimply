@@ -3,7 +3,7 @@ use crate::{
     Button, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
     canvas::{FontId, Rect, Stroke, StrokeKind, vec2},
-    layout::{Item, row},
+    layout::{Item, VALUE_GAP, row, row_content, value_row},
 };
 use std::hash::Hash;
 
@@ -49,32 +49,34 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
         let content = if self.expanded {
             slot
         } else {
-            slot.outset(vec2(-13., 0.))
+            row_content(slot)
         };
         let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
         let arrow_size = if paired { 20. } else { Icon::SIZE };
+        let gap = if self.expanded || style.trigger_padding.is_some() {
+            6.
+        } else {
+            VALUE_GAP
+        };
         let (label, trigger, padding) = if self.expanded {
             let [label, trigger] = crate::layout::form_row(content, title);
             let available =
-                trigger.width() - arrow_size - 6. - font.semibold().width(self.value).ceil();
+                trigger.width() - arrow_size - gap - font.semibold().width(self.value).ceil();
             (label, trigger, (available * 0.5).clamp(4., 10.))
         } else {
-            let padding = style.trigger_padding;
-            let width = (font.width(self.value).ceil() + arrow_size + 6. + 2. * padding)
-                .min(content.width() * 0.62);
-            let [label, trigger] = row(
+            let padding = style.trigger_padding.unwrap_or_default();
+            let [label, trigger] = value_row(
                 content,
-                8.,
-                [
-                    Item::stretch(vec2(0., content.height())),
-                    Item::fixed(vec2(width.max(0.), 30.)),
-                ],
+                title,
+                self.subtitle,
+                font.width(self.value).ceil(),
+                arrow_size + gap + 2. * padding,
             );
             (label, trigger, padding)
         };
         let [value, arrow] = row(
             trigger.outset(vec2(-padding, 0.)),
-            6.,
+            gap,
             [
                 Item::stretch(vec2(0., trigger.height())),
                 Item::square(arrow_size),
@@ -94,7 +96,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 ui,
                 if self.expanded { trigger } else { slot },
                 |painter, _, color| {
-                    if style.framed_trigger && !self.expanded {
+                    if style.trigger_padding.is_some() && !self.expanded {
                         painter.rect_filled(trigger, style.row_radius, style.surface);
                         painter.rect_stroke(
                             trigger,

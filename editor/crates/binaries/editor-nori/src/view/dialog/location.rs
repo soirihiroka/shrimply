@@ -17,8 +17,10 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 panel,
                 panel,
                 false,
-                Action::Dismiss,
-                SheetResponse::Confirm(Button::new(label, Action::Choice(1)).disabled(!enabled)),
+                SheetResponse::confirm(
+                    Button::new(label, Action::Choice(1)).disabled(!enabled),
+                    Action::Dismiss,
+                ),
             );
             Sheet::title(ui, sheet.header, &dialog.title, ui.colors().dialog);
             let mut viewport = sheet.content;

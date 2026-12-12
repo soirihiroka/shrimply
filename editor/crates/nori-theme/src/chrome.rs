@@ -44,6 +44,10 @@ pub struct SheetStyle {
     pub navigation: crate::Timing,
     pub header_height: f32,
     pub dismiss: DismissPlacement,
+    /// Place paired actions at opposite ends of the header or together in the footer.
+    pub actions_in_header: bool,
+    /// Optional height cap for a scrollable form with paired actions.
+    pub form_max_height: Option<f32>,
     pub footer: SheetFooter,
     pub margin: f32,
     pub sidebar_search: Option<f32>,
@@ -111,6 +115,8 @@ impl Style {
                 46.
             },
             dismiss,
+            actions_in_header: self == Self::Adwaita,
+            form_max_height: (self != Self::Adwaita).then_some(620.),
             footer: if self == Self::LiquidGlass {
                 SheetFooter {
                     height: 64.,

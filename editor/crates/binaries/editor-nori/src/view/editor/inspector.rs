@@ -257,6 +257,18 @@ struct List<'a> {
     inspector_scroll: &'a mut nori::virtual_list::VirtualList,
     inspector_limit: &'a mut f32,
 }
+fn set_extent(
+    scroll: &mut nori::virtual_list::VirtualList,
+    limit: &mut f32,
+    total: f32,
+    bounds: Rect,
+) {
+    *limit = (total - bounds.height()).max(0.);
+    if scroll.offset() > *limit {
+        scroll.scroll(0., *limit, false);
+    }
+}
+
 fn viewport(
     ctx: &mut List<'_>,
     len: usize,
@@ -336,6 +348,46 @@ fn inspect(
     });
 }
 
+fn performance(ui: &mut Ui<'_>, ctx: &mut List<'_>, bounds: Rect) {
+    let Some(live) = &mut ctx.state.performance else {
+        return;
+    };
+    let labels = live.labels(nori_ui::layout::row_content(bounds).width());
+    let group = nori_ui::RowGroup::new(&ui.theme);
+    let height = |label: &nori_ui::label::WrappedLabel| (label.height().ceil() + 16.).max(52.);
+    let extent = group
+        .layout(labels, height)
+        .last()
+        .map_or(0., |(_, range)| range.end);
+    let header = BUTTON + 8.;
+    set_extent(
+        ctx.inspector_scroll,
+        ctx.inspector_limit,
+        header + extent,
+        bounds,
+    );
+    let top = bounds.top() - ctx.inspector_scroll.offset();
+    let mut x = bounds.left();
+    for (label, icon, action) in [
+        ("Clear", "edit-clear-symbolic", Action::ClearPerformance),
+        ("Copy JSON", "edit-copy-symbolic", Action::CopyPerformance),
+    ] {
+        let label = shrimply_i18n::text(label);
+        ui.draw(
+            Button::new(&label, action)
+                .style(ButtonStyle::TEXT)
+                .tooltip(&label)
+                .child(Icon::new(icon)),
+            Rect::from_xywh(x, top, BUTTON, BUTTON),
+        );
+        x += BUTTON + 4.;
+    }
+    let card = Rect::from_xywh(bounds.left(), top + header, bounds.width(), extent);
+    group.show(ui, card, labels, height, |ui, label, slot| {
+        ui.draw(label, nori_ui::layout::row_content(slot));
+    });
+}
+
 fn document(
     ui: &mut Ui<'_>,
     ctx: &mut List<'_>,
@@ -347,6 +399,10 @@ fn document(
     let Some(category) = doc.categories.get(category) else {
         return;
     };
+    if category.icon == shrimply_inspector_ffi::CategoryIcon::Performance {
+        performance(ui, ctx, bounds);
+        return;
+    }
     if category.icon == shrimply_inspector_ffi::CategoryIcon::Preview
         && let Some(data) = &doc.ebi
     {
@@ -389,7 +445,8 @@ fn document(
                     &item.section,
                     Some((
                         item,
-                        Expander::new(bounds.width(), width).selected(active == Some(key.as_str())),
+                        Expander::new(bounds.width(), width)
+                            .dimmed(active.is_some_and(|id| id != key)),
                     )),
                     open,
                     progress,
@@ -420,10 +477,7 @@ fn document(
         total += height + ROW_GAP;
         index += section.controls.len();
     }
-    *ctx.inspector_limit = (total - bounds.height()).max(0.);
-    if ctx.inspector_scroll.offset() > *ctx.inspector_limit {
-        ctx.inspector_scroll.scroll(0., *ctx.inspector_limit, false);
-    }
+    set_extent(ctx.inspector_scroll, ctx.inspector_limit, total, bounds);
     // Keep one more row mounted in either direction for focus traversal.
     let mounted = bounds.outset(vec2(0., BUTTON + ROW_GAP));
     for &(id, base, section, card, expanded, top, height, body, first) in &sections {

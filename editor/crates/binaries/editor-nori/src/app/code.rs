@@ -91,6 +91,14 @@ impl App {
         if let Err(error) = editor.sync_controls(tab.map(|_| self.inspector_tab)) {
             self.proxy.send_event(Event::ReportError(error)).ok();
         }
+        let live = &mut editor.inspector_state.performance;
+        if tab == Some(CategoryIcon::Performance) {
+            live.get_or_insert_with(|| {
+                shrimply_components_nori::live_performance::LivePerformance::new(Instant::now())
+            });
+        } else {
+            *live = None;
+        }
         editor.inspect(tab == Some(CategoryIcon::Preview));
         let visible = tab == Some(CategoryIcon::Code);
         let changed = editor
