@@ -6,6 +6,11 @@ use nori_ui::WindowButtons;
 use panko::Color;
 use winit::event_loop::EventLoopProxy;
 
+#[cfg(target_os = "linux")]
+type AppearanceSettings = std::collections::HashMap<String, gio::glib::Variant>;
+#[cfg(target_os = "linux")]
+type PortalSettings = std::sync::Arc<std::sync::Mutex<AppearanceSettings>>;
+
 pub struct Preferences {
     pub buttons: WindowButtons,
     pub wallpaper: Option<super::wallpaper::Source>,
@@ -17,6 +22,8 @@ pub struct Preferences {
     subpixel: Option<SubpixelOrder>,
     #[cfg(target_os = "linux")]
     monitor: gio::Cancellable,
+    #[cfg(target_os = "linux")]
+    portal: PortalSettings,
 }
 
 impl Preferences {
@@ -39,6 +46,8 @@ impl Preferences {
             subpixel: None,
             #[cfg(target_os = "linux")]
             monitor: gio::Cancellable::new(),
+            #[cfg(target_os = "linux")]
+            portal: Default::default(),
         };
         #[cfg(target_os = "linux")]
         {
@@ -46,6 +55,7 @@ impl Preferences {
             // GLib context. Keep one cancellable context alongside winit.
             let mut preferences = preferences;
             let cancel = preferences.monitor.clone();
+            let portal = preferences.portal.clone();
             let proxy = proxy.clone();
             std::thread::spawn(move || {
                 // The file-backed GSettings backend also dispatches file
@@ -66,6 +76,7 @@ impl Preferences {
                             }
                         }
                     }
+                    let _subscription = watch_appearance(portal, proxy.clone(), &cancel);
                     // Read once after subscribing in case the first snapshot
                     // raced a change while the worker was starting.
                     let _ = proxy.send_event(Event::WindowPreferences);
@@ -132,28 +143,42 @@ impl Preferences {
         self.titlebar.middle = action("action-middle-click-titlebar", self.titlebar.middle);
         self.titlebar.right = action("action-right-click-titlebar", self.titlebar.right);
         self.buttons = WindowButtons::from_layout(layout.as_deref().unwrap_or(":close"));
-        self.dark = match interface("color-scheme").as_deref() {
-            Some("prefer-dark") => Some(true),
-            Some("prefer-light") => Some(false),
-            _ => None,
+        // Flatpak's GSettings backend can report defaults instead of the host theme.
+        let portal = self.portal.lock().expect("appearance settings poisoned");
+        self.dark = match portal.get("color-scheme").and_then(|v| v.get::<u32>()) {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => match interface("color-scheme").as_deref() {
+                Some("prefer-dark") => Some(true),
+                Some("prefer-light") => Some(false),
+                _ => None,
+            },
         };
         self.wallpaper = super::wallpaper::Source::gnome(
             |key| string(&background, key),
             self.dark.unwrap_or(false),
         );
-        self.accent = std::env::var("XDG_CURRENT_DESKTOP")
-            .ok()
-            .filter(|desktop| {
-                desktop
-                    .split(':')
-                    .any(|name| name.eq_ignore_ascii_case("GNOME"))
-            })
-            .and_then(|_| interface("accent-color"))
-            .and_then(|accent| {
-                let key = format!("ACCENT_{}", accent.to_ascii_uppercase());
-                Color::ADWAITA.iter().find_map(|(name, color)| {
-                    (*name == key).then(|| Color::<u8>::from_srgba(color.to_array()))
-                })
+        self.accent = portal
+            .get("accent-color")
+            .and_then(|v| v.get::<(f64, f64, f64)>())
+            .map(|(r, g, b)| [r as f32, g as f32, b as f32])
+            .filter(|rgb| rgb.iter().all(|c| (0.0..=1.0).contains(c)))
+            .map(Color::from_srgb)
+            .or_else(|| {
+                std::env::var("XDG_CURRENT_DESKTOP")
+                    .ok()
+                    .filter(|desktop| {
+                        desktop
+                            .split(':')
+                            .any(|name| name.eq_ignore_ascii_case("GNOME"))
+                    })
+                    .and_then(|_| interface("accent-color"))
+                    .and_then(|accent| {
+                        let key = format!("ACCENT_{}", accent.to_ascii_uppercase());
+                        Color::ADWAITA.iter().find_map(|(name, color)| {
+                            (*name == key).then(|| Color::<u8>::from_srgba(color.to_array()))
+                        })
+                    })
             });
         self.subpixel = if interface("font-antialiasing").as_deref() == Some("rgba") {
             match interface("font-rgba-order").as_deref() {
@@ -184,6 +209,60 @@ impl Drop for Preferences {
     fn drop(&mut self) {
         self.monitor.cancel();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn watch_appearance(
+    portal: PortalSettings,
+    proxy: EventLoopProxy<Event>,
+    cancel: &gio::Cancellable,
+) -> Option<gio::SignalSubscription> {
+    const BUS: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    const SETTINGS: &str = "org.freedesktop.portal.Settings";
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, Some(cancel)).ok()?;
+    let changes = portal.clone();
+    let subscription = bus.subscribe_to_signal(
+        Some(BUS),
+        Some(SETTINGS),
+        Some("SettingChanged"),
+        Some(PATH),
+        Some(APPEARANCE),
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            if let Some((_, key, value)) = signal
+                .parameters
+                .get::<(String, String, gio::glib::Variant)>()
+            {
+                changes
+                    .lock()
+                    .expect("appearance settings poisoned")
+                    .insert(key, value);
+                let _ = proxy.send_event(Event::WindowPreferences);
+            }
+        },
+    );
+    // The watcher owns the GLib context, so changes queued during ReadAll run
+    // after this snapshot and never block the window thread.
+    if let Ok(reply) = bus.call_sync(
+        Some(BUS),
+        PATH,
+        SETTINGS,
+        "ReadAll",
+        Some(&(&[APPEARANCE][..],).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+        Some(cancel),
+    ) && let Some((mut groups,)) =
+        reply.get::<(std::collections::HashMap<String, AppearanceSettings>,)>()
+        && let Some(values) = groups.remove(APPEARANCE)
+    {
+        *portal.lock().expect("appearance settings poisoned") = values;
+    }
+    Some(subscription)
 }
 
 #[cfg(target_os = "linux")]

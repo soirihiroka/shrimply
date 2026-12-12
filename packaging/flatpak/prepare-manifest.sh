@@ -63,6 +63,13 @@ sed \
     -e "s|path: packaging/\(.*\)|path: '$source_root/packaging/\1'|" \
     -e "s|@SHRIMPLY_FFMPEG@|$ffmpeg_name|g" \
     "$template" > "$temporary"
+if [[ ${FLATPAK_VARIANT:-gtk} == nori ]]; then
+    # Keep absolute media paths usable where Flatpak's host mount masks them.
+    sed -i '/^finish-args:$/a\
+  - --filesystem=/tmp\
+  - --filesystem=~/.var/app\
+  - --filesystem=xdg-run/gvfs' "$temporary"
+fi
 if grep -Eq '@SHRIMPLY_[A-Z_]+@' "$temporary"; then
     echo "Flatpak manifest contains unresolved source metadata" >&2
     exit 1
