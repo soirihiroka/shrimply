@@ -1478,6 +1478,15 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
     }
 }
 
+/// Transaction guards need identity only. In particular, don't serialize the
+/// whole video clip for every pointer sample.
+pub(crate) fn target_exists(project: &Project, target: &InspectorTarget) -> bool {
+    match target {
+        InspectorTarget::Item(address) => project.item(address).is_some(),
+        _ => target_value(project, target).is_some(),
+    }
+}
+
 pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<(String, Value)> {
     use shrimply_editing_api::inspector::{InspectorDocument, ProjectTarget};
     match target {

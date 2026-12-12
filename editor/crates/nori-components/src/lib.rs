@@ -50,7 +50,7 @@ pub use composition::{
     Component, Controls, Frame, Layer, LayerStats, Mount, Palette, ScrollView, Surface, Theme,
     View, icon,
 };
-pub use dropdown::{Dropdown, DropdownOption, DropdownState};
+pub use dropdown::{Dropdown, DropdownItems, DropdownOption, DropdownState};
 pub use label::Label;
 pub use list_item::ListItem;
 pub use modal::Modal;

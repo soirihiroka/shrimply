@@ -173,8 +173,9 @@ impl InspectorController {
         }
         let gesture = project::begin_provisional_gesture()
             .ok_or("Finish the current control gesture before editing another control")?;
-        crate::model::target_value(&self.project.borrow(), target)
-            .ok_or("Inspector target is unavailable")?;
+        if !crate::model::target_exists(&self.project.borrow(), target) {
+            return Err("Inspector target is unavailable".into());
+        }
         self.finish_live_edit();
         Ok(InspectorEditTransaction {
             baseline: self.project.borrow().clone(),
@@ -228,7 +229,7 @@ impl InspectorEditTransaction {
         if selected && controller.target() != self.target {
             return Err("Inspector selection changed".into());
         }
-        if crate::model::target_value(&controller.project.borrow(), &self.target).is_none() {
+        if !crate::model::target_exists(&controller.project.borrow(), &self.target) {
             return Err("Inspector target is unavailable".into());
         }
         let before = player_state::snapshot(&controller.player_state);

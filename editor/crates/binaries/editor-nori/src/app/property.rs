@@ -79,7 +79,11 @@ impl Editor {
             self.inspector
                 .commit_basic_control(&property.target, &property.control)
         } else {
-            property.restore(&self.inspector)?;
+            self.inspector.set_basic_control_value(
+                &property.target,
+                &property.control,
+                &property.control.value,
+            )?;
             if let Some(text) = self
                 .inspector_state
                 .fields
@@ -100,6 +104,7 @@ pub(super) struct Scrub {
     index: usize,
     origin: f32,
     drag: number::NumberDrag,
+    transaction: Option<Box<shrimply_inspector_core::InspectorEditTransaction>>,
     pending: bool,
     last: panko_core::Fraction,
 }
@@ -140,6 +145,7 @@ impl Scrub {
             index,
             origin,
             drag: number::NumberDrag::begin(last),
+            transaction: None,
             pending: false,
             last,
         })
@@ -168,17 +174,36 @@ impl Scrub {
         let control = &self.property.control;
         let next = self.drag.value(&config(control));
         if next != self.last {
-            let values = self.property.set_number(
-                &editor.inspector,
-                self.axis,
-                editor.inspector_state.locked(control),
-                next,
-            )?;
+            let transaction = match &mut self.transaction {
+                Some(transaction) => transaction,
+                None => self.transaction.insert(Box::new(
+                    editor.inspector.begin_control_edit(&self.property.target)?,
+                )),
+            };
+            let locked = editor.inspector_state.locked(control);
+            let values = transaction.apply(&editor.inspector, |inspector| {
+                self.property.set_number(inspector, self.axis, locked, next)
+            })?;
             editor.inspector_state.scrubbing = Some((self.index, values));
             editor.layers.inspector.invalidate();
             self.last = next;
         }
         Ok(())
+    }
+
+    pub(super) fn finish(self, editor: &mut Editor, commit: bool) -> Result<(), String> {
+        let Some(edit) = self.transaction else {
+            return Ok(());
+        };
+        editor.inspector_state.scrubbing = None;
+        let result = if commit {
+            edit.finish(&editor.inspector)
+        } else {
+            edit.cancel(&editor.inspector)
+        };
+        editor.reload_document();
+        editor.layers.inspector.invalidate();
+        result
     }
 }
 
@@ -247,35 +272,6 @@ impl Property {
             .iter()
             .map(|s| s.parse().expect("numeric component"))
             .collect()
-    }
-
-    fn finish_number(&self, editor: &mut Editor, commit: bool) -> Result<(), String> {
-        if commit {
-            editor
-                .inspector
-                .commit_basic_control(&self.target, &self.control)?;
-        } else {
-            self.restore(&editor.inspector)?;
-        }
-        // Read normalized values back once after the whole interaction.
-        editor.reload_document();
-        editor.layers.inspector.invalidate();
-        Ok(())
-    }
-
-    fn restore(&self, inspector: &InspectorController) -> Result<(), String> {
-        let control = &self.control;
-        if control.kind.is_vector() {
-            inspector.set_basic_control_components(&self.target, control, &self.vector())
-        } else if control.kind == ControlKind::Fraction {
-            inspector.set_basic_control_fraction(
-                &self.target,
-                control,
-                number::parse_fraction(&value(control, 0)).expect("valid fraction"),
-            )
-        } else {
-            inspector.set_basic_control_value(&self.target, control, &control.value)
-        }
     }
 
     pub(super) fn set_number(
@@ -396,7 +392,10 @@ impl Edit {
         let next = number::parse_fraction(text.trim()).ok_or("Enter a finite number")?;
         self.property
             .set_number(inspector, axis, self.locked, next)?;
-        self.property.finish_number(editor, true)
+        inspector.commit_basic_control(&self.property.target, control)?;
+        editor.reload_document();
+        editor.layers.inspector.invalidate();
+        Ok(())
     }
 }
 
@@ -413,11 +412,7 @@ impl App {
             return false;
         };
         if editor.document.target != scrub.property.target {
-            editor.inspector_state.scrubbing = None;
-            self.ui.scrub = None;
-            self.ui.pointer_lock = None;
-            self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
-            return true;
+            return self.finish_scrub(false);
         }
         scrub.update(x, self.ui.pointer_lock.is_some())
     }
@@ -446,13 +441,10 @@ impl App {
             return false;
         }
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
-        if scrub.drag.moved()
-            && let Screen::Editor(editor) = &mut self.screen
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Err(error) = scrub.finish(editor, commit)
         {
-            editor.inspector_state.scrubbing = None;
-            if let Err(error) = scrub.property.finish_number(editor, commit) {
-                self.report(error);
-            }
+            self.report(error);
         }
         true
     }
@@ -501,13 +493,9 @@ impl App {
                 let property = Rc::new(property);
                 self.searchable_menu(
                     action,
-                    dropdown::Search {
-                        hint: shrimply_i18n::text(&property.control.tooltip).into_owned(),
-                        results: Box::new(move |query| {
-                            shrimply_inspector_ffi::control::modifier_choices(
-                                &property.control,
-                                query,
-                            )
+                    shrimply_i18n::text(&property.control.tooltip).into_owned(),
+                    move |query| {
+                        shrimply_inspector_ffi::control::modifier_choices(&property.control, query)
                             .map(|(value, label)| {
                                 Choice::new(
                                     shrimply_i18n::text(label),
@@ -518,7 +506,6 @@ impl App {
                                 )
                             })
                             .collect()
-                        }),
                     },
                 );
             }

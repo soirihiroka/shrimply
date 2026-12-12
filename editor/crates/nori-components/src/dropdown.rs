@@ -46,6 +46,64 @@ pub struct DropdownOption<'a, A> {
     pub disabled: bool,
 }
 
+/// Indexed menu data. Filtering changes the visible indices only, leaving
+/// command payloads in place even for very large selectors.
+pub struct DropdownItems<T> {
+    items: Vec<T>,
+    matches: Option<Vec<usize>>,
+}
+
+impl<T> From<Vec<T>> for DropdownItems<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self {
+            items,
+            matches: None,
+        }
+    }
+}
+
+impl<T> DropdownItems<T> {
+    pub fn filter(&mut self, matches: impl Fn(&T) -> bool) {
+        let indices = self.matches.get_or_insert_with(Vec::new);
+        indices.clear();
+        indices.extend(
+            self.items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| matches(item).then_some(i)),
+        );
+    }
+
+    pub fn reset(&mut self) {
+        self.matches = None;
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
+        let source = match &self.matches {
+            Some(indices) => *indices.get(index)?,
+            None => index,
+        };
+        self.items.get(source)
+    }
+
+    pub fn len(&self) -> usize {
+        self.matches.as_ref().map_or(self.items.len(), Vec::len)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        (0..self.len()).map(|i| &self[i])
+    }
+}
+
+impl<T> std::ops::Index<usize> for DropdownItems<T> {
+    type Output = T;
+    fn index(&self, index: usize) -> &T {
+        self.get(index).expect("dropdown index out of bounds")
+    }
+}
+
 #[derive(Default)]
 pub struct DropdownState {
     pub highlighted: Option<usize>,

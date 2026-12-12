@@ -231,19 +231,10 @@ impl App {
 
     pub(super) fn text_changed(&mut self) {
         if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
-            if let (Some(search), Some(input)) = (&popup.search, &popup.state.search) {
-                // Filtering can assign a different command to a pressed row.
-                if matches!(self.ui.controls.captured(), Some(Action::DropdownOption(_))) {
-                    self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
-                }
-                popup.choices = (search.results)(input.text());
-                let appearance = self.appearance.get();
-                popup.selected = popup
-                    .choices
-                    .iter()
-                    .position(|choice| choice.is_selected(appearance));
-                popup.state.reset_results();
+            if matches!(self.ui.controls.captured(), Some(Action::DropdownOption(_))) {
+                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
             }
+            popup.filter(self.appearance.get());
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {

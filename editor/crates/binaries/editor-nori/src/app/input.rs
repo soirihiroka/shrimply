@@ -1517,6 +1517,13 @@ impl App {
             self.revision_key(event_loop, key, repeat);
             return;
         }
+        // Keep keyboard commands from changing the target or history mid-gesture.
+        if self.ui.scrub.is_some() {
+            if key == Key::Named(NamedKey::Escape) {
+                self.finish_scrub(false);
+            }
+            return;
+        }
         let primary = self.primary();
         let pane_cycle = key == Key::Named(NamedKey::F6)
             && !self
@@ -1552,9 +1559,6 @@ impl App {
             && (self.ui.timeline_capture.is_some() || self.ui.divider.is_some())
         {
             self.cancel_input();
-            return;
-        }
-        if key == Key::Named(NamedKey::Escape) && self.finish_scrub(false) {
             return;
         }
         if self.accepts_text() && self.text_field().is_some_and(|field| field.composing()) {

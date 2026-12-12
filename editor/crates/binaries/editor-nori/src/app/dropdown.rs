@@ -4,17 +4,17 @@ type SearchResults = dyn Fn(&str) -> Vec<Choice>;
 
 pub(crate) struct Search {
     pub hint: String,
-    pub results: Box<SearchResults>,
+    results: Option<Box<SearchResults>>,
 }
 
-type Page = (Vec<Choice>, nori_ui::DropdownState);
+type Page = (nori_ui::DropdownItems<Choice>, nori_ui::DropdownState);
 
 pub(crate) struct Popup {
     pub search: Option<Search>,
     pub(crate) anchor: Action,
     pub(crate) point: Option<Vec2>,
     pub(super) scale_scroll: f32,
-    pub(crate) choices: Vec<Choice>,
+    pub(crate) choices: nori_ui::DropdownItems<Choice>,
     pub(crate) pages: Pages,
     pub(crate) selected: Option<usize>,
     pub(crate) state: nori_ui::DropdownState,
@@ -47,6 +47,27 @@ impl Pages {
 }
 
 impl Popup {
+    pub(super) fn filter(&mut self, appearance: Appearance) {
+        let (Some(search), Some(input)) = (&self.search, &self.state.search) else {
+            return;
+        };
+        let query = input.text().trim();
+        if let Some(results) = &search.results {
+            self.choices = results(query).into();
+        } else if query.is_empty() {
+            self.choices.reset();
+        } else {
+            self.choices.filter(|choice| {
+                shrimply_components_core::selector::matches_query(&choice.label, query)
+            });
+        }
+        self.selected = self
+            .choices
+            .iter()
+            .position(|choice| choice.is_selected(appearance));
+        self.state.reset_results();
+    }
+
     fn mark_submenus(&mut self) {
         for (i, choice) in self.choices.iter().enumerate() {
             if matches!(choice.action, ChoiceAction::Run(Command::Submenu(_))) {
@@ -118,25 +139,13 @@ impl App {
     }
 
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
-        use shrimply_components_core::selector;
-        if selector::searchable(choices.len()) {
-            self.searchable_menu(
-                anchor,
-                Search {
+        if !choices.is_empty() {
+            let search =
+                shrimply_components_core::selector::searchable(choices.len()).then(|| Search {
                     hint: shrimply_i18n::text("Search").into_owned(),
-                    results: Box::new(move |query| {
-                        choices
-                            .iter()
-                            .filter(|choice| {
-                                query.is_empty() || selector::matches_query(&choice.label, query)
-                            })
-                            .cloned()
-                            .collect()
-                    }),
-                },
-            );
-        } else if !choices.is_empty() {
-            self.open_dropdown(anchor, choices, None);
+                    results: None,
+                });
+            self.open_dropdown(anchor, choices, search);
         }
     }
 
@@ -150,7 +159,7 @@ impl App {
             anchor,
             point: None,
             scale_scroll: 0.,
-            choices,
+            choices: choices.into(),
             pages: Pages::default(),
             selected,
             state: nori_ui::DropdownState::default(),
@@ -159,9 +168,20 @@ impl App {
         });
     }
 
-    pub(super) fn searchable_menu(&mut self, anchor: Action, search: Search) {
-        let choices = (search.results)("");
-        self.open_dropdown(anchor, choices, Some(search));
+    pub(super) fn searchable_menu(
+        &mut self,
+        anchor: Action,
+        hint: String,
+        results: impl Fn(&str) -> Vec<Choice> + 'static,
+    ) {
+        self.open_dropdown(
+            anchor,
+            results(""),
+            Some(Search {
+                hint,
+                results: Some(Box::new(results)),
+            }),
+        );
     }
 
     pub(super) fn close_dropdown(&mut self) -> bool {
@@ -200,7 +220,7 @@ impl App {
                 popup.pages.switched = Some(Instant::now());
                 popup.pages.leaving = None;
                 popup.pages.parents.push((
-                    std::mem::replace(&mut popup.choices, children),
+                    std::mem::replace(&mut popup.choices, children.into()),
                     std::mem::take(&mut popup.state),
                 ));
                 popup.state.back_row();

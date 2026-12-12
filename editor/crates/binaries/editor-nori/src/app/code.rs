@@ -58,11 +58,13 @@ impl App {
         }
         if target_changed {
             self.inspector_scroll.reset();
-            if self.ui.scrub.take().is_some() {
+            if let Some(scrub) = self.ui.scrub.take() {
                 self.ui.pointer_lock = None;
+                if let Err(error) = scrub.finish(editor, false) {
+                    self.proxy.send_event(Event::ReportError(error)).ok();
+                }
             }
             let state = &mut editor.inspector_state;
-            state.scrubbing = None;
             state.tree.clear();
             state.transitions.clear();
             state.graphs.settle();

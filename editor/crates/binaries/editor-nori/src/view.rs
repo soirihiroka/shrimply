@@ -383,7 +383,7 @@ pub fn draw(
                 let choices = &popup.choices;
                 let state = &mut popup.state;
                 fn options<'a>(
-                    items: &'a [crate::app::Choice],
+                    items: &'a nori_ui::DropdownItems<crate::app::Choice>,
                     appearance: crate::app::Appearance,
                 ) -> impl Fn(usize) -> nori_ui::DropdownOption<'a, Action> + Copy {
                     move |index: usize| {

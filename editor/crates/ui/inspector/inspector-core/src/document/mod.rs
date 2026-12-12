@@ -716,8 +716,9 @@ impl crate::InspectorController {
         }
         if control_commit(control) == InspectorCommit::Deferred {
             let project = self.project.borrow();
-            crate::model::target_value(&project, target)
-                .ok_or("inspector target is no longer available")?;
+            if !crate::model::target_exists(&project, target) {
+                return Err("inspector target is no longer available".into());
+            }
             shrimply_project_document::project::commit_edit(&project, &control.commit_name);
             drop(project);
             shrimply_editor_state::player_state::refresh_project(
