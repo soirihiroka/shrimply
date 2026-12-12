@@ -494,6 +494,7 @@ fn visual_section(
         string_choice(("triangular_fold", "Triangular Fold")),
         string_choice(("origami", "Origami")),
         string_choice(("streak_wipe", "Streak Wipe")),
+        string_choice(("circles", "Circles")),
     ];
     if capabilities.text {
         kinds.push(string_choice(("morph", "Morph")));
@@ -643,30 +644,7 @@ fn visual_section(
                     (outside.to_string(), "From outside".to_string()),
                 ],
             ));
-            section.add(effect_number(
-                transition,
-                "/iris_center/0",
-                "Center X",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/iris_center/1",
-                "Center Y",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
+            add_center_controls(&mut section, transition);
             section.add(effect_number(
                 transition,
                 "/effect_detail",
@@ -899,18 +877,35 @@ fn visual_section(
                     unit: "",
                 },
             ));
+            section.add(edge_softness_control(transition));
+        }
+        "circles" => {
             section.add(effect_number(
                 transition,
-                "/effect_softness",
-                "Edge softness",
+                "/effect_detail",
+                "Circle size",
                 NumberSpec {
-                    minimum: 0.0,
-                    maximum: 128.0,
+                    minimum: 4.0,
+                    maximum: 1024.0,
                     drag_step: 1.0,
-                    digits: 1,
+                    digits: 0,
                     unit: "px",
                 },
             ));
+            section.add(effect_number(
+                transition,
+                "/effect_amount",
+                "Row offset",
+                NumberSpec {
+                    minimum: 0.0,
+                    maximum: 1.0,
+                    drag_step: 0.01,
+                    digits: 2,
+                    unit: "",
+                },
+            ));
+            add_center_controls(&mut section, transition);
+            section.add(edge_softness_control(transition));
         }
         "coalesce" => {
             section.add(effect_number(
@@ -1242,6 +1237,41 @@ fn scaled_number_control(
     InspectorControl::new(ControlKind::Number, path, label)
         .value((number(value, path) * display_multiplier).to_string())
         .number(spec)
+}
+
+fn edge_softness_control(transition: &Value) -> InspectorControl {
+    effect_number(
+        transition,
+        "/effect_softness",
+        "Edge softness",
+        NumberSpec {
+            minimum: 0.0,
+            maximum: 128.0,
+            drag_step: 1.0,
+            digits: 1,
+            unit: "px",
+        },
+    )
+}
+
+fn add_center_controls(section: &mut InspectorSection, transition: &Value) {
+    for (path, label) in [
+        ("/iris_center/0", "Center X"),
+        ("/iris_center/1", "Center Y"),
+    ] {
+        section.add(effect_number(
+            transition,
+            path,
+            label,
+            NumberSpec {
+                minimum: 0.0,
+                maximum: 1.0,
+                drag_step: 0.01,
+                digits: 2,
+                unit: "",
+            },
+        ));
+    }
 }
 
 fn effect_number(value: &Value, path: &str, label: &str, spec: NumberSpec) -> InspectorControl {

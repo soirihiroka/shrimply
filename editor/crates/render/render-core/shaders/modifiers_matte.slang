@@ -281,6 +281,15 @@ sam2_apply_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
       (byte & (0x80u >> (x % 8u))) != 0u ? 0u : input[i];
 }
 
+// Edge sweeping from 0 to extent as visibility goes 0 to 1, fully past both
+// ends so softness never leaves partial alpha at the endpoints.
+float reveal_alpha(float position, float extent, float visibility,
+                   float softness) {
+  float edge = visibility * (extent + softness * 2.0f) - softness;
+  return 1.0f - smoothstep_exact(edge - softness, edge + softness + 0.00001f,
+                                 position);
+}
+
 float wipe_alpha(float x, float y, uint width, uint height, float visibility,
                  float angle_degrees, float softness) {
   float radians = angle_degrees * (PI / 180.0f),
@@ -288,10 +297,7 @@ float wipe_alpha(float x, float y, uint width, uint height, float visibility,
   float position = ((x / float(max(width, 1u))) - 0.5f) * dx +
                    ((y / float(max(height, 1u))) - 0.5f) * dy;
   position = position / max(abs(dx) + abs(dy), 0.00001f) + 0.5f;
-  softness = clamp(softness, 0.0f, 0.5f);
-  float edge = visibility * (1.0f + softness * 2.0f) - softness;
-  return 1.0f - smoothstep_exact(edge - softness, edge + softness + 0.00001f,
-                                 position);
+  return reveal_alpha(position, 1.0f, visibility, clamp(softness, 0.0f, 0.5f));
 }
 
 float iris_alpha(float x, float y, uint width_u, uint height_u,
@@ -306,10 +312,8 @@ float iris_alpha(float x, float y, uint width_u, uint height_u,
   float distance_value = length(float2(x - center_x, y - center_y)) / maximum;
   if (!from_inside)
     distance_value = 1.0f - distance_value;
-  softness = clamp(softness, 0.0f, 0.5f);
-  float radius = visibility * (1.0f + softness * 2.0f) - softness;
-  return 1.0f - smoothstep_exact(radius - softness,
-                                 radius + softness + 0.00001f, distance_value);
+  return reveal_alpha(distance_value, 1.0f, visibility,
+                      clamp(softness, 0.0f, 0.5f));
 }
 
 float dissolve_alpha(uint x, uint y, float visibility, uint grain_size) {
@@ -332,10 +336,26 @@ float clock_wipe_alpha(float x, float y, float visibility, float start_degrees,
   if (!clockwise && angle > 0.0f)
     angle = tau - angle;
   float position = angle / tau;
-  softness = clamp(softness, 0.0f, 0.25f);
-  float edge = visibility * (1.0f + softness * 2.0f) - softness;
-  return 1.0f - smoothstep_exact(edge - softness, edge + softness + 0.00001f,
-                                 position);
+  return reveal_alpha(position, 1.0f, visibility,
+                      clamp(softness, 0.0f, 0.25f));
+}
+
+float circles_alpha(float x, float y, float visibility, float spacing,
+                    float row_offset, float center_x, float center_y,
+                    float softness) {
+  // Circle centers form a grid anchored at the center; odd rows shift by
+  // row_offset cells, which can put the nearest center in an adjacent row.
+  float relative_x = (x - center_x) / spacing,
+        relative_y = (y - center_y) / spacing, nearest = 3.402823466e38f;
+  int row = int(floor_f32(relative_y + 0.5f));
+  for (int r = row - 1; r <= row + 1; r++) {
+    float shifted = relative_x - ((r & 1) != 0 ? row_offset : 0.0f),
+          dx = shifted - floor_f32(shifted + 0.5f), dy = relative_y - float(r);
+    nearest = min(nearest, dx * dx + dy * dy);
+  }
+  // Half a cell diagonal bounds the distance to the nearest center.
+  return reveal_alpha(sqrt(nearest) * spacing, sqrt(0.5f) * spacing,
+                      visibility, max(softness, 0.0f));
 }
 
 uint triangular_fold_pixel(uint *input, float x, float y, uint width,
@@ -419,6 +439,10 @@ visual_transition_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
     alpha = clock_wipe_alpha(x, y, visibility, params.angle_degrees,
                              params.softness, params.center.x, params.center.y,
                              params.grain_size != 0u);
+  else if (params.kind == VisualTransitionMaskKind::Circles)
+    alpha = circles_alpha(x + 0.5f, y + 0.5f, visibility,
+                          float(params.grain_size), params.line_variation,
+                          params.center.x, params.center.y, params.softness);
   else if (params.kind == VisualTransitionMaskKind::TriangularFold) {
     output[i] = triangular_fold_pixel(input, x, y, width, height, visibility,
                                       params.angle_degrees, params.softness,

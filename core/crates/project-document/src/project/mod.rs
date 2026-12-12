@@ -1158,6 +1158,7 @@ pub enum VisualTransitionKind {
     TriangularFold,
     Origami,
     StreakWipe,
+    Circles,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -1344,6 +1345,7 @@ pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f3
         VisualTransitionKind::TriangularFold => (0.85, 144.0, 25.0, 0.0),
         VisualTransitionKind::Origami => (0.95, 4.0, 25.0, 0.0),
         VisualTransitionKind::StreakWipe => (0.65, 12.0, 0.0, 2.0),
+        VisualTransitionKind::Circles => (0.0, 96.0, 0.0, 1.0),
         _ => (1.0, 1.0, 0.0, 0.0),
     }
 }
@@ -1377,7 +1379,8 @@ pub fn visual_transition_default_interpolation(
         VisualTransitionKind::Blur
         | VisualTransitionKind::Pixelate
         | VisualTransitionKind::TriangularFold
-        | VisualTransitionKind::Origami => Interpolation::SineInOut,
+        | VisualTransitionKind::Origami
+        | VisualTransitionKind::Circles => Interpolation::SineInOut,
         VisualTransitionKind::Dissolve | VisualTransitionKind::ClockWipe => Interpolation::Linear,
         VisualTransitionKind::Diffusion | VisualTransitionKind::ReverseDiffusion => {
             Interpolation::SineInOut

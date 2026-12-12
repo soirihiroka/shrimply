@@ -176,6 +176,16 @@ pub fn raster(
             grain_size: transition.effect_detail.round().clamp(1.0, 256.0) as u32,
             line_variation: transition.effect_amount.clamp(0.0, 1.0),
         })),
+        VisualTransitionKind::Circles => Some(PixelEffect::TransitionMask(TransitionMask {
+            kind: VisualTransitionMaskKind::Circles,
+            visibility,
+            angle_degrees: 0.0,
+            softness: transition.effect_softness,
+            center: transition.iris_center,
+            normalized_center: true,
+            grain_size: transition.effect_detail.round().clamp(4.0, 1024.0) as u32,
+            line_variation: transition.effect_amount.clamp(0.0, 1.0),
+        })),
         _ => None,
     }
 }

@@ -378,6 +378,7 @@ enum VisualTransitionMaskKind : uint {
   ClockWipe,
   TriangularFold,
   StreakWipe,
+  Circles,
 };
 
 struct VisualTransitionMaskParams {

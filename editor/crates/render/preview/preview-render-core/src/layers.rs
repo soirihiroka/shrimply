@@ -246,6 +246,7 @@ impl Scene {
                         | VisualTransitionKind::Dissolve
                         | VisualTransitionKind::TriangularFold
                         | VisualTransitionKind::StreakWipe
+                        | VisualTransitionKind::Circles
                         | VisualTransitionKind::Blur
                         | VisualTransitionKind::Pixelate
                         | VisualTransitionKind::Origami
