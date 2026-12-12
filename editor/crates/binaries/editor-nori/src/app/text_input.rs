@@ -237,6 +237,11 @@ impl App {
                     self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
                 }
                 popup.choices = (search.results)(input.text());
+                let appearance = self.appearance.get();
+                popup.selected = popup
+                    .choices
+                    .iter()
+                    .position(|choice| choice.is_selected(appearance));
                 popup.state.reset_results();
             }
             return;

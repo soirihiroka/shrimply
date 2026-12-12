@@ -1007,19 +1007,12 @@ fn draw_value(
                         vec2(field.left() + side / 2., field.center().y),
                         Vec2::splat(side),
                     );
-                    ui.draw(
-                        Button::new("Lock proportions", Action::LockComponents(i))
-                            .role(nori_ui::Role::CheckBox)
-                            .selected(locked)
-                            .tooltip("Lock ratio")
-                            .disabled(!editable)
-                            .style(ButtonStyle::TEXT)
-                            .child(Icon::new(if locked {
-                                "changes-prevent-symbolic"
-                            } else {
-                                "changes-allow-symbolic"
-                            })),
+                    crate::view::controls::proportion_lock(
+                        ui,
                         lock,
+                        Action::LockComponents(i),
+                        locked,
+                        editable,
                     );
                     field.min.x = lock.right() + 6.;
                 }

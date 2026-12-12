@@ -361,7 +361,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         SettingRow::Tags { height, .. } => *height,
         SettingRow::Detail { layout, .. } => layout.height,
         SettingRow::Artwork(_) => shrimply_inspector_core::info::ARTWORK_PREVIEW_HEIGHT as f32,
-        SettingRow::Selector { .. } | SettingRow::Footer(_) => 34.,
+        SettingRow::Footer(_) => 34.,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
         SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
@@ -528,9 +528,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                         tab_stop: true,
                     });
                 }
-                SettingRow::Selector { choice, .. }
-                | SettingRow::Action { choice, .. }
-                | SettingRow::Footer(choice) => add(*choice),
+                SettingRow::Action { choice, .. } | SettingRow::Footer(choice) => add(*choice),
                 SettingRow::Artwork(_) => {}
                 SettingRow::Add(index) => add(*index),
                 SettingRow::Item {
@@ -646,16 +644,6 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                             let width = button.preferred_width().min(card.width());
                             ui.draw(button,Rect::from_center_size(card.center(),vec2(width,card.height())));
                         }
-                        return;
-                    }
-                    [SettingRow::Selector { title, choice }] => {
-                        let option = &choices[*choice];
-                        ui.draw(
-                            nori_ui::ComboRow::new(title, &option.label, Action::Choice(*choice))
-                                .disabled(!option.enabled)
-                                .expanded(),
-                            card,
-                        );
                         return;
                     }
                     [SettingRow::Artwork(bitmap)] => {
@@ -776,18 +764,7 @@ fn draw_row(
                 ],
             );
             ui.draw(Label::new(title), label);
-            ui.draw(
-                Button::new(&choices[*lock].label, Action::Choice(*lock))
-                    .selected(locked)
-                    .role(nori_ui::Role::CheckBox)
-                    .style(ButtonStyle::SURFACE)
-                    .child(Icon::new(if locked {
-                        "changes-prevent-symbolic"
-                    } else {
-                        "changes-allow-symbolic"
-                    })),
-                toggle,
-            );
+            super::controls::proportion_lock(ui, toggle, Action::Choice(*lock), locked, true);
             let mut draft = number_edit;
             for ((axis, &i), target) in edits.iter().enumerate().zip([w, h]) {
                 let action = Action::Choice(i);
@@ -812,8 +789,7 @@ fn draw_row(
         SettingRow::Tags { .. }
         | SettingRow::Detail { .. }
         | SettingRow::Footer(_)
-        | SettingRow::Artwork(_)
-        | SettingRow::Selector { .. } => {
+        | SettingRow::Artwork(_) => {
             unreachable!("property row in preferences")
         }
         SettingRow::Action {

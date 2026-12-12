@@ -426,6 +426,21 @@ impl crate::InspectorController {
         if let Some(result) = self.set_caption_control_value(target, control, value) {
             return result;
         }
+        if control.kind == ControlKind::LayeredNumber
+            && let Some(field) = crate::transform::ScalarField::from_path(&control.path)
+            && let Some(id) = control.timeline_id
+        {
+            let number = value
+                .parse::<f64>()
+                .map_err(|_| format!("invalid numeric inspector value: {value}"))?;
+            return self.set_transform_scalar_value(
+                target,
+                field,
+                id,
+                control.store_number(number),
+                control_commit(control),
+            );
+        }
         if control.kind == ControlKind::LayeredNumber && control.background_integer() {
             let value = value
                 .parse::<f64>()

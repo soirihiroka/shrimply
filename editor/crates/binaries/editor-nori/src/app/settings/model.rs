@@ -107,10 +107,6 @@ pub enum Row {
         layout: nori_ui::PropertyLayout,
     },
     Artwork(ika::gpu::canvas::Bitmap),
-    Selector {
-        title: String,
-        choice: usize,
-    },
     Action {
         choice: usize,
         subtitle: String,

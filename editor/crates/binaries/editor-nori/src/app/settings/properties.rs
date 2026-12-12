@@ -140,7 +140,7 @@ impl Dialog {
                 .collect(),
             properties: Some(Box::new(Properties {
                 revision: Properties::revision(editor),
-                locked: true,
+                locked: false,
                 dirty,
                 target,
                 categories,
@@ -392,9 +392,14 @@ impl Dialog {
                         controls: vec![RowControl::Toggle { choice, checked }],
                     }
                 }
-                kind if kind.is_selector() => Row::Selector {
+                kind if kind.is_selector() => Row::Setting {
                     title,
-                    choice: bind(Command::PropertyOptions(binding())),
+                    subtitle: control.subtitle.clone(),
+                    controls: vec![RowControl::Button {
+                        choice: bind(Command::PropertyOptions(binding())),
+                        icon: String::new(),
+                        swatch: None,
+                    }],
                 },
                 other => unreachable!("unsupported property section control {other:?}"),
             });

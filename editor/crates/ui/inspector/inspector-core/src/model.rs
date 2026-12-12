@@ -1169,19 +1169,13 @@ impl InspectorController {
         commit: InspectorCommit<'_>,
         edit: impl FnOnce(&mut Value) -> Result<bool, String>,
     ) -> Result<(), String> {
-        if matches!(
-            commit,
-            InspectorCommit::Coalesced("") | InspectorCommit::Immediate("")
-        ) {
-            return Err("inspector edit has no commit name".to_string());
-        }
-        let mut project = self.project.borrow_mut();
-        let mut value = target_value(&project, target)
+        self.edit_project_if_changed(target,kind,affects_duration,refresh,commit,|project| {
+        let mut value = target_value(project, target)
             .ok_or_else(|| "inspector target is no longer available".to_string())?
             .1;
-        let original = value.clone();
+        let original = (kind == EditKind::Asset).then(|| value.clone());
         if !edit(&mut value)? {
-            return Ok(());
+            return Ok(false);
         }
         if matches!(
             target,
@@ -1190,16 +1184,39 @@ impl InspectorController {
         ) {
             crate::paint::bump_serialized_revision(&mut value)?;
         }
-        replace_target(&mut project, target, value)?;
-        if kind == EditKind::Asset
+        replace_target(project, target, value)?;
+        if let Some(original)=original
             && let Err(error) = project.watch_assets()
         {
-            replace_target(&mut project, target, original)
+            replace_target(project, target, original)
                 .expect("the previous inspector value must remain valid");
             project
                 .watch_assets()
                 .expect("restoring the previous inspector assets must succeed");
             return Err(format!("could not refresh edited project assets: {error}"));
+        }
+        Ok(true)
+        })
+    }
+
+    pub(crate) fn edit_project_if_changed(
+        &self,
+        target: &InspectorTarget,
+        kind: EditKind,
+        affects_duration: bool,
+        refresh: Option<player_state::ProjectChange>,
+        commit: InspectorCommit<'_>,
+        edit: impl FnOnce(&mut Project) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        if matches!(
+            commit,
+            InspectorCommit::Coalesced("") | InspectorCommit::Immediate("")
+        ) {
+            return Err("inspector edit has no commit name".to_string());
+        }
+        let mut project = self.project.borrow_mut();
+        if !edit(&mut project)? {
+            return Ok(());
         }
         match commit {
             InspectorCommit::Deferred => {}

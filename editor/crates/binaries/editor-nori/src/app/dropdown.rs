@@ -106,7 +106,8 @@ impl App {
                 state.accelerator(index, chord.label(settings::PLATFORM));
             }
         }
-        self.present_dropdown(anchor, choices);
+        // Command menus retain their sections, mnemonics and submenus.
+        self.open_dropdown(anchor, choices, None);
         let popup = self.ui.dropdown.as_mut().expect("project options");
         popup.state = state;
         popup.mark_submenus();
@@ -117,10 +118,26 @@ impl App {
     }
 
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
-        if choices.is_empty() {
-            return;
+        use shrimply_components_core::selector;
+        if selector::searchable(choices.len()) {
+            self.searchable_menu(
+                anchor,
+                Search {
+                    hint: shrimply_i18n::text("Search").into_owned(),
+                    results: Box::new(move |query| {
+                        choices
+                            .iter()
+                            .filter(|choice| {
+                                query.is_empty() || selector::matches_query(&choice.label, query)
+                            })
+                            .cloned()
+                            .collect()
+                    }),
+                },
+            );
+        } else if !choices.is_empty() {
+            self.open_dropdown(anchor, choices, None);
         }
-        self.open_dropdown(anchor, choices, None);
     }
 
     fn open_dropdown(&mut self, anchor: Action, choices: Vec<Choice>, search: Option<Search>) {

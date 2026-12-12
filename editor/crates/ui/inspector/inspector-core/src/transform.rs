@@ -537,6 +537,47 @@ impl InspectorController {
         })
     }
 
+    // Pointer drags touch one timeline. Keep the rest of the clip (including
+    // source data and modifiers) intact, while sharing commit and refresh logic.
+    fn edit_transform(
+        &self,
+        target: &InspectorTarget,
+        commit: InspectorCommit<'_>,
+        edit: impl FnOnce(&mut Transform, InspectorRuntime) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        if self.target() != *target {
+            return Err("inspector target changed".into());
+        }
+        let address = video_address(target)?;
+        self.edit_project_if_changed(
+            target,
+            crate::model::EditKind::Live,
+            false,
+            crate::refresh::audio_scalar_graph_change(target),
+            commit,
+            |project| {
+                let runtime = crate::model::target_runtime(project, &self.player_state, target);
+                let item = project
+                    .video_item_mut(address)
+                    .ok_or_else(|| "transform item is no longer available".to_string())?;
+                let revision = if let VideoItemContent::Paint(paint) = &mut item.content {
+                    let next = paint
+                        .revision
+                        .checked_add(1)
+                        .ok_or_else(|| "paint revision overflow".to_string())?;
+                    Some((&mut paint.revision, next))
+                } else {
+                    None
+                };
+                let changed = edit(&mut item.transform, runtime)?;
+                if changed && let Some((revision, next)) = revision {
+                    *revision = next;
+                }
+                Ok(changed)
+            },
+        )
+    }
+
     pub fn set_vector2_value(
         &self,
         target: &InspectorTarget,
@@ -548,19 +589,18 @@ impl InspectorController {
         if !first.is_finite() || !second.is_finite() {
             return Err("transform vector must be finite".to_string());
         }
-        let (mut timeline, runtime) = self.vector2_timeline(target, path)?;
-        let mut next = Vec2::new(first as f32, second as f32);
+        let next = Vec2::new(first as f32, second as f32);
         if let Some(field) = Vec2Field::from_path(path) {
-            next = field.normalize(next);
+            return self.edit_transform(target, commit, |transform, runtime| {
+                set_vector(
+                    field.timeline_mut(transform),
+                    runtime,
+                    field.normalize(next),
+                )
+            });
         }
-        let time = if matches!(timeline.base, TimelineBase::Keyframes(_)) {
-            runtime
-                .keyframe_playhead
-                .ok_or_else(|| "transform keyframe time is no longer available".to_string())?
-        } else {
-            Time::ZERO
-        };
-        if !crate::timeline_value::vector::vec2::set_value(&mut timeline, time, next) {
+        let (mut timeline, runtime) = self.vector2_timeline(target, path)?;
+        if !set_vector(&mut timeline, runtime, next)? {
             return Ok(());
         }
         self.set_live_keyframe_graph_value_with_commit(
@@ -583,50 +623,19 @@ impl InspectorController {
         if !value.is_finite() {
             return Err("transform vector component must be finite".to_string());
         }
-        if self.target() != *target {
-            return Err("inspector target changed".to_string());
-        }
-        let path = field.path();
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let mut timeline = field
-            .timeline(
-                &project
-                    .video_item(video_address(target)?)
-                    .ok_or_else(|| "transform item is no longer available".to_string())?
-                    .transform,
-            )
-            .clone();
-        drop(project);
-        if timeline.id != timeline_id {
-            return Err("transform vector is no longer available".to_string());
-        }
-        let mut next = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-        match component {
-            0 => next.x = value as f32,
-            1 => next.y = value as f32,
-            _ => return Err("transform vector component is invalid".to_string()),
-        }
-        let time = if matches!(timeline.base, TimelineBase::Keyframes(_)) {
-            runtime
-                .keyframe_playhead
-                .ok_or_else(|| "transform keyframe time is no longer available".to_string())?
-        } else {
-            Time::ZERO
-        };
-        if !crate::timeline_value::vector::vec2::set_value(
-            &mut timeline,
-            time,
-            field.normalize(next),
-        ) {
-            return Ok(());
-        }
-        self.set_live_keyframe_graph_value_with_commit(
-            target,
-            path,
-            serde_json::to_value(timeline).expect("transform vector must serialize"),
-            commit,
-        )
+        self.edit_transform(target, commit, |transform, runtime| {
+            let timeline = field.timeline_mut(transform);
+            if timeline.id != timeline_id {
+                return Err("transform vector is no longer available".into());
+            }
+            let mut next = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
+            match component {
+                0 => next.x = value as f32,
+                1 => next.y = value as f32,
+                _ => return Err("transform vector component is invalid".into()),
+            }
+            set_vector(timeline, runtime, field.normalize(next))
+        })
     }
 
     pub fn set_transform_scalar_value(
@@ -640,46 +649,23 @@ impl InspectorController {
         if !value.is_finite() {
             return Err("transform scalar must be finite".to_string());
         }
-        if self.target() != *target {
-            return Err("inspector target changed".to_string());
+        if !(value as f32).is_finite() {
+            return Err("transform scalar is outside the supported range".into());
         }
-        let path = field.path();
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let mut timeline = field
-            .timeline(
-                &project
-                    .video_item(video_address(target)?)
-                    .ok_or_else(|| "transform item is no longer available".to_string())?
-                    .transform,
-            )
-            .clone();
-        drop(project);
-        if timeline.id != timeline_id {
-            return Err("transform scalar is no longer available".to_string());
-        }
-        let time = if matches!(timeline.base, TimelineBase::Keyframes(_)) {
-            runtime
-                .keyframe_playhead
-                .ok_or_else(|| "transform keyframe time is no longer available".to_string())?
-        } else {
-            Time::ZERO
-        };
-        if !crate::timeline_value::scalar::set_displayed_value(
-            &mut timeline,
-            time,
-            value,
-            |value| value as f32,
-            crate::timeline_value::scalar::ScalarConstraint::Function(|value| value),
-        ) {
-            return Ok(());
-        }
-        self.set_live_keyframe_graph_value_with_commit(
-            target,
-            path,
-            serde_json::to_value(timeline).expect("transform scalar must serialize"),
-            commit,
-        )
+        self.edit_transform(target, commit, |transform, runtime| {
+            let timeline = field.timeline_mut(transform);
+            if timeline.id != timeline_id {
+                return Err("transform scalar is no longer available".into());
+            }
+            let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
+            Ok(crate::timeline_value::scalar::set_displayed_value(
+                timeline,
+                time,
+                value,
+                |value| value as f32,
+                crate::timeline_value::scalar::ScalarConstraint::Function(|value| value),
+            ))
+        })
     }
 
     pub fn set_vector3_value(
@@ -1286,6 +1272,30 @@ impl InspectorController {
             .map(|&(old_time, time)| Ok((old_time, self.canonical_vector_time(target, time)?)))
             .collect()
     }
+}
+
+fn edit_time(keyframed: bool, runtime: InspectorRuntime) -> Result<Time, String> {
+    if keyframed {
+        runtime
+            .keyframe_playhead
+            .ok_or_else(|| "transform keyframe time is no longer available".to_string())
+    } else {
+        Ok(Time::ZERO)
+    }
+}
+
+fn set_vector(
+    timeline: &mut TimelineValue<Vec2>,
+    runtime: InspectorRuntime,
+    next: Vec2,
+) -> Result<bool, String> {
+    if !next.is_finite() {
+        return Err("transform vector is outside the supported range".into());
+    }
+    let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
+    Ok(crate::timeline_value::vector::vec2::set_value(
+        timeline, time, next,
+    ))
 }
 
 fn video_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {

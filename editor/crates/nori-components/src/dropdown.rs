@@ -109,6 +109,10 @@ impl DropdownState {
 
     pub fn highlight(&mut self, index: usize) {
         self.highlighted = Some(index);
+        self.reveal(index);
+    }
+
+    fn reveal(&mut self, index: usize) {
         if self.rows == 0 {
             return;
         }
@@ -328,7 +332,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             && previous_viewport != state.viewport
             && let Some(index) = state.highlighted.or(self.selected)
         {
-            state.highlight(index.min(self.count - 1));
+            // Scrolling to the current choice must leave focus in the search
+            // entry until the user explicitly navigates into the results.
+            let index = index.min(self.count - 1);
+            if self.search.is_some() && state.highlighted.is_none() {
+                state.reveal(index);
+            } else {
+                state.highlight(index);
+            }
         }
         let mut first = (state.offset / style.row_height).floor() as usize;
         while first > 0 && state.top(first) > state.offset {

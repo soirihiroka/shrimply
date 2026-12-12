@@ -282,6 +282,15 @@ impl InspectorController {
         timeline_id: uuid::Uuid,
     ) -> Result<(), String> {
         let project = self.project.borrow();
+        if let Some(field) = crate::transform::TransformField::from_path(path)
+            && let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target
+        {
+            return project
+                .video_item(address)
+                .filter(|item| field.timeline_id(&item.transform) == timeline_id)
+                .map(|_| ())
+                .ok_or_else(|| format!("inspector timeline is no longer available: {path}"));
+        }
         let value = target_value(&project, target)
             .ok_or_else(|| "inspector target is no longer available".to_string())?
             .1;
