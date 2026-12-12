@@ -15,6 +15,13 @@ impl ScrollOverlay {
     pub fn bounds(&self) -> Option<Rect> {
         self.bar.map(|bar| bar.bounds)
     }
+    pub fn max_offset(&self) -> f32 {
+        self.bar
+            .map_or(0., |bar| (bar.content_length - bar.viewport_length) as f32)
+    }
+    pub fn dragging(&self) -> bool {
+        self.origin.is_some()
+    }
     fn local(&self, point: panko::Vec2) -> panko::Vec2 {
         self.transform.inverse().transform_point2(point)
     }
@@ -37,7 +44,7 @@ impl ScrollOverlay {
         {
             return false;
         }
-        scroll.scroll(0., (bar.content_length - bar.viewport_length) as f32, false);
+        scroll.scroll(0., self.max_offset(), false);
         self.origin = Some(local.y);
         true
     }

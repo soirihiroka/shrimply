@@ -214,8 +214,14 @@ impl<'a> TextField<'a> {
         role: crate::Role,
     ) {
         self.search = matches!(role, crate::Role::SearchInput);
+        // A revealer or a sliding page starts fully clipped. Mount on the
+        // first frame that can register a focus target.
         let mount = self.autofocus && self.entry.geometry.is_none();
         if mount {
+            let hit = frame.hit_bounds(bounds);
+            if !frame.is_interactive() || hit.width() <= 0. || hit.height() <= 0. {
+                return;
+            }
             frame.controls.request_focus(action);
         }
         self.focused = mount || frame.controls.focused() == Some(action);

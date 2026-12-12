@@ -7,6 +7,10 @@ pub fn row_content(slot: Rect) -> Rect {
     slot.outset(crate::canvas::vec2(-12_f32.min(slot.width() * 0.5), 0.))
 }
 
+/// GTK uses the same spacing between a form label and its controls and
+/// between adjacent number fields.
+pub const FORM_GAP: f32 = 6.;
+
 pub(crate) const VALUE_GAP: f32 = 10.;
 
 /// Reserve the natural width of the shorter text before truncating the longer one.
@@ -45,7 +49,7 @@ pub fn form_row(bounds: Rect, title: &str) -> [Rect; 2] {
         ];
     }
     let font = FontId::body();
-    let gap = 6_f32.min(bounds.width());
+    let gap = FORM_GAP.min(bounds.width());
     let space = bounds.width() - gap;
     // GTK control labels request 13 average character widths.
     let column = (font.width("abcdefghijklmnopqrstuvwxyz") * 0.5).round();

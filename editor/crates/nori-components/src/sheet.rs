@@ -127,9 +127,9 @@ impl Sheet {
             DismissPlacement::Header {
                 size,
                 radius,
-                style,
+                style: close_style,
             } => {
-                let inset = ((h - 34.) * 0.5).max(0.);
+                let inset = ((h - style.control_height) * 0.5).max(0.);
                 let place =
                     |ui: &mut Frame<'_, A, T>, button: Button<'_, A>, left: bool, offset: f32| {
                         let width = button
@@ -165,7 +165,7 @@ impl Sheet {
                     );
                     ui.draw(
                         Button::new("Close", dismiss)
-                            .style(style)
+                            .style(close_style)
                             .radius(radius)
                             .child(Icon::new("window-close-symbolic")),
                         close,
@@ -237,7 +237,10 @@ impl Sheet {
     ) {
         ui.draw(
             Button::new("Back", action).child(Icon::new("go-previous-symbolic")),
-            Rect::from_center_size(self.leading.center(), Vec2::splat(34.)),
+            Rect::from_center_size(
+                self.leading.center(),
+                Vec2::splat(ui.theme.sheet_style().control_height),
+            ),
         );
         let clearance = self.leading.right() - self.content.left();
         self.header.min.x = self.header.left().max(self.leading.right());
@@ -300,6 +303,16 @@ impl NavigationSlide {
         if !active {
             draw(ui, detail);
             return false;
+        }
+        // Never mount a fully occluded page, even on the first animation frame.
+        if offset >= bounds.width() || offset <= 0. {
+            let front = offset <= 0.;
+            if front == detail {
+                draw(ui, front);
+            } else {
+                ui.without_input(|ui| draw(ui, front));
+            }
+            return true;
         }
         let edge = bounds.left() + offset;
         ui.with_clip(

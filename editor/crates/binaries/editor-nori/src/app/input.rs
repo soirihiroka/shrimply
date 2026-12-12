@@ -21,20 +21,33 @@ use winit::{
 const SCROLL_LINE: f32 = 32.0;
 
 impl Dialog {
+    fn sidebar_action(&self, action: Action) -> bool {
+        matches!(action, Action::SettingsSearchResult(_))
+            || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
+    }
+
     fn reveal_focus(&mut self, next: Option<Action>) {
-        if let Some(range) = self
+        let Some(target) = self
             .focus_order
             .iter()
             .find(|target| Some(target.action) == next)
-            .and_then(|target| target.range.as_ref())
-            && let Some(bar) = self.scrollbar.bounds()
-        {
-            let first = (range.end - bar.height() + 4.).min(range.start);
-            self.scroll.offset = self
-                .scroll
+        else {
+            return;
+        };
+        let Some(range) = target.range.as_ref() else {
+            return;
+        };
+        let (scroll, bar) = if self.sidebar_action(target.action) {
+            (&mut self.search_scroll, &self.search_bar)
+        } else {
+            (&mut self.scroll, &self.scrollbar)
+        };
+        if let Some(bounds) = bar.bounds() {
+            let first = (range.end - bounds.height()).min(range.start);
+            scroll.offset = scroll
                 .offset
-                .clamp(first, (range.start - 4.).max(first))
-                .clamp(0., self.settings_scroll_limit);
+                .clamp(first, range.start)
+                .clamp(0., bar.max_offset());
         }
     }
 }
@@ -227,7 +240,7 @@ impl App {
             self.window().set_cursor(cursor);
             return;
         }
-        let (bar, scroll) = self.scroll_overlay();
+        let (bar, scroll) = self.scroll_overlay(None);
         if bar.drag(position, scroll) {
             return;
         }
@@ -436,7 +449,7 @@ impl App {
         self.text_release();
         self.ui.pointer.pressed = false;
         self.ui.pointer.position = None;
-        self.scroll_overlay().0.end();
+        self.scroll_overlay(None).0.end();
         self.end_transport();
         if self.ui.presenter.is_some() {
             return;
@@ -648,7 +661,7 @@ impl App {
             return;
         }
         if primary {
-            let (bar, scroll) = self.scroll_overlay();
+            let (bar, scroll) = self.scroll_overlay(press.then_some(position));
             if if press {
                 bar.begin(position, scroll)
             } else {
@@ -993,10 +1006,7 @@ impl App {
         }
         if let Some(dialog) = &self.ui.dialog {
             return vertical(
-                dialog.scrollbar.contains(position)
-                    || dialog
-                        .search_region
-                        .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position)),
+                dialog.scrollbar.contains(position) || dialog.search_bar.contains(position),
             );
         }
         if let Screen::Launcher(launcher) = &self.screen {
@@ -1152,16 +1162,15 @@ impl App {
         let style = self.appearance().style;
         if let Some(dialog) = &mut self.ui.dialog {
             let pulling = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
-            if let Some((bounds, maximum)) = dialog.search_region
-                && bounds.contains(position)
-            {
-                dialog.search_scroll.scroll(-delta.y, maximum, false);
-                return;
-            }
-            if dialog.scrollbar.contains(position) {
-                dialog.scroll.scroll_view(
+            let (bar, scroll) = if dialog.search_bar.contains(position) {
+                (&dialog.search_bar, &mut dialog.search_scroll)
+            } else {
+                (&dialog.scrollbar, &mut dialog.scroll)
+            };
+            if bar.contains(position) {
+                scroll.scroll_view(
                     -delta.y,
-                    dialog.settings_scroll_limit,
+                    bar.max_offset(),
                     style.scroll_behavior(),
                     pulling,
                     self.ui.auto_scroll.is_some(),
@@ -1393,7 +1402,7 @@ impl App {
                     self.named_field(action)
                         .is_some_and(|field| field.is_read_only() || field.is_multiline())
                 })
-                && !self.scroll_overlay().0.hit(point)
+                && !self.scroll_overlay(Some(point)).0.hit(point)
             {
                 self.ui.touch_scroll.begin(touch.id, point, now);
                 return;
@@ -1925,17 +1934,28 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog
-            && let Some(bar) = dialog.scrollbar.bounds()
             && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
         {
-            let direction = if key == Key::Named(NamedKey::PageDown) {
-                1.
+            let sidebar = dialog.navigation == nori_ui::NavigationPage::Sidebar
+                || self
+                    .ui
+                    .controls
+                    .focused()
+                    .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a));
+            let (bar, scroll) = if sidebar {
+                (&dialog.search_bar, &mut dialog.search_scroll)
             } else {
-                -1.
+                (&dialog.scrollbar, &mut dialog.scroll)
             };
-            dialog.scroll.offset = (dialog.scroll.offset + bar.height() * direction * 0.9)
-                .clamp(0., dialog.settings_scroll_limit);
-            return;
+            if let Some(bounds) = bar.bounds() {
+                let direction = if key == Key::Named(NamedKey::PageDown) {
+                    1.
+                } else {
+                    -1.
+                };
+                scroll.scroll(direction * bounds.height() * 0.9, bar.max_offset(), false);
+                return;
+            }
         }
         if key == Key::Named(NamedKey::Tab) {
             if let Some(dialog) = &mut self.ui.dialog
@@ -2213,11 +2233,15 @@ impl App {
 
     fn scroll_overlay(
         &mut self,
+        point: Option<Vec2>,
     ) -> (
         &mut nori_ui::ScrollOverlay,
         &mut nori::virtual_list::VirtualList,
     ) {
         if let Some(dialog) = &mut self.ui.dialog {
+            if dialog.search_bar.dragging() || point.is_some_and(|p| dialog.search_bar.hit(p)) {
+                return (&mut dialog.search_bar, &mut dialog.search_scroll);
+            }
             (&mut dialog.scrollbar, &mut dialog.scroll)
         } else {
             (&mut self.ui.inspector_bar, &mut self.inspector_scroll)

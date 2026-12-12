@@ -384,7 +384,7 @@ pub struct Dialog {
     pub(crate) search_results: Vec<settings::SettingsSearchResult>,
     pub(crate) search_query: String,
     pub(crate) search_scroll: nori::virtual_list::VirtualList,
-    pub(crate) search_region: Option<(nori_ui::canvas::Rect, f32)>,
+    pub(crate) search_bar: nori_ui::ScrollOverlay,
     settings_return: Option<settings::Page>,
     cancel: bool,
 }
@@ -421,7 +421,7 @@ impl Dialog {
             search_results: Vec::new(),
             search_query: String::new(),
             search_scroll: Default::default(),
-            search_region: None,
+            search_bar: Default::default(),
             settings_return: None,
             cancel: false,
         }

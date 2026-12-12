@@ -326,15 +326,12 @@ impl App {
             }
         };
         if dialog.panel.is_some() {
-            if let Some(previous) = self.ui.dialog.as_mut().filter(|d| d.panel.is_some()) {
-                if previous.panel.as_ref().is_some_and(|p| p.category == page) {
-                    self.settings.offset = previous.scroll.offset;
-                }
-                dialog.inherit_navigation(previous);
+            let navigating = self.ui.dialog.as_ref().is_some_and(|d| d.panel.is_some());
+            self.restore_settings_panel(&mut dialog);
+            if navigating {
                 dialog.navigation = nori_ui::NavigationPage::Detail;
                 self.ui.controls.focus(None);
             }
-            self.restore_settings_panel(&mut dialog);
         }
         self.ui.dialog = Some(dialog);
     }
@@ -661,17 +658,24 @@ impl App {
 
     fn restore_settings_panel(&mut self, dialog: &mut Dialog) {
         dialog.scroll.offset = self.settings.offset;
-        if let Some(index) = self.ui.modal_parents.iter().rposition(|parent| {
-            parent.panel.as_ref().is_some_and(|p| {
-                dialog.panel.as_ref().is_some_and(|next| {
-                    p.category == next.category && p.server_config == next.server_config
-                })
+        let Some(next) = dialog.panel.as_ref() else {
+            return;
+        };
+        let same = |d: &Dialog| {
+            d.panel.as_ref().is_some_and(|p| {
+                p.category == next.category && p.server_config == next.server_config
             })
-        }) {
+        };
+        if let Some(index) = self.ui.modal_parents.iter().rposition(same) {
             let parent = &mut self.ui.modal_parents[index];
-            dialog.inherit_navigation(parent);
             dialog.scroll.offset = parent.scroll.offset;
+            dialog.inherit_navigation(parent);
             self.ui.modal_parents.truncate(index);
+        } else if let Some(previous) = self.ui.dialog.as_mut().filter(|d| d.panel.is_some()) {
+            if same(previous) {
+                dialog.scroll.offset = previous.scroll.offset;
+            }
+            dialog.inherit_navigation(previous);
         }
     }
 
@@ -702,8 +706,7 @@ impl App {
         }
         let document = self.settings.bridge.snapshot(&store);
         let mut dialog = model::dialog(page, &document);
-        dialog.scroll.offset = previous.scroll.offset;
-        dialog.inherit_navigation(self.ui.dialog.as_mut().expect("open settings panel"));
+        self.restore_settings_panel(&mut dialog);
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
         self.ui.dialog = Some(dialog);
         true

@@ -54,7 +54,7 @@ pub struct SheetStyle {
     pub grouped_sidebar: bool,
     pub detail_opacity: f32,
     pub row_height: f32,
-    pub search_button_size: f32,
+    pub control_height: f32,
     pub search_radius: Radius,
     pub undershoot: bool,
     pub drag_backdrop: bool,
@@ -141,7 +141,7 @@ impl Style {
             grouped_sidebar: self == Self::MaterialExpressive,
             detail_opacity: if self == Self::LiquidGlass { 0.90 } else { 0. },
             row_height: if self == Self::LiquidGlass { 38. } else { 52. },
-            search_button_size: 34.,
+            control_height: 34.,
             search_radius: if self == Self::Adwaita {
                 Radius::Fixed(9.)
             } else {

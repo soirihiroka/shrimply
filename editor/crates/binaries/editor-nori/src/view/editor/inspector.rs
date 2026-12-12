@@ -1014,7 +1014,7 @@ fn draw_value(
             );
         }
     } else {
-        let mut field = if label.is_empty() || layout.wrapped {
+        let field = if label.is_empty() || layout.wrapped {
             row
         } else {
             let [mut title, mut field] = nori_ui::layout::form_row(row, label);
@@ -1047,25 +1047,14 @@ fn draw_value(
                 } else {
                     1
                 };
-                if control.lock {
-                    let locked = !ctx.state.unlocked.contains(&control.path);
-                    let side = field.height().min(BUTTON);
-                    let lock = Rect::from_center_size(
-                        vec2(field.left() + side / 2., field.center().y),
-                        Vec2::splat(side),
-                    );
-                    crate::view::controls::proportion_lock(
-                        ui,
-                        lock,
+                let lock = control.lock.then(|| {
+                    (
                         Action::LockComponents(i),
-                        locked,
-                        editable,
-                    );
-                    field.min.x = lock.right() + 6.;
-                }
-                let width =
-                    ((field.width() - 6. * count.saturating_sub(1) as f32) / count as f32).max(0.);
-                for axis in 0..count {
+                        !ctx.state.unlocked.contains(&control.path),
+                    )
+                });
+                let fields = crate::view::controls::number_fields(ui, field, count, lock, editable);
+                for (axis, slot) in fields.enumerate() {
                     let action = Action::Property(i, axis);
                     let prefix = control.prefixes.get(axis).map_or("", String::as_str);
                     use shrimply_components_core::number::{format_value, parse_fraction};
@@ -1097,12 +1086,6 @@ fn draw_value(
                         .as_mut()
                         .filter(|edit| edit.action == action)
                         .map(|edit| &mut edit.field);
-                    let slot = Rect::from_xywh(
-                        field.left() + (width + 6.) * axis as f32,
-                        field.top(),
-                        width,
-                        field.height(),
-                    );
                     let input = nori_ui::EditableLabel::new(&text, action)
                         .input_label(&name)
                         .disabled(!editable)

@@ -481,6 +481,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.compose(|frame| component.draw(frame, bounds));
     }
 
+    /// Passive pages participate in transitions without mounting input state.
+    pub fn is_interactive(&self) -> bool {
+        !self.controls.passive
+    }
+
     pub fn without_input(&mut self, draw: impl FnOnce(&mut Self)) {
         let passive = self.controls.passive;
         self.controls.passive = true;

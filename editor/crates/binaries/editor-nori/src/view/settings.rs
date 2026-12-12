@@ -24,7 +24,6 @@ const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
 const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
-const GROUP_TITLE_HEIGHT: f32 = 34.;
 const ICON_TARGET: f32 = 30.0;
 
 fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow) -> f32 {
@@ -32,7 +31,7 @@ fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow) -
         SettingRow::Tags { height, .. } => *height,
         SettingRow::Detail { layout, .. } => layout.height,
         SettingRow::Artwork(_) => shrimply_inspector_core::info::ARTWORK_PREVIEW_HEIGHT as f32,
-        SettingRow::Footer(_) => 34.,
+        SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
         SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
@@ -42,12 +41,16 @@ fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow) -
     }
 }
 
-fn group_heading(group: &crate::app::settings::model::Group, full_height: bool) -> (f32, f32) {
+fn group_heading(
+    control_height: f32,
+    group: &crate::app::settings::model::Group,
+    full_height: bool,
+) -> (f32, f32) {
     if group.title.is_empty() && group.header.is_none() {
         return (0., 0.);
     }
     let height = if full_height || group.header.is_some() {
-        GROUP_TITLE_HEIGHT
+        control_height
     } else {
         FontId::body().semibold().line_height()
     };
@@ -80,7 +83,8 @@ pub(crate) fn draw(
             .groups
             .iter()
             .map(|g| {
-                let (title, gap) = group_heading(g, ui.theme.style == Style::Adwaita);
+                let (title, gap) =
+                    group_heading(style.control_height, g, ui.theme.style == Style::Adwaita);
                 let extent = group
                     .layout(&g.rows, |row| row_height(ui.theme, row))
                     .last()
@@ -134,7 +138,6 @@ pub(crate) fn draw(
                 draw_page(dialog, ui, sheet.content, appearance);
             } else {
                 dialog.modal_bounds = Some(ui.surface_bounds(bounds));
-                dialog.search_region = None;
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
                 nori_ui::SplitView::new(SIDEBAR_MIN, COLLAPSE_WIDTH - SIDEBAR_MIN)
@@ -147,9 +150,8 @@ pub(crate) fn draw(
                 match page {
                     nori_ui::NavigationPage::Sidebar => {
                         dialog.scrollbar = Default::default();
-                        dialog.focus_order.clear();
                     }
-                    nori_ui::NavigationPage::Detail => dialog.search_region = None,
+                    nori_ui::NavigationPage::Detail => dialog.search_bar = Default::default(),
                     nori_ui::NavigationPage::Both => {}
                 }
             }
@@ -194,7 +196,7 @@ fn navigation(
         if detail.is_none() {
             nav.max.y = sheet.content.bottom();
         }
-        draw_sidebar(dialog, ui, nav, sheet.content.top(), detail.is_none());
+        draw_sidebar(dialog, ui, nav, sheet.header, detail.is_none());
     }
     if detail.is_some() {
         if sidebar.is_none() {
@@ -214,7 +216,7 @@ fn draw_sidebar(
     dialog: &mut Dialog,
     ui: &mut Ui<'_>,
     mut navigation: Rect,
-    content_top: f32,
+    sheet_header: Rect,
     compact: bool,
 ) {
     let panel = dialog.panel.as_ref().expect("settings modal");
@@ -231,7 +233,6 @@ fn draw_sidebar(
     let results = &dialog.search_results;
     let search_query = &dialog.search_query;
     let search_scroll = &mut dialog.search_scroll;
-    let search_region = &mut dialog.search_region;
     let search_reveal = &mut dialog.search_reveal;
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
     let theme = ui.theme;
@@ -242,14 +243,18 @@ fn draw_sidebar(
     if !search_in_sidebar && !dialog.search_expanded && search_query.is_empty() {
         *input = None;
     }
-    let gutter = (sheet_style.header_height - sheet_style.search_button_size) * 0.5;
+    let gutter = (sheet_style.header_height - sheet_style.control_height) * 0.5;
     let mut header = navigation;
-    header.max.y = content_top;
+    header.max.y = sheet_header.bottom();
     if !search_in_sidebar || compact {
-        navigation.min.y = content_top;
+        navigation.min.y = header.bottom();
     }
     let clearance = header.height().min(header.width() * 0.5);
-    let settings_title = header.outset(vec2(-clearance, 0.));
+    let settings_title = if compact {
+        sheet_header
+    } else {
+        header.outset(vec2(-clearance, 0.))
+    };
     let search = Rect::from_min_size(header.min, Vec2::splat(clearance));
     let search_action = Action::Choice(panel.pages.len());
     if !search_in_sidebar {
@@ -258,38 +263,42 @@ fn draw_sidebar(
                 .selected(input.is_some())
                 .radius(sheet_style.search_radius)
                 .child(Icon::new("system-search-symbolic")),
-            Rect::from_center_size(search.center(), Vec2::splat(sheet_style.search_button_size)),
+            Rect::from_center_size(search.center(), Vec2::splat(sheet_style.control_height)),
         );
     }
     if compact || !search_in_sidebar {
         nori_ui::Sheet::title(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
     }
     let area = if search_in_sidebar {
-        let inset = if grouped {
-            PAGE_SIDE_PADDING
-        } else {
-            sheet_style.footer.inset * 0.5
-        };
-        navigation.outset(Vec2::splat(-inset))
+        navigation.outset(Vec2::splat(-PAGE_SIDE_PADDING))
     } else {
         navigation.outset(vec2(-gutter, 0.0))
     };
     let show_field = |ui: &mut Ui<'_>, entry: &mut crate::app::TextField, field: Rect| {
         let component = nori_ui::TextField::new(entry);
-        let component = if search_in_sidebar && !grouped {
-            component.placeholder("Search")
-        } else if search_in_sidebar {
-            component.placeholder(placeholder)
+        let component = component.placeholder(if search_in_sidebar && !grouped {
+            "Search"
         } else {
-            component.placeholder(placeholder).autofocus()
+            placeholder
+        });
+        let component = if dialog.search_expanded {
+            component.autofocus()
+        } else {
+            component
         };
         component.show_search(ui, field, Action::Entry, Action::ClearSearch, search_label);
     };
     let rest = if let Some(height) = sidebar_search {
-        let entry = input.get_or_insert_with(|| crate::app::TextField::new(String::new()));
+        let mut passive;
+        let entry = if ui.is_interactive() {
+            input.get_or_insert_with(|| crate::app::TextField::new(String::new()))
+        } else {
+            passive = crate::app::TextField::new(search_query.clone());
+            &mut passive
+        };
         let [field, rest] = column(
             area,
-            if grouped { 12. } else { 14. },
+            PAGE_SIDE_PADDING,
             [
                 Item::fixed(vec2(area.width(), height)),
                 Item::stretch(vec2(area.width(), 0.)),
@@ -301,7 +310,7 @@ fn draw_sidebar(
         search_reveal.show(
             ui,
             area,
-            sheet_style.search_button_size,
+            sheet_style.control_height,
             input.is_some(),
             |ui, field| {
                 if let Some(entry) = input {
@@ -320,22 +329,62 @@ fn draw_sidebar(
     };
     let mut rest = rest;
     if !search_in_sidebar {
-        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / sheet_style.search_button_size);
+        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / sheet_style.control_height);
+        rest.max.y = (rest.bottom() - gutter).max(rest.top());
     }
-    if !search_query.is_empty() {
-        let max = nori::virtual_list::VirtualList::max_offset(
-            results.len(),
-            ROW + NAV_GAP,
-            rest.height(),
-        );
-        *search_region = Some((ui.surface_bounds(rest), max));
-        if results.is_empty() {
-            ui.draw(Label::new("No results found"), rest);
-        }
-        ui.with_clip(rest, |ui| {
-            for (index, slot) in
-                search_scroll.cells(rest, results.len(), ROW + NAV_GAP, NAV_GAP, 0.)
-            {
+    let nav = rest;
+    let searching = !search_query.is_empty();
+    let count = if searching {
+        results.len()
+    } else {
+        panel.pages.len()
+    };
+    let height = if searching {
+        ROW
+    } else if grouped {
+        sheet_style.row_height
+    } else {
+        // CategoryDialog adds 8px on each side of the label. Adwaita's
+        // .navigation-sidebar > row also specifies a 36px minimum.
+        (FontId::body().line_height().max(ICON_SIZE) + 16.).max(36.)
+    };
+    let grouped = grouped && !searching;
+    let gap = if grouped {
+        theme.row_group_style().gap
+    } else {
+        NAV_GAP
+    };
+    let stride = height + gap;
+    let extent = (count as f32 * stride - gap).max(0.);
+    let maximum = (extent - nav.height()).max(0.);
+    search_scroll.offset = search_scroll.offset.min(maximum);
+    if ui.is_interactive() {
+        header_focus(&mut dialog.focus_order, ui);
+        dialog.focus_order.extend((0..count).map(|index| {
+            let top = index as f32 * stride;
+            FocusTarget {
+                action: if searching {
+                    Action::SettingsSearchResult(index)
+                } else {
+                    Action::Choice(index)
+                },
+                range: Some(top..top + height),
+                tab_stop: true,
+            }
+        }));
+    }
+    let list = Rect::from_xywh(
+        nav.left(),
+        nav.top() - search_scroll.offset,
+        nav.width(),
+        extent,
+    );
+    ui.with_clip(nav, |ui| {
+        if searching {
+            if results.is_empty() {
+                ui.draw(Label::new("No results found"), rest);
+            }
+            for (index, slot) in search_scroll.cells(nav, count, stride, gap, 0.) {
                 let item = &results[index];
                 Button::new(&item.label, Action::SettingsSearchResult(index)).draw_with(
                     ui,
@@ -355,32 +404,8 @@ fn draw_sidebar(
                     },
                 );
             }
-        });
-        return;
-    }
-    let nav = rest;
-    let height = if grouped {
-        sheet_style.row_height
-    } else {
-        // The GTK category label has eight pixels of vertical padding on each side.
-        FontId::body().line_height().max(ICON_SIZE) + 16.
-    };
-    let group = nori_ui::RowGroup::new(&theme);
-    let count = panel.pages.len();
-    let extent = if grouped {
-        group.extent(count, height)
-    } else {
-        (height + NAV_GAP) * count as f32 - NAV_GAP
-    };
-    let maximum = (extent - nav.height()).max(0.);
-    *search_region = Some((ui.surface_bounds(nav), maximum));
-    let list = Rect::from_xywh(
-        nav.left(),
-        nav.top() - search_scroll.offset.min(maximum),
-        nav.width(),
-        extent,
-    );
-    ui.with_clip(nav, |ui| {
+            return;
+        }
         let draw = |ui: &mut Ui<'_>, index: usize, slot: Rect| {
             let page = &panel.pages[index];
             let selected = !compact && page.page == panel.category;
@@ -443,7 +468,7 @@ fn draw_sidebar(
         if grouped {
             let mut indices = ui.scratch.vec();
             indices.extend(0..count);
-            group.show(
+            nori_ui::RowGroup::new(&theme).show(
                 ui,
                 list,
                 &indices,
@@ -451,15 +476,38 @@ fn draw_sidebar(
                 |ui, &index, slot| draw(ui, index, slot),
             );
         } else {
-            for (i, slot) in search_scroll.cells(nav, count, height + NAV_GAP, NAV_GAP, 0.) {
+            for (i, slot) in search_scroll.cells(nav, count, stride, gap, 0.) {
                 draw(ui, i, slot);
             }
         }
     });
+    let viewport = Rect::from_xywh(
+        navigation.left(),
+        nav.top(),
+        navigation.width(),
+        nav.height(),
+    );
+    dialog.search_bar.show(ui, viewport, extent, search_scroll);
+}
+
+fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
+    focus_order.extend(
+        ui.controls
+            .targets()
+            .iter()
+            .filter(|t| !t.disabled)
+            .map(|t| FocusTarget {
+                action: t.action,
+                range: None,
+                tab_stop: true,
+            }),
+    );
 }
 
 fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Appearance) {
     let theme = ui.theme;
+    let control_height = theme.sheet_style().control_height;
+    let folder_space = control_height + 8.;
     let panel = dialog.panel.as_mut().expect("settings modal");
     let properties = matches!(panel.category, crate::app::settings::Page::Properties(_));
     let history = panel.category == crate::app::settings::Page::Properties("history");
@@ -509,9 +557,9 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         for entry in panel.groups.iter_mut().flat_map(|g| &mut g.rows) {
             if let SettingRow::Tags { pills, height, .. } = entry {
                 let max = row_content(viewport).width();
-                *height = 52.;
+                *height = ROW;
                 let mut x = 0.;
-                let mut y = 52.;
+                let mut y = ROW;
                 for (i, bounds) in pills {
                     let tag = choices[*i].tag();
                     let width = (FontId::body().width(tag) + 46.).ceil().min(max);
@@ -531,7 +579,8 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 layout,
             } = entry
             {
-                let width = row_content(viewport).width() - if folder.is_some() { 42. } else { 0. };
+                let width = row_content(viewport).width()
+                    - if folder.is_some() { folder_space } else { 0. };
                 *layout = nori_ui::PropertyLayout::measure(
                     label,
                     fields[*field].text(),
@@ -545,17 +594,10 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             }
         }
     }
-    focus_order.extend(
-        ui.controls
-            .targets()
-            .iter()
-            .filter(|t| !t.disabled)
-            .map(|t| FocusTarget {
-                action: t.action,
-                range: None,
-                tab_stop: true,
-            }),
-    );
+    let retained = focus_order.len();
+    if focus_order.is_empty() && ui.is_interactive() {
+        header_focus(focus_order, ui);
+    }
     let mut groups = ui.scratch.vec();
     let bottom_padding = if history { 16. } else { page_padding };
     let mut height = bottom_padding + page_padding;
@@ -566,7 +608,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         if reveal.is_some_and(|(section, _)| section == index) {
             *scroll = height - page_padding;
         }
-        let (title, gap) = group_heading(group, properties || adwaita);
+        let (title, gap) = group_heading(control_height, group, properties || adwaita);
         let heading_height = title + gap;
         let top = height - page_padding;
         if let Some((i, _)) = group.header
@@ -611,7 +653,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 SettingRow::Tags { field, pills, .. } => {
                     focus_order.push(FocusTarget {
                         action: Action::Field(*field),
-                        range: Some(start + range.start..start + range.start + 52.),
+                        range: Some(start + range.start..start + range.start + ROW),
                         tab_stop: true,
                     });
                     for (i, rect) in pills {
@@ -687,7 +729,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 group.layer = None;
                 continue;
             }
-            let (heading_height, heading_gap) = group_heading(group, properties || adwaita);
+            let (heading_height, heading_gap) = group_heading(control_height, group, properties || adwaita);
             let draft = number_edit.as_ref().and_then(|(index, entry)| {
                 group
                     .rows
@@ -722,12 +764,12 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                     let width = if icon.is_empty() {
                         button.preferred_width()
                     } else {
-                        34.
+                        control_height
                     };
                     let [text, action] = row(
                         title,
                         6.,
-                        [Item::stretch(vec2(0.,title.height())), Item::fixed(vec2(width, 34.))],
+                        [Item::stretch(vec2(0.,title.height())), Item::fixed(vec2(width, control_height))],
                     );
                     if icon.is_empty() {
                         ui.draw(button, action);
@@ -762,7 +804,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 row_group.show(ui, card, &group.rows, row_height, |ui, entry, slot| {
                     if let SettingRow::Tags{field,title,add,pills,..}=entry{
                         let area=row_content(slot);
-                        let [label,input]=nori_ui::layout::form_row(Rect::from_xywh(area.left(),area.top()+9.,area.width(),34.),title);
+                        let [label,input]=nori_ui::layout::form_row(Rect::from_xywh(area.left(),area.top()+(ROW-control_height)*0.5,area.width(),control_height),title);
                         ui.draw(Label::new(title),label);
                         nori_ui::TextField::new(&mut fields[*field]).placeholder(add).show(ui,input,Action::Field(*field),add,nori_ui::Role::TextInput);
                         for (i,rect) in pills{
@@ -788,10 +830,10 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                         if let Some(i) = folder {
                             let action = Action::Choice(*i);
                             let button = Rect::from_center_size(
-                                vec2(area.right() - 17., area.center().y),
-                                Vec2::splat(34.),
+                                vec2(area.right() - control_height * 0.5, area.center().y),
+                                Vec2::splat(control_height),
                             );
-                            area.max.x -= 42.;
+                            area.max.x -= folder_space;
                             ui.with_activation_area(action, slot, |ui| {
                                 ui.draw(
                                     Button::new(&choices[*i].label, action)
@@ -842,6 +884,9 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             content,
         );
     }
+    if !ui.is_interactive() {
+        focus_order.truncate(retained);
+    }
     dialog
         .scrollbar
         .show(ui, content, height, &mut dialog.scroll);
@@ -860,20 +905,21 @@ fn draw_row(
         SettingRow::Dimensions { title, lock, edits } => {
             let area = row_content(slot);
             let locked = choices[*lock].selected;
-            let [label, toggle, w, h] = row(
-                area,
-                4.,
-                [
-                    Item::stretch(vec2(0., area.height())),
-                    Item::square(34.),
-                    Item::fixed(vec2(94., 34.)),
-                    Item::fixed(vec2(94., 34.)),
-                ],
+            let height = ui.theme.sheet_style().control_height.min(area.height());
+            let [label, field] = nori_ui::layout::form_row(
+                Rect::from_center_size(area.center(), vec2(area.width(), height)),
+                title,
             );
             ui.draw(Label::new(title), label);
-            super::controls::proportion_lock(ui, toggle, Action::Choice(*lock), locked, true);
+            let fields = super::controls::number_fields(
+                ui,
+                field,
+                edits.len(),
+                Some((Action::Choice(*lock), locked)),
+                true,
+            );
             let mut draft = number_edit;
-            for ((axis, &i), target) in edits.iter().enumerate().zip([w, h]) {
+            for ((axis, &i), target) in edits.iter().enumerate().zip(fields) {
                 let action = Action::Choice(i);
                 let name = ["Width", "Height"][axis];
                 ui.draw(
@@ -950,7 +996,10 @@ fn draw_row(
                 let [body, more] = row(
                     area,
                     6.,
-                    [Item::stretch(vec2(0., area.height())), Item::square(34.)],
+                    [
+                        Item::stretch(vec2(0., area.height())),
+                        Item::square(ui.theme.sheet_style().control_height),
+                    ],
                 );
                 overflow = Some((*i, more));
                 area = body;
